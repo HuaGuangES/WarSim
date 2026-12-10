@@ -216,7 +216,7 @@ void FWSFDemoBattleScenarioBuilder::BuildBowangFieldAndTerrainPalette(
 	UObject* SafeOuter = ResolveSafeOuter(AssetOuter);
 	OutTerrainPalette.Reset(5);
 
-	// 0 = Plain (平原草地, mildly flammable)
+	// 0 = Plain (平原草地, non-flammable unless oil is spilled — keeps physical historical-romance restraint!)
 	{
 		UWSFTerrainProfile* Plain = NewObject<UWSFTerrainProfile>(SafeOuter);
 		Plain->TerrainTag = Tag_Terrain_Plain.GetTag();
@@ -226,8 +226,8 @@ void FWSFDemoBattleScenarioBuilder::BuildBowangFieldAndTerrainPalette(
 		Plain->MeleeDefenseMultiplier = 1.0f;
 		Plain->RangedEvasionBonus = 0.0f;
 		Plain->CavalryChargeMomentumMultiplier = 1.0f;
-		Plain->bFlammable = true;
-		Plain->DefaultFuelTicks = 45;
+		Plain->bFlammable = false;
+		Plain->DefaultFuelTicks = 0;
 		OutTerrainPalette.Add(Plain);
 		OutCreatedAssets.Add(Plain);
 	}
@@ -615,7 +615,7 @@ UWSFBattleRuleConfig* FWSFDemoBattleScenarioBuilder::CreateDemoRuleConfig(
 	RuleConfig->SurroundStaggerVulnerabilityMax = 1.75f;
 	RuleConfig->FlankMoraleShockMultiplier = 1.5f;
 	RuleConfig->RearMoraleShockMultiplier = 2.2f;
-	RuleConfig->HeroFallenArmyMoraleShock = 45.0f;
+	RuleConfig->HeroFallenArmyMoraleShock = 24.0f;
 	RuleConfig->RoutingMoraleThreshold = 15.0f;
 	RuleConfig->DownwindFireSpreadBoost = 2.8f;
 	RuleConfig->DownwindArcRangeBonus = 0.15f;

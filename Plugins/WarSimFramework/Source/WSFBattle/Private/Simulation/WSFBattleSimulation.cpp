@@ -810,13 +810,16 @@ void FWSFBattleSimulation::StepFixedTick(float FixedDt)
 			}
 		}
 
-		// Check if an alive enemy Hero has a high-value cluster in range for an active skill
-		for (const FWSFHeroBattleRuntime& Hero : Heroes)
+		// Check if an alive enemy Hero has a high-value cluster in range for an active skill (after initial 12s engagement buildup & staggered pacing)
+		if (ElapsedCombatSeconds >= 12.0f && ActiveSkills.IsEmpty())
 		{
-			if (Hero.FactionId != RightFactionId || !Units.bAlive.IsValidIndex(Hero.UnitSoAIndex) || !Units.bAlive[Hero.UnitSoAIndex])
+			bool bAICastSkillThisTick = false;
+			for (const FWSFHeroBattleRuntime& Hero : Heroes)
 			{
-				continue;
-			}
+				if (bAICastSkillThisTick || Hero.FactionId != RightFactionId || !Units.bAlive.IsValidIndex(Hero.UnitSoAIndex) || !Units.bAlive[Hero.UnitSoAIndex])
+				{
+					continue;
+				}
 
 			const FVector2f HeroPos = Units.Pos2D[Hero.UnitSoAIndex];
 			for (int32 SlotIdx = 0; SlotIdx < Hero.Skills.Num(); ++SlotIdx)
@@ -869,11 +872,15 @@ void FWSFBattleSimulation::StepFixedTick(float FixedDt)
 					}
 				}
 
-				if (BestClusterWeight >= 6)
+				if (BestClusterWeight >= 12)
 				{
-					TryCastHeroSkill(Hero.HeroId, SlotIdx, BestClusterPos, nullptr);
-					break;
+					if (TryCastHeroSkill(Hero.HeroId, SlotIdx, BestClusterPos, nullptr))
+					{
+						bAICastSkillThisTick = true;
+						break;
+					}
 				}
+			}
 			}
 		}
 	}
@@ -2031,7 +2038,8 @@ void FWSFBattleSimulation::StepEnvironmentAutomata(float EnvDt)
 			const int32 SqIdx = Units.SquadIndex[UnitIdx];
 			if (Squads.IsValidIndex(SqIdx))
 			{
-				Squads[SqIdx].CurrentMorale = FMath::Max(0.0f, Squads[SqIdx].CurrentMorale - 0.22f * EnvStepScale);
+				const float InvInitialSize = 1.0f / static_cast<float>(FMath::Max(10, Squads[SqIdx].InitialCount));
+				Squads[SqIdx].CurrentMorale = FMath::Max(0.0f, Squads[SqIdx].CurrentMorale - 0.95f * EnvStepScale * InvInitialSize);
 			}
 
 			if (Units.Health[UnitIdx] <= 0.0f)
@@ -2043,8 +2051,9 @@ void FWSFBattleSimulation::StepEnvironmentAutomata(float EnvDt)
 
 				if (Squads.IsValidIndex(SqIdx))
 				{
+					const float InvInitialSize = 1.0f / static_cast<float>(FMath::Max(10, Squads[SqIdx].InitialCount));
 					Squads[SqIdx].AliveCount = FMath::Max(0, Squads[SqIdx].AliveCount - 1);
-					Squads[SqIdx].CurrentMorale = FMath::Max(0.0f, Squads[SqIdx].CurrentMorale - 0.8f);
+					Squads[SqIdx].CurrentMorale = FMath::Max(0.0f, Squads[SqIdx].CurrentMorale - 58.0f * InvInitialSize);
 				}
 				else if (Units.bIsHero[UnitIdx] != 0)
 				{
@@ -2164,7 +2173,7 @@ void FWSFBattleSimulation::ExecuteSkillHitboxKey(const FWSFActiveSkillExecution&
 	const uint8 ElementIdx = ResolveElementTagToIndex(Key.ElementTagToApply);
 	const float HeroFallenShock = ActiveRuleConfig ? ActiveRuleConfig->HeroFallenArmyMoraleShock : 45.0f;
 
-	TSet<int32> MoraleShockedSquads;
+	TMap<int32, int32> HitCountBySquad;
 
 	for (int32 UnitIdx = 0; UnitIdx < Units.NumUnits; ++UnitIdx)
 	{
@@ -2203,15 +2212,7 @@ void FWSFBattleSimulation::ExecuteSkillHitboxKey(const FWSFActiveSkillExecution&
 		const int32 SqIdx = Units.SquadIndex[UnitIdx];
 		if (Squads.IsValidIndex(SqIdx) && Key.MoraleDamage > 0.0f)
 		{
-			if (!MoraleShockedSquads.Contains(SqIdx))
-			{
-				MoraleShockedSquads.Add(SqIdx);
-				Squads[SqIdx].CurrentMorale = FMath::Max(0.0f, Squads[SqIdx].CurrentMorale - Key.MoraleDamage);
-			}
-			else
-			{
-				Squads[SqIdx].CurrentMorale = FMath::Max(0.0f, Squads[SqIdx].CurrentMorale - Key.MoraleDamage * 0.08f);
-			}
+			HitCountBySquad.FindOrAdd(SqIdx) += 1;
 		}
 
 		if (ElementIdx != 0)
@@ -2236,8 +2237,9 @@ void FWSFBattleSimulation::ExecuteSkillHitboxKey(const FWSFActiveSkillExecution&
 
 			if (Squads.IsValidIndex(SqIdx))
 			{
+				const float InvInitialSize = 1.0f / static_cast<float>(FMath::Max(10, Squads[SqIdx].InitialCount));
 				Squads[SqIdx].AliveCount = FMath::Max(0, Squads[SqIdx].AliveCount - 1);
-				Squads[SqIdx].CurrentMorale = FMath::Max(0.0f, Squads[SqIdx].CurrentMorale - 0.9f);
+				Squads[SqIdx].CurrentMorale = FMath::Max(0.0f, Squads[SqIdx].CurrentMorale - 58.0f * InvInitialSize);
 			}
 			else if (Units.bIsHero[UnitIdx] != 0)
 			{
@@ -2249,6 +2251,23 @@ void FWSFBattleSimulation::ExecuteSkillHitboxKey(const FWSFActiveSkillExecution&
 						AlliedSquad.CurrentMorale = FMath::Max(0.0f, AlliedSquad.CurrentMorale - HeroFallenShock);
 					}
 				}
+			}
+		}
+	}
+
+	// Apply bounded per-squad skill morale shock proportional to hit coverage (capped at 1.0x Key.MoraleDamage!)
+	if (Key.MoraleDamage > 0.0f)
+	{
+		for (const TPair<int32, int32>& Pair : HitCountBySquad)
+		{
+			if (Squads.IsValidIndex(Pair.Key))
+			{
+				FWSFSquadRuntime& ShockedSquad = Squads[Pair.Key];
+				const float Coverage = FMath::Clamp(
+					static_cast<float>(Pair.Value) / static_cast<float>(FMath::Max(1, ShockedSquad.InitialCount)),
+					0.25f,
+					1.0f);
+				ShockedSquad.CurrentMorale = FMath::Max(0.0f, ShockedSquad.CurrentMorale - Key.MoraleDamage * Coverage);
 			}
 		}
 	}
@@ -2664,10 +2683,25 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 				Squad.bIsRouting = false;
 			}
 		}
-		else if (!Squad.bIsRouting && Squad.bIsBracing)
+		else if (!Squad.bIsRouting)
 		{
-			// Braced formations steady their morale slowly
-			Squad.CurrentMorale = FMath::Min(Squad.MaxMorale, Squad.CurrentMorale + 0.8f * FixedDt);
+			float SteadyRecoveryPerSec = Squad.bIsBracing ? 1.0f : 0.0f;
+			// Nearby alive friendly Hero commander steadies squad morale ("主将压阵稳军心")
+			for (const FWSFHeroBattleRuntime& Hero : Heroes)
+			{
+				if (Hero.FactionId == Squad.FactionId
+					&& Units.bAlive.IsValidIndex(Hero.UnitSoAIndex)
+					&& Units.bAlive[Hero.UnitSoAIndex]
+					&& FVector2f::DistSquared(Squad.AnchorPos2D, Units.Pos2D[Hero.UnitSoAIndex]) <= (1150.0f * 1150.0f))
+				{
+					SteadyRecoveryPerSec += 1.25f;
+					break;
+				}
+			}
+			if (SteadyRecoveryPerSec > 0.0f)
+			{
+				Squad.CurrentMorale = FMath::Min(Squad.MaxMorale, Squad.CurrentMorale + SteadyRecoveryPerSec * FixedDt);
+			}
 		}
 
 		(void)AvgMoveSpeed;
@@ -3090,8 +3124,35 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 
 				if (BestTargetDistSq < MAX_FLT)
 				{
+					// Unless explicitly ordered to HeroSoloAssault or AllOutCharge, keep commander disciplined with friendly vanguard line!
+					bool bHoldWithVanguard = false;
+					if (FactionCmd != EWSFMacroCommandType::HeroSoloAssault && FactionCmd != EWSFMacroCommandType::AllOutCharge)
+					{
+						float FriendlyVanguardX = bIsLeft ? -MAX_FLT : MAX_FLT;
+						bool bHasFriendlyInfantryLine = false;
+						for (const FWSFSquadRuntime& AlliedSq : Squads)
+						{
+							if (AlliedSq.FactionId == UnitFaction && AlliedSq.AliveCount > 0 && !AlliedSq.bIsRouting)
+							{
+								bHasFriendlyInfantryLine = true;
+								FriendlyVanguardX = bIsLeft
+									? FMath::Max(FriendlyVanguardX, AlliedSq.AnchorPos2D.X)
+									: FMath::Min(FriendlyVanguardX, AlliedSq.AnchorPos2D.X);
+							}
+						}
+						if (bHasFriendlyInfantryLine)
+						{
+							const float LeadMargin = 95.0f;
+							if ((bIsLeft && CurPos.X > FriendlyVanguardX + LeadMargin && BestTargetPos.X > CurPos.X)
+								|| (!bIsLeft && CurPos.X < FriendlyVanguardX - LeadMargin && BestTargetPos.X < CurPos.X))
+							{
+								bHoldWithVanguard = true;
+							}
+						}
+					}
+
 					const float StopDist = Units.AttackRange[UnitIdx] * 0.72f;
-					if (BestTargetDistSq > (StopDist * StopDist))
+					if (!bHoldWithVanguard && BestTargetDistSq > (StopDist * StopDist))
 					{
 						const FWSFFlowField25D& Flow = bIsLeft ? LeftToRightFlowField : RightToLeftFlowField;
 						const FVector2f FlowVec = Flow.IsValidForField(BattleField) ? Flow.SampleFlowVector(BattleField, CurPos) : FVector2f::ZeroVector;
@@ -3402,8 +3463,9 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 			const int32 VictimSq = Units.SquadIndex[VictimIdx];
 			if (Squads.IsValidIndex(VictimSq))
 			{
+				const float InvInitialSize = 1.0f / static_cast<float>(FMath::Max(10, Squads[VictimSq].InitialCount));
 				Squads[VictimSq].AliveCount = FMath::Max(0, Squads[VictimSq].AliveCount - 1);
-				Squads[VictimSq].CurrentMorale = FMath::Max(0.0f, Squads[VictimSq].CurrentMorale - 1.1f);
+				Squads[VictimSq].CurrentMorale = FMath::Max(0.0f, Squads[VictimSq].CurrentMorale - 58.0f * InvInitialSize);
 			}
 			else if (Units.bIsHero[VictimIdx] != 0)
 			{
@@ -3658,7 +3720,8 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 
 									if (Squads.IsValidIndex(DefenderSq))
 									{
-										Squads[DefenderSq].CurrentMorale = FMath::Max(0.0f, Squads[DefenderSq].CurrentMorale - 0.85f);
+										const float InvInitialSize = 1.0f / static_cast<float>(FMath::Max(10, Squads[DefenderSq].InitialCount));
+										Squads[DefenderSq].CurrentMorale = FMath::Max(0.0f, Squads[DefenderSq].CurrentMorale - 16.0f * InvInitialSize);
 										// Buckling frontline shock pushes unbraced squad's formation anchor back slightly
 										const float InvSquadSize = 1.0f / static_cast<float>(FMath::Max(1, Squads[DefenderSq].AliveCount));
 										Squads[DefenderSq].TargetAnchorPos2D += AttackNormal * (95.0f * InvSquadSize * 6.0f);
@@ -3838,15 +3901,15 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			const float RefFacing = Squads.IsValidIndex(TargetSq) ? Squads[TargetSq].FacingRad : Units.FacingRad[TargetIdx];
 			const FVector2f TargetFacingVec(FMath::Cos(RefFacing), FMath::Sin(RefFacing));
 			const float DirDot = FVector2f::DotProduct(AttackDir, TargetFacingVec);
-			if (DirDot > 0.45f)
+			if (DirDot > 0.65f)
 			{
-				// Rear strike!
+				// True Rear strike (> ~130 deg behind facing)!
 				DirectionalDmgMult = 1.25f;
 				MoraleShockMult = RearShockMult;
 			}
-			else if (DirDot > -0.25f)
+			else if (DirDot > 0.25f)
 			{
-				// Flank strike!
+				// True Flank strike (> ~104 deg off frontal arc)!
 				DirectionalDmgMult = 1.12f;
 				MoraleShockMult = FlankShockMult;
 			}
@@ -3889,9 +3952,10 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		GrantCombatRage(Units.FactionId[TargetIdx], VictimRageGain);
 
 		const int32 TargetSqIdx = Units.SquadIndex[TargetIdx];
-		if (Squads.IsValidIndex(TargetSqIdx) && MoraleShockMult > 1.05f)
+		if (!bIsRangedHit && Squads.IsValidIndex(TargetSqIdx) && MoraleShockMult > 1.05f)
 		{
-			Squads[TargetSqIdx].CurrentMorale = FMath::Max(0.0f, Squads[TargetSqIdx].CurrentMorale - 0.14f * MoraleShockMult);
+			const float InvInitialSize = 1.0f / static_cast<float>(FMath::Max(10, Squads[TargetSqIdx].InitialCount));
+			Squads[TargetSqIdx].CurrentMorale = FMath::Max(0.0f, Squads[TargetSqIdx].CurrentMorale - 5.5f * MoraleShockMult * InvInitialSize);
 		}
 
 		if (Units.Health[TargetIdx] <= 0.0f)
@@ -3912,8 +3976,9 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 
 			if (Squads.IsValidIndex(TargetSqIdx))
 			{
+				const float InvInitialSize = 1.0f / static_cast<float>(FMath::Max(10, Squads[TargetSqIdx].InitialCount));
 				Squads[TargetSqIdx].AliveCount = FMath::Max(0, Squads[TargetSqIdx].AliveCount - 1);
-				Squads[TargetSqIdx].CurrentMorale = FMath::Max(0.0f, Squads[TargetSqIdx].CurrentMorale - 0.95f * MoraleShockMult);
+				Squads[TargetSqIdx].CurrentMorale = FMath::Max(0.0f, Squads[TargetSqIdx].CurrentMorale - 58.0f * MoraleShockMult * InvInitialSize);
 			}
 			else if (Units.bIsHero[TargetIdx] != 0)
 			{
@@ -4438,7 +4503,9 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				}
 
 				const int32 ValidAttacker = Units.bAlive.IsValidIndex(Proj.SourceUnitIndex) ? Proj.SourceUnitIndex : INDEX_NONE;
-				ApplyCombatDamageToUnit(ValidAttacker, Proj.SourceFactionId, PrevXY, HitEnemyIdx, FlatBoltDamage, true);
+				const FVector2f BoltFlightDir = FVector2f(Proj.Vel3D.X, Proj.Vel3D.Y).GetSafeNormal();
+				const FVector2f TrueAttackOrigin = Units.Pos2D[HitEnemyIdx] - BoltFlightDir * 250.0f;
+				ApplyCombatDamageToUnit(ValidAttacker, Proj.SourceFactionId, TrueAttackOrigin, HitEnemyIdx, FlatBoltDamage, true);
 
 				if (Proj.ApplyElementIndex != 0)
 				{
@@ -4504,8 +4571,11 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			if (bImpacted)
 			{
 				const FVector2f ImpactXY = (DirectHitUnit != INDEX_NONE) ? Units.Pos2D[DirectHitUnit] : CurXY;
-				const FVector2f SourcePrevXY(Proj.PrevPos3D.X, Proj.PrevPos3D.Y);
+				const FVector2f ArcHorizDir = FVector2f(Proj.Vel3D.X, Proj.Vel3D.Y).GetSafeNormal();
 				const int32 ValidAttacker = Units.bAlive.IsValidIndex(Proj.SourceUnitIndex) ? Proj.SourceUnitIndex : INDEX_NONE;
+				const FVector2f SourcePrevXY = !ArcHorizDir.IsNearlyZero()
+					? (ImpactXY - ArcHorizDir * 300.0f)
+					: ((ValidAttacker != INDEX_NONE) ? Units.Pos2D[ValidAttacker] : FVector2f(Proj.PrevPos3D.X, Proj.PrevPos3D.Y));
 
 				if (Proj.ApplyElementIndex != 0)
 				{

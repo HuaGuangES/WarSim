@@ -85,7 +85,7 @@ public:
 	float RearMoraleShockMultiplier = 2.2f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Rules|Morale", meta = (ClampMin = "0.0"))
-	float HeroFallenArmyMoraleShock = 45.0f;
+	float HeroFallenArmyMoraleShock = 24.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Rules|Morale", meta = (ClampMin = "0.0"))
 	float RoutingMoraleThreshold = 15.0f;

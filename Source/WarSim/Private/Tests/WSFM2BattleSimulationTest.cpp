@@ -802,6 +802,13 @@ bool FWSFM2FullDemoScenario1600UnitsTest::RunTest(const FString& Parameters)
 			AddError(FString::Printf(TEXT("Invalid squad AliveCount=%d (Initial=%d)"), Squad.AliveCount, Squad.InitialCount));
 			return false;
 		}
+		if (Squad.FactionId == LeftFaction && Squad.AliveCount >= FMath::RoundToInt(Squad.InitialCount * 0.65f))
+		{
+			TestFalse(
+				FString::Printf(TEXT("Healthy Left Squad %d (%d/%d alive, Morale=%.1f) must not prematurely rout in first 10s"),
+					Squad.SquadId.Value, Squad.AliveCount, Squad.InitialCount, Squad.CurrentMorale),
+				Squad.bIsRouting);
+		}
 	}
 
 	TestEqual(TEXT("GetTotalAliveSoldiers(Left) matches SoA alive count"), Sim.GetTotalAliveSoldiers(LeftFaction), CountedAliveLeftSoldiers);
