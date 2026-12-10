@@ -1,0 +1,11 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+
+WSFCORE_API DECLARE_LOG_CATEGORY_EXTERN(LogWSFCore, Log, All);
+WSFCORE_API DECLARE_LOG_CATEGORY_EXTERN(LogWSFSpatial, Log, All);
+WSFCORE_API DECLARE_LOG_CATEGORY_EXTERN(LogWSFHero, Log, All);
+WSFCORE_API DECLARE_LOG_CATEGORY_EXTERN(LogWSFBattle, Log, All);
+WSFCORE_API DECLARE_LOG_CATEGORY_EXTERN(LogWSFCampaign, Log, All);
