@@ -19,7 +19,8 @@ public class WarSim : ModuleRules
 			"WSFCore",
 			"WSFSpatial",
 			"WSFHero",
-			"WSFBattle"
+			"WSFBattle",
+			"WSFPresentation"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] {  });
