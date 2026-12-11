@@ -280,4 +280,17 @@ public:
 		FVector2f WorldPos2D,
 		bool bIsNightBattle,
 		float LightSourceRadiusCells = 6.0f) const;
+
+	/**
+	 * Casts a 3D line segment [Start3D -> End3D] across the 2.5D heightfield and obstacle flags.
+	 * Returns true if blocked by an intervening terrain ridge (RayZ < GroundZ + RidgeClearanceCm)
+	 * or any cell matching BlockingObstacleMask, outputting OutHitFraction in [0..1] and OutBlockedCell.
+	 */
+	bool RaycastHeightField25D(
+		const FVector3f& Start3D,
+		const FVector3f& End3D,
+		float RidgeClearanceCm,
+		uint8 BlockingObstacleMask,
+		float& OutHitFraction,
+		FIntPoint& OutBlockedCell) const;
 };

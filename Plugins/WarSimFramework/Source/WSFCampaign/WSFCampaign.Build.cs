@@ -16,7 +16,8 @@ public class WSFCampaign : ModuleRules
 			"GameplayTags",
 			"WSFCore",
 			"WSFSpatial",
-			"WSFHero",
+			"WSFEnvironment",
+			"WSFUnit",
 		});
 	}
 }

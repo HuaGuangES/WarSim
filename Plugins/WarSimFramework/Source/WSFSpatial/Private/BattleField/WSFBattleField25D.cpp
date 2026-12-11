@@ -427,3 +427,53 @@ bool FWSFBattleField25D::IsWorldPosIlluminated(
 
 	return false;
 }
+
+bool FWSFBattleField25D::RaycastHeightField25D(
+	const FVector3f& Start3D,
+	const FVector3f& End3D,
+	float RidgeClearanceCm,
+	uint8 BlockingObstacleMask,
+	float& OutHitFraction,
+	FIntPoint& OutBlockedCell) const
+{
+	OutHitFraction = 1.0f;
+	OutBlockedCell = FIntPoint(INDEX_NONE, INDEX_NONE);
+
+	if (!IsValidGrid())
+	{
+		return false;
+	}
+
+	const FVector2f StartXY(Start3D.X, Start3D.Y);
+	const FVector2f EndXY(End3D.X, End3D.Y);
+	const float SegmentLen2D = FVector2f::Distance(StartXY, EndXY);
+	const float StepSize = FMath::Max(20.0f, CellSize * 0.45f);
+	const int32 NumSamples = FMath::Clamp(FMath::CeilToInt(SegmentLen2D / StepSize), 1, 128);
+
+	for (int32 SampleIdx = 1; SampleIdx <= NumSamples; ++SampleIdx)
+	{
+		const float Alpha = static_cast<float>(SampleIdx) / static_cast<float>(NumSamples);
+		const FVector3f SamplePos = FMath::Lerp(Start3D, End3D, Alpha);
+		const FVector2f SampleXY(SamplePos.X, SamplePos.Y);
+
+		if (SamplePos.Z < (SampleGroundHeight(SampleXY) + RidgeClearanceCm))
+		{
+			OutHitFraction = Alpha;
+			OutBlockedCell = WorldToCell(SampleXY);
+			return true;
+		}
+
+		if (BlockingObstacleMask != 0)
+		{
+			const FIntPoint CellCoord = WorldToCell(SampleXY);
+			if (IsValidCell(CellCoord) && (GetCell(CellCoord).ObstacleFlags & BlockingObstacleMask) != 0)
+			{
+				OutHitFraction = Alpha;
+				OutBlockedCell = CellCoord;
+				return true;
+			}
+		}
+	}
+
+	return false;
+}

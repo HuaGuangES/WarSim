@@ -18,9 +18,11 @@ public class WarSim : ModuleRules
 			"GameplayTags",
 			"WSFCore",
 			"WSFSpatial",
-			"WSFHero",
+			"WSFEnvironment",
+			"WSFUnit",
 			"WSFBattle",
-			"WSFPresentation"
+			"WSFBattleView",
+			"WSFSandbox"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] {  });

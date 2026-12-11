@@ -16,10 +16,13 @@ public class WSFEditor : ModuleRules
 			"GameplayTags",
 			"WSFCore",
 			"WSFSpatial",
-			"WSFHero",
+			"WSFEnvironment",
+			"WSFUnit",
 			"WSFBattle",
 			"WSFCampaign",
-			"WSFPresentation",
+			"WSFBattleView",
+			"WSFCampaignView",
+			"WSFSandbox",
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[]

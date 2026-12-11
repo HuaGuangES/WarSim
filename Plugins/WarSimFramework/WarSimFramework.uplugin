@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 1,
-	"VersionName": "0.1.0",
+	"Version": 2,
+	"VersionName": "0.2.0",
 	"FriendlyName": "WarSim Framework",
 	"Description": "Genre-agnostic single-player SLG & large-scale 2.5D auto-battle foundation framework.",
 	"Category": "Gameplay",
@@ -26,7 +26,12 @@
 			"LoadingPhase": "Default"
 		},
 		{
-			"Name": "WSFHero",
+			"Name": "WSFEnvironment",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "WSFUnit",
 			"Type": "Runtime",
 			"LoadingPhase": "Default"
 		},
@@ -41,7 +46,17 @@
 			"LoadingPhase": "Default"
 		},
 		{
-			"Name": "WSFPresentation",
+			"Name": "WSFBattleView",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "WSFCampaignView",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "WSFSandbox",
 			"Type": "Runtime",
 			"LoadingPhase": "Default"
 		},

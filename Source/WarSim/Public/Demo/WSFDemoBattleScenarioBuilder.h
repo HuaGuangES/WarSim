@@ -6,7 +6,8 @@
 #include "BattleField/WSFBattleField25D.h"
 #include "Data/WSFHeroTypes.h"
 #include "Data/WSFTroopTypes.h"
-#include "Environment/WSFTerrainProfile.h"
+#include "Elements/WSFElementReactionMatrix.h"
+#include "Terrain/WSFTerrainProfile.h"
 #include "Types/WSFHandleTypes.h"
 #include "WSFBattleContracts.h"
 

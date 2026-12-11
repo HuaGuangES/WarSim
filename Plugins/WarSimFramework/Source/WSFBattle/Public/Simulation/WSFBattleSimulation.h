@@ -3,32 +3,22 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AI/WSFBattleAIDirector.h"
 #include "BattleField/WSFBattleField25D.h"
 #include "Data/WSFHeroTypes.h"
 #include "Data/WSFTroopTypes.h"
+#include "Elements/WSFElementReactionMatrix.h"
 #include "Environment/WSFEnvironmentTypes.h"
-#include "Environment/WSFTerrainProfile.h"
 #include "Math/RandomStream.h"
 #include "Navigation/WSFFlowField25D.h"
 #include "Skills/WSFSkillDataAsset.h"
 #include "SpatialHash/WSFSpatialHash2D.h"
+#include "Templates/UniquePtr.h"
+#include "Terrain/WSFTerrainProfile.h"
 #include "UObject/GCObject.h"
 #include "WSFBattleContracts.h"
+#include "WSFEnvironmentSimulator.h"
 #include "WSFBattleSimulation.generated.h"
-
-/**
- * Default physical surface element indices stored in FWSFCellElementState::ElementIndex.
- * Indices >= 5 remain open for project-specific custom element definitions.
- */
-UENUM(BlueprintType)
-enum class EWSFBuiltinElementType : uint8
-{
-	None         = 0 UMETA(DisplayName = "None"),
-	Fire         = 1 UMETA(DisplayName = "Fire (烈火)"),
-	FlammableOil = 2 UMETA(DisplayName = "Flammable Oil (火油)"),
-	DenseSmoke   = 3 UMETA(DisplayName = "Dense Smoke / Steam (浓烟水雾)"),
-	MudBog       = 4 UMETA(DisplayName = "Mud Bog (陷马泥沼)")
-};
 
 /**
  * Squad formation presets trading off bracing mass, charge momentum, and ranged dispersion.
@@ -88,6 +78,7 @@ struct WSFBATTLE_API FWSFUnitSoA
 	TArray<int32> SquadIndex;
 	TArray<int32> SlotIndexInSquad;
 	TArray<int32> HeroRuntimeIndex;
+	TArray<int32> LastTargetUnitIndex;
 	TArray<FWSFFactionId> FactionId;
 	TArray<EWSFUnitAnimState> AnimState;
 	TArray<uint8> bAlive;
@@ -137,6 +128,12 @@ struct WSFBATTLE_API FWSFSquadRuntime
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	float ProjectileSpeed = 1800.0f;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
+	bool bIsMountedCavalry = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
+	bool bIsHeavySiege = false;
 
 	UPROPERTY(VisibleAnywhere, Category = "WSF|Squad")
 	FVector2f AnchorPos2D = FVector2f::ZeroVector;
@@ -310,9 +307,9 @@ struct WSFBATTLE_API FWSFBattleFeelFeedback
 };
 
 /**
- * Complete self-contained 30Hz deterministic 2.5D single-battle simulation engine.
- * Zero Actor/Component dependencies: pure C++ SoA crowd physics, SC2 push rules, 5Hz physical element automata,
- * dual-track projectiles, morale/routing, and pluggable UWSFBattleRuleConfig policy evaluation.
+ * Modular 30Hz deterministic 2.5D single-battle simulation orchestrator.
+ * Delegates natural physics to FWSFEnvironmentSimulator (WSFEnvironment), and organizes battle logic into
+ * 6 clean internal compilation units: Formation, Kinematics, Combat, Skills, AI, and Orchestrator.
  */
 class WSFBATTLE_API FWSFBattleSimulation : public FGCObject
 {
@@ -334,6 +331,9 @@ public:
 		const TMap<FName, FWSFHeroTableRow>& InHeroTable,
 		const UWSFElementReactionMatrix* InReactionMatrix = nullptr);
 
+	/** Replaces the opponent tactical AI policy at runtime (pass nullptr to disable automated opponent commands). */
+	void SetOpponentAIDirector(TUniquePtr<IWSFBattleAIDirector> InAIDirector);
+
 	/** Transitions from PreBattleDeployment into active 90s CombatActive clash. */
 	bool StartCombat();
 
@@ -350,7 +350,7 @@ public:
 	bool CanCastHeroSkill(FWSFHeroId HeroId, int32 SkillSlotIndex, FString* OutFailReason = nullptr) const;
 	bool TryCastHeroSkill(FWSFHeroId HeroId, int32 SkillSlotIndex, FVector2f TargetWorldPos2D, FString* OutFailReason = nullptr);
 
-	// --- Live Playtest Sandbox Mutators ("边开发边玩边定型") ---
+	// --- Live Playtest Sandbox Mutators ---
 	void SandboxSetTimeOfDay(EWSFTimeOfDay NewTimeOfDay);
 	void SandboxSetWeatherAndWind(FGameplayTag WeatherTag, FVector2f WindDir, float WindStrength, float Wetness, float Coldness);
 	FWSFSquadId SandboxSpawnSquad(const FWSFSquadSpawnSnapshot& Snapshot, const FWSFTroopTableRow& TroopRow);
@@ -358,7 +358,7 @@ public:
 	void SandboxDeformTerrainCircle(FVector2f Center2D, float Radius, float HeightDelta);
 	void SandboxBreachObstacleRect(FVector2f WorldMin, FVector2f WorldMax);
 
-	// --- Read-Only State Accessors for Presentation & Tests ---
+	// --- Read-Only State Accessors for WSFBattleView, WSFSandbox Visual Debugger & Tests ---
 	EWSFBattlePhase GetPhase() const { return CurrentPhase; }
 	float GetElapsedCombatSeconds() const { return ElapsedCombatSeconds; }
 	float GetRemainingCombatSeconds() const;
@@ -366,6 +366,8 @@ public:
 	FWSFBattleField25D& GetBattleFieldMutable() { ++TerrainRenderRevision; bFlowFieldsDirty = true; return BattleField; }
 	uint32 GetTerrainRenderRevision() const { return TerrainRenderRevision; }
 	const FWSFBattleEnvironmentState& GetEnvironment() const { return Environment; }
+	FWSFEnvironmentSimulator& GetEnvironmentSimulator() { return EnvironmentSimulator; }
+	const FWSFEnvironmentSimulator& GetEnvironmentSimulator() const { return EnvironmentSimulator; }
 	const TArray<TObjectPtr<UWSFTerrainProfile>>& GetTerrainPalette() const { return TerrainPalette; }
 	const UWSFBattleRuleConfig* GetRuleConfig() const { return ActiveRuleConfig; }
 	UWSFBattleRuleConfig* GetRuleConfigMutable() { return ActiveRuleConfig; }
@@ -374,6 +376,9 @@ public:
 	const TArray<FWSFSquadRuntime>& GetSquads() const { return Squads; }
 	const TArray<FWSFHeroBattleRuntime>& GetHeroes() const { return Heroes; }
 	const TArray<FWSFProjectileInstance>& GetProjectiles() const { return Projectiles; }
+	const TArray<FWSFActiveSkillExecution>& GetActiveSkills() const { return ActiveSkills; }
+	const FWSFFlowField25D& GetLeftToRightFlowField() const { return LeftToRightFlowField; }
+	const FWSFFlowField25D& GetRightToLeftFlowField() const { return RightToLeftFlowField; }
 	const FWSFBattleFeelFeedback& GetFeelFeedback() const { return FeelFeedback; }
 	const FWSFBattleResult& GetSettlementResult() const { return FinalResult; }
 
@@ -386,18 +391,25 @@ public:
 	void AnnounceBanner(const FText& Message, float DurationSeconds = 2.8f);
 
 private:
+	// --- Sub-Pipeline 1: Environment Bridge (Simulation/WSFBattleSimulation.cpp) ---
 	void StepEnvironmentAutomata(float EnvDt);
+
+	// --- Sub-Pipeline 2: Skill Timelines (Skills/WSFBattleSkillExecutor.cpp) ---
 	void StepActiveSkillTimelines(float FixedDt);
 	void ExecuteSkillHitboxKey(const FWSFActiveSkillExecution& Exec, const FWSFSkillHitboxTrackKey& Key);
 	void ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecution& Exec, const FWSFSkillEnvironmentTrackKey& Key);
+
+	// --- Sub-Pipeline 3: Kinematics, Flow Fields & SC2 Push Collision (Kinematics/WSFBattleKinematicsSystem.cpp) ---
 	void RebuildSideFlowFields();
 	void StepSquadTacticsAndMorale(float FixedDt);
 	void StepUnitMovementAndSC2Collision(float FixedDt);
+
+	// --- Sub-Pipeline 4: Melee, Dual-Track Ballistics & Morale (Combat/WSFBattleCombatSystem.cpp) ---
 	void StepUnitCombatAndProjectiles(float FixedDt);
+
+	// --- Lifecycle & Settlement (Simulation/WSFBattleSimulation.cpp) ---
 	void EvaluatePhaseTransitions(float FixedDt);
 	void BuildSettlementResult(FWSFFactionId WinnerId, bool bTimeoutDraw);
-
-	uint8 ResolveElementTagToIndex(const FGameplayTag& ElementTag) const;
 
 private:
 	EWSFBattlePhase CurrentPhase = EWSFBattlePhase::None;
@@ -407,6 +419,9 @@ private:
 	FRandomStream RandomStream;
 	FWSFBattleField25D BattleField;
 	FWSFBattleEnvironmentState Environment;
+	FWSFEnvironmentSimulator EnvironmentSimulator;
+	TUniquePtr<IWSFBattleAIDirector> OpponentAIDirector;
+
 	TObjectPtr<UWSFBattleRuleConfig> ActiveRuleConfig = nullptr;
 	TObjectPtr<const UWSFElementReactionMatrix> ReactionMatrix = nullptr;
 	TArray<TObjectPtr<UWSFTerrainProfile>> TerrainPalette;
@@ -420,8 +435,6 @@ private:
 	FWSFSpatialHash2D SpatialHash;
 	FWSFFlowField25D LeftToRightFlowField;
 	FWSFFlowField25D RightToLeftFlowField;
-	TArray<float> WaterFloodScratchBuffer;
-	TArray<uint8> EnvAutomataNextElementBuffer;
 	TArray<int32> QueryNeighborScratch;
 
 	EWSFMacroCommandType LeftMacroCommand = EWSFMacroCommandType::AdvanceAndEngage;

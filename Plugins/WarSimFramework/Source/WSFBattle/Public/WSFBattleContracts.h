@@ -6,8 +6,8 @@
 #include "Data/WSFHeroTypes.h"
 #include "Engine/DataAsset.h"
 #include "Environment/WSFEnvironmentTypes.h"
-#include "Environment/WSFTerrainProfile.h"
 #include "GameplayTagContainer.h"
+#include "Terrain/WSFTerrainProfile.h"
 #include "Types/WSFHandleTypes.h"
 #include "WSFBattleContracts.generated.h"
 
@@ -95,6 +95,10 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Rules|Environment", meta = (ClampMin = "0.0"))
 	float DownwindArcRangeBonus = 0.15f;
+
+	/** Global physical mass multiplier applied to braced formations holding ground against charges. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Rules|Bracing", meta = (ClampMin = "0.25"))
+	float GlobalBracingMassScale = 1.0f;
 
 	/** Skill categories allowed during PreBattleDeployment (e.g. advisor stratagems). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Rules|Skills")

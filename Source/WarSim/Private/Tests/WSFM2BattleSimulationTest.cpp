@@ -7,11 +7,13 @@
 #include "BattleField/WSFBattleField25D.h"
 #include "Demo/WSFDemoBattleScenarioBuilder.h"
 #include "Environment/WSFEnvironmentTypes.h"
-#include "Environment/WSFTerrainProfile.h"
 #include "NativeGameplayTags.h"
 #include "Simulation/WSFBattleSimulation.h"
+#include "Tags/WSFGameplayTags.h"
+#include "Terrain/WSFTerrainProfile.h"
 #include "UObject/Package.h"
 #include "WSFBattleContracts.h"
+#include "WSFEnvironmentSimulator.h"
 
 namespace WSFM2Tests
 {
@@ -817,6 +819,88 @@ bool FWSFM2FullDemoScenario1600UnitsTest::RunTest(const FString& Parameters)
 		FString::Printf(TEXT("10.0s 1,600-unit clash produced active combat casualties (Remaining=%d < 1600)"),
 			CountedAliveLeftSoldiers + CountedAliveRightSoldiers),
 		(CountedAliveLeftSoldiers + CountedAliveRightSoldiers) < 1600 && (CountedAliveLeftSoldiers + CountedAliveRightSoldiers) > 200);
+
+	return true;
+}
+
+// ============================================================================
+// 5. WarSim.M2.Environment4SubSolversToggleAndRay25D
+// ============================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWSFM2Environment4SubSolversToggleAndRay25DTest,
+	"WarSim.M2.Environment4SubSolversToggleAndRay25D",
+	WSFM2Tests::M2TestFlags)
+
+bool FWSFM2Environment4SubSolversToggleAndRay25DTest::RunTest(const FString& Parameters)
+{
+	// 1. Verify RaycastHeightField25D ridge and obstacle occlusion
+	{
+		FWSFBattleField25D Field;
+		Field.Initialize(20, 10, 100.0f, FVector2f::ZeroVector);
+
+		for (int32 Y = 0; Y < 10; ++Y)
+		{
+			Field.GetCellMutable(10, Y).BaseHeight = 260.0f;
+			Field.GetCellMutable(10, Y).CliffLevel = 1;
+		}
+
+		float HitFrac = 1.0f;
+		FIntPoint HitCell(INDEX_NONE, INDEX_NONE);
+		const bool bBlockedLow = Field.RaycastHeightField25D(
+			FVector3f(250.0f, 500.0f, 90.0f),
+			FVector3f(1750.0f, 500.0f, 90.0f),
+			20.0f,
+			static_cast<uint8>(EWSFCellObstacleFlags::StaticBlock),
+			HitFrac,
+			HitCell);
+		TestTrue(TEXT("Low ray hits intervening 260cm ridge"), bBlockedLow);
+		TestTrue(TEXT("Hit fraction lies near X=10 ridge"), HitFrac > 0.35f && HitFrac < 0.70f);
+
+		const bool bBlockedHigh = Field.RaycastHeightField25D(
+			FVector3f(250.0f, 500.0f, 340.0f),
+			FVector3f(1750.0f, 500.0f, 340.0f),
+			20.0f,
+			static_cast<uint8>(EWSFCellObstacleFlags::StaticBlock),
+			HitFrac,
+			HitCell);
+		TestFalse(TEXT("Elevated ray clears 260cm ridge"), bBlockedHigh);
+	}
+
+	// 2. Verify WSFEnvironment 4-domain independent solver toggles & WeatherSystem illumination grid
+	{
+		FWSFBattleField25D Field;
+		Field.Initialize(12, 8, 100.0f, FVector2f::ZeroVector);
+		Field.GetCellMutable(3, 4).WaterDepth = 120.0f;
+
+		FWSFBattleEnvironmentState EnvState;
+		EnvState.FixedTimeOfDay = EWSFTimeOfDay::Midnight;
+		FWSFWeatherSystem::ApplyWeatherTagTransition(EnvState, WSFGameplayTags::Weather_FreezingSnow);
+		TestTrue(TEXT("Canonical Weather_FreezingSnow raises AmbientColdness >= 0.6"), EnvState.AmbientColdness >= 0.6f);
+
+		FRandomStream Rng(998877);
+		FWSFEnvironmentSimulator EnvSim;
+		EnvSim.ReserveBuffers(Field.GetNumCells());
+
+		// Disable Hydrology -> water must NOT flood to neighbor (4,4) or freeze
+		EnvSim.Toggles.bEnableHydrology = false;
+		EnvSim.Step5Hz(Field, EnvState, {}, Rng, 2.5f);
+		TestEqual(TEXT("Disabled Hydrology solver leaves neighbor dry"), Field.GetCell(4, 4).WaterDepth, 0.0f, KINDA_SMALL_NUMBER);
+		TestEqual(TEXT("Disabled Hydrology solver leaves water unfrozen"), static_cast<int32>(Field.GetCell(3, 4).ElementState.bFrozenSurface), 0);
+
+		// Re-enable Hydrology -> water floods & shallow water freezes under coldness
+		EnvSim.Toggles.bEnableHydrology = true;
+		EnvSim.Step5Hz(Field, EnvState, {}, Rng, 2.5f);
+		TestTrue(TEXT("Enabled Hydrology solver floods adjacent cell"), Field.GetCell(4, 4).WaterDepth > 0.1f);
+
+		// Illumination grid splatting at Midnight
+		TArray<float> LightGrid;
+		const FVector2f TorchPos = Field.CellToWorldCenter(8, 4);
+		EnvSim.WeatherSystem.BuildIlluminationGrid(Field, EnvState, TConstArrayView<FVector2f>(&TorchPos, 1), 5.0f, 450.0f, LightGrid);
+		TestEqual(TEXT("Illumination grid matches cell count"), LightGrid.Num(), Field.GetNumCells());
+		TestTrue(TEXT("Cell at dynamic torch is brightly illuminated"), LightGrid[Field.GetCellIndex(8, 4)] > 0.85f);
+		TestTrue(TEXT("Distant unlit corner cell stays dark at Midnight"), LightGrid[Field.GetCellIndex(0, 0)] < 0.05f);
+	}
 
 	return true;
 }

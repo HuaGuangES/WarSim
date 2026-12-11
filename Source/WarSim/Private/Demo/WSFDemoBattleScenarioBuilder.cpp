@@ -4,6 +4,7 @@
 
 #include "NativeGameplayTags.h"
 #include "Skills/WSFSkillDataAsset.h"
+#include "Tags/WSFGameplayTags.h"
 #include "UObject/Package.h"
 
 namespace WSFDemoTags
@@ -538,6 +539,7 @@ void FWSFDemoBattleScenarioBuilder::PopulateTroopTable(TMap<FName, FWSFTroopTabl
 		Row.BaseMorale = 115.0f;
 		Row.NightVisionRadius = 880.0f;
 		Row.bCarriesTorchAtNight = true;
+		Row.bIsMountedCavalry = true;
 		Row.CounterBonusTargets.AddTag(Tag_Troop_Archer.GetTag());
 		OutTroopTable.Add(Row_HeavyCavalry, Row);
 	}
