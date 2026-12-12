@@ -338,6 +338,44 @@ bool FWSFM1CoreDeterminismHandlesAndTagModifiersTest::RunTest(const FString& Par
 		Ledger1.AppendChecksum(ResHash1);
 		Ledger2.AppendChecksum(ResHash2);
 		TestEqual(TEXT("ResourceLedger checksum is independent of tag insertion order"), ResHash1.Finalize(), ResHash2.Finalize());
+
+		// UTF-8 case-insensitive string hashing (Chinese + ASCII + framing boundary safety)
+		FWSFChecksum StrHashUpper, StrHashLower, StrHashConcatA, StrHashConcatB;
+		StrHashUpper.AddStringCaseInsensitive(TEXT("WSF.Squad.玄甲骑_Alpha"));
+		StrHashLower.AddStringCaseInsensitive(TEXT("wsf.squad.玄甲骑_alpha"));
+		TestEqual(TEXT("UTF-8 case-insensitive checksum matches mixed-case ASCII + CJK"), StrHashUpper.Finalize(), StrHashLower.Finalize());
+
+		StrHashConcatA.AddStringCaseInsensitive(TEXT("AB"));
+		StrHashConcatA.AddStringCaseInsensitive(TEXT("C"));
+		StrHashConcatB.AddStringCaseInsensitive(TEXT("A"));
+		StrHashConcatB.AddStringCaseInsensitive(TEXT("BC"));
+		TestNotEqual(TEXT("Length-prefixed UTF-8 checksum prevents (AB,C) vs (A,BC) collision"), StrHashConcatA.Finalize(), StrHashConcatB.Finalize());
+
+		// Cross-architecture pure-polynomial SinCosRad & Atan2Rad precision across [-6*Pi, +6*Pi]
+		float MaxTrigErr = 0.0f;
+		float MaxAtanErr = 0.0f;
+		for (int32 Sample = -360; Sample <= 360; ++Sample)
+		{
+			const float Angle = static_cast<float>(Sample) * (WSFFloatMath::TwoPi / 120.0f);
+			float DetSin = 0.0f;
+			float DetCos = 1.0f;
+			WSFFloatMath::SinCosRad(Angle, DetSin, DetCos);
+
+			MaxTrigErr = FMath::Max(MaxTrigErr, FMath::Abs(DetSin - FMath::Sin(Angle)));
+			MaxTrigErr = FMath::Max(MaxTrigErr, FMath::Abs(DetCos - FMath::Cos(Angle)));
+
+			const float RecoveredAngle = WSFFloatMath::Atan2Rad(DetSin, DetCos);
+			const float WrappedOriginal = WSFFloatMath::WrapAnglePi(Angle);
+			float AngleDiff = FMath::Abs(RecoveredAngle - WrappedOriginal);
+			if (AngleDiff > WSFFloatMath::Pi)
+			{
+				AngleDiff = FMath::Abs(WSFFloatMath::TwoPi - AngleDiff);
+			}
+			MaxAtanErr = FMath::Max(MaxAtanErr, AngleDiff);
+		}
+		TestTrue(FString::Printf(TEXT("Deterministic SinCosRad max error (%.8f) < 1e-4 across [-6Pi, 6Pi]"), MaxTrigErr), MaxTrigErr < 1e-4f);
+		TestTrue(FString::Printf(TEXT("Deterministic Atan2Rad max roundtrip error (%.8f) < 1e-4 rad"), MaxAtanErr), MaxAtanErr < 1e-4f);
+		TestEqual(TEXT("Atan2Rad(0, 0) safely returns +0.0f"), WSFFloatMath::ToCanonicalBits(WSFFloatMath::Atan2Rad(0.0f, 0.0f)), 0u);
 	}
 
 	// 3. Generational Handles + TWSFGenerationalArena: ABA protection & deterministic slot-ascending traversal

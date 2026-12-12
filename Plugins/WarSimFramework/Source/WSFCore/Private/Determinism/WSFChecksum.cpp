@@ -4,6 +4,7 @@
 
 #include "Determinism/WSFDeterministicRng.h"
 #include "Determinism/WSFFloatDeterminism.h"
+#include "Containers/StringConv.h"
 #include "Misc/StringBuilder.h"
 
 void FWSFChecksum::AddBytes(const void* Data, SIZE_T NumBytes)
@@ -78,17 +79,32 @@ void FWSFChecksum::AddVector3f(const FVector3f& Vec)
 
 void FWSFChecksum::AddStringCaseInsensitive(FStringView Str)
 {
-	// 先写入字符长度作为帧边界分隔符，防止 ("AB", "C") 与 ("A", "BC") 发生拼接碰撞
-	AddInt32(Str.Len());
+	if (Str.IsEmpty())
+	{
+		AddInt32(0);
+		return;
+	}
+
+	// 使用栈上内联缓冲（FTCHARToUTF8 默认 128 字节内零堆分配）统一转码为规范 UTF-8 字节序列：
+	// 1. 彻底免疫跨平台不同编译配置（UTF-16 WIDECHAR vs USE_UTF8_TCHARS）导致的码元位宽与长度差异；
+	// 2. 对于纯英文 GameplayTag / FName，字节数比 UTF-16 减少一半，哈希吞吐反而更快。
+	FTCHARToUTF8 Utf8Converter(Str.GetData(), Str.Len());
+	const int32 Utf8ByteLen = Utf8Converter.Length();
+	const uint8* Utf8Bytes = reinterpret_cast<const uint8*>(Utf8Converter.Get());
+
+	// 先写入 UTF-8 精确字节长度作为帧边界分隔符，防止 ("AB", "C") 与 ("A", "BC") 发生拼接碰撞
+	AddInt32(Utf8ByteLen);
 
 	uint64 LocalHash = HashState;
-	for (TCHAR Ch : Str)
+	for (int32 ByteIdx = 0; ByteIdx < Utf8ByteLen; ++ByteIdx)
 	{
-		const TCHAR LowerCh = FChar::ToLower(Ch);
-		const uint16 CodeUnit = static_cast<uint16>(LowerCh);
-		LocalHash ^= static_cast<uint64>(CodeUnit & 0xFFu);
-		LocalHash *= Prime;
-		LocalHash ^= static_cast<uint64>((CodeUnit >> 8u) & 0xFFu);
+		uint8 Byte = Utf8Bytes[ByteIdx];
+		// 仅对 ASCII 大写字母 ['A'..'Z'] 执行确定性无 Locale 折小写，不触碰 UTF-8 多字节高位（>= 0x80）
+		if (Byte >= static_cast<uint8>('A') && Byte <= static_cast<uint8>('Z'))
+		{
+			Byte = static_cast<uint8>(Byte + 32u);
+		}
+		LocalHash ^= static_cast<uint64>(Byte);
 		LocalHash *= Prime;
 	}
 	HashState = LocalHash;
