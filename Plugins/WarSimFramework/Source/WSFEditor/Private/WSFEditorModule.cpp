@@ -3,6 +3,8 @@
 #include "WSFEditorModule.h"
 #include "Modules/ModuleManager.h"
 
+DEFINE_LOG_CATEGORY(LogWSFEditor);
+
 void FWSFEditorModule::StartupModule()
 {
 }

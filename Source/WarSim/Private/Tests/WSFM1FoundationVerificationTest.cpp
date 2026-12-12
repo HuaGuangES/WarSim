@@ -17,7 +17,8 @@
 #include "NativeGameplayTags.h"
 #include "Navigation/WSFFlowField25D.h"
 #include "SpatialHash/WSFSpatialHash2D.h"
-#include "Tags/WSFGameplayTags.h"
+#include "Tags/WSFEnvironmentTags.h"
+#include "Tags/WSFUnitTags.h"
 #include "Time/WSFFixedTickClock.h"
 #include "Types/WSFHandleTypes.h"
 #include "Types/WSFTagValueMap.h"
@@ -405,38 +406,38 @@ bool FWSFM1CoreDeterminismHandlesAndTagModifiersTest::RunTest(const FString& Par
 
 		// Ref-counted overlappingConcealed tag (Forest + Fog Stratagem)
 		FWSFTagCountLedger TagLedger;
-		TestEqual(TEXT("Enter forest -> Concealed count = 1"), TagLedger.AddTag(WSFGameplayTags::State_Concealed), 1);
-		TestEqual(TEXT("Fog stratagem -> Concealed count = 2"), TagLedger.AddTag(WSFGameplayTags::State_Concealed), 2);
-		TagLedger.AddTag(WSFGameplayTags::Element_Fire, 1);
+		TestEqual(TEXT("Enter forest -> Concealed count = 1"), TagLedger.AddTag(WSFTags::State::Concealed), 1);
+		TestEqual(TEXT("Fog stratagem -> Concealed count = 2"), TagLedger.AddTag(WSFTags::State::Concealed), 2);
+		TagLedger.AddTag(WSFTags::Element::Fire, 1);
 
-		TestTrue(TEXT("HasTagExact(State_Concealed) is true"), TagLedger.HasTagExact(WSFGameplayTags::State_Concealed));
-		TestEqual(TEXT("Leave forest -> Concealed count drops to 1 (still concealed!)"), TagLedger.RemoveTag(WSFGameplayTags::State_Concealed), 1);
-		TestTrue(TEXT("Squad remains concealed while Fog stratagem lasts"), TagLedger.HasTagExact(WSFGameplayTags::State_Concealed));
-		TestEqual(TEXT("Fog stratagem ends -> Concealed count drops to 0"), TagLedger.RemoveTag(WSFGameplayTags::State_Concealed), 0);
-		TestFalse(TEXT("Concealed tag removed when count hits 0"), TagLedger.HasTagExact(WSFGameplayTags::State_Concealed));
+		TestTrue(TEXT("HasTagExact(State::Concealed) is true"), TagLedger.HasTagExact(WSFTags::State::Concealed));
+		TestEqual(TEXT("Leave forest -> Concealed count drops to 1 (still concealed!)"), TagLedger.RemoveTag(WSFTags::State::Concealed), 1);
+		TestTrue(TEXT("Squad remains concealed while Fog stratagem lasts"), TagLedger.HasTagExact(WSFTags::State::Concealed));
+		TestEqual(TEXT("Fog stratagem ends -> Concealed count drops to 0"), TagLedger.RemoveTag(WSFTags::State::Concealed), 0);
+		TestFalse(TEXT("Concealed tag removed when count hits 0"), TagLedger.HasTagExact(WSFTags::State::Concealed));
 
 		// 4-stage attribute modifiers with ExpireAtTick & Override priority
 		FWSFAttributeSetData Attrs;
-		Attrs.SetBaseValue(WSFGameplayTags::Attr_Hero_MoveSpeed, 400.0f);
+		Attrs.SetBaseValue(WSFTags::Attr::Hero::MoveSpeed, 400.0f);
 
 		TArray<FWSFAttributeModifier> Mods;
 		// Permanent +50 FlatAdd -> 450
-		Mods.Add(FWSFAttributeModifier::MakeFlat(Tag_Source_Weapon.GetTag(), WSFGameplayTags::Attr_Hero_MoveSpeed, 50.0f, -1, 10));
+		Mods.Add(FWSFAttributeModifier::MakeFlat(Tag_Source_Weapon.GetTag(), WSFTags::Attr::Hero::MoveSpeed, 50.0f, -1, 10));
 		// Timed +20% haste expiring at Tick 130 -> 450 * 1.2 = 540
-		Mods.Add(FWSFAttributeModifier::MakePercentAdd(Tag_Source_Formation.GetTag(), WSFGameplayTags::Attr_Hero_MoveSpeed, 0.20f, 130, 11));
+		Mods.Add(FWSFAttributeModifier::MakePercentAdd(Tag_Source_Formation.GetTag(), WSFTags::Attr::Hero::MoveSpeed, 0.20f, 130, 11));
 		// Timed Freeze Override (= 0.0f, Priority 10) expiring at Tick 115
-		Mods.Add(FWSFAttributeModifier::MakeOverride(Tag_Source_Weather.GetTag(), WSFGameplayTags::Attr_Hero_MoveSpeed, 0.0f, 10, 115, 12));
+		Mods.Add(FWSFAttributeModifier::MakeOverride(Tag_Source_Weather.GetTag(), WSFTags::Attr::Hero::MoveSpeed, 0.0f, 10, 115, 12));
 		// Lower-priority Override (= 200.0f, Priority 5) expiring at Tick 115 -> must lose to Priority 10
-		Mods.Add(FWSFAttributeModifier::MakeOverride(Tag_Source_Title.GetTag(), WSFGameplayTags::Attr_Hero_MoveSpeed, 200.0f, 5, 115, 13));
+		Mods.Add(FWSFAttributeModifier::MakeOverride(Tag_Source_Title.GetTag(), WSFTags::Attr::Hero::MoveSpeed, 200.0f, 5, 115, 13));
 
 		TestEqual(TEXT("At Tick 110, Priority-10 Freeze Override forces MoveSpeed to 0"),
-			Attrs.EvaluateAttribute(WSFGameplayTags::Attr_Hero_MoveSpeed, Mods, 0.0f, 0.0f, 110), 0.0f, 1e-3f);
+			Attrs.EvaluateAttribute(WSFTags::Attr::Hero::MoveSpeed, Mods, 0.0f, 0.0f, 110), 0.0f, 1e-3f);
 
 		TestEqual(TEXT("At Tick 115, both Overrides expire -> Haste active: (400+50)*1.2 = 540"),
-			Attrs.EvaluateAttribute(WSFGameplayTags::Attr_Hero_MoveSpeed, Mods, 0.0f, 0.0f, 115), 540.0f, 1e-3f);
+			Attrs.EvaluateAttribute(WSFTags::Attr::Hero::MoveSpeed, Mods, 0.0f, 0.0f, 115), 540.0f, 1e-3f);
 
 		TestEqual(TEXT("At Tick 130, Haste also expires -> permanent FlatAdd only: 450"),
-			Attrs.EvaluateAttribute(WSFGameplayTags::Attr_Hero_MoveSpeed, Mods, 0.0f, 0.0f, 130), 450.0f, 1e-3f);
+			Attrs.EvaluateAttribute(WSFTags::Attr::Hero::MoveSpeed, Mods, 0.0f, 0.0f, 130), 450.0f, 1e-3f);
 
 		const int32 PrunedCount = FWSFAttributeSetData::PruneExpiredModifiers(Mods, 130);
 		TestEqual(TEXT("PruneExpiredModifiers at Tick 130 removes 3 expired modifiers"), PrunedCount, 3);

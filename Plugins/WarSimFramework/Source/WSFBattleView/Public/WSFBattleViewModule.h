@@ -2,7 +2,10 @@
 
 #pragma once
 
+#include "CoreMinimal.h"
 #include "Modules/ModuleInterface.h"
+
+WSFBATTLEVIEW_API DECLARE_LOG_CATEGORY_EXTERN(LogWSFBattleView, Log, All);
 
 class WSFBATTLEVIEW_API FWSFBattleViewModule : public IModuleInterface
 {

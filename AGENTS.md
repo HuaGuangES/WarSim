@@ -32,7 +32,7 @@
 
 ## 2. 10 模块架构边界（`WarSimFramework.uplugin`）
 
-1. **`WSFCore`**：强类型句柄 ID、30Hz 固定步长与日程时钟、原生 `WSFGameplayTags`、Tag 计数账本与确定性属性修饰器。
+1. **`WSFCore`**：最底层零业务概念纯核心——强类型世代句柄 ID、零碎片保序对象池 `TWSFGenerationalArena`、30Hz 纯整数逻辑帧时钟与日程时钟、严格 IEEE-754 浮点宏与 `FWSFDeterministicRng` / `FWSFChecksum`、引用计数 `FWSFTagCountLedger` 与有序四阶段限时属性修饰器（各模块日志分类均内聚在各自模块的 `WSF<Module>Module.h` 中；原生业务标签按 `WSFTags::<子域>::*` 嵌套命名空间就近下放至所属领域模块）。
 2. **`WSFSpatial`**：2.5D 可形变战场高度场与 `RaycastHeightField25D` 射线遮挡、2.5D 流场寻路、零分配 2D 空间哈希、2D 城建网格、点线图 A*。
 3. **`WSFEnvironment`（“外合内分”单模块四子域）**：内部严格划分为 `Terrain/`（地形配置与形变）、`Hydrology/`（浅水漫灌与冰封破冰）、`Weather/`（天气风场与子夜照明网格）、`Elements/`（地表元素反应矩阵），由 `FWSFEnvironmentSimulator` 按 5Hz 确定性协调并支持 `FWSFEnvironmentSolverToggles` 独立开关。
 4. **`WSFUnit`**：兵种显式物理/战术能力表（`WSFTroopTypes`）、武将属性与成长结构（`WSFHeroTypes`）、军师技/武将技统一多轨时间轴资产（`UWSFSkillDataAsset`）。

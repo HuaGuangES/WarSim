@@ -4,7 +4,6 @@
 
 #include "NativeGameplayTags.h"
 #include "Skills/WSFSkillDataAsset.h"
-#include "Tags/WSFGameplayTags.h"
 #include "UObject/Package.h"
 
 namespace WSFDemoTags

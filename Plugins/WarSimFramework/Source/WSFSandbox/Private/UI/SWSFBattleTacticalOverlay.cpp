@@ -9,7 +9,9 @@
 #include "Engine/World.h"
 #include "Skills/WSFSkillDataAsset.h"
 #include "Styling/CoreStyle.h"
-#include "Tags/WSFGameplayTags.h"
+#include "Tags/WSFBattleTags.h"
+#include "Tags/WSFEnvironmentTags.h"
+#include "Tags/WSFUnitTags.h"
 #include "UI/WSFBattleSandboxHUD.h"
 #include "WSFBattleWorldSubsystem.h"
 #include "Widgets/Input/SButton.h"
@@ -770,8 +772,8 @@ void SWSFBattleTacticalOverlay::RefreshDynamicSkillButtonsIfNeeded()
 				{
 					bAllowedPreBattle = RuleConfig->IsSkillCategoryAllowedInPhase(EWSFBattlePhase::PreBattleDeployment, Skill->SkillCategoryTag);
 				}
-				else if (Skill->SkillCategoryTag.MatchesTag(WSFGameplayTags::SkillCategory_AdvisorStratagem)
-					|| (!Skill->AllowedPhaseTags.IsEmpty() && Skill->IsAllowedInPhase(WSFGameplayTags::Phase_PreBattle)))
+				else if (Skill->SkillCategoryTag.MatchesTag(WSFTags::Skill::Category::AdvisorStratagem)
+					|| (!Skill->AllowedPhaseTags.IsEmpty() && Skill->IsAllowedInPhase(WSFTags::Phase::PreBattle)))
 				{
 					bAllowedPreBattle = true;
 				}
@@ -1015,23 +1017,23 @@ FText SWSFBattleTacticalOverlay::GetEnvironmentSummaryText() const
 
 	const TCHAR* WeatherStr = TEXT("晴朗");
 	if (Env.AmbientColdness >= 0.6f
-		|| Env.WeatherTag.MatchesTag(WSFGameplayTags::Weather_FreezingSnow)
+		|| Env.WeatherTag.MatchesTag(WSFTags::Weather::FreezingSnow)
 		|| Env.WeatherTag.ToString().Contains(TEXT("Freez"))
 		|| Env.WeatherTag.ToString().Contains(TEXT("Snow")))
 	{
 		WeatherStr = TEXT("严寒冰封");
 	}
 	else if (Env.AmbientWetness >= 0.5f
-		|| Env.WeatherTag.MatchesTag(WSFGameplayTags::Weather_HeavyRain)
+		|| Env.WeatherTag.MatchesTag(WSFTags::Weather::HeavyRain)
 		|| Env.WeatherTag.ToString().Contains(TEXT("Rain")))
 	{
 		WeatherStr = TEXT("暴雨泥泞");
 	}
-	else if (Env.WeatherTag.MatchesTag(WSFGameplayTags::Weather_DenseFog))
+	else if (Env.WeatherTag.MatchesTag(WSFTags::Weather::DenseFog))
 	{
 		WeatherStr = TEXT("浓雾遮蔽");
 	}
-	else if (Env.WindStrength >= 0.75f || Env.WeatherTag.MatchesTag(WSFGameplayTags::Weather_EastGale))
+	else if (Env.WindStrength >= 0.75f || Env.WeatherTag.MatchesTag(WSFTags::Weather::EastGale))
 	{
 		WeatherStr = TEXT("烈风");
 	}
@@ -1444,7 +1446,7 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxWeatherPreset(int32 PresetIndex)
 	{
 	case 0: // 晴朗东风
 		Sim.SandboxSetWeatherAndWind(
-			WSFGameplayTags::Weather_Clear,
+			WSFTags::Weather::Clear,
 			FVector2f(-1.0f, 0.12f).GetSafeNormal(),
 			0.45f,
 			0.0f,
@@ -1454,7 +1456,7 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxWeatherPreset(int32 PresetIndex)
 
 	case 1: // 狂风助火
 		Sim.SandboxSetWeatherAndWind(
-			WSFGameplayTags::Weather_EastGale,
+			WSFTags::Weather::EastGale,
 			FVector2f(1.0f, 0.08f).GetSafeNormal(),
 			1.0f,
 			0.0f,
@@ -1464,7 +1466,7 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxWeatherPreset(int32 PresetIndex)
 
 	case 2: // 暴雨灭火化泥
 		Sim.SandboxSetWeatherAndWind(
-			WSFGameplayTags::Weather_HeavyRain,
+			WSFTags::Weather::HeavyRain,
 			FVector2f(0.35f, 0.94f).GetSafeNormal(),
 			0.55f,
 			1.0f,
@@ -1489,7 +1491,7 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxWeatherPreset(int32 PresetIndex)
 
 	case 3: // 严寒冰封河道
 		Sim.SandboxSetWeatherAndWind(
-			WSFGameplayTags::Weather_FreezingSnow,
+			WSFTags::Weather::FreezingSnow,
 			FVector2f(0.0f, 1.0f),
 			0.50f,
 			0.05f,
@@ -1632,8 +1634,8 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxSpawnReinforcement(bool bHeavyCa
 	if (bHeavyCavalry)
 	{
 		ArchetypeRow.DisplayName = FText::FromString(TEXT("玄甲突骑援军"));
-		ArchetypeRow.TroopCategoryTag = WSFGameplayTags::Troop_Cavalry;
-		ArchetypeRow.MovementTypeTag = WSFGameplayTags::MoveType_Cavalry;
+		ArchetypeRow.TroopCategoryTag = WSFTags::Troop::Cavalry;
+		ArchetypeRow.MovementTypeTag = WSFTags::MoveType::Cavalry;
 		ArchetypeRow.MaxHealth = 175.0f;
 		ArchetypeRow.AttackDamage = 26.0f;
 		ArchetypeRow.Armor = 9.0f;
@@ -1656,8 +1658,8 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxSpawnReinforcement(bool bHeavyCa
 	else
 	{
 		ArchetypeRow.DisplayName = FText::FromString(TEXT("重甲长枪援军"));
-		ArchetypeRow.TroopCategoryTag = WSFGameplayTags::Troop_Spear;
-		ArchetypeRow.MovementTypeTag = WSFGameplayTags::MoveType_Infantry;
+		ArchetypeRow.TroopCategoryTag = WSFTags::Troop::Spear;
+		ArchetypeRow.MovementTypeTag = WSFTags::MoveType::Infantry;
 		ArchetypeRow.MaxHealth = 135.0f;
 		ArchetypeRow.AttackDamage = 18.0f;
 		ArchetypeRow.Armor = 8.0f;

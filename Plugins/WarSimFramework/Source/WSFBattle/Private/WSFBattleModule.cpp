@@ -3,6 +3,8 @@
 #include "WSFBattleModule.h"
 #include "Modules/ModuleManager.h"
 
+DEFINE_LOG_CATEGORY(LogWSFBattle);
+
 void FWSFBattleModule::StartupModule()
 {
 }

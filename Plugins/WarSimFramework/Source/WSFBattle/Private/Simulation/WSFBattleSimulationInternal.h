@@ -7,7 +7,9 @@
 #include "GameplayTagContainer.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Skills/WSFSkillDataAsset.h"
-#include "Tags/WSFGameplayTags.h"
+#include "Tags/WSFBattleTags.h"
+#include "Tags/WSFEnvironmentTags.h"
+#include "Tags/WSFUnitTags.h"
 
 /**
  * Shared deterministic 2.5D math, geometry, and canonical GameplayTag helpers
@@ -151,13 +153,13 @@ namespace WSFBattleSimInternal
 
 		if (MoveTypeTag.IsValid())
 		{
-			if (MoveTypeTag.MatchesTag(WSFGameplayTags::MoveType_Cavalry))
+			if (MoveTypeTag.MatchesTag(WSFTags::MoveType::Cavalry))
 			{
 				return true;
 			}
-			const bool bKnownNonCavalryMove = MoveTypeTag.MatchesTag(WSFGameplayTags::MoveType_Infantry)
-				|| MoveTypeTag.MatchesTag(WSFGameplayTags::MoveType_Aquatic)
-				|| MoveTypeTag.MatchesTag(WSFGameplayTags::MoveType_Siege);
+			const bool bKnownNonCavalryMove = MoveTypeTag.MatchesTag(WSFTags::MoveType::Infantry)
+				|| MoveTypeTag.MatchesTag(WSFTags::MoveType::Aquatic)
+				|| MoveTypeTag.MatchesTag(WSFTags::MoveType::Siege);
 			if (!bKnownNonCavalryMove
 				&& (CustomTagContainsKeywordFallback(MoveTypeTag, TEXT("Cavalry"))
 					|| CustomTagContainsKeywordFallback(MoveTypeTag, TEXT("Mounted"))))
@@ -168,14 +170,14 @@ namespace WSFBattleSimInternal
 
 		if (TroopCategoryTag.IsValid())
 		{
-			if (TroopCategoryTag.MatchesTag(WSFGameplayTags::Troop_Cavalry))
+			if (TroopCategoryTag.MatchesTag(WSFTags::Troop::Cavalry))
 			{
 				return true;
 			}
-			const bool bKnownNonCavalryTroop = TroopCategoryTag.MatchesTag(WSFGameplayTags::Troop_Infantry)
-				|| TroopCategoryTag.MatchesTag(WSFGameplayTags::Troop_Spear)
-				|| TroopCategoryTag.MatchesTag(WSFGameplayTags::Troop_Ranged)
-				|| TroopCategoryTag.MatchesTag(WSFGameplayTags::Troop_Siege);
+			const bool bKnownNonCavalryTroop = TroopCategoryTag.MatchesTag(WSFTags::Troop::Infantry)
+				|| TroopCategoryTag.MatchesTag(WSFTags::Troop::Spear)
+				|| TroopCategoryTag.MatchesTag(WSFTags::Troop::Ranged)
+				|| TroopCategoryTag.MatchesTag(WSFTags::Troop::Siege);
 			if (!bKnownNonCavalryTroop
 				&& (CustomTagContainsKeywordFallback(TroopCategoryTag, TEXT("Cavalry"))
 					|| CustomTagContainsKeywordFallback(TroopCategoryTag, TEXT("Mounted"))))
@@ -205,14 +207,14 @@ namespace WSFBattleSimInternal
 
 		if (TroopCategoryTag.IsValid())
 		{
-			if (TroopCategoryTag.MatchesTag(WSFGameplayTags::Troop_Siege))
+			if (TroopCategoryTag.MatchesTag(WSFTags::Troop::Siege))
 			{
 				return true;
 			}
-			const bool bKnownNonSiegeTroop = TroopCategoryTag.MatchesTag(WSFGameplayTags::Troop_Infantry)
-				|| TroopCategoryTag.MatchesTag(WSFGameplayTags::Troop_Spear)
-				|| TroopCategoryTag.MatchesTag(WSFGameplayTags::Troop_Cavalry)
-				|| TroopCategoryTag.MatchesTag(WSFGameplayTags::Troop_Ranged);
+			const bool bKnownNonSiegeTroop = TroopCategoryTag.MatchesTag(WSFTags::Troop::Infantry)
+				|| TroopCategoryTag.MatchesTag(WSFTags::Troop::Spear)
+				|| TroopCategoryTag.MatchesTag(WSFTags::Troop::Cavalry)
+				|| TroopCategoryTag.MatchesTag(WSFTags::Troop::Ranged);
 			if (!bKnownNonSiegeTroop
 				&& (CustomTagContainsKeywordFallback(TroopCategoryTag, TEXT("Siege"))
 					|| CustomTagContainsKeywordFallback(TroopCategoryTag, TEXT("Catapult"))
@@ -224,7 +226,7 @@ namespace WSFBattleSimInternal
 
 		if (MoveTypeTag.IsValid())
 		{
-			if (MoveTypeTag.MatchesTag(WSFGameplayTags::MoveType_Siege))
+			if (MoveTypeTag.MatchesTag(WSFTags::MoveType::Siege))
 			{
 				return true;
 			}
@@ -262,32 +264,32 @@ namespace WSFBattleSimInternal
 			return EWSFHeroAttributeSemantic::Unmapped;
 		}
 
-		// 1. Canonical WSFGameplayTags::Attr_Hero_* hierarchical checks
-		if (AttrTag.MatchesTag(WSFGameplayTags::Attr_Hero_MaxHealth))
+		// 1. Canonical WSFTags::Attr::Hero::* hierarchical checks
+		if (AttrTag.MatchesTag(WSFTags::Attr::Hero::MaxHealth))
 		{
 			return EWSFHeroAttributeSemantic::MaxHealth;
 		}
-		if (AttrTag.MatchesTag(WSFGameplayTags::Attr_Hero_AttackDamage))
+		if (AttrTag.MatchesTag(WSFTags::Attr::Hero::AttackDamage))
 		{
 			return EWSFHeroAttributeSemantic::AttackDamage;
 		}
-		if (AttrTag.MatchesTag(WSFGameplayTags::Attr_Hero_Armor))
+		if (AttrTag.MatchesTag(WSFTags::Attr::Hero::Armor))
 		{
 			return EWSFHeroAttributeSemantic::Armor;
 		}
-		if (AttrTag.MatchesTag(WSFGameplayTags::Attr_Hero_MoveSpeed))
+		if (AttrTag.MatchesTag(WSFTags::Attr::Hero::MoveSpeed))
 		{
 			return EWSFHeroAttributeSemantic::MoveSpeed;
 		}
-		if (AttrTag.MatchesTag(WSFGameplayTags::Attr_Hero_Martial))
+		if (AttrTag.MatchesTag(WSFTags::Attr::Hero::Martial))
 		{
 			return EWSFHeroAttributeSemantic::Martial;
 		}
-		if (AttrTag.MatchesTag(WSFGameplayTags::Attr_Hero_Command))
+		if (AttrTag.MatchesTag(WSFTags::Attr::Hero::Command))
 		{
 			return EWSFHeroAttributeSemantic::Command;
 		}
-		if (AttrTag.MatchesTag(WSFGameplayTags::Attr_Hero_Intellect))
+		if (AttrTag.MatchesTag(WSFTags::Attr::Hero::Intellect))
 		{
 			return EWSFHeroAttributeSemantic::Intellect;
 		}
@@ -348,12 +350,12 @@ namespace WSFBattleSimInternal
 		{
 		case EWSFBattlePhase::PreBattleDeployment:
 		{
-			if (AllowedTag.MatchesTag(WSFGameplayTags::Phase_PreBattle))
+			if (AllowedTag.MatchesTag(WSFTags::Phase::PreBattle))
 			{
 				return true;
 			}
-			if (AllowedTag.MatchesTag(WSFGameplayTags::Phase_CombatActive)
-				|| AllowedTag.MatchesTag(WSFGameplayTags::Phase_Pursuit))
+			if (AllowedTag.MatchesTag(WSFTags::Phase::CombatActive)
+				|| AllowedTag.MatchesTag(WSFTags::Phase::Pursuit))
 			{
 				return false;
 			}
@@ -363,12 +365,12 @@ namespace WSFBattleSimInternal
 
 		case EWSFBattlePhase::CombatActive:
 		{
-			if (AllowedTag.MatchesTag(WSFGameplayTags::Phase_CombatActive))
+			if (AllowedTag.MatchesTag(WSFTags::Phase::CombatActive))
 			{
 				return true;
 			}
-			if (AllowedTag.MatchesTag(WSFGameplayTags::Phase_PreBattle)
-				|| AllowedTag.MatchesTag(WSFGameplayTags::Phase_Pursuit))
+			if (AllowedTag.MatchesTag(WSFTags::Phase::PreBattle)
+				|| AllowedTag.MatchesTag(WSFTags::Phase::Pursuit))
 			{
 				return false;
 			}
@@ -378,12 +380,12 @@ namespace WSFBattleSimInternal
 
 		case EWSFBattlePhase::Pursuit:
 		{
-			if (AllowedTag.MatchesTag(WSFGameplayTags::Phase_Pursuit))
+			if (AllowedTag.MatchesTag(WSFTags::Phase::Pursuit))
 			{
 				return true;
 			}
-			if (AllowedTag.MatchesTag(WSFGameplayTags::Phase_PreBattle)
-				|| AllowedTag.MatchesTag(WSFGameplayTags::Phase_CombatActive))
+			if (AllowedTag.MatchesTag(WSFTags::Phase::PreBattle)
+				|| AllowedTag.MatchesTag(WSFTags::Phase::CombatActive))
 			{
 				return false;
 			}
@@ -401,11 +403,11 @@ namespace WSFBattleSimInternal
 		{
 			return false;
 		}
-		if (CategoryTag.MatchesTag(WSFGameplayTags::SkillCategory_AdvisorStratagem))
+		if (CategoryTag.MatchesTag(WSFTags::Skill::Category::AdvisorStratagem))
 		{
 			return true;
 		}
-		if (CategoryTag.MatchesTag(WSFGameplayTags::SkillCategory_HeroActive))
+		if (CategoryTag.MatchesTag(WSFTags::Skill::Category::HeroActive))
 		{
 			return false;
 		}
@@ -420,11 +422,11 @@ namespace WSFBattleSimInternal
 		{
 			return false;
 		}
-		if (CategoryTag.MatchesTag(WSFGameplayTags::SkillCategory_HeroActive))
+		if (CategoryTag.MatchesTag(WSFTags::Skill::Category::HeroActive))
 		{
 			return true;
 		}
-		if (CategoryTag.MatchesTag(WSFGameplayTags::SkillCategory_AdvisorStratagem))
+		if (CategoryTag.MatchesTag(WSFTags::Skill::Category::AdvisorStratagem))
 		{
 			return false;
 		}
@@ -438,16 +440,16 @@ namespace WSFBattleSimInternal
 		{
 			return false;
 		}
-		if (Tag.MatchesTag(WSFGameplayTags::Element_FreezeIce))
+		if (Tag.MatchesTag(WSFTags::Element::FreezeIce))
 		{
 			return true;
 		}
-		if (Tag.MatchesTag(WSFGameplayTags::Element_Fire)
-			|| Tag.MatchesTag(WSFGameplayTags::Element_FlammableOil)
-			|| Tag.MatchesTag(WSFGameplayTags::Element_DenseSmoke)
-			|| Tag.MatchesTag(WSFGameplayTags::Element_MudBog)
-			|| Tag.MatchesTag(WSFGameplayTags::Element_WaterFlood)
-			|| Tag.MatchesTag(WSFGameplayTags::Element_BoulderShock))
+		if (Tag.MatchesTag(WSFTags::Element::Fire)
+			|| Tag.MatchesTag(WSFTags::Element::FlammableOil)
+			|| Tag.MatchesTag(WSFTags::Element::DenseSmoke)
+			|| Tag.MatchesTag(WSFTags::Element::MudBog)
+			|| Tag.MatchesTag(WSFTags::Element::WaterFlood)
+			|| Tag.MatchesTag(WSFTags::Element::BoulderShock))
 		{
 			return false;
 		}
@@ -464,11 +466,11 @@ namespace WSFBattleSimInternal
 		}
 
 		uint8 ExtraFlags = 0;
-		if (Tag.MatchesTag(WSFGameplayTags::Element_Fire))
+		if (Tag.MatchesTag(WSFTags::Element::Fire))
 		{
 			ExtraFlags |= static_cast<uint8>(EWSFCellObstacleFlags::LightSource);
 		}
-		else if (Tag.MatchesTag(WSFGameplayTags::Element_WaterFlood))
+		else if (Tag.MatchesTag(WSFTags::Element::WaterFlood))
 		{
 			ExtraFlags |= static_cast<uint8>(EWSFCellObstacleFlags::WaterDam);
 		}

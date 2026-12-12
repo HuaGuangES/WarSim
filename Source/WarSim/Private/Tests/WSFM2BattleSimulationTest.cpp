@@ -8,7 +8,7 @@
 #include "Demo/WSFDemoBattleScenarioBuilder.h"
 #include "NativeGameplayTags.h"
 #include "Simulation/WSFBattleSimulation.h"
-#include "Tags/WSFGameplayTags.h"
+#include "Tags/WSFEnvironmentTags.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "UObject/Package.h"
 #include "WSFBattleContracts.h"
@@ -876,8 +876,8 @@ bool FWSFM2Environment4SubSolversToggleAndRay25DTest::RunTest(const FString& Par
 
 		FWSFBattleEnvironmentState EnvState;
 		EnvState.FixedTimeOfDay = EWSFTimeOfDay::Midnight;
-		FWSFWeatherSystem::ApplyWeatherTagTransition(EnvState, WSFGameplayTags::Weather_FreezingSnow);
-		TestTrue(TEXT("Canonical Weather_FreezingSnow raises AmbientColdness >= 0.6"), EnvState.AmbientColdness >= 0.6f);
+		FWSFWeatherSystem::ApplyWeatherTagTransition(EnvState, WSFTags::Weather::FreezingSnow);
+		TestTrue(TEXT("Canonical WSFTags::Weather::FreezingSnow raises AmbientColdness >= 0.6"), EnvState.AmbientColdness >= 0.6f);
 
 		FRandomStream Rng(998877);
 		FWSFEnvironmentSimulator EnvSim;

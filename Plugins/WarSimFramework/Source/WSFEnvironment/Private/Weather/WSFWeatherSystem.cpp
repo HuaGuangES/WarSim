@@ -3,7 +3,7 @@
 #include "Weather/WSFWeatherSystem.h"
 
 #include "HAL/UnrealMemory.h"
-#include "Tags/WSFGameplayTags.h"
+#include "Tags/WSFEnvironmentTags.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFWeatherSystem)
 
@@ -135,8 +135,8 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	// 1. Canonical WSFGameplayTags::Weather_* hierarchical match
-	if (NewWeatherTag.MatchesTag(WSFGameplayTags::Weather_Clear))
+	// 1. Canonical WSFTags::Weather::* hierarchical match
+	if (NewWeatherTag.MatchesTag(WSFTags::Weather::Clear))
 	{
 		EnvState.AmbientWetness = 0.0f;
 		EnvState.AmbientColdness = 0.0f;
@@ -144,7 +144,7 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	if (NewWeatherTag.MatchesTag(WSFGameplayTags::Weather_EastGale))
+	if (NewWeatherTag.MatchesTag(WSFTags::Weather::EastGale))
 	{
 		EnvState.AmbientWetness = FMath::Min(EnvState.AmbientWetness, 0.15f);
 		EnvState.AmbientColdness = 0.0f;
@@ -157,7 +157,7 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	if (NewWeatherTag.MatchesTag(WSFGameplayTags::Weather_HeavyRain))
+	if (NewWeatherTag.MatchesTag(WSFTags::Weather::HeavyRain))
 	{
 		EnvState.AmbientWetness = FMath::Max(EnvState.AmbientWetness, 0.85f);
 		EnvState.AmbientColdness = FMath::Min(EnvState.AmbientColdness, 0.25f);
@@ -167,7 +167,7 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	if (NewWeatherTag.MatchesTag(WSFGameplayTags::Weather_FreezingSnow))
+	if (NewWeatherTag.MatchesTag(WSFTags::Weather::FreezingSnow))
 	{
 		EnvState.AmbientColdness = FMath::Max(EnvState.AmbientColdness, 0.85f);
 		EnvState.AmbientWetness = FMath::Min(EnvState.AmbientWetness, 0.25f);
@@ -177,7 +177,7 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	if (NewWeatherTag.MatchesTag(WSFGameplayTags::Weather_DenseFog))
+	if (NewWeatherTag.MatchesTag(WSFTags::Weather::DenseFog))
 	{
 		EnvState.GlobalVisionMultiplier = FMath::Min(
 			EnvState.GlobalVisionMultiplier,

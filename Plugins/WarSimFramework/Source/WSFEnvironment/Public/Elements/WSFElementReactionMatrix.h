@@ -129,11 +129,11 @@ public:
 
 	/**
 	 * Resolves a surface element GameplayTag to its compact uint8 ElementIndex.
-	 * Checks canonical WSFGameplayTags::Element_* first, with clean keyword fallback for custom sub-tags.
+	 * Checks canonical WSFTags::Element::* first, with clean keyword fallback for custom sub-tags.
 	 */
 	static uint8 ResolveElementTagToIndex(const FGameplayTag& ElementTag);
 
-	/** Maps a built-in element enum value back to its canonical WSFGameplayTags::Element_* tag. */
+	/** Maps a built-in element enum value back to its canonical WSFTags::Element::* tag. */
 	static FGameplayTag ResolveBuiltinElementToTag(EWSFBuiltinElementType Element);
 
 	/**

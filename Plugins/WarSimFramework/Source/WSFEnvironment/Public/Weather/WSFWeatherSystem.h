@@ -63,7 +63,7 @@ public:
 
 	/**
 	 * Applies a weather GameplayTag transition onto EnvState.
-	 * Maps canonical WSFGameplayTags::Weather_* tags first, with clean hierarchical/keyword fallbacks
+	 * Maps canonical WSFTags::Weather::* tags first, with clean hierarchical/keyword fallbacks
 	 * for custom downstream weather tags.
 	 */
 	static void ApplyWeatherTagTransition(

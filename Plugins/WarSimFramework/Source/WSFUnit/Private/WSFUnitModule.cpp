@@ -3,6 +3,8 @@
 #include "WSFUnitModule.h"
 #include "Modules/ModuleManager.h"
 
+DEFINE_LOG_CATEGORY(LogWSFUnit);
+
 void FWSFUnitModule::StartupModule()
 {
 }

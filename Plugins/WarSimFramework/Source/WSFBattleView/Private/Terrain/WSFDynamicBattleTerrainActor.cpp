@@ -11,7 +11,7 @@
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Engine/World.h"
 #include "Simulation/WSFBattleSimulation.h"
-#include "Tags/WSFGameplayTags.h"
+#include "Tags/WSFEnvironmentTags.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "WSFBattleEnvironmentState.h"
 #include "WSFBattleWorldSubsystem.h"
@@ -422,16 +422,16 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 	{
 		const UWSFTerrainProfile* Profile = ActiveTerrainPalette[Cell.TerrainPaletteIndex];
 		if (Profile->bFlammable
-			|| Profile->TerrainTag.MatchesTag(WSFGameplayTags::Terrain_Forest)
+			|| Profile->TerrainTag.MatchesTag(WSFTags::Terrain::Forest)
 			|| Profile->TerrainTag.ToString().Contains(TEXT("Forest"), ESearchCase::IgnoreCase))
 		{
 			bIsFlammableForest = true;
 		}
-		if (Profile->TerrainTag.MatchesTag(WSFGameplayTags::Terrain_ShallowWater))
+		if (Profile->TerrainTag.MatchesTag(WSFTags::Terrain::ShallowWater))
 		{
 			bIsRiverbedTerrain = true;
 		}
-		if (Profile->TerrainTag.MatchesTag(WSFGameplayTags::Terrain_ScorchedEarth))
+		if (Profile->TerrainTag.MatchesTag(WSFTags::Terrain::ScorchedEarth))
 		{
 			bIsScorchedTerrain = true;
 		}

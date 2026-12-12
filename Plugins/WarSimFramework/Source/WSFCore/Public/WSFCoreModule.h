@@ -2,12 +2,15 @@
 
 #pragma once
 
+#include "CoreMinimal.h"
 #include "Modules/ModuleInterface.h"
+
+/** WSFCore 模块专属日志分类（时钟、确定性随机流、状态指纹、世代对象池、Tag 账本与属性修饰器）。 */
+WSFCORE_API DECLARE_LOG_CATEGORY_EXTERN(LogWSFCore, Log, All);
 
 /**
  * @file WSFCoreModule.h
- * @brief WarSimFramework 最底层零业务耦合基础模块（WSFCore）生命周期接口。
- * 承载强类型世代句柄、固定步长纯整数帧时钟、确定性随机数流、状态哈希指纹、原生 GameplayTags 及轻量化属性修饰器管线。
+ * @brief WarSimFramework 最底层零业务耦合基础模块（WSFCore）生命周期接口与模块日志声明。
  */
 class WSFCORE_API FWSFCoreModule : public IModuleInterface
 {

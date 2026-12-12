@@ -3,6 +3,8 @@
 #include "WSFEnvironmentModule.h"
 #include "Modules/ModuleManager.h"
 
+DEFINE_LOG_CATEGORY(LogWSFEnvironment);
+
 void FWSFEnvironmentModule::StartupModule()
 {
 }

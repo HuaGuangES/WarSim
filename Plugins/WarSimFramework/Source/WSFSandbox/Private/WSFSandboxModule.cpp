@@ -3,6 +3,8 @@
 #include "WSFSandboxModule.h"
 #include "Modules/ModuleManager.h"
 
+DEFINE_LOG_CATEGORY(LogWSFSandbox);
+
 void FWSFSandboxModule::StartupModule()
 {
 }

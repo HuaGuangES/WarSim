@@ -2,7 +2,10 @@
 
 #pragma once
 
+#include "CoreMinimal.h"
 #include "Modules/ModuleInterface.h"
+
+WSFCAMPAIGN_API DECLARE_LOG_CATEGORY_EXTERN(LogWSFCampaign, Log, All);
 
 class WSFCAMPAIGN_API FWSFCampaignModule : public IModuleInterface
 {

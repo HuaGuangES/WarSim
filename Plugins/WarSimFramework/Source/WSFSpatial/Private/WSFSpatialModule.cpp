@@ -3,6 +3,8 @@
 #include "WSFSpatialModule.h"
 #include "Modules/ModuleManager.h"
 
+DEFINE_LOG_CATEGORY(LogWSFSpatial);
+
 void FWSFSpatialModule::StartupModule()
 {
 }

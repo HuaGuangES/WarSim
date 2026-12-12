@@ -12,7 +12,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Simulation/WSFBattleSimulation.h"
-#include "Tags/WSFGameplayTags.h"
+#include "Tags/WSFUnitTags.h"
 #include "UObject/ConstructorHelpers.h"
 #include "WSFBattleWorldSubsystem.h"
 
@@ -95,19 +95,19 @@ namespace
 		if (Squad)
 		{
 			if (Squad->TrajectoryType != EWSFProjectileTrajectory::None
-				|| Squad->TroopCategoryTag.MatchesTag(WSFGameplayTags::Troop_Ranged))
+				|| Squad->TroopCategoryTag.MatchesTag(WSFTags::Troop::Ranged))
 			{
 				return EWSFVisualArchetype::Ranged;
 			}
 
 			if (Squad->bIsMountedCavalry
-				|| Squad->TroopCategoryTag.MatchesTag(WSFGameplayTags::Troop_Cavalry)
-				|| Squad->MovementTypeTag.MatchesTag(WSFGameplayTags::MoveType_Cavalry))
+				|| Squad->TroopCategoryTag.MatchesTag(WSFTags::Troop::Cavalry)
+				|| Squad->MovementTypeTag.MatchesTag(WSFTags::MoveType::Cavalry))
 			{
 				return EWSFVisualArchetype::Cavalry;
 			}
 
-			if (Squad->TroopCategoryTag.MatchesTag(WSFGameplayTags::Troop_Spear))
+			if (Squad->TroopCategoryTag.MatchesTag(WSFTags::Troop::Spear))
 			{
 				return EWSFVisualArchetype::SpearPhalanx;
 			}

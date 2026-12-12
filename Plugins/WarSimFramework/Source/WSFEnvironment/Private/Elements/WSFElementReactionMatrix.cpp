@@ -4,7 +4,7 @@
 
 #include "HAL/UnrealMemory.h"
 #include "Misc/ScopeExit.h"
-#include "Tags/WSFGameplayTags.h"
+#include "Tags/WSFEnvironmentTags.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFElementReactionMatrix)
 
@@ -66,26 +66,26 @@ uint8 FWSFElementalSurfaceSolver::ResolveElementTagToIndex(const FGameplayTag& E
 		return static_cast<uint8>(EWSFBuiltinElementType::None);
 	}
 
-	// 1. Canonical WSFGameplayTags::Element_* hierarchical checks
-	if (ElementTag.MatchesTag(WSFGameplayTags::Element_Fire))
+	// 1. Canonical WSFTags::Element::* hierarchical checks
+	if (ElementTag.MatchesTag(WSFTags::Element::Fire))
 	{
 		return static_cast<uint8>(EWSFBuiltinElementType::Fire);
 	}
-	if (ElementTag.MatchesTag(WSFGameplayTags::Element_FlammableOil))
+	if (ElementTag.MatchesTag(WSFTags::Element::FlammableOil))
 	{
 		return static_cast<uint8>(EWSFBuiltinElementType::FlammableOil);
 	}
-	if (ElementTag.MatchesTag(WSFGameplayTags::Element_DenseSmoke))
+	if (ElementTag.MatchesTag(WSFTags::Element::DenseSmoke))
 	{
 		return static_cast<uint8>(EWSFBuiltinElementType::DenseSmoke);
 	}
-	if (ElementTag.MatchesTag(WSFGameplayTags::Element_MudBog))
+	if (ElementTag.MatchesTag(WSFTags::Element::MudBog))
 	{
 		return static_cast<uint8>(EWSFBuiltinElementType::MudBog);
 	}
-	if (ElementTag.MatchesTag(WSFGameplayTags::Element_FreezeIce)
-		|| ElementTag.MatchesTag(WSFGameplayTags::Element_WaterFlood)
-		|| ElementTag.MatchesTag(WSFGameplayTags::Element_BoulderShock))
+	if (ElementTag.MatchesTag(WSFTags::Element::FreezeIce)
+		|| ElementTag.MatchesTag(WSFTags::Element::WaterFlood)
+		|| ElementTag.MatchesTag(WSFTags::Element::BoulderShock))
 	{
 		return static_cast<uint8>(EWSFBuiltinElementType::None);
 	}
@@ -129,13 +129,13 @@ FGameplayTag FWSFElementalSurfaceSolver::ResolveBuiltinElementToTag(EWSFBuiltinE
 	switch (Element)
 	{
 	case EWSFBuiltinElementType::Fire:
-		return WSFGameplayTags::Element_Fire;
+		return WSFTags::Element::Fire;
 	case EWSFBuiltinElementType::FlammableOil:
-		return WSFGameplayTags::Element_FlammableOil;
+		return WSFTags::Element::FlammableOil;
 	case EWSFBuiltinElementType::DenseSmoke:
-		return WSFGameplayTags::Element_DenseSmoke;
+		return WSFTags::Element::DenseSmoke;
 	case EWSFBuiltinElementType::MudBog:
-		return WSFGameplayTags::Element_MudBog;
+		return WSFTags::Element::MudBog;
 	default:
 		return FGameplayTag();
 	}
