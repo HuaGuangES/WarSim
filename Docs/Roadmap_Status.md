@@ -1,7 +1,7 @@
 # WarSim & WarSimFramework — 研发进度与跨端交接看板
 
 > 最后更新：2026-12-12
-> 当前状态：**第 1 站上半程 `WSFCore` 深度打磨与全中文注释汉化已完成（10/10 自动化测试全绿），下一步进入第 1 站下半程：`WSFSpatial` 空间与寻路模块深度打磨。**
+> 当前状态：**第 1 站 `WSFCore` 与 `WSFSpatial` 深度打磨及全中文注释汉化已完成（11/11 自动化测试全绿），当前处于 `WSFSpatial` Review 阶段，下一步进入第 2 站：`WSFEnvironment` 天时地利环境求解器深度打磨。**
 
 ---
 
@@ -27,7 +27,13 @@
   - 将 `FWSFBattleEnvironmentState` 与单格元素结构 `FWSFCellElementState`（`WSFEnvironmentTypes.h`）彻底迁出 `WSFCore` / `WSFSpatial` 并归位至 `WSFEnvironment`（以平行连续数组 `ElementCells` + `CellHazardCosts` SoA 图层解耦）。
   - 将全局 `WSFLog` 拆回全部 10 个模块各自的 `Public/WSF<Module>Module.h` 中；将平铺的原生 `GameplayTag` 重构为 C++17 多层嵌套命名空间 `WSFTags::<子域>::*`，补齐 `UE_DEFINE_GAMEPLAY_TAG_COMMENT` 中文编辑器悬浮说明，并按领域就近下放至 `WSFEnvironmentTags.h` / `WSFUnitTags.h` / `WSFBattleTags.h`。
   - 将 `WSFHandleTypes.h` 彻底提纯为强类型 64 位世代句柄生成宏（`WSF_IMPLEMENT_ID_HANDLE_BODY` / `WSF_IMPLEMENT_RAW_ID_HANDLE_BODY`），将全部 6 个业务实体句柄按归属下放至领域模块（`WSFUnit`: `FWSFFactionId` / `FWSFHeroId` / `FWSFSquadId`；`WSFEnvironment`: `FWSFObstacleId`；`WSFCampaign`: `FWSFArmyId` / `FWSFSettlementId`；`WSFSpatial::FWSFCampaignGraph` 提纯为 `FWSFGraphNodeId` + `OwnerGroupId`）。
-  - 将 `WSFFixedTickClock.h` 彻底通用化：移除硬编码玩法枚举 `EWSFTimeOfDay` 与 `EWSFBattleSpeedPreset`；战术时钟与战略大地图历法时钟统一采用正交 `bPaused + float TimeScale` 无级变速与防卡顿死亡螺旋保护；战略历法支持任意 `PhasesPerDay`（1/4/12/24）并导出 `[0.0, 1.0)` 连续天时至 `WSFEnvironment` 的 `FixedTimeOfDayNormalized`，实现 **`WSFCore` 与 `WSFSpatial` 100% 零上层业务概念残留**。
+  - 将 `WSFFixedTickClock.h` 彻底通用化：移除硬编码玩法枚举 `EWSFTimeOfDay` 与 `EWSFBattleSpeedPreset`；战术时钟与战略大地图历法时钟统一采用正交 `bPaused + float TimeScale` 无级变速与防卡顿死亡螺旋保护；战略历法支持任意 `PhasesPerDay`（1/4/12/24）并导出 `[0.0, 1.0)` 连续天时至 `WSFEnvironment` 的 `FixedTimeOfDayNormalized`；加固 `TWSFGenerationalArena` 原位生命周期、`ReleaseIf` 与 `FArchive` 存读档序列化，并补完 `EWSFModifierOp` 六阶段七运算（`FinalFlatAdd / ClampMin / ClampMax`）。
+- **[x] 逐模块深度打磨 —— `WSFSpatial` 六大升级与全模块中文注释汉化**
+  - **跨架构 100% 确定性**：全面包裹 `WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT`、以精确 `1.0f / FMath::Sqrt` 替换 `FMath::InvSqrt`（并将 `FMath::InvSqrt` 纳入静态门禁审计）、补齐流场二叉最小堆同分 `CellIndex` 平局决胜、将 `FWSFCityGrid2D::PlacedBuildings` 由无序 `TMap` 升级为有序 `TArray`，并为全部 5 大空间结构补齐 `AppendChecksum`。
+  - **精确 2D 网格 DDA 射线检测（`RaycastHeightField25D`）**：升级为 Amanatides & Woo 逐格体素步进算法，任意超远射程下 100% 零漏检 1 格宽薄城墙、浓烟遮蔽与对角双墙接缝，同时统一收敛底层圆形高程形变与矩形动态阻挡原语（消除 `FWSFTerrainDeformSolver` 重复代码）。
+  - **`KxK` 多格通行净空（True Clearance）与多地形流场代价**：`FWSFFlowField25D` 支持 `ComputeTrueClearanceMap` 及 `RequiredClearanceCells = 1 / 2 / 3+` 大体积兵种自动绕开窄巷与桥门中轴向心导引，并扩展上下坡、涉水、半身掩体、自定义阻挡掩码与地形调色板行动代价。
+  - **异构大体积双层空间哈希（`FWSFSpatialHash2D`）**：新增 `RebuildWithRadii` / `QueryOverlappingDiscs` / `ForEachOverlappingDisc` 不相交双层分桶（常规步骑兵走窄网格链表、巨型攻城器械走紧凑数组），零去重位图、100% `ParallelFor` 多线程只读安全且零漏检。
+  - **多地形加权/水陆禁行/顺逆流拓扑图 A*（`FWSFCampaignGraph`）**：支持 `FWSFGraphPathParams` 按道路地形标签定制通行代价或禁行（`<= 0`），支持有向边动态代价回调（如顺逆流/大雪封山）与自动可采纳启发缩放。
 
 ---
 
@@ -50,15 +56,9 @@
 
 ## 3. 当前激活任务（无缝接力点）
 
-### 正在进行：逐模块深度打磨 —— `WSFSpatial`（三大空间模型与寻路/碰撞索引）
-围绕 `WSFSpatial` 的核心打磨议题展开讨论与实施（同步将 `WSFSpatial` 既有注释全面汉化为详尽中文）：
-
-1. **2.5D 流场寻路精细化与大体积单位通行半径（Clearance Map）**：
-   - 当前 `FWSFFlowField25D` 基于单格中心通行，后续攻城车/冲车/象兵等大尺寸单位是否引入预计算多格通行半径（Clearance）以及流场双线性插值/拐角防卡死平滑？
-2. **空间哈希（`FWSFSpatialHash2D`）异构半径支持与并行只读查询安全**：
-   - 当半径 `35cm` 的步兵与半径 `180cm+` 的重型攻城器械同场混战时，加固大半径自适应查询，并确保多线程只读查询（`ParallelFor`）零竞争、零堆分配。
-3. **2.5D 高程射线检测（`RaycastHeightField25D`）、2D 城建网格与战略拓扑图 A* 细节审视**：
-   - 视线/平射弹道与浓烟（`bObscuredBySmoke`）遮挡耦合选项、城建旋转朝向与特殊地形限制、战略大地图边通行条件过滤回调。
+### 当前节点：`WSFSpatial` Review 收尾 $\rightarrow$ 准备进入第 2 站 `WSFEnvironment`
+1. 核对 `WSFSpatial` 各空间组件接口与算法细节；
+2. 随后进入 **`WSFEnvironment`**（`Terrain / Hydrology / Weather / Elements` 四子域确定性加固、中文注释汉化与封板审计）。
 
 ---
 

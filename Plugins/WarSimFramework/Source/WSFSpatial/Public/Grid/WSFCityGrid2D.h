@@ -3,44 +3,57 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Determinism/WSFChecksum.h"
 #include "WSFCityGrid2D.generated.h"
 
 /**
- * Genre-agnostic buildable surface bitflags for discrete 2D city grid cells.
- * Building DataAssets specify RequiredTerrainMask / ForbiddenTerrainMask against these bits.
+ * @file WSFCityGrid2D.h
+ * @brief 题材无关的单层 2D 离散城池内政建设网格（占地校验、90 度离散旋转、地形掩码约束与 Chebyshev 邻接加成查询）。
+ */
+
+/**
+ * 2D 城建网格单格可建造地形属性位标志。
+ * 建筑配表通过 RequiredTerrainMask（必需具备的位）与 ForbiddenTerrainMask（严禁包含的位）声明建造选址规则。
  */
 UENUM(BlueprintType, Meta = (Bitflags, UseEnumValuesAsMaskValuesInEditor = "true"))
 enum class EWSFCityTerrainFlags : uint8
 {
 	None            = 0 UMETA(Hidden),
+	/** 常规陆地可建地块。 */
 	LandBuildable   = 1 << 0,
+	/** 水域/河岸可建地块（如船坞、水车、漕运码头）。 */
 	WaterBuildable  = 1 << 1,
+	/** 肥沃良田地块（如高产屯田区）。 */
 	FertileSoil     = 1 << 2,
+	/** 矿脉/特殊资源点地块（如铁矿冶炼坊）。 */
 	ResourceDeposit = 1 << 3,
+	/** 城墙外围专属防御槽位（如箭楼、瓮城）。 */
 	PerimeterSlot   = 1 << 4,
+	/** 主干街道预留格。 */
 	RoadReserved    = 1 << 5,
+	/** 绝对不可建造障碍格（如岩石悬崖、官署禁地）。 */
 	Unbuildable     = 1 << 7
 };
 ENUM_CLASS_FLAGS(EWSFCityTerrainFlags);
 
 /**
- * Per-cell state on a discrete 2D single-layer city construction board.
+ * 2D 城建棋盘单格运行期状态。
  */
 USTRUCT(BlueprintType)
 struct WSFSPATIAL_API FWSFCityGridCell
 {
 	GENERATED_BODY()
 
-	/** Bitmask of EWSFCityTerrainFlags describing what structures may occupy this tile. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|CityGrid", Meta = (Bitmask, BitmaskEnum = "/Script/WSFSpatial.EWSFCityTerrainFlags"))
+	/** EWSFCityTerrainFlags 地形属性位掩码。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|CityGrid", Meta = (Bitmask, BitmaskEnum = "/Script/WSFSpatial.EWSFCityTerrainFlags"))
 	uint8 TerrainMask = static_cast<uint8>(EWSFCityTerrainFlags::LandBuildable);
 
-	/** Optional visual/palette index for tile rendering. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|CityGrid")
+	/** 可选的地块视觉调色板索引（供城建表现层渲染不同地砖材质）。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|CityGrid")
 	uint8 TerrainPaletteIndex = 0;
 
-	/** Occupying building instance ID, or INDEX_NONE (-1) if empty. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|CityGrid")
+	/** 当前占据该格的建筑实例唯一 ID（INDEX_NONE = -1 表示空地）。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|CityGrid")
 	int32 BuildingInstanceId = INDEX_NONE;
 
 	FORCEINLINE bool IsOccupied() const
@@ -50,29 +63,30 @@ struct WSFSPATIAL_API FWSFCityGridCell
 };
 
 /**
- * Metadata record for a placed rectangular building on FWSFCityGrid2D.
+ * 已落位矩形建筑的占地元数据记录（按 BuildingInstanceId 升序存储于确定性有序数组中）。
  */
 USTRUCT(BlueprintType)
 struct WSFSPATIAL_API FWSFCityPlacedFootprint
 {
 	GENERATED_BODY()
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|CityGrid")
+	/** 建筑实例唯一非负 ID。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, SaveGame, Category = "WSF|CityGrid")
 	int32 BuildingInstanceId = INDEX_NONE;
 
-	/** Minimum (X, Y) grid cell occupied by the rotated footprint. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|CityGrid")
+	/** 旋转后矩形占地覆盖的最小 (X, Y) 网格角点。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, SaveGame, Category = "WSF|CityGrid")
 	FIntPoint AnchorCell = FIntPoint::ZeroValue;
 
-	/** Unrotated (Width, Height) footprint dimensions in cells. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|CityGrid")
+	/** 未旋转前的原始占地宽高格数 (Width, Height)。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, SaveGame, Category = "WSF|CityGrid")
 	FIntPoint BaseSize = FIntPoint(1, 1);
 
-	/** Discrete 90-degree rotation in {0, 1, 2, 3}. Odd values transpose BaseSize (Width <-> Height). */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|CityGrid")
+	/** 离散 90 度顺时针旋转步数 ∈ {0, 1, 2, 3}（奇数步自动转置宽高 Width <-> Height）。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, SaveGame, Category = "WSF|CityGrid")
 	uint8 RotationQuarterTurns = 0;
 
-	/** Effective (Width, Height) after applying RotationQuarterTurns. */
+	/** 计算应用 RotationQuarterTurns 后的实际占地宽高 (Width, Height)。 */
 	FORCEINLINE FIntPoint GetRotatedSize() const
 	{
 		return ((RotationQuarterTurns & 1u) != 0u) ? FIntPoint(BaseSize.Y, BaseSize.X) : BaseSize;
@@ -80,10 +94,9 @@ struct WSFSPATIAL_API FWSFCityPlacedFootprint
 };
 
 /**
- * Clean 2D single-layer discrete city building board.
- * Supports terrain bitmask validation, O(1) cell occupancy lookup, rectangular footprint
- * placement with 90-degree rotation (0/1/2/3), O(footprint) removal, and zero-allocation
- * 4-neighbor / 8-neighbor / Chebyshev-radius unique adjacent building queries for synergy bonuses.
+ * 单层 2D 离散城池内政建造棋盘：
+ * - 放弃无序哈希表 TMap，采用按 BuildingInstanceId 严格升序维护的确定性连续数组 PlacedBuildings（O(log N) 二分查找 + 100% 确定性存档与指纹）；
+ * - 支持地形掩码校验、O(1) 单格占用查询、带 90 度旋转的矩形建筑落位与拆除、以及零堆分配 4 邻域 / 8 邻域 / Chebyshev 半径相邻建筑去重扫描。
  */
 USTRUCT(BlueprintType)
 struct WSFSPATIAL_API FWSFCityGrid2D
@@ -91,28 +104,28 @@ struct WSFSPATIAL_API FWSFCityGrid2D
 	GENERATED_BODY()
 
 public:
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|CityGrid")
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, SaveGame, Category = "WSF|CityGrid")
 	int32 GridWidth = 0;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|CityGrid")
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, SaveGame, Category = "WSF|CityGrid")
 	int32 GridHeight = 0;
 
-	/** Row-major flat cell array (Index = Y * GridWidth + X). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|CityGrid")
+	/** 行优先扁平格子数组（线性下标 Index = Y * GridWidth + X）。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|CityGrid")
 	TArray<FWSFCityGridCell> Cells;
 
-	/** Active placed building footprints keyed by BuildingInstanceId. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|CityGrid")
-	TMap<int32, FWSFCityPlacedFootprint> PlacedBuildings;
+	/** 按 BuildingInstanceId 严格升序排列的已放置建筑占地清单（替代非确定性 TMap）。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, SaveGame, Category = "WSF|CityGrid")
+	TArray<FWSFCityPlacedFootprint> PlacedBuildings;
 
 public:
-	/** Normalizes any integer quarter-turn count into {0, 1, 2, 3}. */
+	/** 将任意正负整数 90 度旋转步数环绕归一化至 {0, 1, 2, 3}。 */
 	static FORCEINLINE uint8 NormalizeQuarterTurns(int32 RotationQuarterTurns)
 	{
 		return static_cast<uint8>(((RotationQuarterTurns % 4) + 4) % 4);
 	}
 
-	/** Computes rotated rectangular footprint dimensions (Width, Height) for 90-degree rotation (0/1/2/3). */
+	/** 计算给定原始尺寸经 90 度离散旋转后的实际占地尺寸 (Width, Height)。 */
 	static FORCEINLINE FIntPoint GetRotatedFootprintSize(FIntPoint BaseFootprintSize, int32 RotationQuarterTurns)
 	{
 		const uint8 NormalizedRot = NormalizeQuarterTurns(RotationQuarterTurns);
@@ -121,13 +134,13 @@ public:
 			: BaseFootprintSize;
 	}
 
-	/** Initializes an empty city construction board of InWidth x InHeight cells. */
+	/** 初始化指定宽高的新城建棋盘。 */
 	void Initialize(
 		int32 InWidth,
 		int32 InHeight,
 		uint8 DefaultTerrainMask = static_cast<uint8>(EWSFCityTerrainFlags::LandBuildable));
 
-	/** Clears all cells and placed building records. */
+	/** 清空所有格子与已放置建筑记录。 */
 	void Reset();
 
 	FORCEINLINE bool IsValidGrid() const
@@ -167,8 +180,8 @@ public:
 	const FWSFCityPlacedFootprint* FindPlacedBuilding(int32 BuildingInstanceId) const;
 
 	/**
-	 * Validates whether a rectangular footprint rotated by RotationQuarterTurns (0/1/2/3) fits inside
-	 * the board at AnchorCell without overlapping occupied cells and satisfying Required/Forbidden terrain masks.
+	 * 校验以 AnchorCell 为最小角点、旋转 RotationQuarterTurns 后的矩形占地是否完全落在棋盘内、
+	 * 未与其他建筑重叠（可忽略自身 IgnoreBuildingInstanceId 以支持搬迁预览），且所有覆盖格均满足地形必需/禁用位掩码。
 	 */
 	bool CanPlaceBuilding(
 		FIntPoint AnchorCell,
@@ -179,8 +192,7 @@ public:
 		int32 IgnoreBuildingInstanceId = INDEX_NONE) const;
 
 	/**
-	 * Validates and commits a building instance onto the board.
-	 * Returns false without modifying grid state if placement is invalid or BuildingInstanceId already exists.
+	 * 校验并在棋盘上正式落位建筑实例（若位置非法或 BuildingInstanceId 已存在，返回 false 且绝不污染棋盘状态）。
 	 */
 	bool PlaceBuilding(
 		int32 BuildingInstanceId,
@@ -190,26 +202,24 @@ public:
 		uint8 RequiredTerrainMask = static_cast<uint8>(EWSFCityTerrainFlags::LandBuildable),
 		uint8 ForbiddenTerrainMask = static_cast<uint8>(EWSFCityTerrainFlags::Unbuildable));
 
-	/** Clears cell occupancy for BuildingInstanceId and removes its footprint record. */
+	/** 拆除并清理指定建筑实例占据的网格与元数据记录。 */
 	bool RemoveBuilding(int32 BuildingInstanceId);
 
-	/** Outputs unique adjacent building IDs orthogonally touching (4-neighbor) BuildingInstanceId's footprint. */
+	/** 查询与指定建筑占地正交紧邻（上下左右 4 邻域）的所有不重复相邻建筑 ID（按扫描顺序确定性输出）。 */
 	void QueryAdjacentBuildings4Way(int32 BuildingInstanceId, TArray<int32>& OutUniqueBuildingIds) const;
 
-	/** Outputs unique adjacent building IDs touching BuildingInstanceId's footprint in 8 directions (Chebyshev radius 1). */
+	/** 查询与指定建筑占地 8 方向紧邻（含对角接触，Chebyshev 半径 = 1）的所有不重复相邻建筑 ID。 */
 	void QueryAdjacentBuildings8Way(int32 BuildingInstanceId, TArray<int32>& OutUniqueBuildingIds) const;
 
-	/**
-	 * Outputs unique building IDs within ChebyshevRadius (L-infinity distance >= 1) of BuildingInstanceId's footprint.
-	 */
+	/** 查询指定建筑占地外扩 ChebyshevRadius（切比雪夫 L-无穷距离 >= 1）范围内的所有不重复相邻建筑 ID。 */
 	void QueryAdjacentBuildingsChebyshev(
 		int32 BuildingInstanceId,
 		int32 ChebyshevRadius,
 		TArray<int32>& OutUniqueBuildingIds) const;
 
 	/**
-	 * Preview-friendly adjacency query for a candidate rectangular footprint before or after placement.
-	 * If bIncludeCorners is false and ChebyshevRadius == 1, performs strict 4-neighbor perimeter query.
+	 * 支持落位前悬停预览（Ghost Preview）的通用周边建筑扫描接口：
+	 * 当 bIncludeCorners == false 且 ChebyshevRadius == 1 时执行严格正交 4 邻域外框扫描。
 	 */
 	void QueryUniqueBuildingsAroundFootprint(
 		FIntPoint AnchorCell,
@@ -219,4 +229,7 @@ public:
 		bool bIncludeCorners,
 		TArray<int32>& OutUniqueBuildingIds,
 		int32 IgnoreBuildingInstanceId = INDEX_NONE) const;
+
+	/** 将整张城建棋盘与有序建筑清单写入确定性校验指纹。 */
+	void AppendChecksum(FWSFChecksum& Checksum) const;
 };

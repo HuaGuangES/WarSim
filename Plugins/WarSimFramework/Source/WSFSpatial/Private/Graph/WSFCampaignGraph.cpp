@@ -1,12 +1,60 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Graph/WSFCampaignGraph.h"
+
 #include "Algo/Reverse.h"
 #include "Determinism/WSFFloatDeterminism.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFCampaignGraph)
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
+
+namespace WSFCampaignGraphInternal
+{
+	/**
+	 * 解析道路地形标签对应的行动代价倍率：
+	 * 1. 优先匹配完全相等（Exact）的 RoadTerrainTag；
+	 * 2. 若无精确匹配，选择标签层级深度最深（名称长度最长）的父级匹配项（如 Road.Mountain.Plank 匹配 Road.Mountain 优于 Road）；
+	 * 3. 未命中任何条目时返回 DefaultTerrainCostMultiplier。
+	 */
+	static float ResolveRoadTerrainMultiplier(
+		const FGameplayTag& EdgeRoadTag,
+		const FWSFGraphPathParams& PathParams)
+	{
+		if (PathParams.TerrainCostMultipliers.IsEmpty() || !EdgeRoadTag.IsValid())
+		{
+			return PathParams.DefaultTerrainCostMultiplier;
+		}
+
+		bool bFoundHierarchyMatch = false;
+		int32 BestMatchTagLen = -1;
+		float BestHierarchyMultiplier = PathParams.DefaultTerrainCostMultiplier;
+
+		for (const FWSFGraphTerrainCostEntry& Entry : PathParams.TerrainCostMultipliers)
+		{
+			if (!Entry.RoadTerrainTag.IsValid())
+			{
+				continue;
+			}
+			if (EdgeRoadTag == Entry.RoadTerrainTag)
+			{
+				return Entry.CostMultiplier;
+			}
+			if (EdgeRoadTag.MatchesTag(Entry.RoadTerrainTag))
+			{
+				const int32 TagLen = static_cast<int32>(Entry.RoadTerrainTag.GetTagName().GetStringLength());
+				if (!bFoundHierarchyMatch || TagLen > BestMatchTagLen)
+				{
+					bFoundHierarchyMatch = true;
+					BestMatchTagLen = TagLen;
+					BestHierarchyMultiplier = Entry.CostMultiplier;
+				}
+			}
+		}
+
+		return bFoundHierarchyMatch ? BestHierarchyMultiplier : PathParams.DefaultTerrainCostMultiplier;
+	}
+}
 
 void FWSFCampaignGraph::Reset()
 {
@@ -54,8 +102,8 @@ void FWSFCampaignGraph::EnsureAdjacencyValid() const
 		}
 	}
 
-	// 计算全图所有边「配置行程长度 / 2D 欧氏距离」的最小比值，作为 A* 欧氏启发函数的可采纳缩放因子，保证最短路绝不退化失真
-	float MinLengthToEuclideanRatio = TNumericLimits<float>::Max();
+	// 计算全图所有可通行边「配置有效代价长度 / 2D 欧氏距离」的最小正比值，作为 A* 启发函数的基础可采纳缩放因子
+	float MinCostLengthToEuclideanRatio = TNumericLimits<float>::Max();
 	bool bFoundValidEdgeRatio = false;
 
 	for (int32 EdgeIdx = 0; EdgeIdx < NumEdges; ++EdgeIdx)
@@ -87,19 +135,20 @@ void FWSFCampaignGraph::EnsureAdjacencyValid() const
 		const float EffectiveLength = (Edge.Length > KINDA_SMALL_NUMBER)
 			? Edge.Length
 			: FMath::Max(KINDA_SMALL_NUMBER, EuclideanDist);
+		const float IntrinsicMultiplier = (Edge.BaseCostMultiplier > KINDA_SMALL_NUMBER) ? Edge.BaseCostMultiplier : 1.0f;
 
 		if (EuclideanDist > KINDA_SMALL_NUMBER)
 		{
-			const float Ratio = EffectiveLength / EuclideanDist;
-			if (Ratio < MinLengthToEuclideanRatio)
+			const float Ratio = (EffectiveLength * IntrinsicMultiplier) / EuclideanDist;
+			if (Ratio < MinCostLengthToEuclideanRatio)
 			{
-				MinLengthToEuclideanRatio = Ratio;
+				MinCostLengthToEuclideanRatio = Ratio;
 				bFoundValidEdgeRatio = true;
 			}
 		}
 	}
 
-	HeuristicDistanceScale = bFoundValidEdgeRatio ? FMath::Max(0.0f, MinLengthToEuclideanRatio) : 1.0f;
+	HeuristicDistanceScale = bFoundValidEdgeRatio ? FMath::Max(0.0f, MinCostLengthToEuclideanRatio) : 1.0f;
 	CachedNodeCount = NumNodes;
 	CachedEdgeCount = NumEdges;
 	bAdjacencyValid = true;
@@ -215,6 +264,43 @@ float FWSFCampaignGraph::GetEffectiveEdgeLength(const FWSFGraphEdge& Edge) const
 	return 1.0f;
 }
 
+float FWSFCampaignGraph::EvaluateDirectedEdgeTraversalCost(
+	const FWSFGraphEdge& Edge,
+	FWSFGraphNodeId FromNode,
+	FWSFGraphNodeId ToNode,
+	const FWSFGraphPathParams& PathParams) const
+{
+	const bool bForward = (Edge.NodeA == FromNode && Edge.NodeB == ToNode);
+	const bool bBackward = (Edge.bBidirectional && Edge.NodeB == FromNode && Edge.NodeA == ToNode);
+	if (!bForward && !bBackward)
+	{
+		return -1.0f;
+	}
+
+	if (Edge.BaseCostMultiplier <= KINDA_SMALL_NUMBER)
+	{
+		return -1.0f;
+	}
+
+	const float TerrainMultiplier = WSFCampaignGraphInternal::ResolveRoadTerrainMultiplier(Edge.RoadTerrainTag, PathParams);
+	if (TerrainMultiplier <= KINDA_SMALL_NUMBER)
+	{
+		return -1.0f;
+	}
+
+	float CustomScale = 1.0f;
+	if (PathParams.CustomEdgeCostScaleFn)
+	{
+		CustomScale = PathParams.CustomEdgeCostScaleFn(Edge, FromNode, ToNode);
+		if (CustomScale <= KINDA_SMALL_NUMBER)
+		{
+			return -1.0f;
+		}
+	}
+
+	return GetEffectiveEdgeLength(Edge) * Edge.BaseCostMultiplier * TerrainMultiplier * CustomScale;
+}
+
 bool FWSFCampaignGraph::FindShortestPathAStar(
 	FWSFGraphNodeId StartNode,
 	FWSFGraphNodeId GoalNode,
@@ -222,8 +308,25 @@ bool FWSFCampaignGraph::FindShortestPathAStar(
 	TArray<FWSFGraphNodeId>& OutNodePath,
 	TArray<int32>& OutEdgePath) const
 {
+	FWSFGraphPathParams DefaultParams;
+	DefaultParams.MovingGroupId = MovingGroupId;
+	return FindShortestPathAStar(StartNode, GoalNode, DefaultParams, OutNodePath, OutEdgePath, nullptr);
+}
+
+bool FWSFCampaignGraph::FindShortestPathAStar(
+	FWSFGraphNodeId StartNode,
+	FWSFGraphNodeId GoalNode,
+	const FWSFGraphPathParams& PathParams,
+	TArray<FWSFGraphNodeId>& OutNodePath,
+	TArray<int32>& OutEdgePath,
+	float* OutTotalCost) const
+{
 	OutNodePath.Reset();
 	OutEdgePath.Reset();
+	if (OutTotalCost != nullptr)
+	{
+		*OutTotalCost = 0.0f;
+	}
 
 	if (!StartNode.IsValid() || !GoalNode.IsValid())
 	{
@@ -248,6 +351,28 @@ bool FWSFCampaignGraph::FindShortestPathAStar(
 		return true;
 	}
 
+	// 计算当前 PathParams 下所有可能出现的最小正地形乘数，确保存在加速道路（如官道 0.6x 或顺流 0.7x）时 A* 启发值始终 <= 真实最短代价（可采纳）
+	float MinPossibleTerrainMultiplier = (PathParams.DefaultTerrainCostMultiplier > KINDA_SMALL_NUMBER)
+		? PathParams.DefaultTerrainCostMultiplier
+		: TNumericLimits<float>::Max();
+	for (const FWSFGraphTerrainCostEntry& Entry : PathParams.TerrainCostMultipliers)
+	{
+		if (Entry.CostMultiplier > KINDA_SMALL_NUMBER && Entry.CostMultiplier < MinPossibleTerrainMultiplier)
+		{
+			MinPossibleTerrainMultiplier = Entry.CostMultiplier;
+		}
+	}
+	if (MinPossibleTerrainMultiplier == TNumericLimits<float>::Max())
+	{
+		// 所有默认及特化地形均 <= 0（完全禁行）
+		return false;
+	}
+
+	const float SafeMinCustomScale = PathParams.CustomEdgeCostScaleFn
+		? FMath::Max(0.0f, PathParams.MinPossibleCustomCostScale)
+		: 1.0f;
+	const float EffectiveHeuristicScale = HeuristicDistanceScale * MinPossibleTerrainMultiplier * SafeMinCustomScale;
+
 	const int32 NumNodes = Nodes.Num();
 	static constexpr float InfiniteScore = 1.0e30f;
 	static constexpr uint8 StateUnvisited = 0;
@@ -271,7 +396,7 @@ bool FWSFCampaignGraph::FindShortestPathAStar(
 	const FVector2f GoalPos = Nodes[GoalIdx].MapPos2D;
 	auto ComputeHeuristic = [&](int32 NodeIdx) -> float
 	{
-		return FVector2f::Distance(Nodes[NodeIdx].MapPos2D, GoalPos) * HeuristicDistanceScale;
+		return FVector2f::Distance(Nodes[NodeIdx].MapPos2D, GoalPos) * EffectiveHeuristicScale;
 	};
 
 	GScore[StartIdx] = 0.0f;
@@ -288,7 +413,7 @@ bool FWSFCampaignGraph::FindShortestPathAStar(
 		{
 			const int32 CandidateNodeIdx = OpenList[Slot];
 			const float CandidateF = FScore[CandidateNodeIdx];
-			// 严格确定性平局决胜：若 FScore 完全相等，按 NodeId 全序择优，避免 RemoveAtSwap 顺序差异造成平局路径漂移
+			// 严格确定性平局决胜：若 FScore 完全相等，按 NodeId 全序择优
 			if (CandidateF < BestF || (CandidateF == BestF && Nodes[CandidateNodeIdx].NodeId < Nodes[BestNodeIdx].NodeId))
 			{
 				BestF = CandidateF;
@@ -302,6 +427,11 @@ bool FWSFCampaignGraph::FindShortestPathAStar(
 
 		if (CurrIdx == GoalIdx)
 		{
+			if (OutTotalCost != nullptr)
+			{
+				*OutTotalCost = GScore[GoalIdx];
+			}
+
 			int32 TraceIdx = GoalIdx;
 			while (TraceIdx != INDEX_NONE)
 			{
@@ -353,13 +483,13 @@ bool FWSFCampaignGraph::FindShortestPathAStar(
 				continue;
 			}
 
-			// 对途经中转节点执行敌方关隘/城池阻断检查（GoalIdx 作为直接进攻目标时允许寻达）
-			if (NeighborIdx != StartIdx && NeighborIdx != GoalIdx)
+			// 对途经中转节点执行敌方关隘/据点阻断检查（GoalIdx 作为直接进攻目标时始终允许寻达）
+			if (PathParams.bRespectEnemyTransitBlock && NeighborIdx != StartIdx && NeighborIdx != GoalIdx)
 			{
 				const FWSFGraphNode& NeighborNode = Nodes[NeighborIdx];
-				const bool bOwnedByOtherGroup = (MovingGroupId != INDEX_NONE)
+				const bool bOwnedByOtherGroup = (PathParams.MovingGroupId != INDEX_NONE)
 					&& (NeighborNode.OwnerGroupId != INDEX_NONE)
-					&& (NeighborNode.OwnerGroupId != MovingGroupId);
+					&& (NeighborNode.OwnerGroupId != PathParams.MovingGroupId);
 
 				if (NeighborNode.bBlocksEnemyTransit && bOwnedByOtherGroup)
 				{
@@ -367,12 +497,15 @@ bool FWSFCampaignGraph::FindShortestPathAStar(
 				}
 			}
 
-			const float EdgeCost = (Edge.Length > KINDA_SMALL_NUMBER)
-				? Edge.Length
-				: FMath::Max(KINDA_SMALL_NUMBER, FVector2f::Distance(Nodes[CurrIdx].MapPos2D, Nodes[NeighborIdx].MapPos2D));
+			const float EdgeCost = EvaluateDirectedEdgeTraversalCost(Edge, CurrGraphNodeId, NeighborGraphNodeId, PathParams);
+			if (EdgeCost <= 0.0f)
+			{
+				continue;
+			}
 
 			const float TentativeG = CurrG + EdgeCost;
-			if (TentativeG < GScore[NeighborIdx])
+			if (TentativeG < GScore[NeighborIdx]
+				|| (TentativeG == GScore[NeighborIdx] && CameFromEdgeId[NeighborIdx] != INDEX_NONE && Edge.EdgeId < CameFromEdgeId[NeighborIdx]))
 			{
 				CameFromNodeIdx[NeighborIdx] = CurrIdx;
 				CameFromEdgeId[NeighborIdx] = Edge.EdgeId;
@@ -407,6 +540,30 @@ bool FWSFCampaignGraph::AreArmiesCollidingOnEdgeNormalized(
 	const float DistA = NormalizedProgressA_FromNodeA * EffectiveLen;
 	const float DistB = NormalizedProgressB_FromNodeA * EffectiveLen;
 	return AreArmiesCollidingOnEdge(DistA, DistB, WorldContactRadius);
+}
+
+void FWSFCampaignGraph::AppendChecksum(FWSFChecksum& Checksum) const
+{
+	Checksum.AddInt32(Nodes.Num());
+	for (const FWSFGraphNode& Node : Nodes)
+	{
+		Node.NodeId.AppendChecksum(Checksum);
+		Checksum.AddVector2f(Node.MapPos2D);
+		Checksum.AddTag(Node.NodeTypeTag);
+		Checksum.AddInt32(Node.OwnerGroupId);
+		Checksum.AddBool(Node.bBlocksEnemyTransit);
+	}
+	Checksum.AddInt32(Edges.Num());
+	for (const FWSFGraphEdge& Edge : Edges)
+	{
+		Checksum.AddInt32(Edge.EdgeId);
+		Edge.NodeA.AppendChecksum(Checksum);
+		Edge.NodeB.AppendChecksum(Checksum);
+		Checksum.AddFloat(Edge.Length);
+		Checksum.AddTag(Edge.RoadTerrainTag);
+		Checksum.AddBool(Edge.bBidirectional);
+		Checksum.AddFloat(Edge.BaseCostMultiplier);
+	}
 }
 
 WSF_PRAGMA_END_DETERMINISTIC_FLOAT

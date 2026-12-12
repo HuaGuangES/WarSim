@@ -2,7 +2,12 @@
 
 #include "Grid/WSFCityGrid2D.h"
 
+#include "Algo/BinarySearch.h"
+#include "Determinism/WSFFloatDeterminism.h"
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFCityGrid2D)
+
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 void FWSFCityGrid2D::Initialize(int32 InWidth, int32 InHeight, uint8 DefaultTerrainMask)
 {
@@ -45,7 +50,17 @@ int32 FWSFCityGrid2D::GetBuildingAtCell(int32 CellX, int32 CellY) const
 
 const FWSFCityPlacedFootprint* FWSFCityGrid2D::FindPlacedBuilding(int32 BuildingInstanceId) const
 {
-	return PlacedBuildings.Find(BuildingInstanceId);
+	if (BuildingInstanceId == INDEX_NONE)
+	{
+		return nullptr;
+	}
+
+	const int32 FoundIdx = Algo::LowerBoundBy(PlacedBuildings, BuildingInstanceId, &FWSFCityPlacedFootprint::BuildingInstanceId);
+	if (PlacedBuildings.IsValidIndex(FoundIdx) && PlacedBuildings[FoundIdx].BuildingInstanceId == BuildingInstanceId)
+	{
+		return &PlacedBuildings[FoundIdx];
+	}
+	return nullptr;
 }
 
 bool FWSFCityGrid2D::CanPlaceBuilding(
@@ -105,7 +120,13 @@ bool FWSFCityGrid2D::PlaceBuilding(
 	uint8 RequiredTerrainMask,
 	uint8 ForbiddenTerrainMask)
 {
-	if (BuildingInstanceId == INDEX_NONE || PlacedBuildings.Contains(BuildingInstanceId))
+	if (BuildingInstanceId == INDEX_NONE)
+	{
+		return false;
+	}
+
+	const int32 InsertIdx = Algo::LowerBoundBy(PlacedBuildings, BuildingInstanceId, &FWSFCityPlacedFootprint::BuildingInstanceId);
+	if (PlacedBuildings.IsValidIndex(InsertIdx) && PlacedBuildings[InsertIdx].BuildingInstanceId == BuildingInstanceId)
 	{
 		return false;
 	}
@@ -134,7 +155,7 @@ bool FWSFCityGrid2D::PlaceBuilding(
 	Record.AnchorCell = AnchorCell;
 	Record.BaseSize = BaseFootprintSize;
 	Record.RotationQuarterTurns = NormalizedRot;
-	PlacedBuildings.Add(BuildingInstanceId, Record);
+	PlacedBuildings.Insert(Record, InsertIdx);
 
 	return true;
 }
@@ -146,9 +167,12 @@ bool FWSFCityGrid2D::RemoveBuilding(int32 BuildingInstanceId)
 		return false;
 	}
 
-	FWSFCityPlacedFootprint RemovedRecord;
-	if (PlacedBuildings.RemoveAndCopyValue(BuildingInstanceId, RemovedRecord))
+	const int32 FoundIdx = Algo::LowerBoundBy(PlacedBuildings, BuildingInstanceId, &FWSFCityPlacedFootprint::BuildingInstanceId);
+	if (PlacedBuildings.IsValidIndex(FoundIdx) && PlacedBuildings[FoundIdx].BuildingInstanceId == BuildingInstanceId)
 	{
+		const FWSFCityPlacedFootprint RemovedRecord = PlacedBuildings[FoundIdx];
+		PlacedBuildings.RemoveAt(FoundIdx, EAllowShrinking::No);
+
 		const FIntPoint RotSize = RemovedRecord.GetRotatedSize();
 		const int32 StartX = FMath::Clamp(RemovedRecord.AnchorCell.X, 0, GridWidth);
 		const int32 StartY = FMath::Clamp(RemovedRecord.AnchorCell.Y, 0, GridHeight);
@@ -169,7 +193,7 @@ bool FWSFCityGrid2D::RemoveBuilding(int32 BuildingInstanceId)
 		return true;
 	}
 
-	// Fallback full scan if grid cells were populated directly via deserialization without PlacedBuildings map.
+	// 兜底全表扫描（兼容外部直接反序列化或手工编辑 Cells 而未同步 PlacedBuildings 的情况）
 	bool bRemovedAny = false;
 	for (FWSFCityGridCell& Cell : Cells)
 	{
@@ -186,7 +210,7 @@ void FWSFCityGrid2D::QueryAdjacentBuildings4Way(int32 BuildingInstanceId, TArray
 {
 	OutUniqueBuildingIds.Reset();
 
-	const FWSFCityPlacedFootprint* Record = PlacedBuildings.Find(BuildingInstanceId);
+	const FWSFCityPlacedFootprint* Record = FindPlacedBuilding(BuildingInstanceId);
 	if (!Record)
 	{
 		return;
@@ -214,7 +238,7 @@ void FWSFCityGrid2D::QueryAdjacentBuildingsChebyshev(
 {
 	OutUniqueBuildingIds.Reset();
 
-	const FWSFCityPlacedFootprint* Record = PlacedBuildings.Find(BuildingInstanceId);
+	const FWSFCityPlacedFootprint* Record = FindPlacedBuilding(BuildingInstanceId);
 	if (!Record || ChebyshevRadius <= 0)
 	{
 		return;
@@ -283,3 +307,28 @@ void FWSFCityGrid2D::QueryUniqueBuildingsAroundFootprint(
 		}
 	}
 }
+
+void FWSFCityGrid2D::AppendChecksum(FWSFChecksum& Checksum) const
+{
+	Checksum.AddInt32(GridWidth);
+	Checksum.AddInt32(GridHeight);
+	Checksum.AddInt32(Cells.Num());
+	for (const FWSFCityGridCell& Cell : Cells)
+	{
+		Checksum.AddUInt8(Cell.TerrainMask);
+		Checksum.AddUInt8(Cell.TerrainPaletteIndex);
+		Checksum.AddInt32(Cell.BuildingInstanceId);
+	}
+	Checksum.AddInt32(PlacedBuildings.Num());
+	for (const FWSFCityPlacedFootprint& Foot : PlacedBuildings)
+	{
+		Checksum.AddInt32(Foot.BuildingInstanceId);
+		Checksum.AddInt32(Foot.AnchorCell.X);
+		Checksum.AddInt32(Foot.AnchorCell.Y);
+		Checksum.AddInt32(Foot.BaseSize.X);
+		Checksum.AddInt32(Foot.BaseSize.Y);
+		Checksum.AddUInt8(Foot.RotationQuarterTurns);
+	}
+}
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT

@@ -69,9 +69,10 @@ flowchart TD
   - 跨架构纯多项式 IEEE-754 浮点数学库 `WSFFloatMath`、双流确定性随机源 `FWSFDeterministicRng`（PCG32 + SplitMix64）、64-bit FNV-1a 规范化 UTF-8 状态指纹 `FWSFChecksum`，以及 30Hz 纯整数逻辑帧时钟 / 大地图日程时钟。
   - 确定性引用计数 Tag 账本（`FWSFTagCountLedger`）、按字典序（`LexicalLess`）有序存储的资源账本与六阶段七运算限时属性修饰器管线（`Base -> FlatAdd -> PercentAdd -> FinalMultiply -> FinalFlatAdd -> ClampMin/ClampMax -> Override`）。
 - **`WSFSpatial`（零业务耦合空间算法层）**：
-  - **战术战场（`FWSFBattleField25D`）**：单层连续高度场 + 星际 2 式离散悬崖层级（`CliffLevel`）与斜坡（`bIsRamp`）、动态高程形变、`RaycastHeightField25D` 三维视线/平射弹道地形遮挡查询、`FWSFFlowField25D` 流场寻路与 `FWSFSpatialHash2D` 零分配空间哈希。
-  - **城池建设（`FWSFCityGrid2D`）**：单层 2D 离散网格，支持矩形占地检测与 Chebyshev 邻接加成扫描。
-  - **点线拓扑图（`FWSFCampaignGraph`）**：采用纯空间节点句柄 `FWSFGraphNodeId` 与整型分组 `OwnerGroupId` 构建有向/双向边拓扑图及关隘阻断感知的确定性 A* 寻路（由 `WSFCampaign` 将 `FWSFSettlementId` 显式映射至此）。
+  - **战术战场（`FWSFBattleField25D`）**：单层连续高度场 + 星际 2 式离散悬崖层级（`CliffLevel`）与斜坡（`bIsRamp`）、动态高程形变、精确 2D 网格 DDA（Amanatides & Woo）三维视线/平射弹道零漏检遮挡查询 `RaycastHeightField25D`。
+  - **流场与空间哈希（`FWSFFlowField25D` & `FWSFSpatialHash2D`）**：支持 `KxK` 多格净空（True Clearance）与多地形行动代价的确定性 2.5D 流场寻路；支持常规兵种与巨型攻城器械不相交双层分桶、100% `ParallelFor` 并行只读安全的零堆分配 2D 空间哈希。
+  - **城池建设（`FWSFCityGrid2D`）**：单层 2D 离散网格，按 `BuildingInstanceId` 有序存储占地记录，支持 90° 旋转摆放检测与 Chebyshev 邻接加成扫描。
+  - **点线拓扑图（`FWSFCampaignGraph`）**：采用纯空间节点句柄 `FWSFGraphNodeId` 与整型分组 `OwnerGroupId`，支持按道路地形标签定制行动代价/水陆禁行、有向边顺逆流回调与关隘阻断感知的可采纳确定性 A* 寻路。
 
 ### 3.2 `WSFEnvironment`（“外合内分”的天时地利物理引擎）
 对外通过 `FWSFEnvironmentSimulator` 暴露统一的 `Step5Hz` 与环境修改原语，内部含 `FWSFEnvironmentSolverToggles` 独立开关及 4 个解耦子域：

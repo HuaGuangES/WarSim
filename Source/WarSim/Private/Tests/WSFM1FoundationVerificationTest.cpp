@@ -45,6 +45,8 @@ namespace WSFM1Tests
 	UE_DEFINE_GAMEPLAY_TAG_STATIC(Tag_Node_Capital, "WarSimTest.Settlement.Capital");
 	UE_DEFINE_GAMEPLAY_TAG_STATIC(Tag_Node_Pass, "WarSimTest.Settlement.Pass");
 	UE_DEFINE_GAMEPLAY_TAG_STATIC(Tag_Road_Highway, "WarSimTest.Road.Highway");
+	UE_DEFINE_GAMEPLAY_TAG_STATIC(Tag_Road_Mountain, "WarSimTest.Road.MountainPath");
+	UE_DEFINE_GAMEPLAY_TAG_STATIC(Tag_Road_Waterway, "WarSimTest.Road.Waterway");
 
 	static constexpr EAutomationTestFlags M1TestFlags =
 		EAutomationTestFlags::EditorContext
@@ -745,6 +747,7 @@ namespace WSFPurityAuditInternal
 		{ TEXT("FMath::Pow"),        TEXT("explicit integer/multiplication power") },
 		{ TEXT("FMath::Fmod"),       TEXT("WSFFloatMath::WrapAnglePi or integer tick modulo") },
 		{ TEXT("FMath::InvSqrtEst"), TEXT("1.0f / FMath::Sqrt(...)") },
+		{ TEXT("FMath::InvSqrt"),    TEXT("1.0f / FMath::Sqrt(...)") },
 		{ TEXT("FMath::RandRange"),  TEXT("FWSFDeterministicRng::RandRangeInt32 / RandRangeFloat") },
 		{ TEXT("FMath::FRandRange"), TEXT("FWSFDeterministicRng::RandRangeFloat") },
 		{ TEXT("FMath::RandHelper"), TEXT("FWSFDeterministicRng::RandRangeInt32") },
@@ -1242,6 +1245,125 @@ bool FWSFM1BattleField25DAndFlowFieldTest::RunTest(const FString& Parameters)
 			FWSFWeatherSystem::IsWorldPosIlluminated(NightField, NightElements, TargetPos, true, 6.0f));
 	}
 
+	// 5. Exact 2D Grid DDA RaycastHeightField25D: zero tunneling across 320-cell (320m) 1-cell-thin wall & diagonal corner seam
+	{
+		FWSFBattleField25D LongField;
+		LongField.Initialize(320, 12, 100.0f, FVector2f::ZeroVector);
+		const uint8 StaticMask = static_cast<uint8>(EWSFCellObstacleFlags::StaticBlock);
+
+		// Place a single 1-cell-thin (100cm) wall column at X = 183 (a fixed 128-sample ray over 31,000cm would step 242cm and tunnel straight through!)
+		for (int32 Y = 0; Y < 12; ++Y)
+		{
+			LongField.GetCellMutable(183, Y).ObstacleFlags |= StaticMask;
+		}
+
+		float HitFraction = 1.0f;
+		FIntPoint BlockedCell(INDEX_NONE, INDEX_NONE);
+		const bool bHitThinWall = LongField.RaycastHeightField25D(
+			FVector3f(50.0f, 550.0f, 120.0f),
+			FVector3f(31550.0f, 550.0f, 120.0f),
+			20.0f,
+			StaticMask,
+			HitFraction,
+			BlockedCell);
+		TestTrue(TEXT("315m DDA raycast reliably hits 1-cell-thin wall at X=183 without tunneling"), bHitThinWall);
+		TestEqual(TEXT("Blocked cell X is exact 183"), BlockedCell.X, 183);
+
+		// Diagonal corner-touching wall seam at (5,5) and (4,6) must block diagonal ray from (2.5, 3.5) -> (7.5, 8.5)
+		FWSFBattleField25D CornerField;
+		CornerField.Initialize(12, 12, 100.0f, FVector2f::ZeroVector);
+		CornerField.GetCellMutable(5, 4).ObstacleFlags |= StaticMask;
+		CornerField.GetCellMutable(4, 5).ObstacleFlags |= StaticMask;
+
+		const bool bHitDiagonalSeam = CornerField.RaycastHeightField25D(
+			FVector3f(250.0f, 250.0f, 100.0f),
+			FVector3f(750.0f, 750.0f, 100.0f),
+			10.0f,
+			StaticMask,
+			HitFraction,
+			BlockedCell);
+		TestTrue(TEXT("Exact 45-degree diagonal ray is blocked by corner-touching dual wall seam"), bHitDiagonalSeam);
+	}
+
+	// 6. KxK Multi-Cell Clearance (1x1 vs 2x2 vs 3x3) & Multi-Terrain Cost Routing in FWSFFlowField25D
+	{
+		FWSFBattleField25D GateField;
+		GateField.Initialize(20, 20, 100.0f, FVector2f::ZeroVector);
+		const uint8 WallFlag = static_cast<uint8>(EWSFCellObstacleFlags::StaticBlock);
+
+		// Build a north-south wall along X = 10 with three distinct openings:
+		// - Y = 2:       1-cell narrow gap (100cm, only K=1 infantry fits)
+		// - Y = 7..8:    2-cell bridge (200cm, K=1 and K=2 cart fit; K=3 siege tower blocked)
+		// - Y = 14..16:  3-cell main gate (300cm, K=1, K=2, and K=3 siege tower all fit)
+		for (int32 Y = 0; Y < 20; ++Y)
+		{
+			const bool bIn1CellGap = (Y == 2);
+			const bool bIn2CellBridge = (Y >= 7 && Y <= 8);
+			const bool bIn3CellMainGate = (Y >= 14 && Y <= 16);
+			if (!bIn1CellGap && !bIn2CellBridge && !bIn3CellMainGate)
+			{
+				GateField.GetCellMutable(10, Y).ObstacleFlags |= WallFlag;
+			}
+		}
+
+		FWSFFlowFieldCostParams Params;
+		TArray<uint8> ClearanceMap;
+		FWSFFlowField25D::ComputeTrueClearanceMap(GateField, Params, 4, ClearanceMap);
+		TestEqual(TEXT("1-cell gap (10,2) has TrueClearance == 1"), static_cast<int32>(ClearanceMap[GateField.GetCellIndex(10, 2)]), 1);
+		TestTrue(TEXT("3-cell gate (9,14) supports TrueClearance >= 3"), ClearanceMap[GateField.GetCellIndex(9, 14)] >= 3);
+
+		const FIntPoint GoalEast(16, 2); // Goal right behind the 1-cell gap at Y=2!
+		FWSFFlowField25D FlowK1, FlowK2, FlowK3;
+
+		Params.RequiredClearanceCells = 1;
+		FlowK1.GenerateFlowField(GateField, TConstArrayView<FIntPoint>(&GoalEast, 1), Params);
+
+		Params.RequiredClearanceCells = 2;
+		FlowK2.GenerateFlowField(GateField, TConstArrayView<FIntPoint>(&GoalEast, 1), Params);
+
+		Params.RequiredClearanceCells = 3;
+		FlowK3.GenerateFlowField(GateField, TConstArrayView<FIntPoint>(&GoalEast, 1), Params);
+
+		// West start near Y=2 (X=4, Y=2):
+		// - K=1 heads straight +X through the 1-cell gap at Y=2;
+		// - K=2 rejects the 1-cell gap and steers +Y toward the 2-cell bridge at Y=7..8;
+		// - K=3 rejects both 1-cell gap & 2-cell bridge (unreachable at bridge anchor (10,7)), routing all the way to Y=14..16!
+		const FVector2f StartWestPos = GateField.CellToWorldCenter(4, 2);
+		const FVector2f DirK1 = FlowK1.SampleFlowVector(GateField, StartWestPos);
+		const FVector2f DirK2 = FlowK2.SampleFlowVector(GateField, StartWestPos);
+
+		TestTrue(TEXT("1x1 Infantry steers directly +X through 1-cell gap"), DirK1.X > 0.85f);
+		TestFalse(TEXT("2x2 Cart marks 1-cell gap (10,2) unreachable"), FlowK2.IsCellReachable(10, 2));
+		TestTrue(TEXT("2x2 Cart marks 2-cell bridge anchor (10,7) reachable"), FlowK2.IsCellReachable(10, 7));
+		TestTrue(TEXT("2x2 Cart at (4,2) detours +Y toward 2-cell bridge"), DirK2.Y > 0.35f);
+
+		TestFalse(TEXT("3x3 Siege Tower marks 2-cell bridge anchor (10,7) unreachable"), FlowK3.IsCellReachable(10, 7));
+		TestTrue(TEXT("3x3 Siege Tower marks 3-cell main gate anchor (10,14) reachable"), FlowK3.IsCellReachable(10, 14));
+		TestTrue(TEXT("3x3 Siege Tower west side is reachable via 3-cell gate"), FlowK3.IsWorldPosReachable(GateField, GateField.CellToWorldCenter(5, 5)));
+
+		// Verify terrain palette costs: Swamp (Idx 1 = 4.0x) vs Paved Highway (Idx 2 = 0.5x) vs Forbidden Cliff-Marsh (Idx 3 = 0.0f)
+		FWSFBattleField25D TerrainField;
+		TerrainField.Initialize(16, 10, 100.0f, FVector2f::ZeroVector);
+		for (int32 X = 2; X <= 13; ++X)
+		{
+			TerrainField.GetCellMutable(X, 5).TerrainPaletteIndex = 1; // Direct line Y=5 is heavy Swamp (4.0x)
+			TerrainField.GetCellMutable(X, 7).TerrainPaletteIndex = 2; // Slight detour Y=7 is fast Highway (0.5x)
+			TerrainField.GetCellMutable(X, 2).TerrainPaletteIndex = 3; // Y=2 is Impassable Marsh (0.0f)
+		}
+
+		const float PaletteCosts[4] = { 1.0f, 4.0f, 0.5f, 0.0f };
+		FWSFFlowFieldCostParams TerrainCostParams;
+		TerrainCostParams.PaletteTraversalCosts = TConstArrayView<float>(PaletteCosts, 4);
+
+		const FIntPoint TerrainGoal(14, 5);
+		FWSFFlowField25D TerrainFlow;
+		TerrainFlow.GenerateFlowField(TerrainField, TConstArrayView<FIntPoint>(&TerrainGoal, 1), TerrainCostParams);
+
+		TestFalse(TEXT("Impassable terrain palette entry (cost 0.0) is unreachable"), TerrainFlow.IsCellReachable(6, 2));
+		const FVector2f DetourSteer = TerrainFlow.SampleFlowVector(TerrainField, TerrainField.CellToWorldCenter(2, 5));
+		TestTrue(TEXT("Unit at (2,5) steers +Y onto fast 0.5x Highway at Y=7 to bypass 4.0x Swamp"), DetourSteer.Y > 0.25f);
+	}
+
 	return true;
 }
 
@@ -1344,6 +1466,70 @@ bool FWSFM1SpatialHash2000UnitsTest::RunTest(const FString& Parameters)
 	AppendBuffer.Add(-999);
 	SpatialHash.QueryRadius(FVector2f::ZeroVector, 400.0f, AgentPositions, AppendBuffer);
 	TestEqual(TEXT("QueryRadius preserves pre-existing element at index 0"), AppendBuffer[0], -999);
+
+	// Dual-Tier Heterogeneous Radii Test: 2,000 standard soldiers (35~50cm) + 12 giant siege engines (190~240cm)
+	{
+		TArray<float> AgentRadii;
+		AgentRadii.SetNumUninitialized(NumAgents);
+		for (int32 Index = 0; Index < NumAgents; ++Index)
+		{
+			// Every 170th unit (12 units total) is an oversized siege ram / war elephant (radius > 0.65 * 250 = 162.5cm)
+			AgentRadii[Index] = (Index % 170 == 0)
+				? Rng.FRandRange(190.0f, 240.0f)
+				: Rng.FRandRange(35.0f, 50.0f);
+		}
+
+		SpatialHash.RebuildWithRadii(AgentPositions, AgentRadii);
+		TestEqual(TEXT("Dual-tier hash isolated exact 12 giant siege units"), SpatialHash.GetLargeTierAgentCount(), 12);
+		TestTrue(TEXT("Small-tier max radius stays <= 50cm (unbloated by 240cm siege units)"),
+			SpatialHash.GetMaxSmallTierRadius() <= 50.01f);
+
+		// Verify QueryOverlappingDiscs matches 100% brute-force disc-disc overlap, including small soldiers right next to giant siege units!
+		for (int32 TestCase = 0; TestCase < 24; ++TestCase)
+		{
+			const int32 RefIdx = (TestCase < 12) ? (TestCase * 170) : Rng.RandRange(0, NumAgents - 1);
+			// Place a small 40cm probe soldier 210cm away from a giant siege engine (outside narrow 90cm reach, inside 40 + 200 = 240cm contact!)
+			const FVector2f ProbeCenter = (TestCase < 12)
+				? (AgentPositions[RefIdx] + FVector2f(205.0f, 0.0f))
+				: AgentPositions[RefIdx];
+			const float ProbeRadius = 40.0f;
+			const int32 IgnoreIdx = (TestCase < 12) ? INDEX_NONE : RefIdx;
+
+			HashResults.Reset();
+			BruteForceResults.Reset();
+
+			SpatialHash.QueryOverlappingDiscs(ProbeCenter, ProbeRadius, AgentPositions, AgentRadii, HashResults, IgnoreIdx);
+
+			for (int32 AgentIdx = 0; AgentIdx < NumAgents; ++AgentIdx)
+			{
+				if (AgentIdx == IgnoreIdx)
+				{
+					continue;
+				}
+				const float CombinedR = ProbeRadius + AgentRadii[AgentIdx];
+				if (FVector2f::DistSquared(AgentPositions[AgentIdx], ProbeCenter) <= (CombinedR * CombinedR))
+				{
+					BruteForceResults.Add(AgentIdx);
+				}
+			}
+
+			HashResults.Sort();
+			BruteForceResults.Sort();
+
+			if (!TestEqual(TEXT("Heterogeneous QueryOverlappingDiscs count matches brute-force (zero duplicates, zero missed giants)"),
+				HashResults.Num(), BruteForceResults.Num()))
+			{
+				return false;
+			}
+			for (int32 i = 0; i < BruteForceResults.Num(); ++i)
+			{
+				if (!TestEqual(TEXT("Heterogeneous overlapping disc index matches brute-force"), HashResults[i], BruteForceResults[i]))
+				{
+					return false;
+				}
+			}
+		}
+	}
 
 	return true;
 }
@@ -1495,6 +1681,98 @@ bool FWSFM1CityGridAndCampaignGraphTest::RunTest(const FString& Parameters)
 			Graph.AreArmiesCollidingOnEdgeNormalized(1, 0.48f, 0.52f, 5.0f));
 		TestFalse(TEXT("Normalized edge progress outside world radius"),
 			Graph.AreArmiesCollidingOnEdgeNormalized(1, 0.40f, 0.52f, 5.0f));
+
+		// 3. Multi-Terrain Weighted & Water-Restricted Strategic A* + CityGrid Order-Independent Checksum
+		{
+			FWSFCityGrid2D CityOrderA, CityOrderB;
+			CityOrderA.Initialize(8, 8);
+			CityOrderB.Initialize(8, 8);
+			CityOrderA.PlaceBuilding(300, FIntPoint(5, 5), FIntPoint(2, 2), 0);
+			CityOrderA.PlaceBuilding(100, FIntPoint(0, 0), FIntPoint(2, 1), 0);
+			CityOrderB.PlaceBuilding(100, FIntPoint(0, 0), FIntPoint(2, 1), 0);
+			CityOrderB.PlaceBuilding(300, FIntPoint(5, 5), FIntPoint(2, 2), 0);
+
+			FWSFChecksum CsCityA, CsCityB;
+			CityOrderA.AppendChecksum(CsCityA);
+			CityOrderB.AppendChecksum(CsCityB);
+			TestEqual(TEXT("Sorted PlacedBuildings yields identical CityGrid checksum regardless of placement order"),
+				CsCityA.Finalize(), CsCityB.Finalize());
+
+			// Build 3 parallel routes between WestPort(10) and EastCapital(20):
+			// - Edge 101 via RiverPort(11): Waterway, total length = 60 + 60 = 120
+			// - Edge 103 via MountainPass(12): MountainPath, total length = 80 + 80 = 160
+			// - Edge 105 via ImperialPost(13): Highway, total length = 110 + 110 = 220
+			FWSFCampaignGraph TerrainGraph;
+			const FWSFGraphNodeId NWest(10), NRiver(11), NMountain(12), NPost(13), NEast(20);
+			TerrainGraph.AddOrUpdateNode({ NWest,     FVector2f(0.0f, 0.0f),    Tag_Node_Capital.GetTag(), GroupA, false });
+			TerrainGraph.AddOrUpdateNode({ NRiver,    FVector2f(50.0f, -20.0f), Tag_Node_Capital.GetTag(), GroupA, false });
+			TerrainGraph.AddOrUpdateNode({ NMountain, FVector2f(50.0f, 40.0f),  Tag_Node_Pass.GetTag(),    GroupA, false });
+			TerrainGraph.AddOrUpdateNode({ NPost,     FVector2f(50.0f, 100.0f), Tag_Node_Capital.GetTag(), GroupA, false });
+			TerrainGraph.AddOrUpdateNode({ NEast,     FVector2f(100.0f, 0.0f),  Tag_Node_Capital.GetTag(), GroupA, false });
+
+			TerrainGraph.AddOrUpdateEdge({ 101, NWest, NRiver,    60.0f,  Tag_Road_Waterway.GetTag(), true });
+			TerrainGraph.AddOrUpdateEdge({ 102, NRiver, NEast,    60.0f,  Tag_Road_Waterway.GetTag(), true });
+			TerrainGraph.AddOrUpdateEdge({ 103, NWest, NMountain, 80.0f,  Tag_Road_Mountain.GetTag(), true });
+			TerrainGraph.AddOrUpdateEdge({ 104, NMountain, NEast, 80.0f,  Tag_Road_Mountain.GetTag(), true });
+			TerrainGraph.AddOrUpdateEdge({ 105, NWest, NPost,     110.0f, Tag_Road_Highway.GetTag(),  true });
+			TerrainGraph.AddOrUpdateEdge({ 106, NPost, NEast,     110.0f, Tag_Road_Highway.GetTag(),  true });
+
+			// Case A: Heavy Cavalry Corps (Waterway = 0.0f forbidden, Mountain = 2.0f -> 320, Highway = 0.6f -> 132)
+			const FWSFGraphTerrainCostEntry CavalryCosts[] =
+			{
+				{ Tag_Road_Waterway.GetTag(), 0.0f },
+				{ Tag_Road_Mountain.GetTag(), 2.0f },
+				{ Tag_Road_Highway.GetTag(),  0.6f }
+			};
+			FWSFGraphPathParams CavalryParams;
+			CavalryParams.MovingGroupId = GroupA;
+			CavalryParams.TerrainCostMultipliers = CavalryCosts;
+
+			float TotalCost = 0.0f;
+			TestTrue(TEXT("Cavalry finds optimal terrain-weighted route"),
+				TerrainGraph.FindShortestPathAStar(NWest, NEast, CavalryParams, NodePath, EdgePath, &TotalCost));
+			TestTrue(TEXT("Cavalry forbids Waterway and routes via fast 0.6x Highway (NPost)"),
+				NodePath.Num() == 3 && NodePath[1] == NPost);
+			TestEqual(TEXT("Cavalry weighted path cost equals 220 * 0.6 = 132.0"), TotalCost, 132.0f, 1e-2f);
+
+			// Case B: Mountain Vanguard (Waterway = 0.0f forbidden, Mountain = 0.55f -> 88, Highway = 1.0f -> 220)
+			const FWSFGraphTerrainCostEntry MountainCosts[] =
+			{
+				{ Tag_Road_Waterway.GetTag(), 0.0f },
+				{ Tag_Road_Mountain.GetTag(), 0.55f },
+				{ Tag_Road_Highway.GetTag(),  1.0f }
+			};
+			FWSFGraphPathParams MountainParams;
+			MountainParams.MovingGroupId = GroupA;
+			MountainParams.TerrainCostMultipliers = MountainCosts;
+			TestTrue(TEXT("Mountain Vanguard finds shortcut over MountainPath"),
+				TerrainGraph.FindShortestPathAStar(NWest, NEast, MountainParams, NodePath, EdgePath, &TotalCost));
+			TestTrue(TEXT("Mountain Vanguard selects NMountain"), NodePath.Num() == 3 && NodePath[1] == NMountain);
+			TestEqual(TEXT("Mountain Vanguard cost equals 160 * 0.55 = 88.0"), TotalCost, 88.0f, 1e-2f);
+
+			// Case C: Amphibious Army with directional river current (Downstream West->East = 0.5x -> 60; Upstream East->West = 3.0x -> 360 > Highway 220!)
+			FWSFGraphPathParams RiverParams;
+			RiverParams.MovingGroupId = GroupA;
+			RiverParams.MinPossibleCustomCostScale = 0.5f;
+			RiverParams.CustomEdgeCostScaleFn = [](const FWSFGraphEdge& Edge, FWSFGraphNodeId FromNode, FWSFGraphNodeId /*ToNode*/) -> float
+			{
+				if (Edge.RoadTerrainTag == Tag_Road_Waterway.GetTag())
+				{
+					return (FromNode == Edge.NodeA) ? 0.5f : 3.0f;
+				}
+				return 1.0f;
+			};
+
+			TestTrue(TEXT("Downstream march selects fast Waterway"),
+				TerrainGraph.FindShortestPathAStar(NWest, NEast, RiverParams, NodePath, EdgePath, &TotalCost));
+			TestTrue(TEXT("Downstream uses NRiver"), NodePath.Num() == 3 && NodePath[1] == NRiver);
+			TestEqual(TEXT("Downstream cost is 120 * 0.5 = 60.0"), TotalCost, 60.0f, 1e-2f);
+
+			TestTrue(TEXT("Upstream return march avoids 3.0x river current and takes MountainPath (160 < 360)"),
+				TerrainGraph.FindShortestPathAStar(NEast, NWest, RiverParams, NodePath, EdgePath, &TotalCost));
+			TestTrue(TEXT("Upstream switches to NMountain"), NodePath.Num() == 3 && NodePath[1] == NMountain);
+			TestEqual(TEXT("Upstream land cost is 160.0"), TotalCost, 160.0f, 1e-2f);
+		}
 	}
 
 	return true;

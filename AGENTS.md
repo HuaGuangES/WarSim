@@ -33,7 +33,7 @@
 ## 2. 10 模块架构边界（`WarSimFramework.uplugin`）
 
 1. **`WSFCore`**：最底层零业务概念纯核心——强类型 64 位世代句柄生成宏（`WSFHandleTypes.h` 零具体业务句柄，各业务句柄按领域就近声明于上层模块）、零碎片保序对象池 `TWSFGenerationalArena`、30Hz 纯整数逻辑帧时钟与日程时钟、严格 IEEE-754 纯多项式浮点库 `WSFFloatMath` 与 `FWSFDeterministicRng` / `FWSFChecksum`、引用计数 `FWSFTagCountLedger` 与有序六阶段七运算限时属性修饰器（`FlatAdd / PercentAdd / FinalMultiply / FinalFlatAdd / ClampMin / ClampMax / Override`；各模块日志分类均内聚在各自模块的 `WSF<Module>Module.h` 中；原生业务标签按 `WSFTags::<子域>::*` 嵌套命名空间就近下放至所属领域模块）。
-2. **`WSFSpatial`**：2.5D 可形变战场高度场与 `RaycastHeightField25D` 射线遮挡、2.5D 流场寻路、零分配 2D 空间哈希、2D 城建网格、点线图 A*。
+2. **`WSFSpatial`**：2.5D 可形变战场高度场与精确 2D 网格 DDA `RaycastHeightField25D` 射线遮挡、支持 `KxK` 多格净空（True Clearance）与多地形行动代价的 2.5D 流场寻路、支持异构巨型单位双层分桶且多线程只读安全的零分配 2D 空间哈希、确定性有序 2D 城建网格、多地形加权/水陆禁行点线图 A*。
 3. **`WSFEnvironment`（“外合内分”单模块四子域）**：内部严格划分为 `Terrain/`（地形配置与形变）、`Hydrology/`（浅水漫灌与冰封破冰）、`Weather/`（天气风场与子夜照明网格）、`Elements/`（地表元素反应矩阵），由 `FWSFEnvironmentSimulator` 按 5Hz 确定性协调并支持 `FWSFEnvironmentSolverToggles` 独立开关。
 4. **`WSFUnit`**：兵种显式物理/战术能力表（`WSFTroopTypes`）、武将属性与成长结构（`WSFHeroTypes`）、军师技/武将技统一多轨时间轴资产（`UWSFSkillDataAsset`）。
 5. **`WSFBattle`**：6 大高内聚子系统编译单元——`Formation`（阵型槽位）、`Kinematics`（SC2 双向质量分离推挤与主将随军纪律）、`Combat`（平射/抛射双轨 3D 弹道、朝向倍率、按编制人数归一化的士气系统）、`Skills`（技能时间轴执行器）、`AI`（`IWSFBattleAIDirector`）、`Simulation`（帧管线编排）。
@@ -69,6 +69,6 @@
    - 在 6 个纯数据/仿真模块（`WSFCore` / `WSFSpatial` / `WSFEnvironment` / `WSFUnit` / `WSFBattle` / `WSFCampaign`）中，`.cpp` 实现须包裹在 `WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT` / `WSF_PRAGMA_END_DETERMINISTIC_FLOAT` 作用域内以禁用隐式 FMA。
    - 仿真模块中允许使用纯 IEEE-754 四则/比较/开方函数（如 `FMath::Min / Max / Clamp / Abs / Lerp / Sqrt`），但**严禁**调用依赖操作系统 `libm` 的超越函数、硬件近似指令与引擎非确定性随机源：
      - 禁用 `FMath::Sin / Cos / SinCos / Tan / Asin / Acos / Atan / Atan2 / Exp / Loge / Log2 / Pow / Fmod` $\rightarrow$ 一律改用 **`WSFFloatMath::SinCosRad / SinRad / CosRad / Atan2Rad / WrapAnglePi / ExpDecayFactor`**；
-     - 禁用 `FMath::InvSqrtEst` $\rightarrow$ 改用精确 `1.0f / FMath::Sqrt(...)`；
+     - 禁用 `FMath::InvSqrtEst` 与 `FMath::InvSqrt` $\rightarrow$ 改用精确 `1.0f / FMath::Sqrt(...)`；
      - 禁用 `FMath::Rand / FRand / RandRange / FRandRange / VRand` 与 `FRandomStream` $\rightarrow$ 一律改用 **`FWSFDeterministicRng`**。
    - 自动化测试 `WarSim.M1.PluginPurityAndDeterminismAudit` 会在每次回归测试时扫描源码，拦截任何违规调用与 `/Game/` 路径污染（当前已封板锁定 `WSFCore`、`WSFSpatial`、`WSFUnit`、`WSFCampaign`；待 `WSFEnvironment` 与 `WSFBattle` 打磨完毕后同步纳入封板列表）。

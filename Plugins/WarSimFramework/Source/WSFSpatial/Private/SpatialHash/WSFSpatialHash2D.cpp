@@ -1,7 +1,11 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "SpatialHash/WSFSpatialHash2D.h"
+
+#include "Determinism/WSFFloatDeterminism.h"
 #include "HAL/UnrealMemory.h"
+
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 void FWSFSpatialHash2D::Initialize(
 	FVector2f InOrigin2D,
@@ -14,6 +18,8 @@ void FWSFSpatialHash2D::Initialize(
 	InvCellSize = 1.0f / CellSize;
 	GridWidth = FMath::Max(0, InGridWidth);
 	GridHeight = FMath::Max(0, InGridHeight);
+	IndexedAgentCount = 0;
+	MaxSmallTierRadius = 0.0f;
 
 	const int32 TotalCells = GridWidth * GridHeight;
 	CellHeads.SetNumUninitialized(TotalCells, EAllowShrinking::No);
@@ -24,13 +30,18 @@ void FWSFSpatialHash2D::Initialize(
 	}
 
 	NextAgentInCell.Reset();
+	LargeAgentIndices.Reset();
 }
 
-void FWSFSpatialHash2D::ReserveAgents(int32 MaxAgents)
+void FWSFSpatialHash2D::ReserveAgents(int32 MaxAgents, int32 ExpectedLargeAgents)
 {
 	if (MaxAgents > 0)
 	{
 		NextAgentInCell.Reserve(MaxAgents);
+	}
+	if (ExpectedLargeAgents > 0)
+	{
+		LargeAgentIndices.Reserve(ExpectedLargeAgents);
 	}
 }
 
@@ -38,8 +49,11 @@ void FWSFSpatialHash2D::Reset()
 {
 	GridWidth = 0;
 	GridHeight = 0;
+	IndexedAgentCount = 0;
+	MaxSmallTierRadius = 0.0f;
 	CellHeads.Reset();
 	NextAgentInCell.Reset();
+	LargeAgentIndices.Reset();
 }
 
 void FWSFSpatialHash2D::Rebuild(TConstArrayView<FVector2f> AgentPositions)
@@ -54,6 +68,9 @@ void FWSFSpatialHash2D::Rebuild(TConstArrayView<FVector2f> AgentPositions)
 	FMemory::Memset(CellHeads.GetData(), 0xFF, sizeof(int32) * static_cast<SIZE_T>(TotalCells));
 
 	const int32 NumAgents = AgentPositions.Num();
+	IndexedAgentCount = NumAgents;
+	MaxSmallTierRadius = 0.0f;
+	LargeAgentIndices.Reset();
 	NextAgentInCell.SetNumUninitialized(NumAgents, EAllowShrinking::No);
 	if (NumAgents == 0)
 	{
@@ -76,6 +93,71 @@ void FWSFSpatialHash2D::Rebuild(TConstArrayView<FVector2f> AgentPositions)
 	}
 }
 
+void FWSFSpatialHash2D::RebuildWithRadii(
+	TConstArrayView<FVector2f> AgentPositions,
+	TConstArrayView<float> AgentRadii,
+	float LargeRadiusThreshold)
+{
+	if (!IsInitialized())
+	{
+		return;
+	}
+
+	if (AgentRadii.IsEmpty())
+	{
+		Rebuild(AgentPositions);
+		return;
+	}
+
+	const int32 TotalCells = CellHeads.Num();
+	static_assert(INDEX_NONE == -1, "Memset 0xFF assumes INDEX_NONE == -1");
+	FMemory::Memset(CellHeads.GetData(), 0xFF, sizeof(int32) * static_cast<SIZE_T>(TotalCells));
+
+	const int32 NumAgents = FMath::Min(AgentPositions.Num(), AgentRadii.Num());
+	IndexedAgentCount = NumAgents;
+	MaxSmallTierRadius = 0.0f;
+	LargeAgentIndices.Reset();
+	NextAgentInCell.SetNumUninitialized(NumAgents, EAllowShrinking::No);
+	if (NumAgents == 0)
+	{
+		return;
+	}
+
+	const float EffectiveThreshold = (LargeRadiusThreshold > KINDA_SMALL_NUMBER)
+		? LargeRadiusThreshold
+		: (CellSize * 0.65f);
+
+	int32* RESTRICT HeadsData = CellHeads.GetData();
+	int32* RESTRICT NextData = NextAgentInCell.GetData();
+	const FVector2f* RESTRICT PosData = AgentPositions.GetData();
+	const float* RESTRICT RadiiData = AgentRadii.GetData();
+
+	float ObservedMaxSmallR = 0.0f;
+
+	for (int32 AgentIdx = 0; AgentIdx < NumAgents; ++AgentIdx)
+	{
+		const float AgentR = FMath::Max(0.0f, RadiiData[AgentIdx]);
+		if (AgentR > EffectiveThreshold)
+		{
+			NextData[AgentIdx] = INDEX_NONE;
+			LargeAgentIndices.Add(AgentIdx);
+		}
+		else
+		{
+			ObservedMaxSmallR = FMath::Max(ObservedMaxSmallR, AgentR);
+			const FVector2f Pos = PosData[AgentIdx];
+			const int32 CellX = WorldToClampedCellX(Pos.X);
+			const int32 CellY = WorldToClampedCellY(Pos.Y);
+			const int32 CellIdx = CellY * GridWidth + CellX;
+
+			NextData[AgentIdx] = HeadsData[CellIdx];
+			HeadsData[CellIdx] = AgentIdx;
+		}
+	}
+
+	MaxSmallTierRadius = ObservedMaxSmallR;
+}
+
 void FWSFSpatialHash2D::QueryRadius(
 	FVector2f Center,
 	float Radius,
@@ -83,7 +165,7 @@ void FWSFSpatialHash2D::QueryRadius(
 	TArray<int32>& OutNeighbors,
 	int32 IgnoreAgentIndex) const
 {
-	if (!IsInitialized() || Radius < 0.0f || NextAgentInCell.IsEmpty() || AgentPositions.IsEmpty())
+	if (!IsInitialized() || Radius < 0.0f || IndexedAgentCount <= 0 || AgentPositions.IsEmpty())
 	{
 		return;
 	}
@@ -94,7 +176,7 @@ void FWSFSpatialHash2D::QueryRadius(
 	const int32 MaxCellY = WorldToClampedCellY(Center.Y + Radius);
 
 	const float RadiusSq = Radius * Radius;
-	const int32 MaxSafeAgentCount = FMath::Min(AgentPositions.Num(), NextAgentInCell.Num());
+	const int32 MaxSafeAgentCount = FMath::Min(AgentPositions.Num(), IndexedAgentCount);
 
 	const int32* RESTRICT HeadsData = CellHeads.GetData();
 	const int32* RESTRICT NextData = NextAgentInCell.GetData();
@@ -121,4 +203,69 @@ void FWSFSpatialHash2D::QueryRadius(
 			}
 		}
 	}
+
+	// 若通过 RebuildWithRadii 启用了巨型层分桶，同步检查巨型层圆心距离以保持点查询语义 100% 完备无重无漏
+	const int32 NumLarge = LargeAgentIndices.Num();
+	if (NumLarge > 0)
+	{
+		const int32* RESTRICT LargeData = LargeAgentIndices.GetData();
+		for (int32 LargeSlot = 0; LargeSlot < NumLarge; ++LargeSlot)
+		{
+			const int32 AgentIdx = LargeData[LargeSlot];
+			if (AgentIdx != IgnoreAgentIndex && AgentIdx >= 0 && AgentIdx < MaxSafeAgentCount)
+			{
+				if (FVector2f::DistSquared(PosData[AgentIdx], Center) <= RadiusSq)
+				{
+					OutNeighbors.Add(AgentIdx);
+				}
+			}
+		}
+	}
 }
+
+void FWSFSpatialHash2D::QueryOverlappingDiscs(
+	FVector2f QueryCenter,
+	float QueryRadius,
+	TConstArrayView<FVector2f> AgentPositions,
+	TConstArrayView<float> AgentRadii,
+	TArray<int32>& OutOverlappingAgents,
+	int32 IgnoreAgentIndex) const
+{
+	ForEachOverlappingDisc(
+		QueryCenter,
+		QueryRadius,
+		AgentPositions,
+		AgentRadii,
+		IgnoreAgentIndex,
+		[&OutOverlappingAgents](int32 HitIndex)
+		{
+			OutOverlappingAgents.Add(HitIndex);
+		});
+}
+
+void FWSFSpatialHash2D::AppendChecksum(FWSFChecksum& Checksum) const
+{
+	Checksum.AddVector2f(Origin2D);
+	Checksum.AddFloat(CellSize);
+	Checksum.AddInt32(GridWidth);
+	Checksum.AddInt32(GridHeight);
+	Checksum.AddInt32(IndexedAgentCount);
+	Checksum.AddFloat(MaxSmallTierRadius);
+	Checksum.AddInt32(CellHeads.Num());
+	for (const int32 Head : CellHeads)
+	{
+		Checksum.AddInt32(Head);
+	}
+	Checksum.AddInt32(NextAgentInCell.Num());
+	for (const int32 Next : NextAgentInCell)
+	{
+		Checksum.AddInt32(Next);
+	}
+	Checksum.AddInt32(LargeAgentIndices.Num());
+	for (const int32 LargeIdx : LargeAgentIndices)
+	{
+		Checksum.AddInt32(LargeIdx);
+	}
+}
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT
