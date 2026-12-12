@@ -20,6 +20,8 @@
 #include "Misc/Paths.h"
 #include "NativeGameplayTags.h"
 #include "Navigation/WSFFlowField25D.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
 #include "SpatialHash/WSFSpatialHash2D.h"
 #include "Tags/WSFEnvironmentTags.h"
 #include "Tags/WSFUnitTags.h"
@@ -53,6 +55,90 @@ namespace WSFM1Tests
 	struct FTestArenaHandle
 	{
 		WSF_IMPLEMENT_RAW_ID_HANDLE_BODY(FTestArenaHandle)
+	};
+
+	/** 带精确构造/析构计数追踪与 FArchive 序列化的测试元素（验证 TTypeCompatibleBytes 原位生命周期与存读档）。 */
+	struct FTestArenaItem
+	{
+		int32 Durability = 0;
+		int32* LiveCounterPtr = nullptr;
+
+		FTestArenaItem() = default;
+
+		explicit FTestArenaItem(int32 InDurability, int32* InCounter = nullptr)
+			: Durability(InDurability)
+			, LiveCounterPtr(InCounter)
+		{
+			if (LiveCounterPtr)
+			{
+				++(*LiveCounterPtr);
+			}
+		}
+
+		FTestArenaItem(const FTestArenaItem& Other)
+			: Durability(Other.Durability)
+			, LiveCounterPtr(Other.LiveCounterPtr)
+		{
+			if (LiveCounterPtr)
+			{
+				++(*LiveCounterPtr);
+			}
+		}
+
+		FTestArenaItem(FTestArenaItem&& Other) noexcept
+			: Durability(Other.Durability)
+			, LiveCounterPtr(Other.LiveCounterPtr)
+		{
+			Other.LiveCounterPtr = nullptr;
+		}
+
+		FTestArenaItem& operator=(const FTestArenaItem& Other)
+		{
+			if (this != &Other)
+			{
+				if (LiveCounterPtr)
+				{
+					--(*LiveCounterPtr);
+				}
+				Durability = Other.Durability;
+				LiveCounterPtr = Other.LiveCounterPtr;
+				if (LiveCounterPtr)
+				{
+					++(*LiveCounterPtr);
+				}
+			}
+			return *this;
+		}
+
+		FTestArenaItem& operator=(FTestArenaItem&& Other) noexcept
+		{
+			if (this != &Other)
+			{
+				if (LiveCounterPtr)
+				{
+					--(*LiveCounterPtr);
+				}
+				Durability = Other.Durability;
+				LiveCounterPtr = Other.LiveCounterPtr;
+				Other.LiveCounterPtr = nullptr;
+			}
+			return *this;
+		}
+
+		~FTestArenaItem()
+		{
+			if (LiveCounterPtr)
+			{
+				--(*LiveCounterPtr);
+				LiveCounterPtr = nullptr;
+			}
+		}
+
+		friend FArchive& operator<<(FArchive& Ar, FTestArenaItem& Item)
+		{
+			Ar << Item.Durability;
+			return Ar;
+		}
 	};
 
 	/** Runs fixed-step simulation at arbitrary float TimeScale until TargetTicks are executed and returns deterministic integrated value. */
@@ -424,55 +510,101 @@ bool FWSFM1CoreDeterminismHandlesAndTagModifiersTest::RunTest(const FString& Par
 		TestEqual(TEXT("Atan2Rad(0, 0) safely returns +0.0f"), WSFFloatMath::ToCanonicalBits(WSFFloatMath::Atan2Rad(0.0f, 0.0f)), 0u);
 	}
 
-	// 3. Generational Handles + TWSFGenerationalArena: ABA protection & deterministic slot-ascending traversal (zero domain coupling)
+	// 3. Generational Handles + TWSFGenerationalArena: in-place lifecycle, ABA safety, ReleaseIf, deep copy & FArchive Save/Load
 	{
-		struct FTestArenaItem
+		int32 LiveInstanceCounter = 0;
 		{
-			int32 Durability = 0;
-		};
+			TWSFGenerationalArena<FTestArenaItem, FTestArenaHandle> Arena;
+			Arena.Reserve(2); // Intentionally small so 3rd/4th Emplace triggers TArray growth reallocation!
+			TestEqual(TEXT("Reserve(2) constructs 0 TElement instances"), LiveInstanceCounter, 0);
 
-		TWSFGenerationalArena<FTestArenaItem, FTestArenaHandle> Arena;
-		Arena.Reserve(8);
+			const FTestArenaHandle H0 = Arena.Emplace(100, &LiveInstanceCounter);
+			const FTestArenaHandle H1 = Arena.Emplace(200, &LiveInstanceCounter);
+			const FTestArenaHandle H2 = Arena.Emplace(300, &LiveInstanceCounter); // Triggers TArray<FSlot> move-reallocation!
+			const FTestArenaHandle HExtra = Arena.AllocateWith([&LiveInstanceCounter](FTestArenaHandle /*H*/, FTestArenaItem& Item)
+			{
+				Item = FTestArenaItem(50, &LiveInstanceCounter);
+			});
 
-		FTestArenaItem* Ptr0 = nullptr;
-		FTestArenaItem* Ptr1 = nullptr;
-		FTestArenaItem* Ptr2 = nullptr;
-		const FTestArenaHandle H0 = Arena.Allocate(&Ptr0);
-		const FTestArenaHandle H1 = Arena.Allocate(&Ptr1);
-		const FTestArenaHandle H2 = Arena.Allocate(&Ptr2);
-		Ptr0->Durability = 100;
-		Ptr1->Durability = 200;
-		Ptr2->Durability = 300;
+			TestEqual(TEXT("Arena has 4 alive items"), Arena.NumAlive(), 4);
+			TestEqual(TEXT("Exact 4 live C++ instances after reallocation"), LiveInstanceCounter, 4);
+			TestEqual(TEXT("H1 index is 1, generation is 1"), H1.GetIndex(), 1);
+			TestEqual(TEXT("H1 initial generation is 1"), H1.GetGeneration(), 1);
 
-		TestEqual(TEXT("Arena has 3 alive items"), Arena.NumAlive(), 3);
-		TestEqual(TEXT("H1 index is 1, generation is 1"), H1.GetIndex(), 1);
-		TestEqual(TEXT("H1 initial generation is 1"), H1.GetGeneration(), 1);
+			// Destroy H1 (slot 1) -> must immediately run ~FTestArenaItem()!
+			TestTrue(TEXT("Release(H1) succeeds"), Arena.Release(H1));
+			TestEqual(TEXT("Release immediately destructed 1 instance (4 -> 3)"), LiveInstanceCounter, 3);
+			TestFalse(TEXT("Double Release(H1) safely fails"), Arena.Release(H1));
+			TestFalse(TEXT("Stale handle H1 is immediately invalid"), Arena.IsValidHandle(H1));
+			TestNull(TEXT("TryGet(stale H1) returns nullptr"), Arena.TryGet(H1));
 
-		// Destroy H1 (slot 1), then allocate H3 -> must deterministically reuse lowest free slot (1) with Generation 2
-		TestTrue(TEXT("Release(H1) succeeds"), Arena.Release(H1));
-		TestFalse(TEXT("Double Release(H1) safely fails"), Arena.Release(H1));
-		TestFalse(TEXT("Stale handle H1 is immediately invalid"), Arena.IsValidHandle(H1));
-		TestNull(TEXT("TryGet(stale H1) returns nullptr"), Arena.TryGet(H1));
+			// Allocate H3 -> deterministically reuses lowest free slot (1) with Generation 2
+			const FTestArenaHandle H3 = Arena.Emplace(999, &LiveInstanceCounter);
+			TestEqual(TEXT("H3 reuses slot index 1"), H3.GetIndex(), 1);
+			TestEqual(TEXT("H3 increments generation to 2"), H3.GetGeneration(), 2);
+			TestTrue(TEXT("H1 != H3 despite sharing slot index 1"), H1 != H3);
+			TestNull(TEXT("ABA check: stale H1 still returns nullptr after slot reuse"), Arena.TryGet(H1));
+			TestEqual(TEXT("New H3 reads 999 durability"), Arena.GetChecked(H3).Durability, 999);
 
-		FTestArenaItem* Ptr3 = nullptr;
-		const FTestArenaHandle H3 = Arena.Allocate(&Ptr3);
-		Ptr3->Durability = 999;
+			// Batch conditional prune via ReleaseIf (prune items with Durability < 100 -> removes HExtra at slot 3)
+			const int32 BatchPruned = Arena.ReleaseIf([](FTestArenaHandle /*H*/, const FTestArenaItem& Item)
+			{
+				return Item.Durability < 100;
+			});
+			TestEqual(TEXT("ReleaseIf pruned 1 low-durability item"), BatchPruned, 1);
+			TestFalse(TEXT("Pruned HExtra is now invalid"), Arena.IsValidHandle(HExtra));
+			TestEqual(TEXT("Live C++ instances dropped back to 3"), LiveInstanceCounter, 3);
 
-		TestEqual(TEXT("H3 reuses slot index 1"), H3.GetIndex(), 1);
-		TestEqual(TEXT("H3 increments generation to 2"), H3.GetGeneration(), 2);
-		TestTrue(TEXT("H1 != H3 despite sharing slot index 1"), H1 != H3);
-		TestNull(TEXT("ABA check: stale H1 still returns nullptr after slot reuse"), Arena.TryGet(H1));
-		TestEqual(TEXT("New H3 reads 999 durability"), Arena.GetChecked(H3).Durability, 999);
+			TArray<int32> VisitedDurabilities;
+			Arena.ForEachAlive([&VisitedDurabilities](FTestArenaHandle /*Handle*/, const FTestArenaItem& Elem)
+			{
+				VisitedDurabilities.Add(Elem.Durability);
+			});
+			TestEqual(TEXT("ForEachAlive visits all 3 alive slots"), VisitedDurabilities.Num(), 3);
+			TestEqual(TEXT("Slot 0 visited first"), VisitedDurabilities[0], 100);
+			TestEqual(TEXT("Reused Slot 1 visited second in ascending slot order"), VisitedDurabilities[1], 999);
+			TestEqual(TEXT("Slot 2 visited third"), VisitedDurabilities[2], 300);
 
-		TArray<int32> VisitedDurabilities;
-		Arena.ForEachAlive([&VisitedDurabilities](FTestArenaHandle /*Handle*/, const FTestArenaItem& Elem)
-		{
-			VisitedDurabilities.Add(Elem.Durability);
-		});
-		TestEqual(TEXT("ForEachAlive visits all 3 alive slots"), VisitedDurabilities.Num(), 3);
-		TestEqual(TEXT("Slot 0 visited first"), VisitedDurabilities[0], 100);
-		TestEqual(TEXT("Reused Slot 1 visited second in ascending slot order"), VisitedDurabilities[1], 999);
-		TestEqual(TEXT("Slot 2 visited third"), VisitedDurabilities[2], 300);
+			// Deep copy snapshot + Checksum + FArchive binary Save/Load roundtrip
+			const TWSFGenerationalArena<FTestArenaItem, FTestArenaHandle> SnapshotCopy = Arena;
+			TestEqual(TEXT("Deep-copied snapshot duplicated 3 live instances (3 -> 6)"), LiveInstanceCounter, 6);
+
+			auto HashArenaItem = [](FWSFChecksum& Cs, FTestArenaHandle H, const FTestArenaItem& Item)
+			{
+				H.AppendChecksum(Cs);
+				Cs.AddInt32(Item.Durability);
+			};
+
+			FWSFChecksum PreSaveChecksum;
+			Arena.AppendChecksum(PreSaveChecksum, HashArenaItem);
+
+			TArray<uint8> SaveBytes;
+			{
+				FMemoryWriter Writer(SaveBytes, /*bIsPersistent=*/true);
+				Writer << Arena;
+			}
+
+			TWSFGenerationalArena<FTestArenaItem, FTestArenaHandle> LoadedArena;
+			{
+				FMemoryReader Reader(SaveBytes, /*bIsPersistent=*/true);
+				Reader << LoadedArena;
+			}
+
+			FWSFChecksum PostLoadChecksum;
+			LoadedArena.AppendChecksum(PostLoadChecksum, HashArenaItem);
+			TestEqual(TEXT("Loaded arena checksum matches pre-save arena bit-for-bit"),
+				PostLoadChecksum.Finalize(), PreSaveChecksum.Finalize());
+			TestTrue(TEXT("Saved handle H0 valid in LoadedArena"), LoadedArena.IsValidHandle(H0));
+			TestTrue(TEXT("Saved v2 handle H3 valid in LoadedArena"), LoadedArena.IsValidHandle(H3));
+			TestFalse(TEXT("Stale v1 handle H1 remains invalid in LoadedArena"), LoadedArena.IsValidHandle(H1));
+			TestFalse(TEXT("Pruned handle HExtra remains invalid in LoadedArena"), LoadedArena.IsValidHandle(HExtra));
+
+			// Next allocation in LoadedArena must reuse pruned slot 3 at Generation 2!
+			const FTestArenaHandle HNextAfterLoad = LoadedArena.Emplace(777);
+			TestEqual(TEXT("Post-load allocation reuses slot 3"), HNextAfterLoad.GetIndex(), 3);
+			TestEqual(TEXT("Post-load reused slot 3 preserved Generation 2"), HNextAfterLoad.GetGeneration(), 2);
+		}
+		TestEqual(TEXT("Destroying arenas destructed 100% of tracked elements (zero leaks)"), LiveInstanceCounter, 0);
 	}
 
 	// 4. Integer-Tick Clock Helpers, FWSFTagCountLedger ref-counting, and ExpireAtTick + Override Modifiers
