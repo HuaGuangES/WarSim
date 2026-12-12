@@ -219,7 +219,7 @@ bool FWSFBattleSimulation::SetSquadDeploymentPosition(FWSFSquadId SquadId, FVect
 		{
 			const FWSFBattleCell& TargetCell = BattleField.GetCell(TargetCellCoord);
 			if (TargetCell.IsBlocked()
-				|| (TargetCell.WaterDepth >= WSFBattleSimInternal::DeepWaterImpassableDepth && !TargetCell.ElementState.bFrozenSurface))
+				|| (TargetCell.WaterDepth >= WSFBattleSimInternal::DeepWaterImpassableDepth && TargetCell.HasLiquidWater()))
 			{
 				return false;
 			}

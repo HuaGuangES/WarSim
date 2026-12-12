@@ -480,6 +480,7 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 		const uint8 ElemIdx = FWSFElementalSurfaceSolver::ResolveElementTagToIndex(Key.TargetElementOrWeatherTag);
 		const EWSFBuiltinElementType BuiltinElem = static_cast<EWSFBuiltinElementType>(ElemIdx);
 
+		EnvironmentSimulator.EnsureSized(BattleField.GetNumCells());
 		// 1. Built-in surface elements (Fire, FlammableOil, DenseSmoke, MudBog): delegate directly to ElementalSolver + ReactionMatrix
 		if (!bFreezeTag && BuiltinElem != EWSFBuiltinElementType::None)
 		{
@@ -488,6 +489,7 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 			{
 				bModified = EnvironmentSimulator.ElementalSolver.ApplySurfaceElementCircle(
 					BattleField,
+					EnvironmentSimulator.GetElementCellsMutable(),
 					Center,
 					EffectiveRadius,
 					BuiltinElem,
@@ -507,6 +509,7 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 						{
 							bModified |= EnvironmentSimulator.ElementalSolver.ApplySurfaceElementCircle(
 								BattleField,
+								EnvironmentSimulator.GetElementCellsMutable(),
 								CellPos,
 								BattleField.CellSize * 0.6f,
 								BuiltinElem,
@@ -520,6 +523,7 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 
 			if (bModified)
 			{
+				EnvironmentSimulator.SyncSpatialFlagsAndHazardCosts(BattleField);
 				++TerrainRenderRevision;
 				bFlowFieldsDirty = true;
 			}
@@ -541,15 +545,16 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 				}
 
 				FWSFBattleCell& Cell = BattleField.GetCellMutable(CellX, CellY);
+				FWSFCellElementState& Elem = GetCellElementMutable(CellX, CellY);
 				bool bHandledByMatrix = false;
 
 				if (ReactionMatrix != nullptr && Key.TargetElementOrWeatherTag.IsValid())
 				{
 					const FWSFElementReactionRule* MatchedRule = nullptr;
-					if (Cell.ElementState.HasActiveElement())
+					if (Elem.HasActiveElement())
 					{
 						const FGameplayTag ActiveElemTag = FWSFElementalSurfaceSolver::ResolveBuiltinElementToTag(
-							static_cast<EWSFBuiltinElementType>(Cell.ElementState.ElementIndex));
+							static_cast<EWSFBuiltinElementType>(Elem.ElementIndex));
 						if (ActiveElemTag.IsValid())
 						{
 							MatchedRule = ReactionMatrix->FindMatchingRule(Key.TargetElementOrWeatherTag, ActiveElemTag);
@@ -575,37 +580,37 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 						const uint8 ResultElemIdx = FWSFElementalSurfaceSolver::ResolveElementTagToIndex(MatchedRule->ResultingElementTag);
 						if (MatchedRule->bFreezesWater && Cell.WaterDepth > 5.0f)
 						{
-							Cell.ElementState.bFrozenSurface = 1;
+							Elem.bFrozenSurface = 1;
 						}
 						if (MatchedRule->bBreaksFrozenIce)
 						{
-							Cell.ElementState.bFrozenSurface = 0;
+							Elem.bFrozenSurface = 0;
 						}
 						if (ResultElemIdx != 0)
 						{
-							Cell.ElementState.ElementIndex = ResultElemIdx;
-							Cell.ElementState.Intensity = 220;
-							Cell.ElementState.RemainingTicks = static_cast<uint16>(FMath::Clamp(MatchedRule->ResultDurationTicks, 1, 65535));
-							Cell.ElementState.bEmitsLight = (ResultElemIdx == static_cast<uint8>(EWSFBuiltinElementType::Fire)) ? 1 : 0;
+							Elem.ElementIndex = ResultElemIdx;
+							Elem.Intensity = 220;
+							Elem.RemainingTicks = static_cast<uint16>(FMath::Clamp(MatchedRule->ResultDurationTicks, 1, 65535));
+							Elem.bEmitsLight = (ResultElemIdx == static_cast<uint8>(EWSFBuiltinElementType::Fire)) ? 1 : 0;
 						}
 						if (MatchedRule->bCreatesSmokeOcclusion)
 						{
-							Cell.ElementState.bObscuredBySmoke = 1;
+							Elem.bObscuredBySmoke = 1;
 						}
 						if (MatchedRule->bScorchesTerrainOnBurnout && ResultElemIdx == 0)
 						{
-							Cell.ElementState.bScorchedInert = 1;
+							Elem.bScorchedInert = 1;
 						}
 					}
 				}
 
 				if (!bHandledByMatrix && bFreezeTag && Cell.WaterDepth > 5.0f)
 				{
-					Cell.ElementState.bFrozenSurface = 1;
-					if (Cell.ElementState.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire))
+					Elem.bFrozenSurface = 1;
+					if (Elem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire))
 					{
-						Cell.ElementState.ClearActiveElement();
-						Cell.ElementState.bObscuredBySmoke = 0;
+						Elem.ClearActiveElement();
+						Elem.bObscuredBySmoke = 0;
 					}
 					bModifiedAnyCell = true;
 				}
@@ -614,6 +619,7 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 
 		if (bModifiedAnyCell)
 		{
+			EnvironmentSimulator.SyncSpatialFlagsAndHazardCosts(BattleField);
 			++TerrainRenderRevision;
 			bFlowFieldsDirty = true;
 		}

@@ -187,7 +187,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		{
 			return true;
 		}
-		return BattleField.IsWorldPosIlluminated(Units.Pos2D[TargetIdx], true, 6.0f);
+		return IsWorldPosIlluminated(Units.Pos2D[TargetIdx], 6.0f);
 	};
 
 	// 1. Melee strikes, Ranged projectile launches & F4 live target tracking
@@ -485,9 +485,9 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				}
 
 				const FIntPoint MidCellCoord = BattleField.WorldToCell((AttackerPos + TargetPos) * 0.5f);
-				const bool bSmokeOccluded = AttackerCell.ElementState.bObscuredBySmoke
-					|| TargetCell.ElementState.bObscuredBySmoke
-					|| (BattleField.IsValidCell(MidCellCoord) && BattleField.GetCell(MidCellCoord).ElementState.bObscuredBySmoke);
+				const bool bSmokeOccluded = AttackerCell.HasObstacleFlag(EWSFCellObstacleFlags::VisionObscured)
+					|| TargetCell.HasObstacleFlag(EWSFCellObstacleFlags::VisionObscured)
+					|| (BattleField.IsValidCell(MidCellCoord) && BattleField.GetCell(MidCellCoord).HasObstacleFlag(EWSFCellObstacleFlags::VisionObscured));
 				if (bSmokeOccluded)
 				{
 					AccuracyPenalty += 0.35f;
@@ -795,8 +795,10 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					const float ShatterRadius = FMath::Max(BattleField.CellSize * 0.85f, Proj.SplashRadius);
 					const float MinShatterDepth = EnvironmentSimulator.HydrologyConfig.IceShatterMinWaterDepth + KINDA_SMALL_NUMBER;
 
+					EnvironmentSimulator.EnsureSized(BattleField.GetNumCells());
 					if (EnvironmentSimulator.HydrologySolver.ShatterFrozenIceCircle(
 						BattleField,
+						EnvironmentSimulator.GetElementCellsMutable(),
 						ImpactXY,
 						ShatterRadius,
 						MinShatterDepth,

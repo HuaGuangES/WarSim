@@ -27,6 +27,7 @@ void FWSFFlowField25D::Reset()
 
 float FWSFFlowField25D::EvaluateCellBaseCostMultiplier(
 	const FWSFBattleCell& Cell,
+	int32 CellIndex,
 	const FWSFFlowFieldCostParams& CostParams,
 	bool& bOutPassable)
 {
@@ -48,8 +49,8 @@ float FWSFFlowField25D::EvaluateCellBaseCostMultiplier(
 		}
 	}
 
-	// Liquid water depth passability & wading penalty (frozen surface bypasses liquid wading).
-	if (Cell.HasWater() && !Cell.ElementState.bFrozenSurface)
+	// Liquid water depth passability & wading penalty (SolidSurfaceBridge such as frozen ice/pontoon bypasses liquid wading).
+	if (Cell.HasLiquidWater())
 	{
 		if (!CostParams.bAllowDeepWater && Cell.WaterDepth >= CostParams.DeepWaterThreshold)
 		{
@@ -64,9 +65,13 @@ float FWSFFlowField25D::EvaluateCellBaseCostMultiplier(
 		}
 	}
 
-	if (Cell.ElementState.HasActiveElement() && CostParams.ActiveElementHazardPenalty > 0.0f)
+	if (CellIndex >= 0 && CellIndex < CostParams.ExternalCellCostPenalties.Num())
 	{
-		CostMultiplier += CostParams.ActiveElementHazardPenalty;
+		const float ExtraPenalty = CostParams.ExternalCellCostPenalties[CellIndex];
+		if (ExtraPenalty > 0.0f)
+		{
+			CostMultiplier += ExtraPenalty;
+		}
 	}
 
 	bOutPassable = true;
@@ -126,7 +131,7 @@ void FWSFFlowField25D::GenerateFlowField(
 		}
 
 		bool bGoalPassable = false;
-		EvaluateCellBaseCostMultiplier(CellData[GoalIndex], CostParams, bGoalPassable);
+		EvaluateCellBaseCostMultiplier(CellData[GoalIndex], GoalIndex, CostParams, bGoalPassable);
 		if (!bGoalPassable)
 		{
 			continue;
@@ -158,7 +163,7 @@ void FWSFFlowField25D::GenerateFlowField(
 		const int32 CurrY = CurrIndex / GridWidth;
 		const FWSFBattleCell& CurrCell = CellData[CurrIndex];
 		bool bCurrPassableDummy = true;
-		const float CurrBaseMultiplier = EvaluateCellBaseCostMultiplier(CurrCell, CostParams, bCurrPassableDummy);
+		const float CurrBaseMultiplier = EvaluateCellBaseCostMultiplier(CurrCell, CurrIndex, CostParams, bCurrPassableDummy);
 
 		for (int32 Dir = 0; Dir < 8; ++Dir)
 		{
@@ -180,7 +185,7 @@ void FWSFFlowField25D::GenerateFlowField(
 
 			const FWSFBattleCell& NeighborCell = CellData[NeighborIndex];
 			bool bNeighborPassable = false;
-			const float NeighborBaseMultiplier = EvaluateCellBaseCostMultiplier(NeighborCell, CostParams, bNeighborPassable);
+			const float NeighborBaseMultiplier = EvaluateCellBaseCostMultiplier(NeighborCell, NeighborIndex, CostParams, bNeighborPassable);
 			if (!bNeighborPassable)
 			{
 				continue;
@@ -200,10 +205,12 @@ void FWSFFlowField25D::GenerateFlowField(
 				const int32 FlankBX = CurrX;
 				const int32 FlankBY = CurrY + DY;
 
+				const int32 FlankAIdx = FlankAY * GridWidth + FlankAX;
+				const int32 FlankBIdx = FlankBY * GridWidth + FlankBX;
 				bool bFlankAPassable = false;
 				bool bFlankBPassable = false;
-				EvaluateCellBaseCostMultiplier(CellData[FlankAY * GridWidth + FlankAX], CostParams, bFlankAPassable);
-				EvaluateCellBaseCostMultiplier(CellData[FlankBY * GridWidth + FlankBX], CostParams, bFlankBPassable);
+				EvaluateCellBaseCostMultiplier(CellData[FlankAIdx], FlankAIdx, CostParams, bFlankAPassable);
+				EvaluateCellBaseCostMultiplier(CellData[FlankBIdx], FlankBIdx, CostParams, bFlankBPassable);
 
 				if (!bFlankAPassable || !bFlankBPassable
 					|| !Field.CanTraverseBetweenAdjacentCells(NX, NY, FlankAX, FlankAY, CostParams.MaxClimbHeightDelta)

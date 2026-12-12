@@ -191,6 +191,7 @@ void FWSFBattleSimulation::InitializeBattle(
 	LeftToRightFlowField.ReserveForGrid(BattleField.GridWidth, BattleField.GridHeight);
 	RightToLeftFlowField.ReserveForGrid(BattleField.GridWidth, BattleField.GridHeight);
 	EnvironmentSimulator.ReserveBuffers(BattleField.GetNumCells());
+	EnvironmentSimulator.SyncSpatialFlagsAndHazardCosts(BattleField);
 	QueryNeighborScratch.Reserve(128);
 
 	// 1. Spawn all participating troop squads around their DeployOffset2D
@@ -352,7 +353,7 @@ void FWSFBattleSimulation::InitializeBattle(
 		if (BattleField.IsValidCell(SpawnCell))
 		{
 			const FWSFBattleCell& CellObj = BattleField.GetCell(SpawnCell);
-			if (CellObj.IsBlocked() || (CellObj.WaterDepth >= WSFBattleSimInternal::DeepWaterImpassableDepth && !CellObj.ElementState.bFrozenSurface))
+			if (CellObj.IsBlocked() || (CellObj.WaterDepth >= WSFBattleSimInternal::DeepWaterImpassableDepth && CellObj.HasLiquidWater()))
 			{
 				for (int32 SearchR = 1; SearchR <= 8; ++SearchR)
 				{
@@ -364,7 +365,7 @@ void FWSFBattleSimulation::InitializeBattle(
 							if (BattleField.IsValidCell(SpawnCell.X + DX, SpawnCell.Y + DY))
 							{
 								const FWSFBattleCell& Candidate = BattleField.GetCell(SpawnCell.X + DX, SpawnCell.Y + DY);
-								if (!Candidate.IsBlocked() && (Candidate.WaterDepth < WSFBattleSimInternal::DeepWaterImpassableDepth || Candidate.ElementState.bFrozenSurface))
+								if (!Candidate.IsBlocked() && (Candidate.WaterDepth < WSFBattleSimInternal::DeepWaterImpassableDepth || !Candidate.HasLiquidWater()))
 								{
 									HeroSpawnPos = BattleField.CellToWorldCenter(SpawnCell.X + DX, SpawnCell.Y + DY);
 									bFoundSafe = true;
@@ -442,7 +443,7 @@ void FWSFBattleSimulation::InitializeBattle(
 					break;
 				}
 			}
-			Squad.bVisibleToEnemy = bAnyTorch || BattleField.IsWorldPosIlluminated(Squad.AnchorPos2D, true, 6.0f);
+			Squad.bVisibleToEnemy = bAnyTorch || IsWorldPosIlluminated(Squad.AnchorPos2D, 6.0f);
 		}
 	}
 }
@@ -613,11 +614,11 @@ void FWSFBattleSimulation::StepEnvironmentAutomata(float EnvDt)
 			continue;
 		}
 
-		const FWSFBattleCell& Cell = BattleField.GetCell(UnitCell);
-		if (Cell.ElementState.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire)
-			&& Cell.ElementState.RemainingTicks > 0)
+		const FWSFCellElementState& CellElem = GetCellElement(UnitCell);
+		if (CellElem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire)
+			&& CellElem.RemainingTicks > 0)
 		{
-			const float IntensityRatio = static_cast<float>(Cell.ElementState.Intensity) / 255.0f;
+			const float IntensityRatio = static_cast<float>(CellElem.Intensity) / 255.0f;
 			const float BurnDamage = (3.5f + 2.5f * IntensityRatio) * EnvStepScale;
 			Units.Health[UnitIdx] -= BurnDamage;
 			Units.HitFlashTimer[UnitIdx] = FMath::Max(Units.HitFlashTimer[UnitIdx], 0.14f);
@@ -894,8 +895,10 @@ void FWSFBattleSimulation::SandboxApplySurfaceElementCircle(
 		return;
 	}
 
+	EnvironmentSimulator.EnsureSized(BattleField.GetNumCells());
 	if (EnvironmentSimulator.ElementalSolver.ApplySurfaceElementCircle(
 		BattleField,
+		EnvironmentSimulator.GetElementCellsMutable(),
 		Center2D,
 		Radius,
 		Element,
@@ -903,6 +906,7 @@ void FWSFBattleSimulation::SandboxApplySurfaceElementCircle(
 		ReactionMatrix,
 		TerrainPalette))
 	{
+		EnvironmentSimulator.SyncSpatialFlagsAndHazardCosts(BattleField);
 		++TerrainRenderRevision;
 		bFlowFieldsDirty = true;
 	}

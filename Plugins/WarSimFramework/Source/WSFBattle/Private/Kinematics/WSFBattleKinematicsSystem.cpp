@@ -34,10 +34,12 @@ void FWSFBattleSimulation::RebuildSideFlowFields()
 		}
 	}
 
+	EnvironmentSimulator.SyncSpatialFlagsAndHazardCosts(BattleField);
+
 	FWSFFlowFieldCostParams CostParams;
 	CostParams.PaletteTraversalCosts = PaletteCosts;
 	CostParams.UphillSlopePenaltyScale = 2.0f;
-	CostParams.ActiveElementHazardPenalty = 10.0f;
+	CostParams.ExternalCellCostPenalties = EnvironmentSimulator.GetCellHazardCosts();
 	CostParams.DeepWaterThreshold = WSFBattleSimInternal::DeepWaterImpassableDepth;
 	CostParams.bAllowDeepWater = false;
 	CostParams.MaxClimbHeightDelta = WSFBattleSimInternal::DefaultMaxClimbDelta;
@@ -221,7 +223,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 		}
 		else
 		{
-			bool bIlluminatedOrTorch = BattleField.IsWorldPosIlluminated(Squad.AnchorPos2D, true, 6.0f);
+			bool bIlluminatedOrTorch = IsWorldPosIlluminated(Squad.AnchorPos2D, 6.0f);
 			if (!bIlluminatedOrTorch)
 			{
 				for (int32 MemberIdx : Squad.MemberUnitIndices)
@@ -782,16 +784,17 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 				EnvironmentSpeedMult *= (TraversalCost > 0.05f) ? (1.0f / TraversalCost) : 0.35f;
 			}
 
-			if (Cell.ElementState.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::MudBog))
+			const FWSFCellElementState& CellElem = GetCellElement(CurCellCoord);
+			if (CellElem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::MudBog))
 			{
 				EnvironmentSpeedMult *= bIsCavalry ? 0.40f : 0.68f;
 			}
 
-			if (Cell.HasWater() && !Cell.ElementState.bFrozenSurface)
+			if (Cell.HasLiquidWater())
 			{
 				EnvironmentSpeedMult *= bIsCavalry ? 0.48f : 0.65f;
 			}
-			else if (Cell.ElementState.bFrozenSurface)
+			else if (CellElem.bFrozenSurface)
 			{
 				EnvironmentSpeedMult *= 0.92f;
 			}
@@ -895,8 +898,9 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 					{
 						OutEffectiveChargeMult *= TerrainPalette[Cell.TerrainPaletteIndex]->CavalryChargeMomentumMultiplier;
 					}
-					if (Cell.ElementState.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::MudBog)
-						|| (Cell.HasWater() && !Cell.ElementState.bFrozenSurface))
+					const FWSFCellElementState& CellElem = GetCellElement(CellCoord);
+					if (CellElem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::MudBog)
+						|| Cell.HasLiquidWater())
 					{
 						OutEffectiveChargeMult *= 0.45f;
 					}
@@ -1265,7 +1269,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 		{
 			return false;
 		}
-		if (DestCell.WaterDepth >= WSFBattleSimInternal::DeepWaterImpassableDepth && !DestCell.ElementState.bFrozenSurface)
+		if (DestCell.WaterDepth >= WSFBattleSimInternal::DeepWaterImpassableDepth && DestCell.HasLiquidWater())
 		{
 			return false;
 		}

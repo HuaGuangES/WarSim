@@ -952,10 +952,11 @@ namespace WSFVisualDebugInternal
 						for (int32 Cx = BlockX; Cx < EndX; ++Cx)
 						{
 							const FWSFBattleCell& Cell = Field.GetCell(Cx, Cy);
-							const bool bFire = Cell.ElementState.HasActiveElement()
-								&& Cell.ElementState.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire);
+							const FWSFCellElementState& CellElem = Sim.GetCellElement(Cx, Cy);
+							const bool bFire = CellElem.HasActiveElement()
+								&& CellElem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire);
 							if (!Cell.HasObstacleFlag(EWSFCellObstacleFlags::LightSource)
-								&& (Cell.ElementState.bEmitsLight || bFire))
+								&& (CellElem.bEmitsLight || bFire))
 							{
 								EmittingCentroid += Field.CellToWorldCenter(Cx, Cy);
 								++EmittingCount;

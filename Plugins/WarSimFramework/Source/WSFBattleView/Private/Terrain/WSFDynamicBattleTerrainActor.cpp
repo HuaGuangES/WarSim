@@ -10,12 +10,12 @@
 #include "DynamicMesh/MeshNormals.h"
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Engine/World.h"
-#include "Environment/WSFEnvironmentTypes.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Tags/WSFGameplayTags.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "WSFBattleEnvironmentState.h"
 #include "WSFBattleWorldSubsystem.h"
+#include "WSFEnvironmentTypes.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFDynamicBattleTerrainActor)
 
@@ -343,9 +343,10 @@ void AWSFDynamicBattleTerrainActor::BuildNightIlluminationGrid(const FWSFBattleS
 		for (int32 Cx = 0; Cx < Field.GridWidth; ++Cx)
 		{
 			const FWSFBattleCell& Cell = Field.GetCell(Cx, Cy);
-			const bool bIsFire = Cell.ElementState.HasActiveElement()
-				&& Cell.ElementState.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire);
-			if (Cell.HasObstacleFlag(EWSFCellObstacleFlags::LightSource) || Cell.ElementState.bEmitsLight || bIsFire)
+			const FWSFCellElementState& CellElem = Simulation.GetCellElement(Cx, Cy);
+			const bool bIsFire = CellElem.HasActiveElement()
+				&& CellElem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire);
+			if (Cell.HasObstacleFlag(EWSFCellObstacleFlags::LightSource) || CellElem.bEmitsLight || bIsFire)
 			{
 				SplatLightDisk(Field.CellToWorldCenter(Cx, Cy), BrazierRadius, 1.05f);
 			}
@@ -394,6 +395,7 @@ float AWSFDynamicBattleTerrainActor::ComputeCellVisualGroundHeight(const FWSFBat
 }
 
 FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
+	const FWSFBattleSimulation& Simulation,
 	const FWSFBattleField25D& Field,
 	const FWSFBattleEnvironmentState& Environment,
 	TConstArrayView<TObjectPtr<UWSFTerrainProfile>> ActiveTerrainPalette,
@@ -404,6 +406,7 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 	using namespace WSFTerrainPaletteColors;
 
 	const FWSFBattleCell& Cell = Field.GetCell(CellX, CellY);
+	const FWSFCellElementState& CellElem = Simulation.GetCellElement(CellX, CellY);
 
 	// Deterministic subtle spatial variation so large plains/plateaus read with organic depth
 	const uint32 HashVal = static_cast<uint32>(CellX * 73856093) ^ static_cast<uint32>(CellY * 19349663);
@@ -473,7 +476,7 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 		const float MudBlend = FMath::Clamp(Environment.AmbientWetness * 0.45f, 0.0f, 0.45f);
 		BaseColor = FMath::Lerp(BaseColor, MudBogBrown, MudBlend);
 	}
-	if (Environment.AmbientColdness > 0.35f && !Cell.ElementState.HasActiveElement())
+	if (Environment.AmbientColdness > 0.35f && !CellElem.HasActiveElement())
 	{
 		const float FrostBlend = FMath::Clamp((Environment.AmbientColdness - 0.35f) * 0.35f, 0.0f, 0.25f);
 		BaseColor = FMath::Lerp(BaseColor, FLinearColor(0.55f, 0.62f, 0.68f, 1.0f), FrostBlend);
@@ -498,17 +501,17 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 	}
 
 	// Scorched earth inertness after fire burnout
-	if (Cell.ElementState.bScorchedInert)
+	if (CellElem.bScorchedInert)
 	{
 		BaseColor = ScorchedEarthAsh;
 	}
 
 	// Active 5Hz physical surface elements
 	bool bSelfEmitsFireGlow = Cell.HasObstacleFlag(EWSFCellObstacleFlags::LightSource);
-	if (Cell.ElementState.HasActiveElement())
+	if (CellElem.HasActiveElement())
 	{
-		const EWSFBuiltinElementType ElemType = static_cast<EWSFBuiltinElementType>(Cell.ElementState.ElementIndex);
-		const float NormIntensity = FMath::Clamp(static_cast<float>(Cell.ElementState.Intensity) / 255.0f, 0.35f, 1.0f);
+		const EWSFBuiltinElementType ElemType = static_cast<EWSFBuiltinElementType>(CellElem.ElementIndex);
+		const float NormIntensity = FMath::Clamp(static_cast<float>(CellElem.Intensity) / 255.0f, 0.35f, 1.0f);
 
 		switch (ElemType)
 		{
@@ -532,7 +535,7 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 			break;
 		}
 	}
-	else if (Cell.ElementState.bObscuredBySmoke)
+	else if (CellElem.bObscuredBySmoke)
 	{
 		BaseColor = FMath::Lerp(BaseColor, SmokeVeilGrey, 0.55f);
 	}
@@ -545,7 +548,7 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 			const int32 FlatIdx = Field.GetCellIndex(CellX, CellY);
 			const float LightFactor = CachedCellLightBuffer.IsValidIndex(FlatIdx)
 				? FMath::Clamp(CachedCellLightBuffer[FlatIdx], 0.0f, 1.0f)
-				: (Field.IsWorldPosIlluminated(Field.CellToWorldCenter(CellX, CellY), true, 6.0f) ? 1.0f : 0.0f);
+				: (Simulation.IsWorldPosIlluminated(Field.CellToWorldCenter(CellX, CellY), 6.0f) ? 1.0f : 0.0f);
 
 			const FLinearColor DarkMidnightColor(
 				BaseColor.R * 0.21f,
@@ -618,6 +621,7 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 		for (int32 Cx = 0; Cx < Field.GridWidth; ++Cx)
 		{
 			CellGroundColors[Field.GetCellIndex(Cx, Cy)] = ComputeCellGroundColor(
+				Simulation,
 				Field,
 				Environment,
 				ActivePalette,
@@ -667,7 +671,7 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 
 								// Give active fire, obstacles, and cliffs stronger visual crispness at boundaries
 								float Weight = 1.0f;
-								if (TouchCell.ElementState.HasActiveElement())
+								if (Simulation.GetCellElement(Cx, Cy).HasActiveElement())
 								{
 									Weight = 2.6f;
 								}
@@ -758,12 +762,13 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 									}
 								}
 
-								if (TouchCell.WaterDepth > 1.0f || TouchCell.ElementState.bFrozenSurface)
+								const bool bTouchFrozen = Simulation.GetCellElement(Cx, Cy).bFrozenSurface != 0;
+								if (TouchCell.WaterDepth > 1.0f || bTouchFrozen)
 								{
 									WetSurfaceSum += TouchCell.BaseHeight + FMath::Max(TouchCell.WaterDepth, 6.0f);
 									MaxWaterDepth = FMath::Max(MaxWaterDepth, TouchCell.WaterDepth);
 									++WetCount;
-									if (TouchCell.ElementState.bFrozenSurface)
+									if (bTouchFrozen)
 									{
 										++FrozenCount;
 									}

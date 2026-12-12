@@ -6,9 +6,9 @@
 #include "BattleField/WSFBattleField25D.h"
 #include "Containers/ArrayView.h"
 #include "Engine/DataAsset.h"
-#include "Environment/WSFEnvironmentTypes.h"
 #include "GameplayTagContainer.h"
 #include "WSFBattleEnvironmentState.h"
+#include "WSFEnvironmentTypes.h"
 #include "WSFWeatherSystem.generated.h"
 
 /**
@@ -51,7 +51,7 @@ public:
 };
 
 /**
- * Decoupled weather transition & night-battle 2D illumination grid sub-solver.
+ * Decoupled weather transition & night-battle 2D illumination sub-solver.
  */
 class WSFENVIRONMENT_API FWSFWeatherSystem
 {
@@ -76,9 +76,21 @@ public:
 	 */
 	static void BuildIlluminationGrid(
 		const FWSFBattleField25D& Field,
+		TConstArrayView<FWSFCellElementState> ElementCells,
 		const FWSFBattleEnvironmentState& EnvState,
 		TConstArrayView<FVector2f> DynamicTorchPositions,
 		float BrazierRadiusCells,
 		float DynamicTorchRadiusCm,
 		TArray<float>& OutCellLightValues);
+
+	/**
+	 * Point query checking whether WorldPos2D is illuminated (returns true immediately in non-night battles;
+	 * in night battles scans cells within LightSourceRadiusCells for static LightSource or luminous active ElementCells).
+	 */
+	static bool IsWorldPosIlluminated(
+		const FWSFBattleField25D& Field,
+		TConstArrayView<FWSFCellElementState> ElementCells,
+		FVector2f WorldPos2D,
+		bool bIsNightBattle,
+		float LightSourceRadiusCells = 6.0f);
 };

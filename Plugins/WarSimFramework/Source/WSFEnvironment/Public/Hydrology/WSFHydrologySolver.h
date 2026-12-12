@@ -4,8 +4,9 @@
 
 #include "CoreMinimal.h"
 #include "BattleField/WSFBattleField25D.h"
-#include "Environment/WSFEnvironmentTypes.h"
+#include "Containers/ArrayView.h"
 #include "WSFBattleEnvironmentState.h"
+#include "WSFEnvironmentTypes.h"
 #include "WSFHydrologySolver.generated.h"
 
 /**
@@ -42,7 +43,7 @@ struct WSFENVIRONMENT_API FWSFHydrologyStepConfig
 };
 
 /**
- * Decoupled 5Hz hydrology & ice-surface sub-solver.
+ * Decoupled 5Hz hydrology & ice-surface sub-solver operating over FWSFBattleField25D and SoA ElementCells.
  * Maintains a reusable scratch buffer for zero per-step heap allocations.
  */
 class WSFENVIRONMENT_API FWSFHydrologySolver
@@ -52,10 +53,21 @@ public:
 	void ReserveBuffers(int32 NumCells);
 
 	/**
+	 * Executes one mass-conserving Jacobi hydrostatic floodwater redistribution step across liquid water-passable 4-neighbors.
+	 * Respects StaticBlock, WaterDam, SolidSurfaceBridge, and optional ElementCells bFrozenSurface flags.
+	 */
+	static void StepWaterFloodAutomata(
+		FWSFBattleField25D& Field,
+		TConstArrayView<FWSFCellElementState> ElementCells,
+		TArray<float>& ScratchWaterDeltaBuffer,
+		float FlowRate = 0.25f);
+
+	/**
 	 * Advances floodwater redistribution, sub-zero shallow-water freezing, and warm/fire-adjacent ice melting.
 	 */
 	void StepHydrology(
 		FWSFBattleField25D& Field,
+		TArrayView<FWSFCellElementState> ElementCells,
 		const FWSFBattleEnvironmentState& EnvState,
 		const FWSFHydrologyStepConfig& Config,
 		bool& bOutVisualChanged,
@@ -68,6 +80,7 @@ public:
 	 */
 	static bool ShatterFrozenIceCircle(
 		FWSFBattleField25D& Field,
+		TArrayView<FWSFCellElementState> ElementCells,
 		FVector2f Center2D,
 		float Radius,
 		float MinWaterDepth,

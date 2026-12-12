@@ -71,6 +71,7 @@ private:
 	void BuildNightIlluminationGrid(const FWSFBattleSimulation& Simulation);
 	float ComputeCellVisualGroundHeight(const FWSFBattleCell& Cell) const;
 	FLinearColor ComputeCellGroundColor(
+		const FWSFBattleSimulation& Simulation,
 		const FWSFBattleField25D& Field,
 		const FWSFBattleEnvironmentState& Environment,
 		TConstArrayView<TObjectPtr<UWSFTerrainProfile>> ActiveTerrainPalette,

@@ -6,7 +6,6 @@
 
 #include "BattleField/WSFBattleField25D.h"
 #include "Demo/WSFDemoBattleScenarioBuilder.h"
-#include "Environment/WSFEnvironmentTypes.h"
 #include "NativeGameplayTags.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Tags/WSFGameplayTags.h"
@@ -14,6 +13,7 @@
 #include "UObject/Package.h"
 #include "WSFBattleContracts.h"
 #include "WSFEnvironmentSimulator.h"
+#include "WSFEnvironmentTypes.h"
 
 namespace WSFM2Tests
 {
@@ -368,7 +368,7 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 
 	TestEqual(
 		TEXT("Origin cell (22,8) ignited to Fire"),
-		Sim.GetBattleField().GetCell(FireOriginCell).ElementState.ElementIndex,
+		Sim.GetCellElement(FireOriginCell).ElementIndex,
 		static_cast<uint8>(EWSFBuiltinElementType::Fire));
 
 	// Step 84 fixed ticks (2.8s = 14 environment steps @ 5Hz)
@@ -383,7 +383,7 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 	{
 		for (int32 Cx = 8; Cx <= 56; ++Cx)
 		{
-			const FWSFCellElementState& Elem = Sim.GetBattleField().GetCell(Cx, Cy).ElementState;
+			const FWSFCellElementState& Elem = Sim.GetCellElement(Cx, Cy);
 			const bool bBurnedOrBurning = (Elem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire)) || (Elem.bScorchedInert != 0);
 			if (!bBurnedOrBurning)
 			{
@@ -414,7 +414,7 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 		Sim.StepFixedTick(FixedDt30Hz);
 	}
 
-	const FWSFCellElementState& BurnedOutOrigin = Sim.GetBattleField().GetCell(FireOriginCell).ElementState;
+	const FWSFCellElementState& BurnedOutOrigin = Sim.GetCellElement(FireOriginCell);
 	TestTrue(TEXT("Burned-out origin cell transitions to bScorchedInert == 1"), BurnedOutOrigin.bScorchedInert != 0);
 	TestFalse(TEXT("Burned-out origin cell has no active fire remaining"), BurnedOutOrigin.HasActiveElement());
 
@@ -422,7 +422,7 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 	Sim.SandboxApplySurfaceElementCircle(FireOriginWorld, 120.0f, EWSFBuiltinElementType::Fire, 45);
 	TestNotEqual(
 		TEXT("Scorched inert cell refuses re-ignition"),
-		Sim.GetBattleField().GetCell(FireOriginCell).ElementState.ElementIndex,
+		Sim.GetCellElement(FireOriginCell).ElementIndex,
 		static_cast<uint8>(EWSFBuiltinElementType::Fire));
 
 	// 2. Ignite active fire downstream of the WaterDam, breach the dam, and verify floodwater quenches Fire into DenseSmoke!
@@ -430,7 +430,7 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 	Sim.SandboxApplySurfaceElementCircle(DownstreamFireCenter, 260.0f, EWSFBuiltinElementType::Fire, /*DurationTicks=*/140);
 	TestEqual(
 		TEXT("Downstream cell (15,21) is actively burning before dam breach"),
-		Sim.GetBattleField().GetCell(15, 21).ElementState.ElementIndex,
+		Sim.GetCellElement(15, 21).ElementIndex,
 		static_cast<uint8>(EWSFBuiltinElementType::Fire));
 
 	const FVector2f DamMin = Sim.GetBattleField().CellToWorldCenter(12, 18) - FVector2f(80.0f, 80.0f);
@@ -449,9 +449,10 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 			for (int32 Cx = 13; Cx <= 17; ++Cx)
 			{
 				const FWSFBattleCell& C = Sim.GetBattleField().GetCell(Cx, Cy);
+				const FWSFCellElementState& CElem = Sim.GetCellElement(Cx, Cy);
 				if (C.WaterDepth > 25.0f
-					&& C.ElementState.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::DenseSmoke)
-					&& C.ElementState.bObscuredBySmoke != 0)
+					&& CElem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::DenseSmoke)
+					&& CElem.bObscuredBySmoke != 0)
 				{
 					++CurrentSmokeCount;
 				}
@@ -886,7 +887,8 @@ bool FWSFM2Environment4SubSolversToggleAndRay25DTest::RunTest(const FString& Par
 		EnvSim.Toggles.bEnableHydrology = false;
 		EnvSim.Step5Hz(Field, EnvState, {}, Rng, 2.5f);
 		TestEqual(TEXT("Disabled Hydrology solver leaves neighbor dry"), Field.GetCell(4, 4).WaterDepth, 0.0f, KINDA_SMALL_NUMBER);
-		TestEqual(TEXT("Disabled Hydrology solver leaves water unfrozen"), static_cast<int32>(Field.GetCell(3, 4).ElementState.bFrozenSurface), 0);
+		TestEqual(TEXT("Disabled Hydrology solver leaves water unfrozen"),
+			static_cast<int32>(EnvSim.GetCellElement(Field.GetCellIndex(3, 4)).bFrozenSurface), 0);
 
 		// Re-enable Hydrology -> water floods & shallow water freezes under coldness
 		EnvSim.Toggles.bEnableHydrology = true;
@@ -896,7 +898,7 @@ bool FWSFM2Environment4SubSolversToggleAndRay25DTest::RunTest(const FString& Par
 		// Illumination grid splatting at Midnight
 		TArray<float> LightGrid;
 		const FVector2f TorchPos = Field.CellToWorldCenter(8, 4);
-		EnvSim.WeatherSystem.BuildIlluminationGrid(Field, EnvState, TConstArrayView<FVector2f>(&TorchPos, 1), 5.0f, 450.0f, LightGrid);
+		EnvSim.WeatherSystem.BuildIlluminationGrid(Field, EnvSim.GetElementCells(), EnvState, TConstArrayView<FVector2f>(&TorchPos, 1), 5.0f, 450.0f, LightGrid);
 		TestEqual(TEXT("Illumination grid matches cell count"), LightGrid.Num(), Field.GetNumCells());
 		TestTrue(TEXT("Cell at dynamic torch is brightly illuminated"), LightGrid[Field.GetCellIndex(8, 4)] > 0.85f);
 		TestTrue(TEXT("Distant unlit corner cell stays dark at Midnight"), LightGrid[Field.GetCellIndex(0, 0)] < 0.05f);

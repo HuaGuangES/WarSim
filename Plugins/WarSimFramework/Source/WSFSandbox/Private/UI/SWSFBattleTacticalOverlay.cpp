@@ -1470,17 +1470,19 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxWeatherPreset(int32 PresetIndex)
 			1.0f,
 			0.0f);
 		// Quench active surface fires into steam/mud bog on low ground for immediate tactile feedback
-		for (FWSFBattleCell& Cell : MutableField.Cells)
+		Sim.GetEnvironmentSimulator().EnsureSized(MutableField.GetNumCells());
+		for (FWSFCellElementState& Elem : Sim.GetEnvironmentSimulator().GetElementCellsMutable())
 		{
-			if (Cell.ElementState.HasActiveElement()
-				&& Cell.ElementState.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire))
+			if (Elem.HasActiveElement()
+				&& Elem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire))
 			{
-				Cell.ElementState.ElementIndex = static_cast<uint8>(EWSFBuiltinElementType::DenseSmoke);
-				Cell.ElementState.RemainingTicks = 30;
-				Cell.ElementState.bEmitsLight = 0;
-				Cell.ElementState.bObscuredBySmoke = 1;
+				Elem.ElementIndex = static_cast<uint8>(EWSFBuiltinElementType::DenseSmoke);
+				Elem.RemainingTicks = 30;
+				Elem.bEmitsLight = 0;
+				Elem.bObscuredBySmoke = 1;
 			}
 		}
+		Sim.GetEnvironmentSimulator().SyncSpatialFlagsAndHazardCosts(MutableField);
 		Sim.SandboxApplySurfaceElementCircle(FieldCenter, 650.0f, EWSFBuiltinElementType::MudBog, 140);
 		Sim.AnnounceBanner(FText::FromString(TEXT("暴雨倾盆 · 烈火熄灭、低地化泥！")), 2.5f);
 		break;
@@ -1492,13 +1494,15 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxWeatherPreset(int32 PresetIndex)
 			0.50f,
 			0.05f,
 			1.0f);
-		for (FWSFBattleCell& Cell : MutableField.Cells)
+		Sim.GetEnvironmentSimulator().EnsureSized(MutableField.GetNumCells());
+		for (int32 CellIdx = 0; CellIdx < MutableField.Cells.Num(); ++CellIdx)
 		{
-			if (Cell.HasWater())
+			if (MutableField.Cells[CellIdx].HasWater())
 			{
-				Cell.ElementState.bFrozenSurface = 1;
+				Sim.GetEnvironmentSimulator().GetElementCellsMutable()[CellIdx].bFrozenSurface = 1;
 			}
 		}
+		Sim.GetEnvironmentSimulator().SyncSpatialFlagsAndHazardCosts(MutableField);
 		Sim.AnnounceBanner(FText::FromString(TEXT("朔风凛冽 · 河道冰封可渡铁骑！")), 2.5f);
 		break;
 
@@ -1557,10 +1561,11 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxBreachDamFlood()
 			for (int32 Cx = FMath::Max(0, MinCell.X - 3); Cx <= FMath::Min(MutableField.GridWidth - 1, MaxCell.X + 3); ++Cx)
 			{
 				FWSFBattleCell& Cell = MutableField.GetCellMutable(Cx, Cy);
-				Cell.ElementState.bFrozenSurface = 0;
+				Sim.GetCellElementMutable(Cx, Cy).bFrozenSurface = 0;
 				Cell.WaterDepth = FMath::Max(Cell.WaterDepth, 210.0f);
 			}
 		}
+		Sim.GetEnvironmentSimulator().SyncSpatialFlagsAndHazardCosts(MutableField);
 	}
 	else
 	{
@@ -1572,10 +1577,11 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxBreachDamFlood()
 			{
 				FWSFBattleCell& Cell = MutableField.GetCellMutable(Cx, Cy);
 				Cell.ObstacleFlags &= ~static_cast<uint8>(EWSFCellObstacleFlags::WaterDam);
-				Cell.ElementState.bFrozenSurface = 0;
+				Sim.GetCellElementMutable(Cx, Cy).bFrozenSurface = 0;
 				Cell.WaterDepth += 240.0f;
 			}
 		}
+		Sim.GetEnvironmentSimulator().SyncSpatialFlagsAndHazardCosts(MutableField);
 	}
 
 	Sim.AnnounceBanner(FText::FromString(TEXT("决堤放水 · 浊浪排空淹没低地！")), 2.8f);

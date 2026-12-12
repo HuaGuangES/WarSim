@@ -501,7 +501,7 @@ void AWSFBattleSandboxHUD::DrawFloatingSquadPlates(
 		const bool bIsLeft = (Squad.FactionId == LeftFaction);
 
 		// Midnight "Light = Vision": hide distant unilluminated enemy squad plates
-		if (bIsNight && !bIsLeft && !Squad.bVisibleToEnemy && !Field.IsWorldPosIlluminated(Squad.AnchorPos2D, true, 6.5f))
+		if (bIsNight && !bIsLeft && !Squad.bVisibleToEnemy && !Simulation.IsWorldPosIlluminated(Squad.AnchorPos2D, 6.5f))
 		{
 			continue;
 		}
@@ -605,7 +605,7 @@ void AWSFBattleSandboxHUD::DrawHeroCommanderPlates(const FWSFBattleSimulation& S
 		const FVector2f HeroPos2D = Units.GetInterpolatedPos2D(Hero.UnitSoAIndex, InterpAlpha);
 		const bool bIsLeft = (Hero.FactionId == LeftFaction);
 
-		if (bIsNight && !bIsLeft && !Field.IsWorldPosIlluminated(HeroPos2D, true, 7.0f))
+		if (bIsNight && !bIsLeft && !Simulation.IsWorldPosIlluminated(HeroPos2D, 7.0f))
 		{
 			continue;
 		}

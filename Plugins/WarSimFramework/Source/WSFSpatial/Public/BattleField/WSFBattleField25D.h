@@ -3,21 +3,25 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Environment/WSFEnvironmentTypes.h"
 #include "WSFBattleField25D.generated.h"
 
 /**
- * Per-cell tactical obstacle & environmental structure bitflags on the 2.5D battlefield grid.
+ * Per-cell tactical obstacle & spatial traversal/visibility bitflags on the 2.5D battlefield grid.
+ * Purely geometric/spatial properties—contains zero coupling to elemental reaction rules.
  */
 UENUM(BlueprintType, Meta = (Bitflags, UseEnumValuesAsMaskValuesInEditor = "true"))
 enum class EWSFCellObstacleFlags : uint8
 {
-	None         = 0 UMETA(Hidden),
-	StaticBlock  = 1 << 0,
-	DynamicBlock = 1 << 1,
-	PartialCover = 1 << 2,
-	LightSource  = 1 << 3,
-	WaterDam     = 1 << 4
+	None               = 0 UMETA(Hidden),
+	StaticBlock        = 1 << 0,
+	DynamicBlock       = 1 << 1,
+	PartialCover       = 1 << 2,
+	LightSource        = 1 << 3,
+	WaterDam           = 1 << 4,
+	/** Solid load-bearing surface bridging over water (e.g., frozen ice sheet or pontoon bridge), bypassing liquid wading. */
+	SolidSurfaceBridge = 1 << 5,
+	/** Spatial line-of-sight obscuration flag (e.g., smoke screen / dense mist synced from upper environment layers). */
+	VisionObscured     = 1 << 6
 };
 ENUM_CLASS_FLAGS(EWSFCellObstacleFlags);
 
@@ -55,16 +59,12 @@ struct WSFSPATIAL_API FWSFBattleCell
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|BattleField")
 	uint8 bIsRamp : 1;
 
-	/** Physical/elemental surface state (fire, oil, ice, smoke, scorched inertness). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|BattleField")
-	FWSFCellElementState ElementState;
-
 	FWSFBattleCell()
 		: bIsRamp(0)
 	{
 	}
 
-	/** Total top surface elevation including water depth. */
+	/** Total top surface elevation including water column height. */
 	FORCEINLINE float GetSurfaceHeight() const
 	{
 		return BaseHeight + WaterDepth;
@@ -79,18 +79,16 @@ struct WSFSPATIAL_API FWSFBattleCell
 		return (ObstacleFlags & BlockingMask) != 0;
 	}
 
-	/** True when liquid floodwater can enter or exit this cell (not walled, dammed, or frozen solid). */
-	FORCEINLINE bool IsWaterFlowPassable() const
-	{
-		constexpr uint8 WaterBlockingMask = static_cast<uint8>(EWSFCellObstacleFlags::StaticBlock)
-			| static_cast<uint8>(EWSFCellObstacleFlags::WaterDam);
-		return (ObstacleFlags & WaterBlockingMask) == 0 && !ElementState.bFrozenSurface;
-	}
-
-	/** True when standing/flowing water is present on this cell. */
+	/** True when water column height > 0 is present on this cell. */
 	FORCEINLINE bool HasWater() const
 	{
 		return WaterDepth > KINDA_SMALL_NUMBER;
+	}
+
+	/** True when liquid wading applies (has water AND no solid ice/pontoon bridge surface flag). */
+	FORCEINLINE bool HasLiquidWater() const
+	{
+		return HasWater() && !HasObstacleFlag(EWSFCellObstacleFlags::SolidSurfaceBridge);
 	}
 
 	/** Convenience check for a specific obstacle flag. */
@@ -264,22 +262,6 @@ public:
 	{
 		SetDynamicObstacleRect(WorldMin, WorldMax, static_cast<uint8>(FlagsToSet), static_cast<uint8>(FlagsToClear));
 	}
-
-	/**
-	 * Executes one mass-conserving cellular automata flood step, redistributing WaterDepth from higher
-	 * total water surface (BaseHeight + WaterDepth) to lower water-passable 4-neighbors.
-	 * Performs zero heap allocations when ScratchWaterDeltaBuffer is pre-sized to Cells.Num().
-	 */
-	void StepWaterFloodAutomata(TArray<float>& ScratchWaterDeltaBuffer, float FlowRate = 0.25f);
-
-	/**
-	 * Returns true immediately during daytime/non-night battles; in night battles checks cells within
-	 * LightSourceRadiusCells for EWSFCellObstacleFlags::LightSource or an active glowing/burning element.
-	 */
-	bool IsWorldPosIlluminated(
-		FVector2f WorldPos2D,
-		bool bIsNightBattle,
-		float LightSourceRadiusCells = 6.0f) const;
 
 	/**
 	 * Casts a 3D line segment [Start3D -> End3D] across the 2.5D heightfield and obstacle flags.

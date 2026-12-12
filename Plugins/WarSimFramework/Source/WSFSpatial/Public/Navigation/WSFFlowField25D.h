@@ -23,8 +23,12 @@ struct WSFSPATIAL_API FWSFFlowFieldCostParams
 	/** Extra traversal cost added per unit rise-over-run uphill slope. */
 	float UphillSlopePenaltyScale = 2.0f;
 
-	/** Extra traversal cost added when entering a cell with an active elemental hazard (e.g. fire/poison). */
-	float ActiveElementHazardPenalty = 8.0f;
+	/**
+	 * Optional external per-cell extra traversal cost penalties (length == Field.GetNumCells()),
+	 * allowing upper layers (e.g. WSFEnvironment fire/mud/hazard overlays) to feed dynamic pathing
+	 * avoidance costs without coupling WSFSpatial to any environmental element definitions.
+	 */
+	TConstArrayView<float> ExternalCellCostPenalties;
 
 	/** Water depth threshold (in UE cm) above which liquid water is treated as deep water. */
 	float DeepWaterThreshold = 120.0f;
@@ -132,6 +136,7 @@ private:
 
 	static float EvaluateCellBaseCostMultiplier(
 		const FWSFBattleCell& Cell,
+		int32 CellIndex,
 		const FWSFFlowFieldCostParams& CostParams,
 		bool& bOutPassable);
 };

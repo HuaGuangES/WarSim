@@ -8,7 +8,6 @@
 #include "Data/WSFHeroTypes.h"
 #include "Data/WSFTroopTypes.h"
 #include "Elements/WSFElementReactionMatrix.h"
-#include "Environment/WSFEnvironmentTypes.h"
 #include "Math/RandomStream.h"
 #include "Navigation/WSFFlowField25D.h"
 #include "Skills/WSFSkillDataAsset.h"
@@ -18,6 +17,7 @@
 #include "UObject/GCObject.h"
 #include "WSFBattleContracts.h"
 #include "WSFEnvironmentSimulator.h"
+#include "WSFEnvironmentTypes.h"
 #include "WSFBattleSimulation.generated.h"
 
 /**
@@ -368,6 +368,27 @@ public:
 	const FWSFBattleEnvironmentState& GetEnvironment() const { return Environment; }
 	FWSFEnvironmentSimulator& GetEnvironmentSimulator() { return EnvironmentSimulator; }
 	const FWSFEnvironmentSimulator& GetEnvironmentSimulator() const { return EnvironmentSimulator; }
+	FORCEINLINE const FWSFCellElementState& GetCellElement(int32 CellX, int32 CellY) const
+	{
+		return EnvironmentSimulator.GetCellElement(BattleField.GetCellIndex(CellX, CellY));
+	}
+	FORCEINLINE const FWSFCellElementState& GetCellElement(FIntPoint CellCoord) const
+	{
+		return GetCellElement(CellCoord.X, CellCoord.Y);
+	}
+	FORCEINLINE FWSFCellElementState& GetCellElementMutable(int32 CellX, int32 CellY)
+	{
+		return EnvironmentSimulator.GetCellElementMutable(BattleField.GetCellIndex(CellX, CellY));
+	}
+	FORCEINLINE bool IsWorldPosIlluminated(FVector2f WorldPos2D, float LightSourceRadiusCells = 6.0f) const
+	{
+		return FWSFWeatherSystem::IsWorldPosIlluminated(
+			BattleField,
+			EnvironmentSimulator.GetElementCells(),
+			WorldPos2D,
+			Environment.IsNightBattle(),
+			LightSourceRadiusCells);
+	}
 	const TArray<TObjectPtr<UWSFTerrainProfile>>& GetTerrainPalette() const { return TerrainPalette; }
 	const UWSFBattleRuleConfig* GetRuleConfig() const { return ActiveRuleConfig; }
 	UWSFBattleRuleConfig* GetRuleConfigMutable() { return ActiveRuleConfig; }

@@ -480,7 +480,7 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 		if (bIsNight && !bIsLeftSide)
 		{
 			const bool bSquadRevealed = ParentSquad ? ParentSquad->bVisibleToEnemy : false;
-			if (!bSquadRevealed && !Field.IsWorldPosIlluminated(InterpPos2D, true, 6.5f))
+			if (!bSquadRevealed && !Simulation.IsWorldPosIlluminated(InterpPos2D, 6.5f))
 			{
 				continue;
 			}
@@ -801,7 +801,7 @@ void AWSFBattleCrowdRendererActor::RenderSquadBanners(const FWSFBattleSimulation
 		}
 
 		const bool bIsLeftSide = (Squad.FactionId == LeftFaction);
-		if (bIsNight && !bIsLeftSide && !Squad.bVisibleToEnemy && !Field.IsWorldPosIlluminated(Squad.AnchorPos2D, true, 6.5f))
+		if (bIsNight && !bIsLeftSide && !Squad.bVisibleToEnemy && !Simulation.IsWorldPosIlluminated(Squad.AnchorPos2D, 6.5f))
 		{
 			continue;
 		}

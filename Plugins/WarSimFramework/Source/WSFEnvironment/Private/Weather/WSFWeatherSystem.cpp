@@ -18,16 +18,23 @@ namespace WSFWeatherInternal
 		return Tag.GetTagName().ToString().Contains(Keyword, ESearchCase::IgnoreCase);
 	}
 
-	FORCEINLINE float GetStaticCellEmitterPeak(const FWSFBattleCell& Cell)
+	FORCEINLINE float GetStaticCellEmitterPeak(
+		const FWSFBattleCell& Cell,
+		int32 CellIdx,
+		TConstArrayView<FWSFCellElementState> ElementCells)
 	{
 		if (Cell.HasObstacleFlag(EWSFCellObstacleFlags::LightSource))
 		{
 			return 1.0f;
 		}
-		if (Cell.ElementState.HasActiveElement() && Cell.ElementState.bEmitsLight != 0)
+		if (CellIdx >= 0 && CellIdx < ElementCells.Num())
 		{
-			const float NormIntensity = static_cast<float>(Cell.ElementState.Intensity) / 255.0f;
-			return FMath::Clamp(0.65f + 0.35f * NormIntensity, 0.65f, 1.0f);
+			const FWSFCellElementState& Elem = ElementCells[CellIdx];
+			if (Elem.HasActiveElement() && Elem.bEmitsLight != 0)
+			{
+				const float NormIntensity = static_cast<float>(Elem.Intensity) / 255.0f;
+				return FMath::Clamp(0.65f + 0.35f * NormIntensity, 0.65f, 1.0f);
+			}
 		}
 		return 0.0f;
 	}
@@ -214,6 +221,7 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 
 void FWSFWeatherSystem::BuildIlluminationGrid(
 	const FWSFBattleField25D& Field,
+	TConstArrayView<FWSFCellElementState> ElementCells,
 	const FWSFBattleEnvironmentState& EnvState,
 	TConstArrayView<FVector2f> DynamicTorchPositions,
 	float BrazierRadiusCells,
@@ -259,7 +267,7 @@ void FWSFWeatherSystem::BuildIlluminationGrid(
 		for (int32 X = 0; X < Width; ++X)
 		{
 			const int32 CellIdx = RowOffset + X;
-			const float Peak = WSFWeatherInternal::GetStaticCellEmitterPeak(CellData[CellIdx]);
+			const float Peak = WSFWeatherInternal::GetStaticCellEmitterPeak(CellData[CellIdx], CellIdx, ElementCells);
 			if (Peak <= KINDA_SMALL_NUMBER)
 			{
 				continue;
@@ -271,10 +279,10 @@ void FWSFWeatherSystem::BuildIlluminationGrid(
 			}
 
 			const bool bInteriorFullEmitter = (X > 0 && X + 1 < Width && Y > 0 && Y + 1 < Height)
-				&& (WSFWeatherInternal::GetStaticCellEmitterPeak(CellData[CellIdx - 1]) >= Peak)
-				&& (WSFWeatherInternal::GetStaticCellEmitterPeak(CellData[CellIdx + 1]) >= Peak)
-				&& (WSFWeatherInternal::GetStaticCellEmitterPeak(CellData[CellIdx - Width]) >= Peak)
-				&& (WSFWeatherInternal::GetStaticCellEmitterPeak(CellData[CellIdx + Width]) >= Peak);
+				&& (WSFWeatherInternal::GetStaticCellEmitterPeak(CellData[CellIdx - 1], CellIdx - 1, ElementCells) >= Peak)
+				&& (WSFWeatherInternal::GetStaticCellEmitterPeak(CellData[CellIdx + 1], CellIdx + 1, ElementCells) >= Peak)
+				&& (WSFWeatherInternal::GetStaticCellEmitterPeak(CellData[CellIdx - Width], CellIdx - Width, ElementCells) >= Peak)
+				&& (WSFWeatherInternal::GetStaticCellEmitterPeak(CellData[CellIdx + Width], CellIdx + Width, ElementCells) >= Peak);
 
 			if (!bInteriorFullEmitter && StaticLightRadiusCm > KINDA_SMALL_NUMBER)
 			{
@@ -301,4 +309,59 @@ void FWSFWeatherSystem::BuildIlluminationGrid(
 				LightData);
 		}
 	}
+}
+
+bool FWSFWeatherSystem::IsWorldPosIlluminated(
+	const FWSFBattleField25D& Field,
+	TConstArrayView<FWSFCellElementState> ElementCells,
+	FVector2f WorldPos2D,
+	bool bIsNightBattle,
+	float LightSourceRadiusCells)
+{
+	if (!bIsNightBattle)
+	{
+		return true;
+	}
+
+	if (!Field.IsValidGrid() || LightSourceRadiusCells < 0.0f)
+	{
+		return false;
+	}
+
+	const float WorldRadius = LightSourceRadiusCells * Field.CellSize;
+	const float WorldRadiusSq = WorldRadius * WorldRadius;
+
+	const FIntPoint CenterCell = Field.WorldToCell(WorldPos2D);
+	const int32 CellRadius = FMath::CeilToInt(LightSourceRadiusCells);
+
+	const int32 MinX = FMath::Clamp(CenterCell.X - CellRadius, 0, Field.GridWidth - 1);
+	const int32 MaxX = FMath::Clamp(CenterCell.X + CellRadius, 0, Field.GridWidth - 1);
+	const int32 MinY = FMath::Clamp(CenterCell.Y - CellRadius, 0, Field.GridHeight - 1);
+	const int32 MaxY = FMath::Clamp(CenterCell.Y + CellRadius, 0, Field.GridHeight - 1);
+
+	for (int32 Y = MinY; Y <= MaxY; ++Y)
+	{
+		const int32 RowOffset = Y * Field.GridWidth;
+		for (int32 X = MinX; X <= MaxX; ++X)
+		{
+			const int32 CellIdx = RowOffset + X;
+			const FWSFBattleCell& Cell = Field.Cells[CellIdx];
+			const bool bElemLuminous = (CellIdx < ElementCells.Num())
+				&& ElementCells[CellIdx].HasActiveElement()
+				&& (ElementCells[CellIdx].bEmitsLight != 0);
+
+			if (!Cell.HasObstacleFlag(EWSFCellObstacleFlags::LightSource) && !bElemLuminous)
+			{
+				continue;
+			}
+
+			if ((X == CenterCell.X && Y == CenterCell.Y)
+				|| FVector2f::DistSquared(WorldPos2D, Field.CellToWorldCenter(X, Y)) <= WorldRadiusSq)
+			{
+				return true;
+			}
+		}
+	}
+
+	return false;
 }

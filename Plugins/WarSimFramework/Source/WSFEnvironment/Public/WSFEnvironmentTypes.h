@@ -3,20 +3,23 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "BattleField/WSFBattleField25D.h"
 #include "Determinism/WSFChecksum.h"
 #include "WSFEnvironmentTypes.generated.h"
 
 /**
  * @file WSFEnvironmentTypes.h
- * @brief 供空间栅格层（WSFSpatial::FWSFBattleField25D）连续内存内嵌使用的最小 8 字节单格地表元素紧凑状态。
+ * @brief 战场环境物理层（WSFEnvironment）专属的单格地表元素紧凑状态结构（SoA 并行图层元素）。
  *
- * 架构边界说明：
- * - 单格紧凑 POD 状态（FWSFCellElementState）保留在 WSFCore，使 WSFSpatial 无需反向依赖 WSFEnvironment 即可将
- *   栅格内存打包在单张高缓存局部性的 FWSFBattleCell 数组中；
- * - 战场全局气象、风场与昼夜视野状态（FWSFBattleEnvironmentState）已归位至 WSFEnvironment 模块（WSFBattleEnvironmentState.h）。
+ * 架构说明：
+ * 本结构体已从 WSFCore / WSFSpatial::FWSFBattleCell 中彻底解耦剥离至 WSFEnvironment 模块，
+ * 由 FWSFEnvironmentSimulator 以与地形网格（GridWidth * GridHeight）等大的平行连续数组 TArray<FWSFCellElementState> 托管：
+ * 1. WSFCore 与 WSFSpatial 保持 100% 纯空间几何与通用核心算法，零环境元素耦合；
+ * 2. 5Hz 元素反应元胞自动机扫描时，CPU 缓存行内全为高密度的 8 字节元素状态，无需跨过地形高程浮点字段，缓存局部性更优；
+ * 3. 若衍生 SLG 项目关闭元素系统，空间底图无需承担任何多余字节开销。
  */
 USTRUCT(BlueprintType)
-struct WSFCORE_API FWSFCellElementState
+struct WSFENVIRONMENT_API FWSFCellElementState
 {
 	GENERATED_BODY()
 
@@ -46,11 +49,11 @@ struct WSFCORE_API FWSFCellElementState
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
 	uint8 bScorchedInert : 1;
 
-	/** 浅水表面冰封标志位（1 = 已结冰，重骑兵可直接踏冰渡河，但遭受落石重击或烈火炙烤会破冰坠河）。 */
+	/** 浅水表面冰封标志位（1 = 已结冰，同步映射至空间格 SolidSurfaceBridge 位使骑兵可踏冰渡河，遇落石或烈火破冰坠河）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
 	uint8 bFrozenSurface : 1;
 
-	/** 浓烟/水蒸气遮蔽标志位（1 = 阻断跨格直线远程索敌视野，如洪水浇灭大火产生的漫天白烟）。 */
+	/** 浓烟/水蒸气遮蔽标志位（1 = 阻断跨格直线远程索敌视野，同步映射至空间格 VisionObscured 位）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
 	uint8 bObscuredBySmoke : 1;
 
@@ -93,3 +96,25 @@ struct WSFCORE_API FWSFCellElementState
 		Checksum.AddUInt8(PackedBits);
 	}
 };
+
+namespace WSFEnvironmentSpatialSync
+{
+	/** 将单格环境元素状态中的固态冰封承载面与浓烟视线遮挡同步映射至纯空间栅格单元标志位。 */
+	FORCEINLINE void SyncElementToBattleCellFlags(FWSFBattleCell& Cell, const FWSFCellElementState& Elem)
+	{
+		constexpr uint8 ClearMask = static_cast<uint8>(~(static_cast<uint8>(EWSFCellObstacleFlags::SolidSurfaceBridge)
+			| static_cast<uint8>(EWSFCellObstacleFlags::VisionObscured)));
+
+		uint8 SetFlags = 0u;
+		if (Elem.bFrozenSurface != 0)
+		{
+			SetFlags |= static_cast<uint8>(EWSFCellObstacleFlags::SolidSurfaceBridge);
+		}
+		if (Elem.bObscuredBySmoke != 0)
+		{
+			SetFlags |= static_cast<uint8>(EWSFCellObstacleFlags::VisionObscured);
+		}
+
+		Cell.ObstacleFlags = static_cast<uint8>((Cell.ObstacleFlags & ClearMask) | SetFlags);
+	}
+}

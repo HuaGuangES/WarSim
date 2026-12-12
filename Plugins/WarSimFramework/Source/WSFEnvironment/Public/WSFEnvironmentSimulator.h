@@ -6,12 +6,12 @@
 #include "BattleField/WSFBattleField25D.h"
 #include "Containers/ArrayView.h"
 #include "Elements/WSFElementReactionMatrix.h"
-#include "Environment/WSFEnvironmentTypes.h"
 #include "Hydrology/WSFHydrologySolver.h"
 #include "Math/RandomStream.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "Weather/WSFWeatherSystem.h"
 #include "WSFBattleEnvironmentState.h"
+#include "WSFEnvironmentTypes.h"
 #include "WSFEnvironmentSimulator.generated.h"
 
 /**
@@ -56,8 +56,8 @@ struct WSFENVIRONMENT_API FWSFEnvironmentStepResult
 
 /**
  * Unified "外合内分" (single module DLL, 4 decoupled internal sub-solvers) natural physics & environment coordinator.
- * Orchestrates Terrain Deformation, Hydrology & Ice, Weather & Night Illumination, and Elemental Surface Automata
- * without any dependency on units, heroes, or combat rules.
+ * Owns the SoA per-cell elemental state layer (ElementCells) and derived pathing hazard cost buffer (CellHazardCosts),
+ * keeping WSFSpatial::FWSFBattleField25D 100% pure spatial geometry.
  */
 class WSFENVIRONMENT_API FWSFEnvironmentSimulator
 {
@@ -71,15 +71,50 @@ public:
 	/** Default configuration for the 5Hz elemental surface automata sub-solver. */
 	FWSFElementalStepParams ElementalParams;
 
+	/** Default flow-field traversal cost penalty written into CellHazardCosts for cells with an active surface element. */
+	float ActiveElementPathHazardPenalty = 10.0f;
+
 	/** Decoupled internal sub-solvers. */
 	FWSFTerrainDeformSolver TerrainDeformSolver;
 	FWSFHydrologySolver HydrologySolver;
 	FWSFWeatherSystem WeatherSystem;
 	FWSFElementalSurfaceSolver ElementalSolver;
 
+private:
+	/** SoA per-cell surface element array indexed identically to FWSFBattleField25D::Cells (Y * GridWidth + X). */
+	TArray<FWSFCellElementState> ElementCells;
+
+	/** Derived per-cell pathing hazard penalty array fed into FWSFFlowFieldCostParams::ExternalCellCostPenalties. */
+	TArray<float> CellHazardCosts;
+
 public:
-	/** Pre-sizes all sub-solver scratch buffers for a battlefield grid with NumCells cells. */
+	/** Pre-sizes ElementCells, CellHazardCosts, and all sub-solver scratch buffers for NumCells cells (resetting states). */
 	void ReserveBuffers(int32 NumCells);
+
+	/** Ensures ElementCells and CellHazardCosts match NumCells without wiping existing states when already sized. */
+	void EnsureSized(int32 NumCells);
+
+	/** Synchronizes SolidSurfaceBridge / VisionObscured spatial flags onto Field.Cells and refreshes CellHazardCosts. */
+	void SyncSpatialFlagsAndHazardCosts(FWSFBattleField25D& Field);
+
+	TConstArrayView<FWSFCellElementState> GetElementCells() const { return ElementCells; }
+	TArrayView<FWSFCellElementState> GetElementCellsMutable() { return ElementCells; }
+	TConstArrayView<float> GetCellHazardCosts() const { return CellHazardCosts; }
+
+	FORCEINLINE const FWSFCellElementState& GetCellElement(int32 CellIndex) const
+	{
+		static const FWSFCellElementState DefaultEmptyState;
+		return ElementCells.IsValidIndex(CellIndex) ? ElementCells[CellIndex] : DefaultEmptyState;
+	}
+
+	FORCEINLINE FWSFCellElementState& GetCellElementMutable(int32 CellIndex)
+	{
+		if (CellIndex >= ElementCells.Num() && CellIndex >= 0)
+		{
+			EnsureSized(CellIndex + 1);
+		}
+		return ElementCells[CellIndex];
+	}
 
 	/**
 	 * Executes one deterministic 5Hz natural physics & elemental automata tick across enabled sub-solvers.

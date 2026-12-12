@@ -10,9 +10,9 @@
 #include "Determinism/WSFChecksum.h"
 #include "Determinism/WSFDeterministicRng.h"
 #include "Determinism/WSFFloatDeterminism.h"
-#include "Environment/WSFEnvironmentTypes.h"
 #include "Graph/WSFCampaignGraph.h"
 #include "Grid/WSFCityGrid2D.h"
+#include "Hydrology/WSFHydrologySolver.h"
 #include "Math/RandomStream.h"
 #include "NativeGameplayTags.h"
 #include "Navigation/WSFFlowField25D.h"
@@ -21,7 +21,9 @@
 #include "Time/WSFFixedTickClock.h"
 #include "Types/WSFHandleTypes.h"
 #include "Types/WSFTagValueMap.h"
+#include "Weather/WSFWeatherSystem.h"
 #include "WSFBattleContracts.h"
+#include "WSFEnvironmentTypes.h"
 
 namespace WSFM1Tests
 {
@@ -580,7 +582,7 @@ bool FWSFM1BattleField25DAndFlowFieldTest::RunTest(const FString& Parameters)
 		// Intact dam prevents downstream flooding
 		for (int32 Step = 0; Step < 5; ++Step)
 		{
-			FloodField.StepWaterFloodAutomata(ScratchWaterDelta, 0.25f);
+			FWSFHydrologySolver::StepWaterFloodAutomata(FloodField, {}, ScratchWaterDelta, 0.25f);
 		}
 		TestEqual(TEXT("Intact dam blocks water from reaching downstream cell (8,3)"),
 			FloodField.GetCell(8, 3).WaterDepth, 0.0f, KINDA_SMALL_NUMBER);
@@ -591,7 +593,7 @@ bool FWSFM1BattleField25DAndFlowFieldTest::RunTest(const FString& Parameters)
 		FloodField.SetDynamicObstacleRect(FVector2f(600.0f, 300.0f), FVector2f(699.0f, 499.0f), 0, DamFlag);
 		for (int32 Step = 0; Step < 25; ++Step)
 		{
-			FloodField.StepWaterFloodAutomata(ScratchWaterDelta, 0.25f);
+			FWSFHydrologySolver::StepWaterFloodAutomata(FloodField, {}, ScratchWaterDelta, 0.25f);
 		}
 
 		TestTrue(TEXT("Breached dam floods downstream cell (8,3)"), FloodField.GetCell(8, 3).WaterDepth > 0.1f);
@@ -599,44 +601,46 @@ bool FWSFM1BattleField25DAndFlowFieldTest::RunTest(const FString& Parameters)
 			ComputeTotalWaterVolume(FloodField), InitialVolume, 0.05);
 	}
 
-	// 4. Night battle IsWorldPosIlluminated (dark vs LightSource vs active burning element)
+	// 4. Night battle FWSFWeatherSystem::IsWorldPosIlluminated (dark vs LightSource vs active burning SoA element)
 	{
 		FWSFBattleField25D NightField;
 		NightField.Initialize(20, 20, 100.0f, FVector2f::ZeroVector);
+		TArray<FWSFCellElementState> NightElements;
+		NightElements.SetNum(NightField.GetNumCells());
 
 		const FVector2f TargetPos = NightField.CellToWorldCenter(10, 10);
 		const FVector2f FarPos = NightField.CellToWorldCenter(1, 1);
 
 		TestTrue(TEXT("Daytime battle is always illuminated"),
-			NightField.IsWorldPosIlluminated(TargetPos, false, 6.0f));
+			FWSFWeatherSystem::IsWorldPosIlluminated(NightField, NightElements, TargetPos, false, 6.0f));
 		TestFalse(TEXT("Unlit night battle position is dark"),
-			NightField.IsWorldPosIlluminated(TargetPos, true, 6.0f));
+			FWSFWeatherSystem::IsWorldPosIlluminated(NightField, NightElements, TargetPos, true, 6.0f));
 
 		// Place a torch / LightSource flag within radius (3 cells away)
 		NightField.GetCellMutable(13, 10).ObstacleFlags |= static_cast<uint8>(EWSFCellObstacleFlags::LightSource);
 		TestTrue(TEXT("Night battle position near LightSource cell is illuminated"),
-			NightField.IsWorldPosIlluminated(TargetPos, true, 6.0f));
+			FWSFWeatherSystem::IsWorldPosIlluminated(NightField, NightElements, TargetPos, true, 6.0f));
 		TestFalse(TEXT("Distant night battle position beyond LightSourceRadiusCells stays dark"),
-			NightField.IsWorldPosIlluminated(FarPos, true, 6.0f));
+			FWSFWeatherSystem::IsWorldPosIlluminated(NightField, NightElements, FarPos, true, 6.0f));
 
-		// Clear LightSource and test active burning element illumination
+		// Clear LightSource and test active burning SoA element illumination
 		NightField.GetCellMutable(13, 10).ObstacleFlags &= ~static_cast<uint8>(EWSFCellObstacleFlags::LightSource);
 		TestFalse(TEXT("Clearing LightSource returns target to darkness"),
-			NightField.IsWorldPosIlluminated(TargetPos, true, 6.0f));
+			FWSFWeatherSystem::IsWorldPosIlluminated(NightField, NightElements, TargetPos, true, 6.0f));
 
-		FWSFCellElementState& FireState = NightField.GetCellMutable(10, 13).ElementState;
+		FWSFCellElementState& FireState = NightElements[NightField.GetCellIndex(10, 13)];
 		FireState.ElementIndex = 2; // Non-luminous element (e.g. smoke/oil/mud)
 		FireState.Intensity = 180;
 		FireState.RemainingTicks = 40;
 		FireState.bEmitsLight = 0;
 		TestFalse(TEXT("Non-luminous active element (smoke/mud) does NOT illuminate night battle"),
-			NightField.IsWorldPosIlluminated(TargetPos, true, 6.0f));
+			FWSFWeatherSystem::IsWorldPosIlluminated(NightField, NightElements, TargetPos, true, 6.0f));
 
 		FireState.ElementIndex = 1; // Burning fire element
 		FireState.Intensity = 220;
 		FireState.bEmitsLight = 1;
 		TestTrue(TEXT("Night battle position near active burning element (bEmitsLight=1) is illuminated"),
-			NightField.IsWorldPosIlluminated(TargetPos, true, 6.0f));
+			FWSFWeatherSystem::IsWorldPosIlluminated(NightField, NightElements, TargetPos, true, 6.0f));
 	}
 
 	return true;

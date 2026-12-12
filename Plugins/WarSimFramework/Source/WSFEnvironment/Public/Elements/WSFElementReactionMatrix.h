@@ -6,11 +6,11 @@
 #include "BattleField/WSFBattleField25D.h"
 #include "Containers/ArrayView.h"
 #include "Engine/DataAsset.h"
-#include "Environment/WSFEnvironmentTypes.h"
 #include "GameplayTagContainer.h"
 #include "Math/RandomStream.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "WSFBattleEnvironmentState.h"
+#include "WSFEnvironmentTypes.h"
 #include "WSFElementReactionMatrix.generated.h"
 
 /**
@@ -143,6 +143,7 @@ public:
 	 */
 	static bool ApplySurfaceElementCircle(
 		FWSFBattleField25D& Field,
+		TArrayView<FWSFCellElementState> ElementCells,
 		FVector2f Center2D,
 		float Radius,
 		EWSFBuiltinElementType Element,
@@ -159,6 +160,7 @@ public:
 	 */
 	void StepElementalAutomata(
 		FWSFBattleField25D& Field,
+		TArrayView<FWSFCellElementState> ElementCells,
 		const FWSFBattleEnvironmentState& EnvState,
 		TConstArrayView<TObjectPtr<UWSFTerrainProfile>> TerrainPalette,
 		FRandomStream& RandomStream,

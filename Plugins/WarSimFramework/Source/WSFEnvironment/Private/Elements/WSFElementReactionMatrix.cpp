@@ -3,6 +3,7 @@
 #include "Elements/WSFElementReactionMatrix.h"
 
 #include "HAL/UnrealMemory.h"
+#include "Misc/ScopeExit.h"
 #include "Tags/WSFGameplayTags.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFElementReactionMatrix)
@@ -142,6 +143,7 @@ FGameplayTag FWSFElementalSurfaceSolver::ResolveBuiltinElementToTag(EWSFBuiltinE
 
 bool FWSFElementalSurfaceSolver::ApplySurfaceElementCircle(
 	FWSFBattleField25D& Field,
+	TArrayView<FWSFCellElementState> ElementCells,
 	FVector2f Center2D,
 	float Radius,
 	EWSFBuiltinElementType Element,
@@ -149,7 +151,7 @@ bool FWSFElementalSurfaceSolver::ApplySurfaceElementCircle(
 	const UWSFElementReactionMatrix* ReactionMatrix,
 	TConstArrayView<TObjectPtr<UWSFTerrainProfile>> TerrainPalette)
 {
-	if (!Field.IsValidGrid() || Radius <= 0.0f)
+	if (!Field.IsValidGrid() || ElementCells.Num() < Field.GetNumCells() || Radius <= 0.0f)
 	{
 		return false;
 	}
@@ -182,8 +184,13 @@ bool FWSFElementalSurfaceSolver::ApplySurfaceElementCircle(
 				continue;
 			}
 
-			FWSFBattleCell& Cell = Field.GetCellMutable(CellX, CellY);
-			FWSFCellElementState& Elem = Cell.ElementState;
+			const int32 CellIdx = Field.GetCellIndex(CellX, CellY);
+			FWSFBattleCell& Cell = Field.Cells[CellIdx];
+			FWSFCellElementState& Elem = ElementCells[CellIdx];
+			ON_SCOPE_EXIT
+			{
+				WSFEnvironmentSpatialSync::SyncElementToBattleCellFlags(Cell, Elem);
+			};
 
 			if (Element == EWSFBuiltinElementType::None)
 			{
@@ -363,6 +370,7 @@ bool FWSFElementalSurfaceSolver::ApplySurfaceElementCircle(
 
 void FWSFElementalSurfaceSolver::StepElementalAutomata(
 	FWSFBattleField25D& Field,
+	TArrayView<FWSFCellElementState> ElementCells,
 	const FWSFBattleEnvironmentState& EnvState,
 	TConstArrayView<TObjectPtr<UWSFTerrainProfile>> TerrainPalette,
 	FRandomStream& RandomStream,
@@ -373,7 +381,7 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 	bOutVisualChanged = false;
 	bOutTopologyChanged = false;
 
-	if (!Field.IsValidGrid())
+	if (!Field.IsValidGrid() || ElementCells.Num() < Field.GetNumCells())
 	{
 		return;
 	}
@@ -408,7 +416,11 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 		{
 			const int32 CellIdx = RowOffset + CellX;
 			FWSFBattleCell& Cell = Field.Cells[CellIdx];
-			FWSFCellElementState& Elem = Cell.ElementState;
+			FWSFCellElementState& Elem = ElementCells[CellIdx];
+			ON_SCOPE_EXIT
+			{
+				WSFEnvironmentSpatialSync::SyncElementToBattleCellFlags(Cell, Elem);
+			};
 
 			if (Elem.ReactionCooldownTicks > 0)
 			{
@@ -470,21 +482,22 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 
 					const int32 NeighborIdx = NY * Field.GridWidth + NX;
 					const FWSFBattleCell& Neighbor = Field.Cells[NeighborIdx];
+					const FWSFCellElementState& NeighborElem = ElementCells[NeighborIdx];
 					if (Neighbor.IsBlocked()
-						|| Neighbor.ElementState.bScorchedInert
-						|| Neighbor.ElementState.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire))
+						|| NeighborElem.bScorchedInert
+						|| NeighborElem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire))
 					{
 						continue;
 					}
 
 					// Liquid water blocks fire propagation
-					if (Neighbor.HasWater() && !Neighbor.ElementState.bFrozenSurface)
+					if (Neighbor.HasWater() && !NeighborElem.bFrozenSurface)
 					{
 						continue;
 					}
 
-					const bool bHasOil = (Neighbor.ElementState.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::FlammableOil))
-						&& (Neighbor.ElementState.RemainingTicks > 0);
+					const bool bHasOil = (NeighborElem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::FlammableOil))
+						&& (NeighborElem.RemainingTicks > 0);
 
 					bool bFlammableTerrain = false;
 					if (!Neighbor.HasWater()
@@ -613,12 +626,14 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 			}
 		}
 
-		Cell.ElementState.ElementIndex = static_cast<uint8>(EWSFBuiltinElementType::Fire);
-		Cell.ElementState.Intensity = (QueuedIgnition == 2) ? 240 : 195;
-		Cell.ElementState.RemainingTicks = static_cast<uint16>(FMath::Clamp(FuelTicks, 1, 65535));
-		Cell.ElementState.bEmitsLight = 1;
-		Cell.ElementState.bObscuredBySmoke = 1;
-		Cell.ElementState.bFrozenSurface = 0;
+		FWSFCellElementState& TargetElem = ElementCells[CellIdx];
+		TargetElem.ElementIndex = static_cast<uint8>(EWSFBuiltinElementType::Fire);
+		TargetElem.Intensity = (QueuedIgnition == 2) ? 240 : 195;
+		TargetElem.RemainingTicks = static_cast<uint16>(FMath::Clamp(FuelTicks, 1, 65535));
+		TargetElem.bEmitsLight = 1;
+		TargetElem.bObscuredBySmoke = 1;
+		TargetElem.bFrozenSurface = 0;
+		WSFEnvironmentSpatialSync::SyncElementToBattleCellFlags(Cell, TargetElem);
 
 		bOutVisualChanged = true;
 		bOutTopologyChanged = true;
