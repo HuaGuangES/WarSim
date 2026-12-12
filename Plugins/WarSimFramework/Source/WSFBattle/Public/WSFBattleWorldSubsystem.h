@@ -12,8 +12,8 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnWSFBattlePhaseChanged, EWSFBattlePhase /*
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnWSFBattleFinished, const FWSFBattleResult& /*Result*/);
 
 /**
- * Tickable World Subsystem hosting the 30Hz deterministic FWSFBattleSimulation in any battle UWorld.
- * Bridges fixed-step simulation, tactical 0.1x bullet-time, HitStop pauses, and presentation interpolation alpha.
+ * 承载 30Hz 确定性战术单局仿真（FWSFBattleSimulation）的世界子系统。
+ * 负责桥接固定步长时钟、正交暂停开关、任意浮点时间倍率、可配战术子弹时间（AimingBulletTimeScale）、顿帧（HitStop）与渲染插值权重。
  */
 UCLASS()
 class WSFBATTLE_API UWSFBattleWorldSubsystem : public UTickableWorldSubsystem
@@ -28,7 +28,7 @@ public:
 	virtual TStatId GetStatId() const override;
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
-	/** Initializes a new single-battle session in this world. */
+	/** 在当前世界中初始化并启动一局新的战术单局会话。 */
 	void StartNewBattleSession(
 		const FWSFBattleInitContext& InContext,
 		const FWSFBattleField25D& InField,
@@ -39,15 +39,39 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle")
 	bool BeginCombatPhase();
 
+	/** 设置单局暂停或恢复状态（正交控制，绝不覆盖玩家当前选定的 UserTimeScale 倍速）。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle")
-	void SetBattleSpeedPreset(EWSFBattleSpeedPreset NewPreset);
+	void SetBattlePaused(bool bInPaused);
+
+	/** 翻转单局暂停状态并返回最新是否暂停。 */
+	UFUNCTION(BlueprintCallable, Category = "WSF|Battle")
+	bool ToggleBattlePaused();
 
 	UFUNCTION(BlueprintPure, Category = "WSF|Battle")
-	EWSFBattleSpeedPreset GetBattleSpeedPreset() const { return CurrentSpeedPreset; }
+	bool IsBattlePaused() const { return StepAccumulator.IsPaused(); }
 
-	/** Temporarily engages 0.1x tactical bullet-time while aiming a skill or making a key commander decision. */
+	/** 设置玩家期望的非暂停浮点战斗倍速（如 0.1 / 1.0 / 2.0 / 4.0 等任意正浮点数）。 */
+	UFUNCTION(BlueprintCallable, Category = "WSF|Battle")
+	void SetBattleTimeScale(float NewTimeScale, bool bAutoUnpause = true);
+
+	/** 获取玩家设定的常规战斗倍速（不受瞄准临时子弹时间或暂停态覆盖）。 */
+	UFUNCTION(BlueprintPure, Category = "WSF|Battle")
+	float GetUserBattleTimeScale() const { return UserTimeScale; }
+
+	/** 获取当前实际生效的战斗时间缩放倍率（暂停时为 0.0，瞄准子弹时间中为 AimingBulletTimeScale）。 */
+	UFUNCTION(BlueprintPure, Category = "WSF|Battle")
+	float GetEffectiveBattleTimeScale() const { return StepAccumulator.GetEffectiveTimeScale(); }
+
+	/** 获取当前规则资产配置的战术子弹时间倍率（默认 0.1x）。 */
+	UFUNCTION(BlueprintPure, Category = "WSF|Battle")
+	float GetAimingBulletTimeScale() const;
+
+	/** 开启或退出技能瞄准战术子弹时间（不改变暂停状态，退出时自动恢复至 UserTimeScale）。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle")
 	void SetTacticalAimingSlowMo(bool bAimingActive);
+
+	UFUNCTION(BlueprintPure, Category = "WSF|Battle")
+	bool IsTacticalAimingSlowMo() const { return bIsAimingSlowMo; }
 
 	UFUNCTION(BlueprintPure, Category = "WSF|Battle")
 	bool IsBattleActive() const { return bHasActiveSession; }
@@ -64,13 +88,15 @@ public:
 	FOnWSFBattleFinished OnBattleFinished;
 
 private:
+	void SyncAccumulatorTimeScale();
+
+private:
 	UPROPERTY(Transient)
 	TObjectPtr<UWSFBattleRuleConfig> FallbackRuleConfig = nullptr;
 
 	FWSFBattleSimulation Simulation;
 	FWSFFixedStepAccumulator StepAccumulator;
-	EWSFBattleSpeedPreset CurrentSpeedPreset = EWSFBattleSpeedPreset::Normal1x;
-	EWSFBattleSpeedPreset PreAimSpeedPreset = EWSFBattleSpeedPreset::Normal1x;
+	float UserTimeScale = 1.0f;
 	bool bIsAimingSlowMo = false;
 	bool bHasActiveSession = false;
 	bool bBroadcastedFinish = false;

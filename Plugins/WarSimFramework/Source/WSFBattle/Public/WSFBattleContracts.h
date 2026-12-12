@@ -62,6 +62,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Rules|Pacing", meta = (ClampMin = "0.0"))
 	float MacroCommandGlobalCooldown = 3.0f;
 
+	/** Configurable tactical bullet-time scale applied while aiming hero skills (default 0.1x). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Rules|Pacing", meta = (ClampMin = "0.01", ClampMax = "1.0"))
+	float AimingBulletTimeScale = 0.1f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Rules|Elevation")
 	float HighGroundRangeBonusPerCliff = 0.15f;
 

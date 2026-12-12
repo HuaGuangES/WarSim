@@ -110,7 +110,7 @@ void AWSFDynamicBattleTerrainActor::ForceRebuildTerrain()
 	UpdateTerrainMeshes(Sim, /*bUpdateGroundGeometry=*/true, /*bRebuildGroundCollision=*/true, /*bUpdateWaterGeometry=*/true);
 
 	LastSyncedTerrainRevision = Sim.GetTerrainRenderRevision();
-	LastSyncedTimeOfDay = Sim.GetEnvironment().FixedTimeOfDay;
+	LastSyncedTimeOfDayNormalized = Sim.GetEnvironment().GetWrappedTimeOfDay();
 	LastSyncedWetness = Sim.GetEnvironment().AmbientWetness;
 	LastSyncedColdness = Sim.GetEnvironment().AmbientColdness;
 	ShadingRefreshAccumulator = 0.0f;
@@ -148,7 +148,7 @@ void AWSFDynamicBattleTerrainActor::Tick(float DeltaTime)
 	const FWSFBattleEnvironmentState& Env = Sim.GetEnvironment();
 	const uint32 CurrentRevision = Sim.GetTerrainRenderRevision();
 	const bool bTerrainRevisionChanged = (CurrentRevision != LastSyncedTerrainRevision);
-	const bool bEnvInstantChanged = (Env.FixedTimeOfDay != LastSyncedTimeOfDay)
+	const bool bEnvInstantChanged = !FMath::IsNearlyEqual(Env.GetWrappedTimeOfDay(), LastSyncedTimeOfDayNormalized, 0.005f)
 		|| !FMath::IsNearlyEqual(Env.AmbientWetness, LastSyncedWetness, 0.02f)
 		|| !FMath::IsNearlyEqual(Env.AmbientColdness, LastSyncedColdness, 0.02f);
 
@@ -180,7 +180,7 @@ void AWSFDynamicBattleTerrainActor::Tick(float DeltaTime)
 		/*bUpdateWaterGeometry=*/bWaterHeightsChanged);
 
 	LastSyncedTerrainRevision = CurrentRevision;
-	LastSyncedTimeOfDay = Env.FixedTimeOfDay;
+	LastSyncedTimeOfDayNormalized = Env.GetWrappedTimeOfDay();
 	LastSyncedWetness = Env.AmbientWetness;
 	LastSyncedColdness = Env.AmbientColdness;
 	ShadingRefreshAccumulator = 0.0f;
@@ -563,13 +563,13 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 
 			BaseColor = FMath::Lerp(DarkMidnightColor, WarmTorchLitColor, LightFactor);
 		}
-		else if (Environment.FixedTimeOfDay == EWSFTimeOfDay::Dusk)
+		else if (Environment.IsDuskWindow())
 		{
 			BaseColor.R = FMath::Min(1.0f, BaseColor.R * 1.14f);
 			BaseColor.G = BaseColor.G * 0.90f;
 			BaseColor.B = BaseColor.B * 0.72f;
 		}
-		else if (Environment.FixedTimeOfDay == EWSFTimeOfDay::Dawn)
+		else if (Environment.IsDawnWindow())
 		{
 			BaseColor.R = BaseColor.R * 0.96f;
 			BaseColor.G = BaseColor.G * 0.98f;
@@ -820,7 +820,7 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 							const FLinearColor NightWater(SurfaceColor.R * 0.24f, SurfaceColor.G * 0.28f, SurfaceColor.B * 0.42f, SurfaceColor.A);
 							SurfaceColor = FMath::Lerp(NightWater, SurfaceColor, LitAlpha);
 						}
-						else if (Environment.FixedTimeOfDay == EWSFTimeOfDay::Dusk)
+						else if (Environment.IsDuskWindow())
 						{
 							SurfaceColor.R = FMath::Min(1.0f, SurfaceColor.R * 1.22f + 0.04f);
 							SurfaceColor.G *= 0.92f;

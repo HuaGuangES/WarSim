@@ -687,7 +687,7 @@ void FWSFDemoBattleScenarioBuilder::BuildBowangRiverValleyScenario(
 	OutScenario.InitContext.LeftSideFactionId = LeftFaction;
 	OutScenario.InitContext.RightSideFactionId = RightFaction;
 
-	OutScenario.InitContext.Environment.FixedTimeOfDay = EWSFTimeOfDay::Day;
+	OutScenario.InitContext.Environment.FixedTimeOfDayNormalized = WSFTimeOfDayNormalized::Noon;
 	OutScenario.InitContext.Environment.WeatherTag = Tag_Weather_Clear.GetTag();
 	OutScenario.InitContext.Environment.WindDirection = FVector2f(1.0f, 0.15f).GetSafeNormal();
 	OutScenario.InitContext.Environment.WindStrength = 0.25f;

@@ -199,7 +199,7 @@ void AWSFDemoBattleGameMode::LaunchOrResetDemoScenario()
 		ScenarioPkg.TroopTable,
 		ScenarioPkg.HeroTable,
 		ScenarioPkg.ReactionMatrix);
-	BattleSubsystem->SetBattleSpeedPreset(EWSFBattleSpeedPreset::Normal1x);
+	BattleSubsystem->SetBattleTimeScale(1.0f, /*bAutoUnpause=*/true);
 
 	BattleSubsystem->GetSimulation().AnnounceBanner(
 		FText::FromString(TEXT("博望河谷 · 水火决战 — 战前布阵与军师奇策")),

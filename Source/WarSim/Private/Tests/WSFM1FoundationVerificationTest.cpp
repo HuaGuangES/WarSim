@@ -55,9 +55,9 @@ namespace WSFM1Tests
 		WSF_IMPLEMENT_RAW_ID_HANDLE_BODY(FTestArenaHandle)
 	};
 
-	/** Runs fixed-step simulation until TargetTicks are executed and returns deterministic integrated value. */
+	/** Runs fixed-step simulation at arbitrary float TimeScale until TargetTicks are executed and returns deterministic integrated value. */
 	static float SimulateFixedTicks(
-		EWSFBattleSpeedPreset Preset,
+		float InTimeScale,
 		float RealFrameDelta,
 		int32 MaxFrames,
 		int32 TargetTicks,
@@ -65,19 +65,21 @@ namespace WSFM1Tests
 		FWSFFixedStepAccumulator& OutAccumulator)
 	{
 		OutAccumulator.Reset(1.0f / 30.0f);
-		OutAccumulator.SetSpeedPreset(Preset);
+		OutAccumulator.SetTimeScale(InTimeScale, /*bAutoUnpause=*/true);
 
 		float DeterministicPosition = 0.0f;
 		constexpr float ConstantVelocity = 150.0f;
 		OutFramesUsed = 0;
+		int32 ExecutedTargetSteps = 0;
 
-		for (int32 FrameIndex = 0; FrameIndex < MaxFrames && OutAccumulator.CurrentTickIndex < TargetTicks; ++FrameIndex)
+		for (int32 FrameIndex = 0; FrameIndex < MaxFrames && ExecutedTargetSteps < TargetTicks; ++FrameIndex)
 		{
 			++OutFramesUsed;
 			const int32 Steps = OutAccumulator.ConsumeFrame(RealFrameDelta);
-			for (int32 Step = 0; Step < Steps; ++Step)
+			for (int32 Step = 0; Step < Steps && ExecutedTargetSteps < TargetTicks; ++Step)
 			{
 				DeterministicPosition += ConstantVelocity * OutAccumulator.FixedDeltaSeconds;
+				++ExecutedTargetSteps;
 			}
 		}
 
@@ -104,89 +106,115 @@ bool FWSFM1CoreClockAndAttributesTest::RunTest(const FString& Parameters)
 {
 	using namespace WSFM1Tests;
 
-	// 1. FWSFFixedStepAccumulator: Paused, 0.1x slow-mo, 1x, 4x determinism & substep cap
+	// 1. FWSFFixedStepAccumulator: Orthogonal bPaused + arbitrary float TimeScale determinism & substep cap
 	{
 		FWSFFixedStepAccumulator PausedAcc;
 		PausedAcc.Reset(1.0f / 30.0f);
-		PausedAcc.SetSpeedPreset(EWSFBattleSpeedPreset::Paused);
-		TestTrue(TEXT("Paused preset reports IsPaused"), PausedAcc.IsPaused());
+		PausedAcc.SetTimeScale(2.5f, /*bAutoUnpause=*/true);
+		PausedAcc.SetPaused(true);
+		TestTrue(TEXT("SetPaused(true) reports IsPaused"), PausedAcc.IsPaused());
+		TestEqual(TEXT("Orthogonal pause preserves configured TimeScale (2.5x)"), PausedAcc.GetTimeScale(), 2.5f, 1e-4f);
+		TestEqual(TEXT("EffectiveTimeScale while paused is 0.0"), PausedAcc.GetEffectiveTimeScale(), 0.0f, 1e-6f);
 		TestEqual(TEXT("Paused ConsumeFrame executes 0 ticks"), PausedAcc.ConsumeFrame(1.0f), 0);
 		TestEqual(TEXT("Paused CurrentTickIndex stays 0"), PausedAcc.CurrentTickIndex, static_cast<int64>(0));
+		PausedAcc.SetPaused(false);
+		TestEqual(TEXT("Unpausing restores exact 2.5x EffectiveTimeScale"), PausedAcc.GetEffectiveTimeScale(), 2.5f, 1e-4f);
 
 		FWSFFixedStepAccumulator HitchAcc;
 		HitchAcc.Reset(1.0f / 30.0f);
-		HitchAcc.SetSpeedPreset(EWSFBattleSpeedPreset::Normal1x);
+		HitchAcc.SetTimeScale(1.0f, /*bAutoUnpause=*/true);
 		const int32 HitchSteps = HitchAcc.ConsumeFrame(10.0f);
 		TestEqual(TEXT("Large frame delta is capped by MaxSubStepsPerFrame"), HitchSteps, HitchAcc.MaxSubStepsPerFrame);
 
-		// Compare 0.1x, 1x, and 4x reaching the exact same 90 logic ticks (3.0s of logic time)
+		// Compare arbitrary float scales 0.1x, 1.0x, 2.5x, and 4.0x reaching the exact same 90 logic ticks (3.0s of logic time)
 		constexpr int32 TargetTicks = 90;
 		int32 FramesSlowMo = 0;
 		int32 Frames1x = 0;
+		int32 Frames2_5x = 0;
 		int32 Frames4x = 0;
 		FWSFFixedStepAccumulator AccSlowMo;
 		FWSFFixedStepAccumulator Acc1x;
+		FWSFFixedStepAccumulator Acc2_5x;
 		FWSFFixedStepAccumulator Acc4x;
 
-		// Use 1/30s real dt for 0.1x (10 frames/tick) and 1/60s for 1x (2 frames/tick) and 4x (2 ticks/frame)
-		const float PosSlowMo = SimulateFixedTicks(EWSFBattleSpeedPreset::TacticalSlowMo, 1.0f / 30.0f, 920, TargetTicks, FramesSlowMo, AccSlowMo);
-		const float Pos1x = SimulateFixedTicks(EWSFBattleSpeedPreset::Normal1x, 1.0f / 60.0f, 200, TargetTicks, Frames1x, Acc1x);
-		const float Pos4x = SimulateFixedTicks(EWSFBattleSpeedPreset::Fast4x, 1.0f / 60.0f, 60, TargetTicks, Frames4x, Acc4x);
+		const float PosSlowMo = SimulateFixedTicks(0.1f, 1.0f / 30.0f, 920, TargetTicks, FramesSlowMo, AccSlowMo);
+		const float Pos1x = SimulateFixedTicks(1.0f, 1.0f / 60.0f, 200, TargetTicks, Frames1x, Acc1x);
+		const float Pos2_5x = SimulateFixedTicks(2.5f, 1.0f / 60.0f, 100, TargetTicks, Frames2_5x, Acc2_5x);
+		const float Pos4x = SimulateFixedTicks(4.0f, 1.0f / 60.0f, 60, TargetTicks, Frames4x, Acc4x);
 
 		TestEqual(TEXT("0.1x reached exact 90 ticks"), AccSlowMo.CurrentTickIndex, static_cast<int64>(TargetTicks));
-		TestEqual(TEXT("1x reached exact 90 ticks"), Acc1x.CurrentTickIndex, static_cast<int64>(TargetTicks));
-		TestEqual(TEXT("4x reached exact 90 ticks"), Acc4x.CurrentTickIndex, static_cast<int64>(TargetTicks));
+		TestEqual(TEXT("1.0x reached exact 90 ticks"), Acc1x.CurrentTickIndex, static_cast<int64>(TargetTicks));
+		TestTrue(TEXT("2.5x multi-substep frame crossed 90 ticks cleanly"), Acc2_5x.CurrentTickIndex >= TargetTicks && Acc2_5x.CurrentTickIndex <= TargetTicks + 1);
+		TestEqual(TEXT("4.0x reached exact 90 ticks"), Acc4x.CurrentTickIndex, static_cast<int64>(TargetTicks));
 
 		TestTrue(TEXT("0.1x took ~900 frames at 30Hz"), FramesSlowMo >= 899 && FramesSlowMo <= 902);
-		TestTrue(TEXT("1x took ~180 frames at 60Hz"), Frames1x >= 179 && Frames1x <= 181);
-		TestEqual(TEXT("4x took 45 frames at 60Hz"), Frames4x, 45);
+		TestTrue(TEXT("1.0x took ~180 frames at 60Hz"), Frames1x >= 179 && Frames1x <= 181);
+		TestEqual(TEXT("4.0x took 45 frames at 60Hz"), Frames4x, 45);
 
-		TestEqual(TEXT("0.1x and 1x produce identical deterministic simulation result"), PosSlowMo, Pos1x, 0.0f);
-		TestEqual(TEXT("4x and 1x produce identical deterministic simulation result"), Pos4x, Pos1x, 0.0f);
+		TestEqual(TEXT("0.1x and 1.0x produce identical deterministic simulation result"), PosSlowMo, Pos1x, 0.0f);
+		TestEqual(TEXT("2.5x and 1.0x produce identical deterministic simulation result"), Pos2_5x, Pos1x, 0.0f);
+		TestEqual(TEXT("4.0x and 1.0x produce identical deterministic simulation result"), Pos4x, Pos1x, 0.0f);
 		TestEqual(TEXT("Elapsed logic seconds equals 3.0s"), Acc1x.GetElapsedLogicSeconds(), 3.0, 1e-4);
 
 		const float Alpha = AccSlowMo.GetRenderInterpolationAlpha();
 		TestTrue(TEXT("Render interpolation alpha is in [0, 1)"), Alpha >= 0.0f && Alpha < 1.0f);
 	}
 
-	// 2. FWSFCampaignClock: Dawn -> Day -> Dusk -> Midnight, day/month/year rollover
+	// 2. FWSFCampaignClock: Generic PhasesPerDay (4 / 12 / 1), NormalizedTimeOfDay, orthogonal bPaused + TimeScale & hitch cap
 	{
 		FWSFCampaignClock Clock;
 		Clock.Year = 1;
 		Clock.Month = 1;
 		Clock.Day = 1;
-		Clock.TimeOfDay = EWSFTimeOfDay::Dawn;
+		Clock.PhasesPerDay = 4; // 0=Midnight(00:00), 1=Dawn(06:00), 2=Noon(12:00), 3=Dusk(18:00)
+		Clock.PhaseOfDay = 1;
 		Clock.SecondsPerPhase = 10.0f;
 		Clock.DaysPerMonth = 30;
 		Clock.MonthsPerYear = 12;
 
 		bool bPhase = false, bDay = false, bMonth = false, bYear = false;
 
-		Clock.Advance(10.0f, bPhase, bDay, bMonth, bYear);
-		TestTrue(TEXT("Dawn -> Day changed phase"), bPhase);
-		TestFalse(TEXT("Dawn -> Day did not change day"), bDay);
-		TestTrue(TEXT("TimeOfDay is Day"), Clock.TimeOfDay == EWSFTimeOfDay::Day);
-		TestFalse(TEXT("Day is not night time"), Clock.IsNightTime());
+		// Test orthogonal pause on strategic clock
+		Clock.SetTimeScale(4.0f, /*bAutoUnpause=*/true);
+		Clock.SetPaused(true);
+		TestEqual(TEXT("Paused campaign clock advances 0 phases"), Clock.Advance(10.0f, bPhase, bDay, bMonth, bYear), 0);
+		TestFalse(TEXT("Paused campaign clock does not change phase"), bPhase);
+		Clock.SetPaused(false);
+		Clock.SetTimeScale(1.0f, /*bAutoUnpause=*/true);
 
-		Clock.Advance(10.0f, bPhase, bDay, bMonth, bYear);
-		TestTrue(TEXT("Day -> Dusk changed phase"), bPhase);
-		TestTrue(TEXT("TimeOfDay is Dusk"), Clock.TimeOfDay == EWSFTimeOfDay::Dusk);
+		// Phase 1 (06:00) -> Phase 2 (12:00 Noon)
+		TestEqual(TEXT("10s at 1x advances 1 phase"), Clock.Advance(10.0f, bPhase, bDay, bMonth, bYear), 1);
+		TestTrue(TEXT("Phase 1 -> 2 changed phase"), bPhase);
+		TestFalse(TEXT("Phase 1 -> 2 did not change day"), bDay);
+		TestEqual(TEXT("PhaseOfDay is 2 (Noon)"), Clock.PhaseOfDay, 2);
+		TestEqual(TEXT("NormalizedTimeOfDay at Phase 2/4 is 0.50"), Clock.GetNormalizedTimeOfDay(), 0.50f, 1e-4f);
 
-		Clock.Advance(10.0f, bPhase, bDay, bMonth, bYear);
-		TestTrue(TEXT("Dusk -> Midnight changed phase"), bPhase);
-		TestTrue(TEXT("TimeOfDay is Midnight"), Clock.TimeOfDay == EWSFTimeOfDay::Midnight);
-		TestTrue(TEXT("Midnight reports IsNightTime"), Clock.IsNightTime());
+		FWSFBattleEnvironmentState BridgedEnv;
+		BridgedEnv.FixedTimeOfDayNormalized = Clock.GetNormalizedTimeOfDay();
+		TestFalse(TEXT("Noon (0.50) is not a night battle"), BridgedEnv.IsNightBattle());
 
-		Clock.Advance(10.0f, bPhase, bDay, bMonth, bYear);
-		TestTrue(TEXT("Midnight -> Dawn changed phase"), bPhase);
-		TestTrue(TEXT("Midnight -> Dawn rolled day"), bDay);
-		TestFalse(TEXT("Day 1 -> 2 did not roll month"), bMonth);
-		TestTrue(TEXT("TimeOfDay wrapped to Dawn"), Clock.TimeOfDay == EWSFTimeOfDay::Dawn);
+		// Advance at 2.0x TimeScale: 10s real delta * 2.0x = 20s -> crosses Phase 2 -> 3 -> 0 (Midnight of Day 2!)
+		Clock.SetTimeScale(2.0f);
+		TestEqual(TEXT("10s at 2.0x advances 2 phases"), Clock.Advance(10.0f, bPhase, bDay, bMonth, bYear), 2);
+		TestTrue(TEXT("Phase 2 -> 3 -> 0 rolled day"), bDay);
 		TestEqual(TEXT("Day incremented to 2"), Clock.Day, 2);
+		TestEqual(TEXT("PhaseOfDay wrapped to 0 (00:00 Midnight)"), Clock.PhaseOfDay, 0);
+		TestEqual(TEXT("NormalizedTimeOfDay at Phase 0/4 is 0.00"), Clock.GetNormalizedTimeOfDay(), 0.00f, 1e-4f);
 
-		// Advance 29 full days (29 * 4 phases) to roll Month 1 -> Month 2
+		BridgedEnv.FixedTimeOfDayNormalized = Clock.GetNormalizedTimeOfDay();
+		TestTrue(TEXT("Midnight (0.00) triggers IsNightBattle"), BridgedEnv.IsNightBattle());
+
+		// Anti-death-spiral hitch cap on strategic clock
+		Clock.SetTimeScale(1.0f);
+		Clock.MaxPhasesPerAdvance = 8;
+		const int32 HitchPhases = Clock.Advance(500.0f, bPhase, bDay, bMonth, bYear); // 500s would be 50 phases without cap
+		TestEqual(TEXT("Campaign hitch is capped at MaxPhasesPerAdvance (8 = 2 days)"), HitchPhases, 8);
+		TestEqual(TEXT("Day after capped 2-day hitch is Day 4"), Clock.Day, 4);
+		Clock.MaxPhasesPerAdvance = 16;
+
+		// Advance remaining 27 days (27 * 4 phases) to roll Month 1 -> Month 2
 		bool bObservedMonthRoll = false;
-		for (int32 PhaseStep = 0; PhaseStep < 29 * 4; ++PhaseStep)
+		for (int32 PhaseStep = 0; PhaseStep < 27 * 4; ++PhaseStep)
 		{
 			Clock.Advance(10.0f, bPhase, bDay, bMonth, bYear);
 			bObservedMonthRoll |= bMonth;
@@ -196,17 +224,25 @@ bool FWSFM1CoreClockAndAttributesTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Month rolled to 2"), Clock.Month, 2);
 		TestEqual(TEXT("Day wrapped to 1 on new month"), Clock.Day, 1);
 
-		// Advance remaining 11 months to roll Year 1 -> Year 2
+		// Advance remaining 11 months at 4.0x strategic fast-forward (each 10s step advances 4 phases = 1 full day!)
+		Clock.SetTimeScale(4.0f);
 		bool bObservedYearRoll = false;
-		for (int32 PhaseStep = 0; PhaseStep < 11 * 30 * 4; ++PhaseStep)
+		for (int32 DayStep = 0; DayStep < 11 * 30; ++DayStep)
 		{
 			Clock.Advance(10.0f, bPhase, bDay, bMonth, bYear);
 			bObservedYearRoll |= bYear;
 		}
-		TestTrue(TEXT("Year rollover flag triggered"), bObservedYearRoll);
+		TestTrue(TEXT("Year rollover flag triggered under 4.0x campaign fast-forward"), bObservedYearRoll);
 		TestEqual(TEXT("Year rolled to 2"), Clock.Year, 2);
 		TestEqual(TEXT("Month wrapped to 1 on new year"), Clock.Month, 1);
 		TestEqual(TEXT("Day wrapped to 1 on new year"), Clock.Day, 1);
+
+		// Verify 12-Shichen (PhasesPerDay = 12) custom calendar granularity
+		FWSFCampaignClock ShichenClock;
+		ShichenClock.PhasesPerDay = 12;
+		ShichenClock.PhaseOfDay = 6; // Wu-Shi (Noon)
+		ShichenClock.SecondsPerPhase = 5.0f;
+		TestEqual(TEXT("12-Shichen clock at phase 6/12 reports 0.50 normalized time"), ShichenClock.GetNormalizedTimeOfDay(), 0.50f, 1e-4f);
 	}
 
 	// 3. FWSFResourceLedger: Set/Add/CanAfford/TrySpend/TrySpendAll

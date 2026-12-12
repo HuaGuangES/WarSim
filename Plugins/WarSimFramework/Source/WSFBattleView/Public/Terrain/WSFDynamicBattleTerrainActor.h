@@ -83,7 +83,7 @@ private:
 	int32 CachedGridWidth = 0;
 	int32 CachedGridHeight = 0;
 	uint32 LastSyncedTerrainRevision = 0;
-	EWSFTimeOfDay LastSyncedTimeOfDay = EWSFTimeOfDay::Day;
+	float LastSyncedTimeOfDayNormalized = -1.0f;
 	float LastSyncedWetness = -1.0f;
 	float LastSyncedColdness = -1.0f;
 	float ShadingRefreshAccumulator = 0.0f;

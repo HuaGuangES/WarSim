@@ -351,7 +351,7 @@ public:
 	bool TryCastHeroSkill(FWSFHeroId HeroId, int32 SkillSlotIndex, FVector2f TargetWorldPos2D, FString* OutFailReason = nullptr);
 
 	// --- Live Playtest Sandbox Mutators ---
-	void SandboxSetTimeOfDay(EWSFTimeOfDay NewTimeOfDay);
+	void SandboxSetTimeOfDayNormalized(float NewTimeOfDayNormalized);
 	void SandboxSetWeatherAndWind(FGameplayTag WeatherTag, FVector2f WindDir, float WindStrength, float Wetness, float Coldness);
 	FWSFSquadId SandboxSpawnSquad(const FWSFSquadSpawnSnapshot& Snapshot, const FWSFTroopTableRow& TroopRow);
 	void SandboxApplySurfaceElementCircle(FVector2f Center2D, float Radius, EWSFBuiltinElementType Element, int32 DurationTicks);

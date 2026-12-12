@@ -736,14 +736,14 @@ bool FWSFBattleSimulation::IssueMacroCommand(FWSFFactionId FactionId, EWSFMacroC
 // Live Playtest Sandbox Mutators
 // ============================================================================
 
-void FWSFBattleSimulation::SandboxSetTimeOfDay(EWSFTimeOfDay NewTimeOfDay)
+void FWSFBattleSimulation::SandboxSetTimeOfDayNormalized(float NewTimeOfDayNormalized)
 {
-	Environment.FixedTimeOfDay = NewTimeOfDay;
-	if (NewTimeOfDay == EWSFTimeOfDay::Midnight && Environment.GlobalVisionMultiplier > 0.65f)
+	Environment.FixedTimeOfDayNormalized = WSFTimeOfDayNormalized::WrapNormalized(NewTimeOfDayNormalized);
+	if (Environment.IsNightBattle() && Environment.GlobalVisionMultiplier > 0.65f)
 	{
 		Environment.GlobalVisionMultiplier = 0.45f;
 	}
-	else if (NewTimeOfDay == EWSFTimeOfDay::Day && Environment.GlobalVisionMultiplier < 0.65f)
+	else if (!Environment.IsNightBattle() && Environment.GlobalVisionMultiplier < 0.65f)
 	{
 		Environment.GlobalVisionMultiplier = 1.0f;
 	}

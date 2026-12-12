@@ -234,7 +234,7 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildTopStatusStrip()
 				.ColorAndOpacity(WSFSandboxUIColors::TextParchment)
 			]
 
-			// Speed Controls: 暂停 | 0.1x子弹时间 | 1x | 2x | 4x
+			// Speed Controls: 暂停 | 子弹时间 | 1x | 2x | 4x (正交暂停 + 无级浮点倍速)
 			+ SHorizontalBox::Slot()
 			.AutoWidth()
 			.VAlign(VAlign_Center)
@@ -244,40 +244,40 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildTopStatusStrip()
 				[
 					MakeStyledActionButton(
 						FText::FromString(TEXT("暂停")),
-						FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickSpeedPreset, EWSFBattleSpeedPreset::Paused),
-						TAttribute<FSlateColor>::Create(TAttribute<FSlateColor>::FGetter::CreateSP(this, &SWSFBattleTacticalOverlay::GetSpeedButtonTint, EWSFBattleSpeedPreset::Paused)),
+						FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickTogglePause),
+						TAttribute<FSlateColor>::Create(TAttribute<FSlateColor>::FGetter::CreateSP(this, &SWSFBattleTacticalOverlay::GetPauseButtonTint)),
 						FVector2D(52.0f, 28.0f), 10)
 				]
 				+ SHorizontalBox::Slot().AutoWidth().Padding(2.0f, 0.0f)
 				[
 					MakeStyledActionButton(
-						FText::FromString(TEXT("0.1x子弹时间")),
+						TAttribute<FText>::Create(TAttribute<FText>::FGetter::CreateSP(this, &SWSFBattleTacticalOverlay::GetBulletTimeButtonText)),
 						FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickBulletTimeToggle),
-						TAttribute<FSlateColor>::Create(TAttribute<FSlateColor>::FGetter::CreateSP(this, &SWSFBattleTacticalOverlay::GetSpeedButtonTint, EWSFBattleSpeedPreset::TacticalSlowMo)),
+						TAttribute<FSlateColor>::Create(TAttribute<FSlateColor>::FGetter::CreateSP(this, &SWSFBattleTacticalOverlay::GetBulletTimeButtonTint)),
 						FVector2D(94.0f, 28.0f), 10)
 				]
 				+ SHorizontalBox::Slot().AutoWidth().Padding(2.0f, 0.0f)
 				[
 					MakeStyledActionButton(
 						FText::FromString(TEXT("1x")),
-						FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickSpeedPreset, EWSFBattleSpeedPreset::Normal1x),
-						TAttribute<FSlateColor>::Create(TAttribute<FSlateColor>::FGetter::CreateSP(this, &SWSFBattleTacticalOverlay::GetSpeedButtonTint, EWSFBattleSpeedPreset::Normal1x)),
+						FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickTimeScale, 1.0f),
+						TAttribute<FSlateColor>::Create(TAttribute<FSlateColor>::FGetter::CreateSP(this, &SWSFBattleTacticalOverlay::GetTimeScaleButtonTint, 1.0f)),
 						FVector2D(40.0f, 28.0f), 10)
 				]
 				+ SHorizontalBox::Slot().AutoWidth().Padding(2.0f, 0.0f)
 				[
 					MakeStyledActionButton(
 						FText::FromString(TEXT("2x")),
-						FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickSpeedPreset, EWSFBattleSpeedPreset::Fast2x),
-						TAttribute<FSlateColor>::Create(TAttribute<FSlateColor>::FGetter::CreateSP(this, &SWSFBattleTacticalOverlay::GetSpeedButtonTint, EWSFBattleSpeedPreset::Fast2x)),
+						FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickTimeScale, 2.0f),
+						TAttribute<FSlateColor>::Create(TAttribute<FSlateColor>::FGetter::CreateSP(this, &SWSFBattleTacticalOverlay::GetTimeScaleButtonTint, 2.0f)),
 						FVector2D(40.0f, 28.0f), 10)
 				]
 				+ SHorizontalBox::Slot().AutoWidth().Padding(2.0f, 0.0f)
 				[
 					MakeStyledActionButton(
 						FText::FromString(TEXT("4x")),
-						FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickSpeedPreset, EWSFBattleSpeedPreset::Fast4x),
-						TAttribute<FSlateColor>::Create(TAttribute<FSlateColor>::FGetter::CreateSP(this, &SWSFBattleTacticalOverlay::GetSpeedButtonTint, EWSFBattleSpeedPreset::Fast4x)),
+						FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickTimeScale, 4.0f),
+						TAttribute<FSlateColor>::Create(TAttribute<FSlateColor>::FGetter::CreateSP(this, &SWSFBattleTacticalOverlay::GetTimeScaleButtonTint, 4.0f)),
 						FVector2D(40.0f, 28.0f), 10)
 				]
 			]
@@ -575,31 +575,38 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildRightSandboxDrawer()
 					+ SScrollBox::Slot().Padding(0.0f, 1.5f) [ MakeDebugToggleRow(TEXT("[F4] 双轨弹道与索敌"), EWSFBattleDebugLayerFlags::F4_BallisticsAndSight) ]
 					+ SScrollBox::Slot().Padding(0.0f, 1.5f, 0.0f, 8.0f) [ MakeDebugToggleRow(TEXT("[F5] 夜战火光视野圈"), EWSFBattleDebugLayerFlags::F5_NightIllumination) ]
 
-					// 1. Time of Day
-					+ SScrollBox::Slot().Padding(0.0f, 2.0f, 0.0f, 4.0f) [ MakeSectionHeader(TEXT("时辰光影 (火光即视野)")) ]
+					// 1. Time of Day (连续归一化天时快捷预设)
+					+ SScrollBox::Slot().Padding(0.0f, 2.0f, 0.0f, 4.0f) [ MakeSectionHeader(TEXT("时辰光影 (连续天时 / 火光即视野)")) ]
 					+ SScrollBox::Slot().Padding(0.0f, 0.0f, 0.0f, 8.0f)
 					[
 						SNew(SHorizontalBox)
-						+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.5f)
+						+ SHorizontalBox::Slot().FillWidth(0.95f).Padding(1.5f)
+						[
+							MakeStyledActionButton(
+								FText::FromString(TEXT("破晓")),
+								FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickSandboxTimeOfDay, WSFTimeOfDayNormalized::Dawn),
+								FSlateColor(WSFSandboxUIColors::BtnIdleSlate), FVector2D(54.0f, 26.0f), 10)
+						]
+						+ SHorizontalBox::Slot().FillWidth(0.95f).Padding(1.5f)
 						[
 							MakeStyledActionButton(
 								FText::FromString(TEXT("白昼")),
-								FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickSandboxTimeOfDay, EWSFTimeOfDay::Day),
-								FSlateColor(WSFSandboxUIColors::BtnIdleSlate), FVector2D(72.0f, 26.0f), 10)
+								FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickSandboxTimeOfDay, WSFTimeOfDayNormalized::Noon),
+								FSlateColor(WSFSandboxUIColors::BtnIdleSlate), FVector2D(54.0f, 26.0f), 10)
 						]
-						+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.5f)
+						+ SHorizontalBox::Slot().FillWidth(0.95f).Padding(1.5f)
 						[
 							MakeStyledActionButton(
 								FText::FromString(TEXT("黄昏")),
-								FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickSandboxTimeOfDay, EWSFTimeOfDay::Dusk),
-								FSlateColor(WSFSandboxUIColors::BtnIdleSlate), FVector2D(72.0f, 26.0f), 10)
+								FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickSandboxTimeOfDay, WSFTimeOfDayNormalized::Dusk),
+								FSlateColor(WSFSandboxUIColors::BtnIdleSlate), FVector2D(54.0f, 26.0f), 10)
 						]
 						+ SHorizontalBox::Slot().FillWidth(1.15f).Padding(1.5f)
 						[
 							MakeStyledActionButton(
 								FText::FromString(TEXT("子夜夜战")),
-								FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickSandboxTimeOfDay, EWSFTimeOfDay::Midnight),
-								FSlateColor(WSFSandboxUIColors::BtnStratagemAzure), FVector2D(86.0f, 26.0f), 10)
+								FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickSandboxTimeOfDay, WSFTimeOfDayNormalized::Midnight),
+								FSlateColor(WSFSandboxUIColors::BtnStratagemAzure), FVector2D(76.0f, 26.0f), 10)
 						]
 					]
 
@@ -1007,12 +1014,17 @@ FText SWSFBattleTacticalOverlay::GetEnvironmentSummaryText() const
 	const FWSFBattleEnvironmentState& Env = Sub->GetSimulation().GetEnvironment();
 
 	const TCHAR* TimeStr = TEXT("白昼");
-	switch (Env.FixedTimeOfDay)
+	if (Env.IsNightBattle())
 	{
-	case EWSFTimeOfDay::Dawn:     TimeStr = TEXT("破晓"); break;
-	case EWSFTimeOfDay::Day:      TimeStr = TEXT("白昼"); break;
-	case EWSFTimeOfDay::Dusk:     TimeStr = TEXT("黄昏"); break;
-	case EWSFTimeOfDay::Midnight: TimeStr = TEXT("子夜"); break;
+		TimeStr = TEXT("子夜");
+	}
+	else if (Env.IsDawnWindow())
+	{
+		TimeStr = TEXT("破晓");
+	}
+	else if (Env.IsDuskWindow())
+	{
+		TimeStr = TEXT("黄昏");
 	}
 
 	const TCHAR* WeatherStr = TEXT("晴朗");
@@ -1039,13 +1051,45 @@ FText SWSFBattleTacticalOverlay::GetEnvironmentSummaryText() const
 	}
 
 	const int32 WindPct = FMath::RoundToInt(Env.WindStrength * 100.0f);
-	return FText::FromString(FString::Printf(TEXT("时辰:%s | 天象:%s | 风力:%d%%"), TimeStr, WeatherStr, WindPct));
+	return FText::FromString(FString::Printf(TEXT("天时:%s(%s) | 天象:%s | 风力:%d%%"), TimeStr, *Env.Format24HourClock(), WeatherStr, WindPct));
 }
 
-FSlateColor SWSFBattleTacticalOverlay::GetSpeedButtonTint(EWSFBattleSpeedPreset TargetPreset) const
+FText SWSFBattleTacticalOverlay::GetBulletTimeButtonText() const
 {
 	const UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
-	if (Sub && Sub->GetBattleSpeedPreset() == TargetPreset)
+	const float BulletScale = Sub ? Sub->GetAimingBulletTimeScale() : 0.1f;
+	return FText::FromString(FString::Printf(TEXT("%.2gx子弹时间"), BulletScale));
+}
+
+FSlateColor SWSFBattleTacticalOverlay::GetPauseButtonTint() const
+{
+	const UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
+	if (Sub && Sub->IsBattlePaused())
+	{
+		return FSlateColor(WSFSandboxUIColors::BtnActiveGold);
+	}
+	return FSlateColor(WSFSandboxUIColors::BtnIdleSlate);
+}
+
+FSlateColor SWSFBattleTacticalOverlay::GetBulletTimeButtonTint() const
+{
+	const UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
+	if (Sub && !Sub->IsBattlePaused())
+	{
+		const float BulletScale = Sub->GetAimingBulletTimeScale();
+		if (Sub->IsTacticalAimingSlowMo() || FMath::IsNearlyEqual(Sub->GetEffectiveBattleTimeScale(), BulletScale, 0.01f))
+		{
+			return FSlateColor(WSFSandboxUIColors::BtnActiveGold);
+		}
+	}
+	return FSlateColor(WSFSandboxUIColors::BtnIdleSlate);
+}
+
+FSlateColor SWSFBattleTacticalOverlay::GetTimeScaleButtonTint(float TargetScale) const
+{
+	const UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
+	if (Sub && !Sub->IsBattlePaused() && !Sub->IsTacticalAimingSlowMo()
+		&& FMath::IsNearlyEqual(Sub->GetEffectiveBattleTimeScale(), TargetScale, 0.02f))
 	{
 		return FSlateColor(WSFSandboxUIColors::BtnActiveGold);
 	}
@@ -1294,15 +1338,28 @@ FText SWSFBattleTacticalOverlay::GetBraceRuleValueText() const
 	return FText::FromString(FString::Printf(TEXT("%.2fx"), MassScale));
 }
 
-FReply SWSFBattleTacticalOverlay::OnClickSpeedPreset(EWSFBattleSpeedPreset Preset)
+FReply SWSFBattleTacticalOverlay::OnClickTogglePause()
 {
 	if (AWSFBattlePlayerController* PC = GetBattlePlayerController())
 	{
-		PC->ApplySpeedPreset(Preset);
+		PC->TogglePauseBattle();
 	}
 	else if (UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem())
 	{
-		Sub->SetBattleSpeedPreset(Preset);
+		Sub->ToggleBattlePaused();
+	}
+	return FReply::Handled();
+}
+
+FReply SWSFBattleTacticalOverlay::OnClickTimeScale(float TargetScale)
+{
+	if (AWSFBattlePlayerController* PC = GetBattlePlayerController())
+	{
+		PC->ApplyBattleTimeScale(TargetScale);
+	}
+	else if (UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem())
+	{
+		Sub->SetBattleTimeScale(TargetScale, /*bAutoUnpause=*/true);
 	}
 	return FReply::Handled();
 }
@@ -1319,15 +1376,17 @@ FReply SWSFBattleTacticalOverlay::OnClickBulletTimeToggle()
 
 	if (Sub)
 	{
-		const bool bCurrentlySlowMo = (Sub->GetBattleSpeedPreset() == EWSFBattleSpeedPreset::TacticalSlowMo);
-		const EWSFBattleSpeedPreset TargetPreset = bCurrentlySlowMo ? EWSFBattleSpeedPreset::Normal1x : EWSFBattleSpeedPreset::TacticalSlowMo;
+		const float BulletScale = Sub->GetAimingBulletTimeScale();
+		const bool bCurrentlySlowMo = !Sub->IsBattlePaused()
+			&& (Sub->IsTacticalAimingSlowMo() || FMath::IsNearlyEqual(Sub->GetEffectiveBattleTimeScale(), BulletScale, 0.01f));
+		const float TargetScale = bCurrentlySlowMo ? 1.0f : BulletScale;
 		if (PC)
 		{
-			PC->ApplySpeedPreset(TargetPreset);
+			PC->ApplyBattleTimeScale(TargetScale);
 		}
 		else
 		{
-			Sub->SetBattleSpeedPreset(TargetPreset);
+			Sub->SetBattleTimeScale(TargetScale, /*bAutoUnpause=*/true);
 		}
 	}
 	return FReply::Handled();
@@ -1410,18 +1469,21 @@ FReply SWSFBattleTacticalOverlay::OnClickToggleDebugLayer(EWSFBattleDebugLayerFl
 	return FReply::Handled();
 }
 
-FReply SWSFBattleTacticalOverlay::OnClickSandboxTimeOfDay(EWSFTimeOfDay NewTimeOfDay)
+FReply SWSFBattleTacticalOverlay::OnClickSandboxTimeOfDay(float NewTimeOfDayNormalized)
 {
 	if (UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem())
 	{
 		if (Sub->IsBattleActive())
 		{
 			FWSFBattleSimulation& Sim = Sub->GetSimulation();
-			Sim.SandboxSetTimeOfDay(NewTimeOfDay);
+			Sim.SandboxSetTimeOfDayNormalized(NewTimeOfDayNormalized);
+			const FWSFBattleEnvironmentState& Env = Sim.GetEnvironment();
 
-			const TCHAR* BannerLabel = (NewTimeOfDay == EWSFTimeOfDay::Midnight)
+			const TCHAR* BannerLabel = Env.IsNightBattle()
 				? TEXT("子夜夜战开启 —— 火光即视野！")
-				: ((NewTimeOfDay == EWSFTimeOfDay::Dusk) ? TEXT("日暮黄昏 —— 残阳如血") : TEXT("白昼晴明 —— 视野全开"));
+				: (Env.IsDuskWindow()
+					? TEXT("日暮黄昏 —— 残阳如血")
+					: (Env.IsDawnWindow() ? TEXT("破晓晨光 —— 薄雾渐散") : TEXT("白昼晴明 —— 视野全开")));
 			Sim.AnnounceBanner(FText::FromString(BannerLabel), 2.2f);
 		}
 	}

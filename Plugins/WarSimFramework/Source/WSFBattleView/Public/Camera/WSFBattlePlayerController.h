@@ -84,7 +84,10 @@ public:
 	void TogglePauseBattle();
 
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle|Control")
-	void ApplySpeedPreset(EWSFBattleSpeedPreset NewPreset);
+	void SetBattlePaused(bool bInPaused);
+
+	UFUNCTION(BlueprintCallable, Category = "WSF|Battle|Control")
+	void ApplyBattleTimeScale(float NewTimeScale);
 
 	/** Broadcasts OnRequestRestartScenario for Settlement replay. */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle|Control")
@@ -112,9 +115,9 @@ private:
 	void HandleMiddleMouseReleased();
 	void HandleMouseWheel(float WheelAxisValue);
 
-	void HandleSpeed1x() { ApplySpeedPreset(EWSFBattleSpeedPreset::Normal1x); }
-	void HandleSpeed2x() { ApplySpeedPreset(EWSFBattleSpeedPreset::Fast2x); }
-	void HandleSpeed4x() { ApplySpeedPreset(EWSFBattleSpeedPreset::Fast4x); }
+	void HandleSpeed1x() { ApplyBattleTimeScale(1.0f); }
+	void HandleSpeed2x() { ApplyBattleTimeScale(2.0f); }
+	void HandleSpeed4x() { ApplyBattleTimeScale(4.0f); }
 	void HandleFocusNextHero();
 
 	void HandleToggleDebugF1() { ToggleDebugLayer(EWSFBattleDebugLayerFlags::F1_CollisionAndMass); }
@@ -136,8 +139,6 @@ private:
 	int32 AimingSkillSlotIndex = INDEX_NONE;
 	FVector2f AimWorldPos2D = FVector2f::ZeroVector;
 	FVector AimWorldPos3D = FVector::ZeroVector;
-
-	EWSFBattleSpeedPreset LastNonPausedSpeed = EWSFBattleSpeedPreset::Normal1x;
 
 	bool bIsDragPanning = false;
 	float DragReferencePlaneZ = 0.0f;

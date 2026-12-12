@@ -13,37 +13,24 @@ void FWSFFixedStepAccumulator::Reset(float InFixedDeltaSeconds)
 	FixedDeltaSeconds = FMath::Max(InFixedDeltaSeconds, 0.001f);
 	AccumulatedSeconds = 0.0f;
 	CurrentTickIndex = 0;
+	bPaused = false;
 	TimeScale = 1.0f;
 }
 
-void FWSFFixedStepAccumulator::SetSpeedPreset(EWSFBattleSpeedPreset Preset)
+void FWSFFixedStepAccumulator::SetTimeScale(float InTimeScale, bool bAutoUnpause)
 {
-	switch (Preset)
+	if (InTimeScale <= KINDA_SMALL_NUMBER)
 	{
-	case EWSFBattleSpeedPreset::Paused:
-		TimeScale = 0.0f;
-		break;
-	case EWSFBattleSpeedPreset::TacticalSlowMo:
-		TimeScale = 0.1f;
-		break;
-	case EWSFBattleSpeedPreset::Normal1x:
-		TimeScale = 1.0f;
-		break;
-	case EWSFBattleSpeedPreset::Fast2x:
-		TimeScale = 2.0f;
-		break;
-	case EWSFBattleSpeedPreset::Fast4x:
-		TimeScale = 4.0f;
-		break;
-	default:
-		TimeScale = 1.0f;
-		break;
+		bPaused = true;
+		return;
 	}
-}
 
-void FWSFFixedStepAccumulator::SetCustomTimeScale(float InTimeScale)
-{
-	TimeScale = FMath::Clamp(InTimeScale, 0.0f, 16.0f);
+	const float SafeMaxScale = FMath::Max(1.0f, MaxAllowedTimeScale);
+	TimeScale = FMath::Clamp(InTimeScale, 0.001f, SafeMaxScale);
+	if (bAutoUnpause)
+	{
+		bPaused = false;
+	}
 }
 
 int32 FWSFFixedStepAccumulator::ConsumeFrame(float RealDeltaSeconds)
@@ -136,8 +123,24 @@ void FWSFFixedStepAccumulator::AppendLogicChecksum(FWSFChecksum& Checksum) const
 	Checksum.AddFloat(FixedDeltaSeconds);
 }
 
-void FWSFCampaignClock::Advance(
-	float ScaledDeltaSeconds,
+void FWSFCampaignClock::SetTimeScale(float InTimeScale, bool bAutoUnpause)
+{
+	if (InTimeScale <= KINDA_SMALL_NUMBER)
+	{
+		bPaused = true;
+		return;
+	}
+
+	const float SafeMaxScale = FMath::Max(1.0f, MaxAllowedTimeScale);
+	TimeScale = FMath::Clamp(InTimeScale, 0.001f, SafeMaxScale);
+	if (bAutoUnpause)
+	{
+		bPaused = false;
+	}
+}
+
+int32 FWSFCampaignClock::Advance(
+	float RealDeltaSeconds,
 	bool& bOutPhaseChanged,
 	bool& bOutDayChanged,
 	bool& bOutMonthChanged,
@@ -148,53 +151,56 @@ void FWSFCampaignClock::Advance(
 	bOutMonthChanged = false;
 	bOutYearChanged = false;
 
-	if (ScaledDeltaSeconds <= 0.0f)
+	if (IsPaused() || RealDeltaSeconds <= 0.0f)
 	{
-		return;
+		return 0;
 	}
 
+	const int32 SafePhasesPerDay = FMath::Max(1, PhasesPerDay);
+	const int32 SafeDaysPerMonth = FMath::Max(1, DaysPerMonth);
+	const int32 SafeMonthsPerYear = FMath::Max(1, MonthsPerYear);
+	const int32 SafeMaxPhases = FMath::Max(1, MaxPhasesPerAdvance);
 	const float SafePhaseDuration = FMath::Max(SecondsPerPhase, 0.1f);
-	PhaseProgressSeconds += ScaledDeltaSeconds;
+	const float MaxAllowedAccumulation = SafePhaseDuration * static_cast<float>(SafeMaxPhases);
 
-	while (PhaseProgressSeconds >= SafePhaseDuration)
+	// 修正可能越界的初始配置阶段号
+	PhaseOfDay = FMath::Clamp(PhaseOfDay, 0, SafePhasesPerDay - 1);
+
+	const float ScaledDelta = RealDeltaSeconds * TimeScale;
+	PhaseProgressSeconds = FMath::Min(PhaseProgressSeconds + ScaledDelta, MaxAllowedAccumulation);
+
+	int32 PhasesAdvanced = 0;
+	while (PhaseProgressSeconds >= SafePhaseDuration && PhasesAdvanced < SafeMaxPhases)
 	{
 		PhaseProgressSeconds -= SafePhaseDuration;
 		++TotalElapsedPhases;
+		++PhasesAdvanced;
 		bOutPhaseChanged = true;
 
-		switch (TimeOfDay)
+		++PhaseOfDay;
+		if (PhaseOfDay >= SafePhasesPerDay)
 		{
-		case EWSFTimeOfDay::Dawn:
-			TimeOfDay = EWSFTimeOfDay::Day;
-			break;
-		case EWSFTimeOfDay::Day:
-			TimeOfDay = EWSFTimeOfDay::Dusk;
-			break;
-		case EWSFTimeOfDay::Dusk:
-			TimeOfDay = EWSFTimeOfDay::Midnight;
-			break;
-		case EWSFTimeOfDay::Midnight:
-		default:
-			TimeOfDay = EWSFTimeOfDay::Dawn;
+			PhaseOfDay = 0;
 			++Day;
 			bOutDayChanged = true;
 
-			if (Day > FMath::Max(1, DaysPerMonth))
+			if (Day > SafeDaysPerMonth)
 			{
 				Day = 1;
 				++Month;
 				bOutMonthChanged = true;
 
-				if (Month > FMath::Max(1, MonthsPerYear))
+				if (Month > SafeMonthsPerYear)
 				{
 					Month = 1;
 					++Year;
 					bOutYearChanged = true;
 				}
 			}
-			break;
 		}
 	}
+
+	return PhasesAdvanced;
 }
 
 float FWSFCampaignClock::GetPhaseNormalizedProgress() const
@@ -203,12 +209,21 @@ float FWSFCampaignClock::GetPhaseNormalizedProgress() const
 	return FMath::Clamp(PhaseProgressSeconds / SafePhaseDuration, 0.0f, 1.0f);
 }
 
+float FWSFCampaignClock::GetNormalizedTimeOfDay() const
+{
+	const int32 SafePhasesPerDay = FMath::Max(1, PhasesPerDay);
+	const int32 ClampedPhase = FMath::Clamp(PhaseOfDay, 0, SafePhasesPerDay - 1);
+	const float Normalized = (static_cast<float>(ClampedPhase) + GetPhaseNormalizedProgress()) / static_cast<float>(SafePhasesPerDay);
+	return FMath::Clamp(Normalized, 0.0f, 1.0f - KINDA_SMALL_NUMBER);
+}
+
 void FWSFCampaignClock::AppendChecksum(FWSFChecksum& Checksum) const
 {
 	Checksum.AddInt32(Year);
 	Checksum.AddInt32(Month);
 	Checksum.AddInt32(Day);
-	Checksum.AddUInt8(static_cast<uint8>(TimeOfDay));
+	Checksum.AddInt32(PhasesPerDay);
+	Checksum.AddInt32(PhaseOfDay);
 	Checksum.AddInt64(TotalElapsedPhases);
 	Checksum.AddFloat(PhaseProgressSeconds);
 }

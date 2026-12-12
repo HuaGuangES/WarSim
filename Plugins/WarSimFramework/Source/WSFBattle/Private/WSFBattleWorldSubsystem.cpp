@@ -13,10 +13,9 @@ void UWSFBattleWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 	FallbackRuleConfig = NewObject<UWSFBattleRuleConfig>(this);
 	StepAccumulator.Reset(1.0f / 30.0f);
-	CurrentSpeedPreset = EWSFBattleSpeedPreset::Normal1x;
-	PreAimSpeedPreset = EWSFBattleSpeedPreset::Normal1x;
-	StepAccumulator.SetSpeedPreset(CurrentSpeedPreset);
+	UserTimeScale = 1.0f;
 	bIsAimingSlowMo = false;
+	SyncAccumulatorTimeScale();
 	bHasActiveSession = false;
 	bBroadcastedFinish = false;
 }
@@ -61,15 +60,14 @@ void UWSFBattleWorldSubsystem::StartNewBattleSession(
 	}
 
 	StepAccumulator.Reset(1.0f / 30.0f);
+	UserTimeScale = 1.0f;
 	bIsAimingSlowMo = false;
-	CurrentSpeedPreset = EWSFBattleSpeedPreset::Normal1x;
-	PreAimSpeedPreset = EWSFBattleSpeedPreset::Normal1x;
-	StepAccumulator.SetSpeedPreset(CurrentSpeedPreset);
 
 	bHasActiveSession = true;
 	bBroadcastedFinish = false;
 
 	Simulation.InitializeBattle(EffectiveContext, InField, InTroopTable, InHeroTable, InReactionMatrix);
+	SyncAccumulatorTimeScale();
 	OnBattlePhaseChanged.Broadcast(Simulation.GetPhase());
 }
 
@@ -94,15 +92,38 @@ bool UWSFBattleWorldSubsystem::BeginCombatPhase()
 	return true;
 }
 
-void UWSFBattleWorldSubsystem::SetBattleSpeedPreset(EWSFBattleSpeedPreset NewPreset)
+void UWSFBattleWorldSubsystem::SetBattlePaused(bool bInPaused)
 {
-	CurrentSpeedPreset = NewPreset;
-	bIsAimingSlowMo = (NewPreset == EWSFBattleSpeedPreset::TacticalSlowMo);
-	if (!bIsAimingSlowMo)
+	StepAccumulator.SetPaused(bInPaused);
+}
+
+bool UWSFBattleWorldSubsystem::ToggleBattlePaused()
+{
+	return StepAccumulator.TogglePaused();
+}
+
+void UWSFBattleWorldSubsystem::SetBattleTimeScale(float NewTimeScale, bool bAutoUnpause)
+{
+	if (NewTimeScale <= KINDA_SMALL_NUMBER)
 	{
-		PreAimSpeedPreset = NewPreset;
+		StepAccumulator.SetPaused(true);
+		return;
 	}
-	StepAccumulator.SetSpeedPreset(NewPreset);
+
+	bIsAimingSlowMo = false;
+	UserTimeScale = FMath::Clamp(NewTimeScale, 0.001f, StepAccumulator.MaxAllowedTimeScale);
+	if (bAutoUnpause)
+	{
+		StepAccumulator.SetPaused(false);
+	}
+	SyncAccumulatorTimeScale();
+}
+
+float UWSFBattleWorldSubsystem::GetAimingBulletTimeScale() const
+{
+	const UWSFBattleRuleConfig* ActiveRules = bHasActiveSession ? Simulation.GetRuleConfig() : FallbackRuleConfig.Get();
+	const float ConfiguredScale = ActiveRules ? ActiveRules->AimingBulletTimeScale : 0.1f;
+	return FMath::Clamp(ConfiguredScale, 0.01f, 1.0f);
 }
 
 void UWSFBattleWorldSubsystem::SetTacticalAimingSlowMo(bool bAimingActive)
@@ -113,20 +134,13 @@ void UWSFBattleWorldSubsystem::SetTacticalAimingSlowMo(bool bAimingActive)
 	}
 
 	bIsAimingSlowMo = bAimingActive;
-	if (bIsAimingSlowMo)
-	{
-		PreAimSpeedPreset = CurrentSpeedPreset;
-		if (CurrentSpeedPreset != EWSFBattleSpeedPreset::Paused)
-		{
-			CurrentSpeedPreset = EWSFBattleSpeedPreset::TacticalSlowMo;
-			StepAccumulator.SetSpeedPreset(EWSFBattleSpeedPreset::TacticalSlowMo);
-		}
-	}
-	else
-	{
-		CurrentSpeedPreset = PreAimSpeedPreset;
-		StepAccumulator.SetSpeedPreset(CurrentSpeedPreset);
-	}
+	SyncAccumulatorTimeScale();
+}
+
+void UWSFBattleWorldSubsystem::SyncAccumulatorTimeScale()
+{
+	const float DesiredScale = bIsAimingSlowMo ? GetAimingBulletTimeScale() : UserTimeScale;
+	StepAccumulator.SetTimeScale(DesiredScale, /*bAutoUnpause=*/false);
 }
 
 void UWSFBattleWorldSubsystem::Tick(float DeltaTime)
@@ -136,10 +150,8 @@ void UWSFBattleWorldSubsystem::Tick(float DeltaTime)
 		return;
 	}
 
-	// Always decay transient HitStop, banner callout, hit flashes, and camera feel on real frame dt
 	Simulation.TickPresentationDecay(DeltaTime);
 
-	// Brief HitStop impact pause freezes fixed logic steps while keeping visuals responsive
 	if (Simulation.GetFeelFeedback().HitStopRemainingSeconds > 0.0f)
 	{
 		return;

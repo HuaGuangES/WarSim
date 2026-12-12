@@ -54,7 +54,10 @@ private:
 	FText GetRightTroopCountText() const;
 	TOptional<float> GetLeftTroopBalanceRatio() const;
 	FText GetEnvironmentSummaryText() const;
-	FSlateColor GetSpeedButtonTint(EWSFBattleSpeedPreset TargetPreset) const;
+	FText GetBulletTimeButtonText() const;
+	FSlateColor GetPauseButtonTint() const;
+	FSlateColor GetBulletTimeButtonTint() const;
+	FSlateColor GetTimeScaleButtonTint(float TargetScale) const;
 
 	// --- Dynamic Deck Visibility & State ---
 	EVisibility GetPreBattleDeckVisibility() const;
@@ -79,7 +82,8 @@ private:
 	FText GetBraceRuleValueText() const;
 
 	// --- Commander Action Handlers ---
-	FReply OnClickSpeedPreset(EWSFBattleSpeedPreset Preset);
+	FReply OnClickTogglePause();
+	FReply OnClickTimeScale(float TargetScale);
 	FReply OnClickBulletTimeToggle();
 	FReply OnClickSetFormation(EWSFFormationType FormationType);
 	FReply OnClickStartCombat();
@@ -90,7 +94,7 @@ private:
 	// --- Sandbox Mutator & Visual Debugger Handlers ---
 	FReply OnClickToggleSandboxDrawer();
 	FReply OnClickToggleDebugLayer(EWSFBattleDebugLayerFlags LayerFlag);
-	FReply OnClickSandboxTimeOfDay(EWSFTimeOfDay NewTimeOfDay);
+	FReply OnClickSandboxTimeOfDay(float NewTimeOfDayNormalized);
 	FReply OnClickSandboxWeatherPreset(int32 PresetIndex);
 	FReply OnClickSandboxBreachDamFlood();
 	FReply OnClickSandboxCenterFire();

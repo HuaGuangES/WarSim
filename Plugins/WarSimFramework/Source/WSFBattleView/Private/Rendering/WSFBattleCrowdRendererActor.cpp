@@ -462,7 +462,7 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 	const TArray<FWSFSquadRuntime>& Squads = Simulation.GetSquads();
 	const FWSFFactionId LeftFaction = Simulation.GetLeftFactionId();
 	const bool bIsNight = Env.IsNightBattle();
-	const bool bShowTorches = (bIsNight || Env.FixedTimeOfDay == EWSFTimeOfDay::Dusk);
+	const bool bShowTorches = (bIsNight || Env.IsDuskWindow());
 
 	for (int32 UnitIdx = 0; UnitIdx < Units.NumUnits; ++UnitIdx)
 	{

@@ -568,7 +568,7 @@ bool FWSFM2DualTrajectoryAndMidnightIlluminationTest::RunTest(const FString& Par
 		Ctx.LeftSideFactionId = LeftFaction;
 		Ctx.RightSideFactionId = RightFaction;
 		Ctx.RuleConfigOverride = RuleCfg;
-		Ctx.Environment.FixedTimeOfDay = EWSFTimeOfDay::Midnight;
+		Ctx.Environment.FixedTimeOfDayNormalized = WSFTimeOfDayNormalized::Midnight;
 		Ctx.Environment.GlobalVisionMultiplier = 0.45f; // Effective night vision = 800 * 0.45 = 360cm << 1500cm separation
 
 		Ctx.ParticipatingSquads.Add({ FWSFSquadId(1), LeftFaction, FWSFDemoBattleScenarioBuilder::Row_Longbowmen, 24, FVector2f(-750.0f, 0.0f), 0.0f });
@@ -875,7 +875,7 @@ bool FWSFM2Environment4SubSolversToggleAndRay25DTest::RunTest(const FString& Par
 		Field.GetCellMutable(3, 4).WaterDepth = 120.0f;
 
 		FWSFBattleEnvironmentState EnvState;
-		EnvState.FixedTimeOfDay = EWSFTimeOfDay::Midnight;
+		EnvState.FixedTimeOfDayNormalized = WSFTimeOfDayNormalized::Midnight;
 		FWSFWeatherSystem::ApplyWeatherTagTransition(EnvState, WSFTags::Weather::FreezingSnow);
 		TestTrue(TEXT("Canonical WSFTags::Weather::FreezingSnow raises AmbientColdness >= 0.6"), EnvState.AmbientColdness >= 0.6f);
 

@@ -556,28 +556,21 @@ void AWSFBattlePlayerController::HandleFocusNextHero()
 
 void AWSFBattlePlayerController::TogglePauseBattle()
 {
-	UWSFBattleWorldSubsystem* BattleSubsystem = GetBattleSubsystem();
-	if (!BattleSubsystem)
+	if (UWSFBattleWorldSubsystem* BattleSubsystem = GetBattleSubsystem())
 	{
-		return;
-	}
-
-	if (BattleSubsystem->GetBattleSpeedPreset() == EWSFBattleSpeedPreset::Paused)
-	{
-		BattleSubsystem->SetBattleSpeedPreset(LastNonPausedSpeed);
-	}
-	else
-	{
-		const EWSFBattleSpeedPreset Current = BattleSubsystem->GetBattleSpeedPreset();
-		if (Current != EWSFBattleSpeedPreset::Paused && Current != EWSFBattleSpeedPreset::TacticalSlowMo)
-		{
-			LastNonPausedSpeed = Current;
-		}
-		BattleSubsystem->SetBattleSpeedPreset(EWSFBattleSpeedPreset::Paused);
+		BattleSubsystem->ToggleBattlePaused();
 	}
 }
 
-void AWSFBattlePlayerController::ApplySpeedPreset(EWSFBattleSpeedPreset NewPreset)
+void AWSFBattlePlayerController::SetBattlePaused(bool bInPaused)
+{
+	if (UWSFBattleWorldSubsystem* BattleSubsystem = GetBattleSubsystem())
+	{
+		BattleSubsystem->SetBattlePaused(bInPaused);
+	}
+}
+
+void AWSFBattlePlayerController::ApplyBattleTimeScale(float NewTimeScale)
 {
 	UWSFBattleWorldSubsystem* BattleSubsystem = GetBattleSubsystem();
 	if (!BattleSubsystem)
@@ -585,17 +578,18 @@ void AWSFBattlePlayerController::ApplySpeedPreset(EWSFBattleSpeedPreset NewPrese
 		return;
 	}
 
-	if (bIsSkillAiming && NewPreset != EWSFBattleSpeedPreset::TacticalSlowMo)
+	if (NewTimeScale <= KINDA_SMALL_NUMBER)
+	{
+		BattleSubsystem->SetBattlePaused(true);
+		return;
+	}
+
+	if (bIsSkillAiming)
 	{
 		CancelSkillAiming();
 	}
 
-	if (NewPreset != EWSFBattleSpeedPreset::Paused && NewPreset != EWSFBattleSpeedPreset::TacticalSlowMo)
-	{
-		LastNonPausedSpeed = NewPreset;
-	}
-
-	BattleSubsystem->SetBattleSpeedPreset(NewPreset);
+	BattleSubsystem->SetBattleTimeScale(NewTimeScale, /*bAutoUnpause=*/true);
 }
 
 void AWSFBattlePlayerController::RequestRestartScenario()
