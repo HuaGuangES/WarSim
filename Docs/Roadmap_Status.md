@@ -29,19 +29,20 @@
 
 ---
 
-## 2. 现有自动化测试回归基线（10 / 10 全绿）
+## 2. 现有自动化测试回归基线（11 / 11 全绿）
 
 每次核心重构或模块打磨后，均须保持以下测试套件 100% `Result={Success}`（并随打磨继续扩充新用例）：
 1. `WarSim.M1.CoreClockAndAttributes`
-2. `WarSim.M1.CoreDeterminismHandlesAndTagModifiers`（新增：`WSFCore` 确定性随机流、状态指纹、世代对象池、引用计数标签与限时/覆写修饰器专项测试）
-3. `WarSim.M1.BattleField25DAndFlowField`
-4. `WarSim.M1.SpatialHash2000Units`
-5. `WarSim.M1.CityGridAndCampaignGraph`
-6. `WarSim.M2.SC2PushAndBracedSpearVsCavalry`
-7. `WarSim.M2.WindFireScorchAndDamFloodQuench`
-8. `WarSim.M2.DualTrajectoryAndMidnightIllumination`
-9. `WarSim.M2.FullDemoScenario1600Units`
-10. `WarSim.M2.Environment4SubSolversToggleAndRay25D`
+2. `WarSim.M1.CoreDeterminismHandlesAndTagModifiers`（`WSFCore` 确定性随机流、跨架构纯多项式三角函数、UTF-8 状态指纹、世代对象池、引用计数标签与限时/覆写修饰器测试）
+3. `WarSim.M1.PluginPurityAndDeterminismAudit`（新增：插件 10 模块零 `/Game/` 硬编码污染 + 已封板仿真模块零 `libm` 超越函数与零 `FRandomStream` 源码静态合规看门狗门禁）
+4. `WarSim.M1.BattleField25DAndFlowField`
+5. `WarSim.M1.SpatialHash2000Units`
+6. `WarSim.M1.CityGridAndCampaignGraph`
+7. `WarSim.M2.SC2PushAndBracedSpearVsCavalry`
+8. `WarSim.M2.WindFireScorchAndDamFloodQuench`
+9. `WarSim.M2.DualTrajectoryAndMidnightIllumination`
+10. `WarSim.M2.FullDemoScenario1600Units`
+11. `WarSim.M2.Environment4SubSolversToggleAndRay25D`
 
 ---
 

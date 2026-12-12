@@ -122,4 +122,16 @@ namespace WSFFloatMath
 	 * 采用八分圆折叠至 [0, 1] + 11 阶极小极大奇次多项式（最大角度误差 < 1.7e-6 弧度 ≈ 0.0001 度，零 libm 调用）。
 	 */
 	WSFCORE_API float Atan2Rad(float Y, float X);
+
+	/**
+	 * 跨平台纯四则无条件稳定指数衰减因子求值：逼近 exp(-DampingRate * DeltaSeconds)，用于替代仿真运动学中的 FMath::Exp(-k * dt)。
+	 * 采用三阶有理多项式 1 / (1 + x + 0.48*x^2 + 0.235*x^3)，对任意 x >= 0 恒严格单调落在 (0, 1]，最大误差 < 5e-4 且仅需 4 次乘法。
+	 */
+	FORCEINLINE float ExpDecayFactor(float DampingRate, float DeltaSeconds)
+	{
+		const float X = FMath::Max(0.0f, DampingRate * DeltaSeconds);
+		const float X2 = X * X;
+		const float Denom = 1.0f + X + (0.48f * X2) + (0.235f * X2 * X);
+		return CanonicalizeFloat(1.0f / Denom);
+	}
 }

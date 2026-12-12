@@ -12,8 +12,11 @@
 #include "Determinism/WSFFloatDeterminism.h"
 #include "Graph/WSFCampaignGraph.h"
 #include "Grid/WSFCityGrid2D.h"
+#include "HAL/FileManager.h"
 #include "Hydrology/WSFHydrologySolver.h"
 #include "Math/RandomStream.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "NativeGameplayTags.h"
 #include "Navigation/WSFFlowField25D.h"
 #include "SpatialHash/WSFSpatialHash2D.h"
@@ -481,7 +484,338 @@ bool FWSFM1CoreDeterminismHandlesAndTagModifiersTest::RunTest(const FString& Par
 		TestEqual(TEXT("PruneExpiredModifiers at Tick 130 removes 3 expired modifiers"), PrunedCount, 3);
 		TestEqual(TEXT("Only 1 permanent modifier remains"), Mods.Num(), 1);
 		TestEqual(TEXT("Remaining modifier ID is 10"), Mods[0].ModifierId, 10);
+		TestEqual(TEXT("ExpDecayFactor(0, dt) equals 1.0"), WSFFloatMath::ExpDecayFactor(0.0f, 0.033f), 1.0f, 1e-6f);
+		TestEqual(TEXT("ExpDecayFactor(3.0, 1/30) matches exp(-0.1) within 5e-4"),
+			WSFFloatMath::ExpDecayFactor(3.0f, 1.0f / 30.0f), FMath::Exp(-0.1f), 5e-4f);
 	}
+
+	return true;
+}
+
+namespace WSFPurityAuditInternal
+{
+	struct FForbiddenDeterminismRule
+	{
+		const TCHAR* Token;
+		const TCHAR* ReplacementHint;
+	};
+
+	static constexpr FForbiddenDeterminismRule ForbiddenSimulationTokens[] =
+	{
+		{ TEXT("FMath::SinCos"),     TEXT("WSFFloatMath::SinCosRad") },
+		{ TEXT("FMath::Sin"),        TEXT("WSFFloatMath::SinRad") },
+		{ TEXT("FMath::Cos"),        TEXT("WSFFloatMath::CosRad") },
+		{ TEXT("FMath::Tan"),        TEXT("WSFFloatMath SinRad/CosRad") },
+		{ TEXT("FMath::Asin"),       TEXT("WSFFloatMath polynomial approximation") },
+		{ TEXT("FMath::FastAsin"),   TEXT("WSFFloatMath polynomial approximation") },
+		{ TEXT("FMath::Acos"),       TEXT("WSFFloatMath polynomial approximation") },
+		{ TEXT("FMath::Atan2"),      TEXT("WSFFloatMath::Atan2Rad") },
+		{ TEXT("FMath::Atan"),       TEXT("WSFFloatMath::Atan2Rad") },
+		{ TEXT("FMath::Exp2"),       TEXT("WSFFloatMath rational/polynomial approximation") },
+		{ TEXT("FMath::Exp"),        TEXT("WSFFloatMath::ExpDecayFactor") },
+		{ TEXT("FMath::Loge"),       TEXT("WSFFloatMath deterministic log") },
+		{ TEXT("FMath::Log2"),       TEXT("WSFFloatMath deterministic log") },
+		{ TEXT("FMath::LogX"),       TEXT("WSFFloatMath deterministic log") },
+		{ TEXT("FMath::Pow"),        TEXT("explicit integer/multiplication power") },
+		{ TEXT("FMath::Fmod"),       TEXT("WSFFloatMath::WrapAnglePi or integer tick modulo") },
+		{ TEXT("FMath::InvSqrtEst"), TEXT("1.0f / FMath::Sqrt(...)") },
+		{ TEXT("FMath::RandRange"),  TEXT("FWSFDeterministicRng::RandRangeInt32 / RandRangeFloat") },
+		{ TEXT("FMath::FRandRange"), TEXT("FWSFDeterministicRng::RandRangeFloat") },
+		{ TEXT("FMath::RandHelper"), TEXT("FWSFDeterministicRng::RandRangeInt32") },
+		{ TEXT("FMath::RandBool"),   TEXT("FWSFDeterministicRng::RollPermille") },
+		{ TEXT("FMath::RandInit"),   TEXT("FWSFDeterministicRng::Initialize") },
+		{ TEXT("FMath::SRandInit"),  TEXT("FWSFDeterministicRng::Initialize") },
+		{ TEXT("FMath::SRand"),      TEXT("FWSFDeterministicRng::NextFloat01") },
+		{ TEXT("FMath::FRand"),      TEXT("FWSFDeterministicRng::NextFloat01") },
+		{ TEXT("FMath::VRand"),      TEXT("FWSFDeterministicRng::NextUnitVector2f") },
+		{ TEXT("FMath::Rand"),       TEXT("FWSFDeterministicRng::NextUInt32") },
+		{ TEXT("FRandomStream"),     TEXT("FWSFDeterministicRng") },
+		{ TEXT("std::sin"),          TEXT("WSFFloatMath::SinRad") },
+		{ TEXT("std::cos"),          TEXT("WSFFloatMath::CosRad") },
+		{ TEXT("std::atan2"),        TEXT("WSFFloatMath::Atan2Rad") },
+		{ TEXT("std::exp"),          TEXT("WSFFloatMath::ExpDecayFactor") },
+		{ TEXT("std::pow"),          TEXT("explicit integer/multiplication power") },
+		{ TEXT("std::rand"),         TEXT("FWSFDeterministicRng") }
+	};
+
+	FORCEINLINE bool IsIdentifierChar(TCHAR Ch)
+	{
+		return FChar::IsAlnum(Ch) || Ch == TEXT('_');
+	}
+
+	/**
+	 * Strips C++ // line comments and block comments while preserving exact '\n' line numbering.
+	 * When bStripStringLiterals is true, string & char literal interiors are blanked out with spaces
+	 * so diagnostic text never causes false-positive token hits; when false, string literals remain intact
+	 * so hardcoded "/Game/" asset paths inside TEXT("/Game/...") are reliably caught.
+	 */
+	static FString SanitizeCppSourcePreservingLines(const FString& RawSource, bool bStripStringLiterals)
+	{
+		FString Out;
+		Out.Reserve(RawSource.Len());
+
+		const int32 Len = RawSource.Len();
+		int32 Idx = 0;
+		bool bInBlockComment = false;
+		bool bInLineComment = false;
+		bool bInString = false;
+		bool bInChar = false;
+
+		while (Idx < Len)
+		{
+			const TCHAR Ch = RawSource[Idx];
+			const TCHAR Next = (Idx + 1 < Len) ? RawSource[Idx + 1] : TEXT('\0');
+
+			if (bInLineComment)
+			{
+				if (Ch == TEXT('\n'))
+				{
+					bInLineComment = false;
+					Out.AppendChar(TEXT('\n'));
+				}
+				else
+				{
+					Out.AppendChar(TEXT(' '));
+				}
+				++Idx;
+				continue;
+			}
+
+			if (bInBlockComment)
+			{
+				if (Ch == TEXT('*') && Next == TEXT('/'))
+				{
+					bInBlockComment = false;
+					Out.Append(TEXT("  "));
+					Idx += 2;
+				}
+				else
+				{
+					Out.AppendChar((Ch == TEXT('\n')) ? TEXT('\n') : TEXT(' '));
+					++Idx;
+				}
+				continue;
+			}
+
+			if (bInString)
+			{
+				if (Ch == TEXT('\\') && Next != TEXT('\0'))
+				{
+					Out.Append(bStripStringLiterals ? TEXT("  ") : FStringView(&RawSource[Idx], 2));
+					Idx += 2;
+					continue;
+				}
+				if (Ch == TEXT('"'))
+				{
+					bInString = false;
+					Out.AppendChar(TEXT('"'));
+					++Idx;
+					continue;
+				}
+				Out.AppendChar((Ch == TEXT('\n')) ? TEXT('\n') : (bStripStringLiterals ? TEXT(' ') : Ch));
+				++Idx;
+				continue;
+			}
+
+			if (bInChar)
+			{
+				if (Ch == TEXT('\\') && Next != TEXT('\0'))
+				{
+					Out.Append(TEXT("  "));
+					Idx += 2;
+					continue;
+				}
+				if (Ch == TEXT('\''))
+				{
+					bInChar = false;
+				}
+				Out.AppendChar((Ch == TEXT('\n')) ? TEXT('\n') : TEXT(' '));
+				++Idx;
+				continue;
+			}
+
+			if (Ch == TEXT('/') && Next == TEXT('/'))
+			{
+				bInLineComment = true;
+				Out.Append(TEXT("  "));
+				Idx += 2;
+				continue;
+			}
+			if (Ch == TEXT('/') && Next == TEXT('*'))
+			{
+				bInBlockComment = true;
+				Out.Append(TEXT("  "));
+				Idx += 2;
+				continue;
+			}
+			if (Ch == TEXT('"'))
+			{
+				bInString = true;
+				Out.AppendChar(TEXT('"'));
+				++Idx;
+				continue;
+			}
+			if (Ch == TEXT('\''))
+			{
+				bInChar = true;
+				Out.AppendChar(TEXT(' '));
+				++Idx;
+				continue;
+			}
+
+			Out.AppendChar(Ch);
+			++Idx;
+		}
+
+		return Out;
+	}
+
+	static void ScanCodeForForbiddenTokens(
+		const FString& StrippedCode,
+		const FString& DisplayFilePath,
+		TArray<FString>& OutViolations)
+	{
+		TArray<FString> Lines;
+		StrippedCode.ParseIntoArrayLines(Lines, /*bCullEmpty=*/false);
+
+		for (int32 LineIdx = 0; LineIdx < Lines.Num(); ++LineIdx)
+		{
+			const FString& Line = Lines[LineIdx];
+			if (Line.IsEmpty())
+			{
+				continue;
+			}
+
+			for (const FForbiddenDeterminismRule& Rule : ForbiddenSimulationTokens)
+			{
+				const int32 TokenLen = FCString::Strlen(Rule.Token);
+				int32 SearchFrom = 0;
+				while (SearchFrom < Line.Len())
+				{
+					const int32 HitPos = Line.Find(Rule.Token, ESearchCase::CaseSensitive, ESearchDir::FromStart, SearchFrom);
+					if (HitPos == INDEX_NONE)
+					{
+						break;
+					}
+
+					const bool bLeftBoundary = (HitPos == 0) || !IsIdentifierChar(Line[HitPos - 1]);
+					const int32 AfterPos = HitPos + TokenLen;
+					const bool bRightBoundary = (AfterPos >= Line.Len()) || !IsIdentifierChar(Line[AfterPos]);
+
+					if (bLeftBoundary && bRightBoundary)
+					{
+						OutViolations.Add(FString::Printf(
+							TEXT("[Determinism Gate] %s:%d calls forbidden '%s' -> use '%s' instead."),
+							*DisplayFilePath,
+							LineIdx + 1,
+							Rule.Token,
+							Rule.ReplacementHint));
+						break;
+					}
+
+					SearchFrom = HitPos + 1;
+				}
+			}
+		}
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWSFM1PluginPurityAndDeterminismAuditTest,
+	"WarSim.M1.PluginPurityAndDeterminismAudit",
+	WSFM1Tests::M1TestFlags)
+
+bool FWSFM1PluginPurityAndDeterminismAuditTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFPurityAuditInternal;
+
+	// 1. Self-test the static scanner so it can never silently go blind
+	{
+		const FString SyntheticClean = SanitizeCppSourcePreservingLines(
+			TEXT("// FMath::Atan2(y, x) and FRandomStream inside comment must be ignored\n")
+			TEXT("/* Multi-line FMath::Sin(x) ignored */\n")
+			TEXT("const char* Msg = \"FMath::Cos inside string literal\";\n")
+			TEXT("float Safe = WSFFloatMath::Atan2Rad(Y, X) + FMath::Clamp(FMath::Sqrt(2.0f), 0.0f, 5.0f);\n"),
+			/*bStripStringLiterals=*/true);
+		TArray<FString> CleanViolations;
+		ScanCodeForForbiddenTokens(SyntheticClean, TEXT("SyntheticClean.cpp"), CleanViolations);
+		TestEqual(TEXT("Audit self-test passes clean WSFFloatMath & comments"), CleanViolations.Num(), 0);
+
+		const FString SyntheticBad = SanitizeCppSourcePreservingLines(
+			TEXT("float Ok = 1.0f;\nfloat Bad = FMath::Atan2(Y, X);\nFRandomStream BadRng;\n"),
+			/*bStripStringLiterals=*/true);
+		TArray<FString> BadViolations;
+		ScanCodeForForbiddenTokens(SyntheticBad, TEXT("SyntheticBad.cpp"), BadViolations);
+		TestEqual(TEXT("Audit self-test catches both FMath::Atan2 and FRandomStream"), BadViolations.Num(), 2);
+	}
+
+	// 2. Locate Plugins/WarSimFramework/Source and audit all plugin files
+	const FString PluginSourceRoot = FPaths::ConvertRelativePathToFull(
+		FPaths::Combine(FPaths::ProjectDir(), TEXT("Plugins/WarSimFramework/Source")));
+	TestTrue(FString::Printf(TEXT("WarSimFramework Source directory exists (%s)"), *PluginSourceRoot),
+		IFileManager::Get().DirectoryExists(*PluginSourceRoot));
+
+	TArray<FString> SourceFiles;
+	IFileManager::Get().FindFilesRecursive(SourceFiles, *PluginSourceRoot, TEXT("*.h"), /*Files=*/true, /*Directories=*/false);
+	IFileManager::Get().FindFilesRecursive(SourceFiles, *PluginSourceRoot, TEXT("*.cpp"), /*Files=*/true, /*Directories=*/false);
+	TestTrue(TEXT("Discovered WarSimFramework C++ source files to audit"), SourceFiles.Num() >= 20);
+
+	// Modules sealed for strict cross-architecture floating-point & RNG determinism.
+	// Append "WSFEnvironment" and "WSFBattle" as each module completes its dedicated polish pass!
+	const TSet<FString> SealedDeterministicModules =
+	{
+		TEXT("WSFCore"),
+		TEXT("WSFSpatial"),
+		TEXT("WSFUnit"),
+		TEXT("WSFCampaign")
+	};
+
+	TArray<FString> PurityViolations;
+	TArray<FString> DeterminismViolations;
+
+	for (const FString& FullPath : SourceFiles)
+	{
+		FString RawContent;
+		if (!FFileHelper::LoadFileToString(RawContent, *FullPath))
+		{
+			continue;
+		}
+
+		FString RelPath = FullPath;
+		FPaths::MakePathRelativeTo(RelPath, *PluginSourceRoot);
+		RelPath.ReplaceInline(TEXT("\\"), TEXT("/"));
+
+		int32 SlashIdx = INDEX_NONE;
+		const FString ModuleName = RelPath.FindChar(TEXT('/'), SlashIdx) ? RelPath.Left(SlashIdx) : RelPath;
+
+		// Gate A (All 10 plugin modules): ZERO "/Game/" hardcoded host project asset references!
+		const FString CommentStrippedWithStrings = SanitizeCppSourcePreservingLines(RawContent, /*bStripStringLiterals=*/false);
+		if (CommentStrippedWithStrings.Contains(TEXT("\"/Game/"), ESearchCase::IgnoreCase))
+		{
+			PurityViolations.Add(FString::Printf(
+				TEXT("[Plugin Purity Gate] %s contains prohibited hardcoded '/Game/' host asset path!"),
+				*RelPath));
+		}
+
+		// Gate B (Sealed deterministic simulation modules): ZERO libm transcendentals, Est intrinsics, or FRandomStream!
+		if (SealedDeterministicModules.Contains(ModuleName))
+		{
+			const FString CodeOnly = SanitizeCppSourcePreservingLines(RawContent, /*bStripStringLiterals=*/true);
+			ScanCodeForForbiddenTokens(CodeOnly, RelPath, DeterminismViolations);
+		}
+	}
+
+	for (const FString& Err : PurityViolations)
+	{
+		AddError(Err);
+	}
+	for (const FString& Err : DeterminismViolations)
+	{
+		AddError(Err);
+	}
+
+	TestEqual(TEXT("All 10 plugin modules have 0 '/Game/' asset path violations"), PurityViolations.Num(), 0);
+	TestEqual(TEXT("All sealed simulation modules have 0 non-deterministic FMath/RNG violations"), DeterminismViolations.Num(), 0);
 
 	return true;
 }

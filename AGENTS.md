@@ -65,3 +65,10 @@
    - **Windows PowerShell 5.1 环境**：命令拼接用 `;`（禁用 `&&`）。引擎路径可从本机关联或环境变量定位（如 `Build.bat WarSimEditor Win64 Development -Project="<工程路径>\WarSim.uproject" -WaitMutex -NoHotReloadFromIDE`）。
    - **自动化测试命令**：`UnrealEditor-Cmd.exe "<工程路径>\WarSim.uproject" -NullRHI -Unattended -NoSplash -NoSound -NoPause -TestExit="Automation Test Queue Empty" -ExecCmds="Automation RunTests WarSim.M1+WarSim.M2;Quit"`，跑完检查 `Saved/Logs/WarSim.log` 中所有用例均为 `Result={Success}`。
    - **防止 INI 脏改动污染提交**：`UnrealEditor-Cmd.exe` 退出时经常往 `Config/DefaultEngine.ini` 自动刷入大量默认渲染器与 Android 配置；若本次未主动修改 `DefaultEngine.ini`，提交 Git 前先检查并还原非预期的 INI 刷写。
+5. **仿真层跨架构浮点确定性红线（静态审计单测 `WarSim.M1.PluginPurityAndDeterminismAudit` 强制门禁）**：
+   - 在 6 个纯数据/仿真模块（`WSFCore` / `WSFSpatial` / `WSFEnvironment` / `WSFUnit` / `WSFBattle` / `WSFCampaign`）中，`.cpp` 实现须包裹在 `WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT` / `WSF_PRAGMA_END_DETERMINISTIC_FLOAT` 作用域内以禁用隐式 FMA。
+   - 仿真模块中允许使用纯 IEEE-754 四则/比较/开方函数（如 `FMath::Min / Max / Clamp / Abs / Lerp / Sqrt`），但**严禁**调用依赖操作系统 `libm` 的超越函数、硬件近似指令与引擎非确定性随机源：
+     - 禁用 `FMath::Sin / Cos / SinCos / Tan / Asin / Acos / Atan / Atan2 / Exp / Loge / Log2 / Pow / Fmod` $\rightarrow$ 一律改用 **`WSFFloatMath::SinCosRad / SinRad / CosRad / Atan2Rad / WrapAnglePi / ExpDecayFactor`**；
+     - 禁用 `FMath::InvSqrtEst` $\rightarrow$ 改用精确 `1.0f / FMath::Sqrt(...)`；
+     - 禁用 `FMath::Rand / FRand / RandRange / FRandRange / VRand` 与 `FRandomStream` $\rightarrow$ 一律改用 **`FWSFDeterministicRng`**。
+   - 自动化测试 `WarSim.M1.PluginPurityAndDeterminismAudit` 会在每次回归测试时扫描源码，拦截任何违规调用与 `/Game/` 路径污染（当前已封板锁定 `WSFCore`、`WSFSpatial`、`WSFUnit`、`WSFCampaign`；待 `WSFEnvironment` 与 `WSFBattle` 打磨完毕后同步纳入封板列表）。
