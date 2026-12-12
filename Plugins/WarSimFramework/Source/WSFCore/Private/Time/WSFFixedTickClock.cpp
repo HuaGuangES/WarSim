@@ -2,7 +2,11 @@
 
 #include "Time/WSFFixedTickClock.h"
 
+#include "Determinism/WSFFloatDeterminism.h"
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFFixedTickClock)
+
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 void FWSFFixedStepAccumulator::Reset(float InFixedDeltaSeconds)
 {
@@ -53,7 +57,8 @@ int32 FWSFFixedStepAccumulator::ConsumeFrame(float RealDeltaSeconds)
 	const int32 SafeMaxSteps = FMath::Max(1, MaxSubStepsPerFrame);
 	const float MaxAllowedAccumulation = SafeFixedDt * static_cast<float>(SafeMaxSteps);
 
-	AccumulatedSeconds = FMath::Min(AccumulatedSeconds + RealDeltaSeconds * TimeScale, MaxAllowedAccumulation);
+	const float ScaledDelta = RealDeltaSeconds * TimeScale;
+	AccumulatedSeconds = FMath::Min(AccumulatedSeconds + ScaledDelta, MaxAllowedAccumulation);
 
 	int32 StepsToRun = 0;
 	while (AccumulatedSeconds >= SafeFixedDt && StepsToRun < SafeMaxSteps)
@@ -70,6 +75,65 @@ float FWSFFixedStepAccumulator::GetRenderInterpolationAlpha() const
 {
 	const float SafeFixedDt = FMath::Max(FixedDeltaSeconds, 0.001f);
 	return FMath::Clamp(AccumulatedSeconds / SafeFixedDt, 0.0f, 1.0f);
+}
+
+int32 FWSFFixedStepAccumulator::SecondsToTicksRound(float DurationSeconds) const
+{
+	if (DurationSeconds <= 0.0f)
+	{
+		return 0;
+	}
+	const float SafeFixedDt = FMath::Max(FixedDeltaSeconds, 0.001f);
+	return FMath::Max(0, FMath::RoundToInt32(DurationSeconds / SafeFixedDt));
+}
+
+int32 FWSFFixedStepAccumulator::SecondsToTicksCeil(float DurationSeconds) const
+{
+	if (DurationSeconds <= 0.0f)
+	{
+		return 0;
+	}
+	const float SafeFixedDt = FMath::Max(FixedDeltaSeconds, 0.001f);
+	return FMath::Max(1, FMath::CeilToInt32(DurationSeconds / SafeFixedDt));
+}
+
+float FWSFFixedStepAccumulator::TicksToSeconds(int64 TickCount) const
+{
+	if (TickCount <= 0)
+	{
+		return 0.0f;
+	}
+	return static_cast<float>(TickCount) * FMath::Max(FixedDeltaSeconds, 0.001f);
+}
+
+int64 FWSFFixedStepAccumulator::MakeExpireTick(float DurationSeconds) const
+{
+	if (DurationSeconds < 0.0f)
+	{
+		return -1;
+	}
+	return CurrentTickIndex + static_cast<int64>(SecondsToTicksRound(DurationSeconds));
+}
+
+bool FWSFFixedStepAccumulator::IsPeriodicTickAt(int64 TickToTest, int32 PeriodTicks, int32 PhaseOffsetTicks)
+{
+	if (TickToTest < 0 || PeriodTicks <= 0)
+	{
+		return false;
+	}
+	if (PeriodTicks == 1)
+	{
+		return true;
+	}
+
+	const int64 SafeOffset = ((static_cast<int64>(PhaseOffsetTicks) % PeriodTicks) + PeriodTicks) % PeriodTicks;
+	return ((TickToTest + SafeOffset) % static_cast<int64>(PeriodTicks)) == 0;
+}
+
+void FWSFFixedStepAccumulator::AppendLogicChecksum(FWSFChecksum& Checksum) const
+{
+	Checksum.AddInt64(CurrentTickIndex);
+	Checksum.AddFloat(FixedDeltaSeconds);
 }
 
 void FWSFCampaignClock::Advance(
@@ -95,6 +159,7 @@ void FWSFCampaignClock::Advance(
 	while (PhaseProgressSeconds >= SafePhaseDuration)
 	{
 		PhaseProgressSeconds -= SafePhaseDuration;
+		++TotalElapsedPhases;
 		bOutPhaseChanged = true;
 
 		switch (TimeOfDay)
@@ -131,3 +196,21 @@ void FWSFCampaignClock::Advance(
 		}
 	}
 }
+
+float FWSFCampaignClock::GetPhaseNormalizedProgress() const
+{
+	const float SafePhaseDuration = FMath::Max(SecondsPerPhase, 0.1f);
+	return FMath::Clamp(PhaseProgressSeconds / SafePhaseDuration, 0.0f, 1.0f);
+}
+
+void FWSFCampaignClock::AppendChecksum(FWSFChecksum& Checksum) const
+{
+	Checksum.AddInt32(Year);
+	Checksum.AddInt32(Month);
+	Checksum.AddInt32(Day);
+	Checksum.AddUInt8(static_cast<uint8>(TimeOfDay));
+	Checksum.AddInt64(TotalElapsedPhases);
+	Checksum.AddFloat(PhaseProgressSeconds);
+}
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT

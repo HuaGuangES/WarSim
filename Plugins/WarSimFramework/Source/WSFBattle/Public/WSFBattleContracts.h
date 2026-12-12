@@ -9,6 +9,7 @@
 #include "GameplayTagContainer.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "Types/WSFHandleTypes.h"
+#include "WSFBattleEnvironmentState.h"
 #include "WSFBattleContracts.generated.h"
 
 /**

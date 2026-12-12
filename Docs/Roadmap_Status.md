@@ -1,7 +1,7 @@
 # WarSim & WarSimFramework — 研发进度与跨端交接看板
 
 > 最后更新：2026-12-12
-> 当前状态：**10 模块无损架构重构已完成，全量编译与 9/9 自动化回归测试全绿，即将进入“自底向上逐模块深度打磨 —— 第 1 站：`WSFCore` & `WSFSpatial`”。**
+> 当前状态：**第 1 站上半程 `WSFCore` 深度打磨与全中文注释汉化已完成（10/10 自动化测试全绿），下一步进入第 1 站下半程：`WSFSpatial` 空间与寻路模块深度打磨。**
 
 ---
 
@@ -20,36 +20,41 @@
   - `WSFEnvironment` 内部拆解为 `Terrain / Hydrology / Weather / Elements` 四大可独立开关子求解器。
   - `WSFBattle` 原单文件巨石拆解为 `Formation / Kinematics / Combat / Skills / AI / Simulation` 六大子系统。
   - `WSFSandbox` 新增 `F1 ~ F5` 五层实时战场可视化透视层（支持键盘 `F1~F5` 及右上角 Sandbox 抽屉按钮开关）。
-  - 9/9 无头自动化测试全部通过，插件源码 0 处 `/Game/` 污染。
+- **[x] 逐模块深度打磨 —— `WSFCore` 定型与全模块中文注释汉化**
+  - 确立“严格 IEEE-754 浮点（`WSFFloatDeterminism.h`）+ 纯整数逻辑帧时钟 + `FWSFDeterministicRng`（PCG32 + SplitMix64）+ `FWSFChecksum`（64-bit FNV-1a 状态指纹）”单机确定性底座。
+  - 强类型句柄升级为 64 位带世代号（`Value + Generation`）结构，新增零碎片确定性保序对象池 `TWSFGenerationalArena<TElement, THandle>` 防 ABA 悬垂引用。
+  - 新增替代 GAS 的引用计数状态标签账本 `FWSFTagCountLedger`；将资源账本与基础属性表底层升级为按标签字典序（`LexicalLess`）有序存储的确定性数组；属性修饰器补齐纯整数 `ExpireAtTick` 自动到期与带优先级的 `EWSFModifierOp::Override` 硬控强制覆写。
+  - 将 `FWSFBattleEnvironmentState` 从 `WSFCore` 归位至 `WSFEnvironment`（`WSFBattleEnvironmentState.h`），`WSFCore` 全量代码注释已完成详细中文化。
 
 ---
 
-## 2. 现有自动化测试回归基线（9 / 9 全绿）
+## 2. 现有自动化测试回归基线（10 / 10 全绿）
 
 每次核心重构或模块打磨后，均须保持以下测试套件 100% `Result={Success}`（并随打磨继续扩充新用例）：
 1. `WarSim.M1.CoreClockAndAttributes`
-2. `WarSim.M1.BattleField25DAndFlowField`
-3. `WarSim.M1.SpatialHash2000Units`
-4. `WarSim.M1.CityGridAndCampaignGraph`
-5. `WarSim.M2.SC2PushAndBracedSpearVsCavalry`
-6. `WarSim.M2.WindFireScorchAndDamFloodQuench`
-7. `WarSim.M2.DualTrajectoryAndMidnightIllumination`
-8. `WarSim.M2.FullDemoScenario1600Units`
-9. `WarSim.M2.Environment4SubSolversToggleAndRay25D`
+2. `WarSim.M1.CoreDeterminismHandlesAndTagModifiers`（新增：`WSFCore` 确定性随机流、状态指纹、世代对象池、引用计数标签与限时/覆写修饰器专项测试）
+3. `WarSim.M1.BattleField25DAndFlowField`
+4. `WarSim.M1.SpatialHash2000Units`
+5. `WarSim.M1.CityGridAndCampaignGraph`
+6. `WarSim.M2.SC2PushAndBracedSpearVsCavalry`
+7. `WarSim.M2.WindFireScorchAndDamFloodQuench`
+8. `WarSim.M2.DualTrajectoryAndMidnightIllumination`
+9. `WarSim.M2.FullDemoScenario1600Units`
+10. `WarSim.M2.Environment4SubSolversToggleAndRay25D`
 
 ---
 
-## 3. 当前激活任务（到公司后无缝接力点）
+## 3. 当前激活任务（无缝接力点）
 
-### 正在进行：逐模块深度打磨 —— 第 1 站：`WSFCore` & `WSFSpatial`
-用户可在 PIE 中体验 `F1 ~ F5` 五层透视调试效果，并围绕第一站（`WSFCore` + `WSFSpatial`）的以下三个核心议题展开讨论与精细化打磨：
+### 正在进行：逐模块深度打磨 —— `WSFSpatial`（三大空间模型与寻路/碰撞索引）
+围绕 `WSFSpatial` 的核心打磨议题展开讨论与实施（同步将 `WSFSpatial` 既有注释全面汉化为详尽中文）：
 
-1. **`WSFCore` 确定性随机数流与状态快照哈希（`FWSFDeterministicRng` / `StateChecksum`）**：
-   - 是否在 `WSFCore` 封装统一的多通道确定性随机流（逻辑物理流 vs 纯表现流彻底隔离）与帧级状态校验哈希，为后续战报录像回放（Replay）与自动化确定性回归测试打牢底座？
-2. **`WSFSpatial` 2.5D 流场寻路精细化与大体积单位通行半径（Clearance Map）**：
-   - 当前 `FWSFFlowField25D` 基于单格中心通行，后续攻城车/冲车/象兵等大尺寸单位是否引入预计算多格通行半径（Clearance）以及流场双线性插值/拐角平滑，消除方阵过窄口或绕障时的锯齿感？
-3. **`WSFSpatial` 空间哈希（`FWSFSpatialHashGrid2D`）异构半径支持与并行只读查询安全**：
-   - 当半径 `35cm` 的步兵与半径 `180cm+` 的重型攻城器械同场混战时，加固最大半径自适应/分层包围盒查询，并确保多线程只读查询（`ParallelFor`）零竞争、零堆分配。
+1. **2.5D 流场寻路精细化与大体积单位通行半径（Clearance Map）**：
+   - 当前 `FWSFFlowField25D` 基于单格中心通行，后续攻城车/冲车/象兵等大尺寸单位是否引入预计算多格通行半径（Clearance）以及流场双线性插值/拐角防卡死平滑？
+2. **空间哈希（`FWSFSpatialHash2D`）异构半径支持与并行只读查询安全**：
+   - 当半径 `35cm` 的步兵与半径 `180cm+` 的重型攻城器械同场混战时，加固大半径自适应查询，并确保多线程只读查询（`ParallelFor`）零竞争、零堆分配。
+3. **2.5D 高程射线检测（`RaycastHeightField25D`）、2D 城建网格与战略拓扑图 A* 细节审视**：
+   - 视线/平射弹道与浓烟（`bObscuredBySmoke`）遮挡耦合选项、城建旋转朝向与特殊地形限制、战略大地图边通行条件过滤回调。
 
 ---
 

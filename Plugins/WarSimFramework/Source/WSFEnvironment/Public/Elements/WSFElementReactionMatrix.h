@@ -10,6 +10,7 @@
 #include "GameplayTagContainer.h"
 #include "Math/RandomStream.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "WSFBattleEnvironmentState.h"
 #include "WSFElementReactionMatrix.generated.h"
 
 /**

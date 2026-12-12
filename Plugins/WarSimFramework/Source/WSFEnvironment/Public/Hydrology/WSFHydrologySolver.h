@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "BattleField/WSFBattleField25D.h"
 #include "Environment/WSFEnvironmentTypes.h"
+#include "WSFBattleEnvironmentState.h"
 #include "WSFHydrologySolver.generated.h"
 
 /**

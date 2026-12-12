@@ -3,52 +3,59 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GameplayTagContainer.h"
-#include "Time/WSFFixedTickClock.h"
+#include "Determinism/WSFChecksum.h"
 #include "WSFEnvironmentTypes.generated.h"
 
 /**
- * Compact per-cell physical/elemental surface state on the 2.5D battlefield grid.
- * Driven by a 5Hz cellular automata pass decoupled from 30Hz unit kinematics.
+ * @file WSFEnvironmentTypes.h
+ * @brief 供空间栅格层（WSFSpatial::FWSFBattleField25D）连续内存内嵌使用的最小 8 字节单格地表元素紧凑状态。
+ *
+ * 架构边界说明：
+ * - 单格紧凑 POD 状态（FWSFCellElementState）保留在 WSFCore，使 WSFSpatial 无需反向依赖 WSFEnvironment 即可将
+ *   栅格内存打包在单张高缓存局部性的 FWSFBattleCell 数组中；
+ * - 战场全局气象、风场与昼夜视野状态（FWSFBattleEnvironmentState）已归位至 WSFEnvironment 模块（WSFBattleEnvironmentState.h）。
  */
 USTRUCT(BlueprintType)
 struct WSFCORE_API FWSFCellElementState
 {
 	GENERATED_BODY()
 
-	/** Palette index into the active battle's element table (0 = None/Neutral). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Environment")
+	/** 当前单格附着的地表元素调色板索引（0 = 无活跃元素 / 常态地表）。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
 	uint8 ElementIndex = 0;
 
-	/** Normalized intensity [0..255] affecting DoT, morale penalty, or conduction. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Environment")
+	/** 归一化元素强度 [0..255]（控制火焰持续灼烧伤害、士气惩罚或顺风热传导速率）。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
 	uint8 Intensity = 0;
 
-	/** Remaining fuel/duration ticks (at 5Hz env step, 255 ticks ~= 51 seconds). */
-	UPROPERTY(EditAnywhere, Category = "WSF|Environment")
+	/**
+	 * 剩余燃料/持续时间（纯整数 5Hz 环境步 Tick 数；255 Ticks 约等于 51 秒）。
+	 * 注意：UE 5.9 UHT 规范要求 uint16 属性不得标记 BlueprintReadWrite / BlueprintReadOnly。
+	 */
+	UPROPERTY(EditAnywhere, SaveGame, Category = "WSF|Environment")
 	uint16 RemainingTicks = 0;
 
-	/** Anti-infinite-loop reaction cooldown ticks before accepting a new elemental reaction. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Environment")
+	/** 反应冷却保护帧数（防止水火泥冰在同一格内发生无限高频乒乓链式反应）。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
 	uint8 ReactionCooldownTicks = 0;
 
 	/**
-	 * Historical-romance restraint flag: once vegetation/oil burns out, cell becomes scorched earth
-	 * and cannot re-ignite endlessly during the rest of the 90s battle.
+	 * “演义写实克制”焦土惰性标志位：
+	 * 一旦草木或火油燃尽，该格即退化为焦土（bScorchedInert = 1），在本场 90 秒单局剩余时间内不再无休止复燃。
 	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Environment")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
 	uint8 bScorchedInert : 1;
 
-	/** True when water surface is frozen solid (passable by cavalry, breakable by fire/boulder). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Environment")
+	/** 浅水表面冰封标志位（1 = 已结冰，重骑兵可直接踏冰渡河，但遭受落石重击或烈火炙烤会破冰坠河）。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
 	uint8 bFrozenSurface : 1;
 
-	/** True when dense smoke/steam/fog obscures direct line-of-sight across this cell. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Environment")
+	/** 浓烟/水蒸气遮蔽标志位（1 = 阻断跨格直线远程索敌视野，如洪水浇灭大火产生的漫天白烟）。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
 	uint8 bObscuredBySmoke : 1;
 
-	/** True when the active surface element emits illumination during night battles (e.g. fire, unlike mud/smoke). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Environment")
+	/** 自发光标志位（1 = 在子夜夜战中作为动态光源照亮周边视野，例如烈火发光，而泥沼/浓烟不发光）。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
 	uint8 bEmitsLight : 1;
 
 	FWSFCellElementState()
@@ -59,7 +66,10 @@ struct WSFCORE_API FWSFCellElementState
 	{
 	}
 
+	/** 当前格是否存在尚未燃尽/消散的活跃地表元素。 */
 	bool HasActiveElement() const { return ElementIndex != 0 && RemainingTicks > 0; }
+
+	/** 清除活跃地表元素（保留焦土记忆位 bScorchedInert 与冰面位 bFrozenSurface 等持久物理痕迹）。 */
 	void ClearActiveElement()
 	{
 		ElementIndex = 0;
@@ -67,46 +77,19 @@ struct WSFCORE_API FWSFCellElementState
 		RemainingTicks = 0;
 		bEmitsLight = 0;
 	}
-};
 
-/**
- * Global battlefield environment snapshot (Weather + Wind Vector + Fixed Time-of-Day).
- * Weather & wind can be mutated mid-battle by advisor stratagems or weather shifts,
- * while TimeOfDay remains locked to the battle's entry phase (e.g., Midnight night raid).
- */
-USTRUCT(BlueprintType)
-struct WSFCORE_API FWSFBattleEnvironmentState
-{
-	GENERATED_BODY()
-
-	/** Fixed time-of-day locked at battle initiation (e.g., Day vs Midnight night battle). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Environment")
-	EWSFTimeOfDay FixedTimeOfDay = EWSFTimeOfDay::Day;
-
-	/** Active weather tag (e.g., Weather.Clear, Weather.HeavyRain, Weather.Fog, Weather.FreezingSnow). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Environment")
-	FGameplayTag WeatherTag;
-
-	/** Normalized 2D wind direction on the XY battlefield plane. */
-	UPROPERTY(EditAnywhere, Category = "WSF|Environment")
-	FVector2f WindDirection = FVector2f(1.0f, 0.0f);
-
-	/** Wind strength [0.0 = Calm .. 1.0 = Gale], scaling downwind fire spread and arc projectile range. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Environment")
-	float WindStrength = 0.0f;
-
-	/** Base vision radius multiplier (e.g., 1.0 in Day/Clear, 0.45 in Midnight or HeavyFog). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Environment")
-	float GlobalVisionMultiplier = 1.0f;
-
-	/** Ambient wetness [0..1] driven by rain, suppressing fire ignition and softening low-ground mud. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Environment")
-	float AmbientWetness = 0.0f;
-
-	/** Ambient sub-zero coldness [0..1] enabling shallow water freezing. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Environment")
-	float AmbientColdness = 0.0f;
-
-	FVector2f GetWindVector() const { return WindDirection.GetSafeNormal() * WindStrength; }
-	bool IsNightBattle() const { return FixedTimeOfDay == EWSFTimeOfDay::Midnight; }
+	/** 将单格元素物理状态写入确定性校验指纹。 */
+	void AppendChecksum(FWSFChecksum& Checksum) const
+	{
+		Checksum.AddUInt8(ElementIndex);
+		Checksum.AddUInt8(Intensity);
+		Checksum.AddUInt16(RemainingTicks);
+		Checksum.AddUInt8(ReactionCooldownTicks);
+		const uint8 PackedBits =
+			static_cast<uint8>((bScorchedInert ? 1u : 0u)
+			| ((bFrozenSurface ? 1u : 0u) << 1u)
+			| ((bObscuredBySmoke ? 1u : 0u) << 2u)
+			| ((bEmitsLight ? 1u : 0u) << 3u));
+		Checksum.AddUInt8(PackedBits);
+	}
 };

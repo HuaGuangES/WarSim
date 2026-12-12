@@ -5,7 +5,11 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "BattleField/WSFBattleField25D.h"
+#include "Containers/WSFGenerationalArena.h"
 #include "Data/WSFHeroTypes.h"
+#include "Determinism/WSFChecksum.h"
+#include "Determinism/WSFDeterministicRng.h"
+#include "Determinism/WSFFloatDeterminism.h"
 #include "Environment/WSFEnvironmentTypes.h"
 #include "Graph/WSFCampaignGraph.h"
 #include "Grid/WSFCityGrid2D.h"
@@ -13,6 +17,7 @@
 #include "NativeGameplayTags.h"
 #include "Navigation/WSFFlowField25D.h"
 #include "SpatialHash/WSFSpatialHash2D.h"
+#include "Tags/WSFGameplayTags.h"
 #include "Time/WSFFixedTickClock.h"
 #include "Types/WSFHandleTypes.h"
 #include "Types/WSFTagValueMap.h"
@@ -259,6 +264,182 @@ bool FWSFM1CoreClockAndAttributesTest::RunTest(const FString& Parameters)
 		const float EvaluatedValor = Hero.EvaluateHeroAttribute(Tag_Attr_Valor.GetTag(), HeroRow);
 		TestEqual(TEXT("Valor evaluates independently with its own +50 FlatAdd"),
 			EvaluatedValor, 110.0f, 1e-3f);
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWSFM1CoreDeterminismHandlesAndTagModifiersTest,
+	"WarSim.M1.CoreDeterminismHandlesAndTagModifiers",
+	WSFM1Tests::M1TestFlags)
+
+bool FWSFM1CoreDeterminismHandlesAndTagModifiersTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFM1Tests;
+
+	// 1. FWSFDeterministicRng: repeatability, stream orthogonality, ForkStream, unbiased ranges & unit vectors
+	{
+		FWSFDeterministicRng RngA(20261212ULL, 7ULL);
+		FWSFDeterministicRng RngB(20261212ULL, 7ULL);
+		FWSFDeterministicRng RngOtherStream(20261212ULL, 8ULL);
+
+		bool bDifferentStreamDiverged = false;
+		for (int32 Step = 0; Step < 128; ++Step)
+		{
+			const uint32 ValA = RngA.NextUInt32();
+			const uint32 ValB = RngB.NextUInt32();
+			const uint32 ValOther = RngOtherStream.NextUInt32();
+			TestEqual(TEXT("Identical seed+stream produces identical uint32"), ValA, ValB);
+			bDifferentStreamDiverged |= (ValA != ValOther);
+
+			const int32 RangeVal = RngA.RandRangeInt32(-17, 23);
+			const int32 RangeValB = RngB.RandRangeInt32(-17, 23);
+			TestEqual(TEXT("Identical RandRangeInt32"), RangeVal, RangeValB);
+			TestTrue(TEXT("RandRangeInt32 stays within [-17, 23]"), RangeVal >= -17 && RangeVal <= 23);
+
+			const FVector2f DirA = RngA.NextUnitVector2f();
+			const FVector2f DirB = RngB.NextUnitVector2f();
+			TestEqual(TEXT("NextUnitVector2f X matches bit-for-bit"), WSFFloatMath::ToCanonicalBits(DirA.X), WSFFloatMath::ToCanonicalBits(DirB.X));
+			TestEqual(TEXT("NextUnitVector2f Y matches bit-for-bit"), WSFFloatMath::ToCanonicalBits(DirA.Y), WSFFloatMath::ToCanonicalBits(DirB.Y));
+			TestEqual(TEXT("NextUnitVector2f has unit length"), DirA.Size(), 1.0f, 1e-4f);
+		}
+		TestTrue(TEXT("Different stream IDs produce orthogonal sequences"), bDifferentStreamDiverged);
+
+		const FWSFDeterministicRng Fork1 = RngA.ForkStream(0xABCDULL);
+		const FWSFDeterministicRng Fork2 = RngB.ForkStream(0xABCDULL);
+		FWSFDeterministicRng Fork1Copy = Fork1;
+		FWSFDeterministicRng Fork2Copy = Fork2;
+		TestEqual(TEXT("Forked streams reproduce identical sequence"), Fork1Copy.NextUInt64(), Fork2Copy.NextUInt64());
+	}
+
+	// 2. FWSFChecksum: -0.0f/+0.0f canonicalization & insertion-order-independent ordered ledgers
+	{
+		FWSFChecksum HashPosZero;
+		FWSFChecksum HashNegZero;
+		const float NegZero = -0.0f;
+		HashPosZero.AddFloat(+0.0f);
+		HashNegZero.AddFloat(NegZero);
+		TestEqual(TEXT("-0.0f and +0.0f produce identical FWSFChecksum"), HashPosZero.Finalize(), HashNegZero.Finalize());
+
+		// Insert resources & base attributes in opposite orders -> lexical sorted storage must yield identical checksums
+		FWSFResourceLedger Ledger1;
+		Ledger1.SetBalance(Tag_Resource_Grain.GetTag(), 900);
+		Ledger1.SetBalance(Tag_Resource_Gold.GetTag(), 450);
+
+		FWSFResourceLedger Ledger2;
+		Ledger2.SetBalance(Tag_Resource_Gold.GetTag(), 450);
+		Ledger2.SetBalance(Tag_Resource_Grain.GetTag(), 900);
+
+		FWSFChecksum ResHash1, ResHash2;
+		Ledger1.AppendChecksum(ResHash1);
+		Ledger2.AppendChecksum(ResHash2);
+		TestEqual(TEXT("ResourceLedger checksum is independent of tag insertion order"), ResHash1.Finalize(), ResHash2.Finalize());
+	}
+
+	// 3. Generational Handles + TWSFGenerationalArena: ABA protection & deterministic slot-ascending traversal
+	{
+		struct FTestObstacle
+		{
+			int32 Durability = 0;
+		};
+
+		TWSFGenerationalArena<FTestObstacle, FWSFObstacleId> Arena;
+		Arena.Reserve(8);
+
+		FTestObstacle* Ptr0 = nullptr;
+		FTestObstacle* Ptr1 = nullptr;
+		FTestObstacle* Ptr2 = nullptr;
+		const FWSFObstacleId H0 = Arena.Allocate(&Ptr0);
+		const FWSFObstacleId H1 = Arena.Allocate(&Ptr1);
+		const FWSFObstacleId H2 = Arena.Allocate(&Ptr2);
+		Ptr0->Durability = 100;
+		Ptr1->Durability = 200;
+		Ptr2->Durability = 300;
+
+		TestEqual(TEXT("Arena has 3 alive obstacles"), Arena.NumAlive(), 3);
+		TestEqual(TEXT("H1 index is 1, generation is 1"), H1.GetIndex(), 1);
+		TestEqual(TEXT("H1 initial generation is 1"), H1.GetGeneration(), 1);
+
+		// Destroy H1 (slot 1), then allocate H3 -> must deterministically reuse lowest free slot (1) with Generation 2
+		TestTrue(TEXT("Release(H1) succeeds"), Arena.Release(H1));
+		TestFalse(TEXT("Double Release(H1) safely fails"), Arena.Release(H1));
+		TestFalse(TEXT("Stale handle H1 is immediately invalid"), Arena.IsValidHandle(H1));
+		TestNull(TEXT("TryGet(stale H1) returns nullptr"), Arena.TryGet(H1));
+
+		FTestObstacle* Ptr3 = nullptr;
+		const FWSFObstacleId H3 = Arena.Allocate(&Ptr3);
+		Ptr3->Durability = 999;
+
+		TestEqual(TEXT("H3 reuses slot index 1"), H3.GetIndex(), 1);
+		TestEqual(TEXT("H3 increments generation to 2"), H3.GetGeneration(), 2);
+		TestTrue(TEXT("H1 != H3 despite sharing slot index 1"), H1 != H3);
+		TestNull(TEXT("ABA check: stale H1 still returns nullptr after slot reuse"), Arena.TryGet(H1));
+		TestEqual(TEXT("New H3 reads 999 durability"), Arena.GetChecked(H3).Durability, 999);
+
+		TArray<int32> VisitedDurabilities;
+		Arena.ForEachAlive([&VisitedDurabilities](FWSFObstacleId /*Handle*/, const FTestObstacle& Elem)
+		{
+			VisitedDurabilities.Add(Elem.Durability);
+		});
+		TestEqual(TEXT("ForEachAlive visits all 3 alive slots"), VisitedDurabilities.Num(), 3);
+		TestEqual(TEXT("Slot 0 visited first"), VisitedDurabilities[0], 100);
+		TestEqual(TEXT("Reused Slot 1 visited second in ascending slot order"), VisitedDurabilities[1], 999);
+		TestEqual(TEXT("Slot 2 visited third"), VisitedDurabilities[2], 300);
+	}
+
+	// 4. Integer-Tick Clock Helpers, FWSFTagCountLedger ref-counting, and ExpireAtTick + Override Modifiers
+	{
+		FWSFFixedStepAccumulator Clock;
+		Clock.Reset(1.0f / 30.0f);
+		Clock.CurrentTickIndex = 100;
+
+		TestEqual(TEXT("1.5s quantizes to 45 ticks at 30Hz"), Clock.SecondsToTicksRound(1.5f), 45);
+		TestEqual(TEXT("0.005s ceil-quantizes to at least 1 tick"), Clock.SecondsToTicksCeil(0.005f), 1);
+		TestEqual(TEXT("MakeExpireTick(2.0s) from tick 100 -> 160"), Clock.MakeExpireTick(2.0f), static_cast<int64>(160));
+		TestTrue(TEXT("Tick 12 is periodic for 5Hz period=6"), FWSFFixedStepAccumulator::IsPeriodicTickAt(12, 6, 0));
+		TestFalse(TEXT("Tick 13 is not periodic for period=6 offset=0"), FWSFFixedStepAccumulator::IsPeriodicTickAt(13, 6, 0));
+		TestTrue(TEXT("Tick 13 is periodic for period=6 offset=5"), FWSFFixedStepAccumulator::IsPeriodicTickAt(13, 6, 5));
+
+		// Ref-counted overlappingConcealed tag (Forest + Fog Stratagem)
+		FWSFTagCountLedger TagLedger;
+		TestEqual(TEXT("Enter forest -> Concealed count = 1"), TagLedger.AddTag(WSFGameplayTags::State_Concealed), 1);
+		TestEqual(TEXT("Fog stratagem -> Concealed count = 2"), TagLedger.AddTag(WSFGameplayTags::State_Concealed), 2);
+		TagLedger.AddTag(WSFGameplayTags::Element_Fire, 1);
+
+		TestTrue(TEXT("HasTagExact(State_Concealed) is true"), TagLedger.HasTagExact(WSFGameplayTags::State_Concealed));
+		TestEqual(TEXT("Leave forest -> Concealed count drops to 1 (still concealed!)"), TagLedger.RemoveTag(WSFGameplayTags::State_Concealed), 1);
+		TestTrue(TEXT("Squad remains concealed while Fog stratagem lasts"), TagLedger.HasTagExact(WSFGameplayTags::State_Concealed));
+		TestEqual(TEXT("Fog stratagem ends -> Concealed count drops to 0"), TagLedger.RemoveTag(WSFGameplayTags::State_Concealed), 0);
+		TestFalse(TEXT("Concealed tag removed when count hits 0"), TagLedger.HasTagExact(WSFGameplayTags::State_Concealed));
+
+		// 4-stage attribute modifiers with ExpireAtTick & Override priority
+		FWSFAttributeSetData Attrs;
+		Attrs.SetBaseValue(WSFGameplayTags::Attr_Hero_MoveSpeed, 400.0f);
+
+		TArray<FWSFAttributeModifier> Mods;
+		// Permanent +50 FlatAdd -> 450
+		Mods.Add(FWSFAttributeModifier::MakeFlat(Tag_Source_Weapon.GetTag(), WSFGameplayTags::Attr_Hero_MoveSpeed, 50.0f, -1, 10));
+		// Timed +20% haste expiring at Tick 130 -> 450 * 1.2 = 540
+		Mods.Add(FWSFAttributeModifier::MakePercentAdd(Tag_Source_Formation.GetTag(), WSFGameplayTags::Attr_Hero_MoveSpeed, 0.20f, 130, 11));
+		// Timed Freeze Override (= 0.0f, Priority 10) expiring at Tick 115
+		Mods.Add(FWSFAttributeModifier::MakeOverride(Tag_Source_Weather.GetTag(), WSFGameplayTags::Attr_Hero_MoveSpeed, 0.0f, 10, 115, 12));
+		// Lower-priority Override (= 200.0f, Priority 5) expiring at Tick 115 -> must lose to Priority 10
+		Mods.Add(FWSFAttributeModifier::MakeOverride(Tag_Source_Title.GetTag(), WSFGameplayTags::Attr_Hero_MoveSpeed, 200.0f, 5, 115, 13));
+
+		TestEqual(TEXT("At Tick 110, Priority-10 Freeze Override forces MoveSpeed to 0"),
+			Attrs.EvaluateAttribute(WSFGameplayTags::Attr_Hero_MoveSpeed, Mods, 0.0f, 0.0f, 110), 0.0f, 1e-3f);
+
+		TestEqual(TEXT("At Tick 115, both Overrides expire -> Haste active: (400+50)*1.2 = 540"),
+			Attrs.EvaluateAttribute(WSFGameplayTags::Attr_Hero_MoveSpeed, Mods, 0.0f, 0.0f, 115), 540.0f, 1e-3f);
+
+		TestEqual(TEXT("At Tick 130, Haste also expires -> permanent FlatAdd only: 450"),
+			Attrs.EvaluateAttribute(WSFGameplayTags::Attr_Hero_MoveSpeed, Mods, 0.0f, 0.0f, 130), 450.0f, 1e-3f);
+
+		const int32 PrunedCount = FWSFAttributeSetData::PruneExpiredModifiers(Mods, 130);
+		TestEqual(TEXT("PruneExpiredModifiers at Tick 130 removes 3 expired modifiers"), PrunedCount, 3);
+		TestEqual(TEXT("Only 1 permanent modifier remains"), Mods.Num(), 1);
+		TestEqual(TEXT("Remaining modifier ID is 10"), Mods[0].ModifierId, 10);
 	}
 
 	return true;

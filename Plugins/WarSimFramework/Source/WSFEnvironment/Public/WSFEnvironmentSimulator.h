@@ -11,6 +11,7 @@
 #include "Math/RandomStream.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "Weather/WSFWeatherSystem.h"
+#include "WSFBattleEnvironmentState.h"
 #include "WSFEnvironmentSimulator.generated.h"
 
 /**

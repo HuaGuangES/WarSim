@@ -8,6 +8,7 @@
 #include "Engine/DataAsset.h"
 #include "Environment/WSFEnvironmentTypes.h"
 #include "GameplayTagContainer.h"
+#include "WSFBattleEnvironmentState.h"
 #include "WSFWeatherSystem.generated.h"
 
 /**

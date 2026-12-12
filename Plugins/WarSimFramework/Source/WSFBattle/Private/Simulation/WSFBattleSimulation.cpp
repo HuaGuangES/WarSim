@@ -234,11 +234,11 @@ void FWSFBattleSimulation::InitializeBattle(
 
 		// Evaluate hero attributes combining BaseAttributes, level growth, and ActiveModifiers
 		TSet<FGameplayTag> AllAttrTags;
-		for (const TPair<FGameplayTag, float>& Pair : HeroRow.BaseAttributes.BaseValues)
+		for (const FWSFAttributeBaseEntry& BaseEntry : HeroRow.BaseAttributes.BaseEntries)
 		{
-			if (Pair.Key.IsValid())
+			if (BaseEntry.AttributeTag.IsValid())
 			{
-				AllAttrTags.Add(Pair.Key);
+				AllAttrTags.Add(BaseEntry.AttributeTag);
 			}
 		}
 		for (const TPair<FGameplayTag, float>& Pair : HeroRow.AttributeGrowthPerLevel)

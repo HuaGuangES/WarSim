@@ -2,6 +2,7 @@
 
 #include "WSFLog.h"
 
+/** WarSimFramework 各子域日志分类实体定义。 */
 DEFINE_LOG_CATEGORY(LogWSFCore);
 DEFINE_LOG_CATEGORY(LogWSFSpatial);
 DEFINE_LOG_CATEGORY(LogWSFEnvironment);
