@@ -11,8 +11,8 @@
  * @brief 零内存碎片、防 ABA 悬垂引用且严格保序遍历的确定性世代对象池模板。
  *
  * 适用场景：
- * 配合 WSFHandleTypes.h 中的强类型句柄（如 FWSFObstacleId、FWSFArmyId、FWSFSquadId 等），
- * 管理运行期存在动态增删的仿真对象，兼具以下三大工程优势：
+ * 配合通过 WSFHandleTypes.h 宏（WSF_IMPLEMENT_ID_HANDLE_BODY / WSF_IMPLEMENT_RAW_ID_HANDLE_BODY）
+ * 在各领域模块中声明的强类型世代句柄，管理运行期存在动态增删的仿真对象，兼具以下三大工程优势：
  * 1. O(1) 句柄随机访问与 O(1) 销毁回收，稳定容量后全程零堆内存重分配；
  * 2. 槽位回收时自动递增 Generation 世代号，任何过期句柄调用 IsValidHandle / TryGet 均安全返回 false / nullptr；
  * 3. ForEachAlive 严格按槽位物理下标 [0 .. Capacity-1] 升序遍历，彻底杜绝无序容器导致的仿真结果漂移。

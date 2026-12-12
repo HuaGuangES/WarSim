@@ -2,8 +2,11 @@
 
 #include "Graph/WSFCampaignGraph.h"
 #include "Algo/Reverse.h"
+#include "Determinism/WSFFloatDeterminism.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFCampaignGraph)
+
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 void FWSFCampaignGraph::Reset()
 {
@@ -44,13 +47,14 @@ void FWSFCampaignGraph::EnsureAdjacencyValid() const
 	for (int32 NodeIdx = 0; NodeIdx < NumNodes; ++NodeIdx)
 	{
 		NodeIncidentEdgeIndices[NodeIdx].Reset();
-		const FWSFSettlementId Id = Nodes[NodeIdx].NodeId;
+		const FWSFGraphNodeId Id = Nodes[NodeIdx].NodeId;
 		if (Id.IsValid())
 		{
 			NodeIdToIndex.Add(Id, NodeIdx);
 		}
 	}
 
+	// 计算全图所有边「配置行程长度 / 2D 欧氏距离」的最小比值，作为 A* 欧氏启发函数的可采纳缩放因子，保证最短路绝不退化失真
 	float MinLengthToEuclideanRatio = TNumericLimits<float>::Max();
 	bool bFoundValidEdgeRatio = false;
 
@@ -148,17 +152,17 @@ void FWSFCampaignGraph::AddOrUpdateEdge(const FWSFGraphEdge& InEdge)
 	EnsureAdjacencyValid();
 }
 
-bool FWSFCampaignGraph::SetNodeOwner(FWSFSettlementId NodeId, FWSFFactionId NewOwnerFactionId)
+bool FWSFCampaignGraph::SetNodeOwner(FWSFGraphNodeId NodeId, int32 NewOwnerGroupId)
 {
 	if (FWSFGraphNode* Node = FindNodeMutable(NodeId))
 	{
-		Node->OwnerFactionId = NewOwnerFactionId;
+		Node->OwnerGroupId = NewOwnerGroupId;
 		return true;
 	}
 	return false;
 }
 
-const FWSFGraphNode* FWSFCampaignGraph::FindNode(FWSFSettlementId NodeId) const
+const FWSFGraphNode* FWSFCampaignGraph::FindNode(FWSFGraphNodeId NodeId) const
 {
 	if (!NodeId.IsValid())
 	{
@@ -170,7 +174,7 @@ const FWSFGraphNode* FWSFCampaignGraph::FindNode(FWSFSettlementId NodeId) const
 	return IdxPtr ? &Nodes[*IdxPtr] : nullptr;
 }
 
-FWSFGraphNode* FWSFCampaignGraph::FindNodeMutable(FWSFSettlementId NodeId)
+FWSFGraphNode* FWSFCampaignGraph::FindNodeMutable(FWSFGraphNodeId NodeId)
 {
 	if (!NodeId.IsValid())
 	{
@@ -212,10 +216,10 @@ float FWSFCampaignGraph::GetEffectiveEdgeLength(const FWSFGraphEdge& Edge) const
 }
 
 bool FWSFCampaignGraph::FindShortestPathAStar(
-	FWSFSettlementId StartNode,
-	FWSFSettlementId GoalNode,
-	FWSFFactionId MovingFaction,
-	TArray<FWSFSettlementId>& OutNodePath,
+	FWSFGraphNodeId StartNode,
+	FWSFGraphNodeId GoalNode,
+	int32 MovingGroupId,
+	TArray<FWSFGraphNodeId>& OutNodePath,
 	TArray<int32>& OutEdgePath) const
 {
 	OutNodePath.Reset();
@@ -250,7 +254,7 @@ bool FWSFCampaignGraph::FindShortestPathAStar(
 	static constexpr uint8 StateOpen = 1;
 	static constexpr uint8 StateClosed = 2;
 
-	// Stack-inlined buffers avoid heap allocations on standard campaign maps up to 128 settlements.
+	// 使用 128 节点栈内联缓冲区，常规战略地图（<=128 座城池/关隘）寻路全程零堆内存分配
 	TArray<float, TInlineAllocator<128>> GScore;
 	TArray<float, TInlineAllocator<128>> FScore;
 	TArray<int32, TInlineAllocator<128>> CameFromNodeIdx;
@@ -278,18 +282,22 @@ bool FWSFCampaignGraph::FindShortestPathAStar(
 	while (OpenList.Num() > 0)
 	{
 		int32 BestOpenSlot = 0;
-		float BestF = FScore[OpenList[0]];
+		int32 BestNodeIdx = OpenList[0];
+		float BestF = FScore[BestNodeIdx];
 		for (int32 Slot = 1; Slot < OpenList.Num(); ++Slot)
 		{
-			const float CandidateF = FScore[OpenList[Slot]];
-			if (CandidateF < BestF)
+			const int32 CandidateNodeIdx = OpenList[Slot];
+			const float CandidateF = FScore[CandidateNodeIdx];
+			// 严格确定性平局决胜：若 FScore 完全相等，按 NodeId 全序择优，避免 RemoveAtSwap 顺序差异造成平局路径漂移
+			if (CandidateF < BestF || (CandidateF == BestF && Nodes[CandidateNodeIdx].NodeId < Nodes[BestNodeIdx].NodeId))
 			{
 				BestF = CandidateF;
 				BestOpenSlot = Slot;
+				BestNodeIdx = CandidateNodeIdx;
 			}
 		}
 
-		const int32 CurrIdx = OpenList[BestOpenSlot];
+		const int32 CurrIdx = BestNodeIdx;
 		OpenList.RemoveAtSwap(BestOpenSlot, 1, EAllowShrinking::No);
 
 		if (CurrIdx == GoalIdx)
@@ -312,28 +320,28 @@ bool FWSFCampaignGraph::FindShortestPathAStar(
 		}
 
 		VisitState[CurrIdx] = StateClosed;
-		const FWSFSettlementId CurrSettlementId = Nodes[CurrIdx].NodeId;
+		const FWSFGraphNodeId CurrGraphNodeId = Nodes[CurrIdx].NodeId;
 		const float CurrG = GScore[CurrIdx];
 
 		for (const int32 EdgeIdx : NodeIncidentEdgeIndices[CurrIdx])
 		{
 			const FWSFGraphEdge& Edge = Edges[EdgeIdx];
 
-			FWSFSettlementId NeighborSettlementId;
-			if (Edge.NodeA == CurrSettlementId)
+			FWSFGraphNodeId NeighborGraphNodeId;
+			if (Edge.NodeA == CurrGraphNodeId)
 			{
-				NeighborSettlementId = Edge.NodeB;
+				NeighborGraphNodeId = Edge.NodeB;
 			}
-			else if (Edge.NodeB == CurrSettlementId && Edge.bBidirectional)
+			else if (Edge.NodeB == CurrGraphNodeId && Edge.bBidirectional)
 			{
-				NeighborSettlementId = Edge.NodeA;
+				NeighborGraphNodeId = Edge.NodeA;
 			}
 			else
 			{
 				continue;
 			}
 
-			const int32* NeighborIdxPtr = NodeIdToIndex.Find(NeighborSettlementId);
+			const int32* NeighborIdxPtr = NodeIdToIndex.Find(NeighborGraphNodeId);
 			if (!NeighborIdxPtr)
 			{
 				continue;
@@ -345,15 +353,15 @@ bool FWSFCampaignGraph::FindShortestPathAStar(
 				continue;
 			}
 
-			// Enforce bBlocksEnemyTransit on intermediate enemy pass/city nodes (GoalIdx remains targetable for siege/attack).
+			// 对途经中转节点执行敌方关隘/城池阻断检查（GoalIdx 作为直接进攻目标时允许寻达）
 			if (NeighborIdx != StartIdx && NeighborIdx != GoalIdx)
 			{
 				const FWSFGraphNode& NeighborNode = Nodes[NeighborIdx];
-				const bool bOwnedByEnemy = MovingFaction.IsValid()
-					&& NeighborNode.OwnerFactionId.IsValid()
-					&& (NeighborNode.OwnerFactionId != MovingFaction);
+				const bool bOwnedByOtherGroup = (MovingGroupId != INDEX_NONE)
+					&& (NeighborNode.OwnerGroupId != INDEX_NONE)
+					&& (NeighborNode.OwnerGroupId != MovingGroupId);
 
-				if (NeighborNode.bBlocksEnemyTransit && bOwnedByEnemy)
+				if (NeighborNode.bBlocksEnemyTransit && bOwnedByOtherGroup)
 				{
 					continue;
 				}
@@ -400,3 +408,5 @@ bool FWSFCampaignGraph::AreArmiesCollidingOnEdgeNormalized(
 	const float DistB = NormalizedProgressB_FromNodeA * EffectiveLen;
 	return AreArmiesCollidingOnEdge(DistA, DistB, WorldContactRadius);
 }
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT

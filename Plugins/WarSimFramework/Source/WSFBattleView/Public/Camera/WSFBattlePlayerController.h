@@ -3,9 +3,9 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Data/WSFUnitHandleTypes.h"
 #include "GameFramework/PlayerController.h"
 #include "Time/WSFFixedTickClock.h"
-#include "Types/WSFHandleTypes.h"
 #include "WSFBattlePlayerController.generated.h"
 
 class UWSFBattleWorldSubsystem;

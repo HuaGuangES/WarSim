@@ -6,7 +6,7 @@
 #include "Engine/DataAsset.h"
 #include "Engine/DataTable.h"
 #include "GameplayTagContainer.h"
-#include "Types/WSFHandleTypes.h"
+#include "Data/WSFUnitHandleTypes.h"
 #include "Types/WSFTagValueMap.h"
 #include "UObject/SoftObjectPtr.h"
 #include "WSFHeroTypes.generated.h"

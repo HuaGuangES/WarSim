@@ -3,7 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Types/WSFHandleTypes.h"
+#include "Data/WSFUnitHandleTypes.h"
 
 class FWSFBattleSimulation;
 

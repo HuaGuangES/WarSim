@@ -4,9 +4,9 @@
 
 #include "CoreMinimal.h"
 #include "Camera/WSFBattlePlayerController.h"
+#include "Data/WSFUnitHandleTypes.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Time/WSFFixedTickClock.h"
-#include "Types/WSFHandleTypes.h"
 #include "WSFBattleContracts.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/SCompoundWidget.h"

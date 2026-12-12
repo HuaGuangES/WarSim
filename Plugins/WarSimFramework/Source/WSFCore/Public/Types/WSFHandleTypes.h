@@ -4,26 +4,22 @@
 
 #include "CoreMinimal.h"
 #include "Determinism/WSFChecksum.h"
-#include "WSFHandleTypes.generated.h"
 
 /**
  * @file WSFHandleTypes.h
- * @brief WSF 跨模块强类型带世代号（Generational）64 位实体句柄体系。
+ * @brief WSF 零业务耦合的强类型 64 位世代句柄（Generational Handle）代码生成宏。
  *
- * 设计目的：
- * 1. 类型隔离：防止把 FWSFHeroId 误传给需要 FWSFSquadId 或 FWSFArmyId 的接口；
- * 2. 防 ABA 悬垂引用：每个句柄由「32 位槽位下标 Value（Index）+ 32 位世代序列号 Generation」组成。
- *    当动态实体（如拒马障碍、水坝、军团、投射物）在 TWSFGenerationalArena 对象池中被销毁且槽位被新实体复用时，
- *    槽位 Generation 递增，任何旧缓存持有的同下标旧句柄将立即失配失效，根除张冠李戴的悬垂指针/下标 Bug；
- * 3. 零破坏向后兼容：单参数构造函数默认 Generation = 0，完美兼容静态配表与测试中直填的固定整数 ID。
+ * 架构设计契约：
+ * 1. 纯净底座：WSFCore 绝不声明任何具体业务实体句柄（如武将、部队、城池、障碍物），避免上层业务演进反向污染核心层；
+ *    各业务模块与下游具体 SLG 游戏只需引入本头文件，在各自领域头文件中通过宏一键展开强类型句柄；
+ * 2. 类型隔离：不同结构体生成的句柄在编译期互不隐式转换，杜绝将 HeroId 误传给 SquadId / GraphNodeId 接口；
+ * 3. 防 ABA 悬垂引用：每个句柄由「32 位有符号槽位下标 Value（Index）+ 32 位有符号世代序列号 Generation」组成（契合 UE 5.9 蓝图反射规范）。
+ *    配合 TWSFGenerationalArena 对象池使用时，槽位销毁与复用会自动递增 Generation，旧句柄立即失配失效；
+ * 4. 向后兼容静态配表：单参数构造函数默认 Generation = 0，无缝支持配表或测试代码中直填固定整数序号。
  */
-#define WSF_IMPLEMENT_ID_HANDLE_BODY(HandleType) \
-	/** 实体槽位下标（或静态分配的唯一序号），INDEX_NONE (-1) 表示无效。 */ \
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|ID") \
-	int32 Value = INDEX_NONE; \
-	/** 槽位世代序列号（防 ABA 复用冲突；静态直填 ID 默认为 0，动态对象池从 1 起步并在每次释放时自增）。 */ \
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|ID") \
-	int32 Generation = 0; \
+
+/** 句柄通用方法体宏（供 USTRUCT 反射版与纯 C++ 轻量版共同复用）。 */
+#define WSF_IMPLEMENT_HANDLE_METHODS_BODY(HandleType) \
 	constexpr HandleType() = default; \
 	constexpr explicit HandleType(int32 InValue, int32 InGeneration = 0) : Value(InValue), Generation(InGeneration) {} \
 	/** 获取槽位索引（语义化别名，等价于 Value）。 */ \
@@ -65,52 +61,30 @@
 			: FString::Printf(TEXT("%s(%d:v%d)"), TEXT(#HandleType), Value, Generation); \
 	}
 
-/** 势力/阵营唯一标识（适用于战略大地图政权或单局交战阵营）。 */
-USTRUCT(BlueprintType)
-struct WSFCORE_API FWSFFactionId
-{
-	GENERATED_BODY()
-	WSF_IMPLEMENT_ID_HANDLE_BODY(FWSFFactionId)
-};
+/**
+ * 面向 USTRUCT(BlueprintType) 反射结构体的强类型句柄生成宏（自带 EditAnywhere / BlueprintReadWrite / SaveGame UPROPERTY）。
+ * 用法示例：
+ * USTRUCT(BlueprintType)
+ * struct WSFUNIT_API FWSFHeroId
+ * {
+ *     GENERATED_BODY()
+ *     WSF_IMPLEMENT_ID_HANDLE_BODY(FWSFHeroId)
+ * };
+ */
+#define WSF_IMPLEMENT_ID_HANDLE_BODY(HandleType) \
+	/** 实体槽位下标（或静态分配的唯一序号），INDEX_NONE (-1) 表示无效。 */ \
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|ID") \
+	int32 Value = INDEX_NONE; \
+	/** 槽位世代序列号（防 ABA 复用冲突；静态直填 ID 默认为 0，动态对象池从 1 起步并在每次释放时自增）。 */ \
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|ID") \
+	int32 Generation = 0; \
+	WSF_IMPLEMENT_HANDLE_METHODS_BODY(HandleType)
 
-/** 武将/主帅/军师运行时实例唯一标识。 */
-USTRUCT(BlueprintType)
-struct WSFCORE_API FWSFHeroId
-{
-	GENERATED_BODY()
-	WSF_IMPLEMENT_ID_HANDLE_BODY(FWSFHeroId)
-};
-
-/** 战略大地图点线拓扑图上行军编制的集团军唯一标识。 */
-USTRUCT(BlueprintType)
-struct WSFCORE_API FWSFArmyId
-{
-	GENERATED_BODY()
-	WSF_IMPLEMENT_ID_HANDLE_BODY(FWSFArmyId)
-};
-
-/** 单局战术战场或集团军配伍中的作战部队/方阵唯一标识。 */
-USTRUCT(BlueprintType)
-struct WSFCORE_API FWSFSquadId
-{
-	GENERATED_BODY()
-	WSF_IMPLEMENT_ID_HANDLE_BODY(FWSFSquadId)
-};
-
-/** 战略大地图拓扑节点（城池、关隘、渡口、据点）唯一标识。 */
-USTRUCT(BlueprintType)
-struct WSFCORE_API FWSFSettlementId
-{
-	GENERATED_BODY()
-	WSF_IMPLEMENT_ID_HANDLE_BODY(FWSFSettlementId)
-};
-
-/** 战术战场上动态可交互/可摧毁地形障碍（城门、水坝、拒马、鹿角）唯一标识。 */
-USTRUCT(BlueprintType)
-struct WSFCORE_API FWSFObstacleId
-{
-	GENERATED_BODY()
-	WSF_IMPLEMENT_ID_HANDLE_BODY(FWSFObstacleId)
-};
-
-#undef WSF_IMPLEMENT_ID_HANDLE_BODY
+/**
+ * 面向纯 C++ 非反射结构体（如模块内部私有句柄、单元测试桩句柄）的强类型世代句柄生成宏。
+ * 注意：因宏内包含内联 friend GetTypeHash 定义，按 C++ 标准须声明在全局/命名空间或类作用域，不可声明在函数体局部 struct 内。
+ */
+#define WSF_IMPLEMENT_RAW_ID_HANDLE_BODY(HandleType) \
+	int32 Value = INDEX_NONE; \
+	int32 Generation = 0; \
+	WSF_IMPLEMENT_HANDLE_METHODS_BODY(HandleType)

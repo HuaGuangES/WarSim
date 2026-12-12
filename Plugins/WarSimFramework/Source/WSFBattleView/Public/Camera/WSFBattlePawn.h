@@ -3,8 +3,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Data/WSFUnitHandleTypes.h"
 #include "GameFramework/Pawn.h"
-#include "Types/WSFHandleTypes.h"
 #include "WSFBattlePawn.generated.h"
 
 class UCameraComponent;

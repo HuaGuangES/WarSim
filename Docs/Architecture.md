@@ -64,13 +64,14 @@ flowchart TD
 ## 3. 三层空间模型与核心模块设计
 
 ### 3.1 `WSFCore` & `WSFSpatial`（底座与三大空间模型）
-- **`WSFCore`**：
-  - 强类型句柄（`TWSFHandle`）、固定步长仿真时钟（30Hz 战术步进 / 大地图连续时辰日程时钟）。
-  - 原生 `WSFGameplayTags` 注册表、确定性引用计数 Tag 账本（`FWSFTagContainer`）与三阶段属性修饰器管线（`Base -> FlatAdd -> PercentAdd -> Override`）。
-- **`WSFSpatial`**：
-  - **战术战场（`FWSFBattleField25D`）**：单层连续高度场 + 星际 2 式离散悬崖层级（`CliffLevel`）与斜坡（`bIsRamp`）、动态高程形变、动态水深/元素层、`RaycastHeightField25D` 三维视线/平射弹道地形遮挡查询、`FWSFFlowField25D` 流场寻路与 `FWSFSpatialHashGrid2D` 零分配空间哈希。
+- **`WSFCore`（零业务概念纯核心）**：
+  - 强类型 64 位世代句柄代码生成宏（`WSF_IMPLEMENT_ID_HANDLE_BODY` / `WSF_IMPLEMENT_RAW_ID_HANDLE_BODY`，具体业务句柄全部按领域就近声明于上层模块）与防 ABA 悬垂引用的确定性保序对象池 `TWSFGenerationalArena`。
+  - 跨架构纯多项式 IEEE-754 浮点数学库 `WSFFloatMath`、双流确定性随机源 `FWSFDeterministicRng`（PCG32 + SplitMix64）、64-bit FNV-1a 规范化 UTF-8 状态指纹 `FWSFChecksum`，以及 30Hz 纯整数逻辑帧时钟 / 大地图日程时钟。
+  - 确定性引用计数 Tag 账本（`FWSFTagCountLedger`）、按字典序（`LexicalLess`）有序存储的资源账本与四阶段限时属性修饰器管线（`Base -> FlatAdd -> PercentAdd -> FinalMultiply -> Override`）。
+- **`WSFSpatial`（零业务耦合空间算法层）**：
+  - **战术战场（`FWSFBattleField25D`）**：单层连续高度场 + 星际 2 式离散悬崖层级（`CliffLevel`）与斜坡（`bIsRamp`）、动态高程形变、`RaycastHeightField25D` 三维视线/平射弹道地形遮挡查询、`FWSFFlowField25D` 流场寻路与 `FWSFSpatialHash2D` 零分配空间哈希。
   - **城池建设（`FWSFCityGrid2D`）**：单层 2D 离散网格，支持矩形占地检测与 Chebyshev 邻接加成扫描。
-  - **战略大地图（`FWSFCampaignGraph`）**：节点（城池/关隘/据点）与有向/无向边（陆路/水路/栈道）构成的拓扑图与加权 A* 寻路。
+  - **点线拓扑图（`FWSFCampaignGraph`）**：采用纯空间节点句柄 `FWSFGraphNodeId` 与整型分组 `OwnerGroupId` 构建有向/双向边拓扑图及关隘阻断感知的确定性 A* 寻路（由 `WSFCampaign` 将 `FWSFSettlementId` 显式映射至此）。
 
 ### 3.2 `WSFEnvironment`（“外合内分”的天时地利物理引擎）
 对外通过 `FWSFEnvironmentSimulator` 暴露统一的 `Step5Hz` 与环境修改原语，内部含 `FWSFEnvironmentSolverToggles` 独立开关及 4 个解耦子域：

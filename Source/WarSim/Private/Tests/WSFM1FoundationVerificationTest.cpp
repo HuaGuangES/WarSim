@@ -7,6 +7,7 @@
 #include "BattleField/WSFBattleField25D.h"
 #include "Containers/WSFGenerationalArena.h"
 #include "Data/WSFHeroTypes.h"
+#include "Data/WSFUnitHandleTypes.h"
 #include "Determinism/WSFChecksum.h"
 #include "Determinism/WSFDeterministicRng.h"
 #include "Determinism/WSFFloatDeterminism.h"
@@ -47,6 +48,12 @@ namespace WSFM1Tests
 		EAutomationTestFlags::EditorContext
 		| EAutomationTestFlags::CommandletContext
 		| EAutomationTestFlags::ProductFilter;
+
+	/** 纯 C++ 零业务依赖测试句柄（用于验证 WSFCore 句柄生成宏与 TWSFGenerationalArena）。 */
+	struct FTestArenaHandle
+	{
+		WSF_IMPLEMENT_RAW_ID_HANDLE_BODY(FTestArenaHandle)
+	};
 
 	/** Runs fixed-step simulation until TargetTicks are executed and returns deterministic integrated value. */
 	static float SimulateFixedTicks(
@@ -381,27 +388,27 @@ bool FWSFM1CoreDeterminismHandlesAndTagModifiersTest::RunTest(const FString& Par
 		TestEqual(TEXT("Atan2Rad(0, 0) safely returns +0.0f"), WSFFloatMath::ToCanonicalBits(WSFFloatMath::Atan2Rad(0.0f, 0.0f)), 0u);
 	}
 
-	// 3. Generational Handles + TWSFGenerationalArena: ABA protection & deterministic slot-ascending traversal
+	// 3. Generational Handles + TWSFGenerationalArena: ABA protection & deterministic slot-ascending traversal (zero domain coupling)
 	{
-		struct FTestObstacle
+		struct FTestArenaItem
 		{
 			int32 Durability = 0;
 		};
 
-		TWSFGenerationalArena<FTestObstacle, FWSFObstacleId> Arena;
+		TWSFGenerationalArena<FTestArenaItem, FTestArenaHandle> Arena;
 		Arena.Reserve(8);
 
-		FTestObstacle* Ptr0 = nullptr;
-		FTestObstacle* Ptr1 = nullptr;
-		FTestObstacle* Ptr2 = nullptr;
-		const FWSFObstacleId H0 = Arena.Allocate(&Ptr0);
-		const FWSFObstacleId H1 = Arena.Allocate(&Ptr1);
-		const FWSFObstacleId H2 = Arena.Allocate(&Ptr2);
+		FTestArenaItem* Ptr0 = nullptr;
+		FTestArenaItem* Ptr1 = nullptr;
+		FTestArenaItem* Ptr2 = nullptr;
+		const FTestArenaHandle H0 = Arena.Allocate(&Ptr0);
+		const FTestArenaHandle H1 = Arena.Allocate(&Ptr1);
+		const FTestArenaHandle H2 = Arena.Allocate(&Ptr2);
 		Ptr0->Durability = 100;
 		Ptr1->Durability = 200;
 		Ptr2->Durability = 300;
 
-		TestEqual(TEXT("Arena has 3 alive obstacles"), Arena.NumAlive(), 3);
+		TestEqual(TEXT("Arena has 3 alive items"), Arena.NumAlive(), 3);
 		TestEqual(TEXT("H1 index is 1, generation is 1"), H1.GetIndex(), 1);
 		TestEqual(TEXT("H1 initial generation is 1"), H1.GetGeneration(), 1);
 
@@ -411,8 +418,8 @@ bool FWSFM1CoreDeterminismHandlesAndTagModifiersTest::RunTest(const FString& Par
 		TestFalse(TEXT("Stale handle H1 is immediately invalid"), Arena.IsValidHandle(H1));
 		TestNull(TEXT("TryGet(stale H1) returns nullptr"), Arena.TryGet(H1));
 
-		FTestObstacle* Ptr3 = nullptr;
-		const FWSFObstacleId H3 = Arena.Allocate(&Ptr3);
+		FTestArenaItem* Ptr3 = nullptr;
+		const FTestArenaHandle H3 = Arena.Allocate(&Ptr3);
 		Ptr3->Durability = 999;
 
 		TestEqual(TEXT("H3 reuses slot index 1"), H3.GetIndex(), 1);
@@ -422,7 +429,7 @@ bool FWSFM1CoreDeterminismHandlesAndTagModifiersTest::RunTest(const FString& Par
 		TestEqual(TEXT("New H3 reads 999 durability"), Arena.GetChecked(H3).Durability, 999);
 
 		TArray<int32> VisitedDurabilities;
-		Arena.ForEachAlive([&VisitedDurabilities](FWSFObstacleId /*Handle*/, const FTestObstacle& Elem)
+		Arena.ForEachAlive([&VisitedDurabilities](FTestArenaHandle /*Handle*/, const FTestArenaItem& Elem)
 		{
 			VisitedDurabilities.Add(Elem.Durability);
 		});
@@ -1205,30 +1212,30 @@ bool FWSFM1CityGridAndCampaignGraphTest::RunTest(const FString& Parameters)
 
 	// 2. FWSFCampaignGraph: A* routing around enemy blocking pass, direct attack on pass, and edge collision
 	{
-		const FWSFFactionId FactionA(1);
-		const FWSFFactionId FactionB(2);
+		constexpr int32 GroupA = 1;
+		constexpr int32 GroupB = 2;
 
-		const FWSFSettlementId NodeStart(1);
-		const FWSFSettlementId NodeEnemyPass(2);
-		const FWSFSettlementId NodeDetour(3);
-		const FWSFSettlementId NodeGoal(4);
+		const FWSFGraphNodeId NodeStart(1);
+		const FWSFGraphNodeId NodeEnemyPass(2);
+		const FWSFGraphNodeId NodeDetour(3);
+		const FWSFGraphNodeId NodeGoal(4);
 
 		FWSFCampaignGraph Graph;
-		Graph.AddOrUpdateNode({ NodeStart, FVector2f(0.0f, 0.0f), Tag_Node_Capital.GetTag(), FactionA, true });
-		Graph.AddOrUpdateNode({ NodeEnemyPass, FVector2f(100.0f, 0.0f), Tag_Node_Pass.GetTag(), FactionB, true });
-		Graph.AddOrUpdateNode({ NodeDetour, FVector2f(100.0f, 150.0f), Tag_Node_Capital.GetTag(), FactionA, false });
-		Graph.AddOrUpdateNode({ NodeGoal, FVector2f(200.0f, 0.0f), Tag_Node_Capital.GetTag(), FactionB, true });
+		Graph.AddOrUpdateNode({ NodeStart, FVector2f(0.0f, 0.0f), Tag_Node_Capital.GetTag(), GroupA, true });
+		Graph.AddOrUpdateNode({ NodeEnemyPass, FVector2f(100.0f, 0.0f), Tag_Node_Pass.GetTag(), GroupB, true });
+		Graph.AddOrUpdateNode({ NodeDetour, FVector2f(100.0f, 150.0f), Tag_Node_Capital.GetTag(), GroupA, false });
+		Graph.AddOrUpdateNode({ NodeGoal, FVector2f(200.0f, 0.0f), Tag_Node_Capital.GetTag(), GroupB, true });
 
 		Graph.AddOrUpdateEdge({ 1, NodeStart, NodeEnemyPass, 100.0f, Tag_Road_Highway.GetTag(), true });
 		Graph.AddOrUpdateEdge({ 2, NodeEnemyPass, NodeGoal, 100.0f, Tag_Road_Highway.GetTag(), true });
 		Graph.AddOrUpdateEdge({ 3, NodeStart, NodeDetour, 180.0f, Tag_Road_Highway.GetTag(), true });
 		Graph.AddOrUpdateEdge({ 4, NodeDetour, NodeGoal, 180.0f, Tag_Road_Highway.GetTag(), true });
 
-		TArray<FWSFSettlementId> NodePath;
+		TArray<FWSFGraphNodeId> NodePath;
 		TArray<int32> EdgePath;
 
-		// FactionA marching Start -> Goal must detour around enemy-held NodeEnemyPass (bBlocksEnemyTransit = true)
-		const bool bFoundDetour = Graph.FindShortestPathAStar(NodeStart, NodeGoal, FactionA, NodePath, EdgePath);
+		// GroupA marching Start -> Goal must detour around enemy-held NodeEnemyPass (bBlocksEnemyTransit = true)
+		const bool bFoundDetour = Graph.FindShortestPathAStar(NodeStart, NodeGoal, GroupA, NodePath, EdgePath);
 		TestTrue(TEXT("A* finds detour path around blocking enemy pass"), bFoundDetour);
 		TestEqual(TEXT("Detour NodePath has 3 nodes"), NodePath.Num(), 3);
 		TestEqual(TEXT("Detour EdgePath has 2 edges"), EdgePath.Num(), 2);
@@ -1242,7 +1249,7 @@ bool FWSFM1CityGridAndCampaignGraphTest::RunTest(const FString& Parameters)
 		}
 
 		// Targeting the enemy pass directly as GoalNode must still be allowed
-		const bool bFoundDirectAttack = Graph.FindShortestPathAStar(NodeStart, NodeEnemyPass, FactionA, NodePath, EdgePath);
+		const bool bFoundDirectAttack = Graph.FindShortestPathAStar(NodeStart, NodeEnemyPass, GroupA, NodePath, EdgePath);
 		TestTrue(TEXT("A* allows targeting enemy blocking pass directly"), bFoundDirectAttack);
 		TestEqual(TEXT("Direct attack NodePath has 2 nodes"), NodePath.Num(), 2);
 		if (NodePath.Num() == 2 && EdgePath.Num() == 1)
@@ -1251,9 +1258,9 @@ bool FWSFM1CityGridAndCampaignGraphTest::RunTest(const FString& Parameters)
 			TestEqual(TEXT("Direct attack uses Edge 1"), EdgePath[0], 1);
 		}
 
-		// Once FactionA captures NodeEnemyPass, shortest path switches back to the pass
-		TestTrue(TEXT("SetNodeOwner captures NodeEnemyPass for FactionA"), Graph.SetNodeOwner(NodeEnemyPass, FactionA));
-		const bool bFoundPassRoute = Graph.FindShortestPathAStar(NodeStart, NodeGoal, FactionA, NodePath, EdgePath);
+		// Once GroupA captures NodeEnemyPass, shortest path switches back to the pass
+		TestTrue(TEXT("SetNodeOwner captures NodeEnemyPass for GroupA"), Graph.SetNodeOwner(NodeEnemyPass, GroupA));
+		const bool bFoundPassRoute = Graph.FindShortestPathAStar(NodeStart, NodeGoal, GroupA, NodePath, EdgePath);
 		TestTrue(TEXT("A* finds shorter route after pass capture"), bFoundPassRoute);
 		if (NodePath.Num() == 3)
 		{

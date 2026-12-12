@@ -4,10 +4,10 @@
 
 #include "CoreMinimal.h"
 #include "Data/WSFHeroTypes.h"
+#include "Data/WSFUnitHandleTypes.h"
 #include "Engine/DataAsset.h"
 #include "GameplayTagContainer.h"
 #include "Terrain/WSFTerrainProfile.h"
-#include "Types/WSFHandleTypes.h"
 #include "WSFBattleEnvironmentState.h"
 #include "WSFEnvironmentTypes.h"
 #include "WSFBattleContracts.generated.h"

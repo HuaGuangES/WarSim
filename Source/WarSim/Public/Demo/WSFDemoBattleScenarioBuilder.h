@@ -6,9 +6,9 @@
 #include "BattleField/WSFBattleField25D.h"
 #include "Data/WSFHeroTypes.h"
 #include "Data/WSFTroopTypes.h"
+#include "Data/WSFUnitHandleTypes.h"
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Terrain/WSFTerrainProfile.h"
-#include "Types/WSFHandleTypes.h"
 #include "WSFBattleContracts.h"
 
 class UObject;
