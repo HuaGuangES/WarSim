@@ -349,6 +349,61 @@ FWSFAttributeModifier FWSFAttributeModifier::MakeFinalMultiply(
 	return Mod;
 }
 
+FWSFAttributeModifier FWSFAttributeModifier::MakeFinalFlat(
+	const FGameplayTag& InSourceTag,
+	const FGameplayTag& InAttributeTag,
+	float InFinalDelta,
+	int64 InExpireAtTick,
+	int32 InModifierId)
+{
+	FWSFAttributeModifier Mod;
+	Mod.SourceTag = InSourceTag;
+	Mod.AttributeTag = InAttributeTag;
+	Mod.Operation = EWSFModifierOp::FinalFlatAdd;
+	Mod.Magnitude = InFinalDelta;
+	Mod.ExpireAtTick = InExpireAtTick;
+	Mod.ModifierId = InModifierId;
+	return Mod;
+}
+
+FWSFAttributeModifier FWSFAttributeModifier::MakeClampMin(
+	const FGameplayTag& InSourceTag,
+	const FGameplayTag& InAttributeTag,
+	float InMinBound,
+	int32 InPriority,
+	int64 InExpireAtTick,
+	int32 InModifierId)
+{
+	FWSFAttributeModifier Mod;
+	Mod.SourceTag = InSourceTag;
+	Mod.AttributeTag = InAttributeTag;
+	Mod.Operation = EWSFModifierOp::ClampMin;
+	Mod.Magnitude = InMinBound;
+	Mod.ExpireAtTick = InExpireAtTick;
+	Mod.ModifierId = InModifierId;
+	Mod.Priority = InPriority;
+	return Mod;
+}
+
+FWSFAttributeModifier FWSFAttributeModifier::MakeClampMax(
+	const FGameplayTag& InSourceTag,
+	const FGameplayTag& InAttributeTag,
+	float InMaxBound,
+	int32 InPriority,
+	int64 InExpireAtTick,
+	int32 InModifierId)
+{
+	FWSFAttributeModifier Mod;
+	Mod.SourceTag = InSourceTag;
+	Mod.AttributeTag = InAttributeTag;
+	Mod.Operation = EWSFModifierOp::ClampMax;
+	Mod.Magnitude = InMaxBound;
+	Mod.ExpireAtTick = InExpireAtTick;
+	Mod.ModifierId = InModifierId;
+	Mod.Priority = InPriority;
+	return Mod;
+}
+
 FWSFAttributeModifier FWSFAttributeModifier::MakeOverride(
 	const FGameplayTag& InSourceTag,
 	const FGameplayTag& InAttributeTag,
@@ -364,7 +419,7 @@ FWSFAttributeModifier FWSFAttributeModifier::MakeOverride(
 	Mod.Magnitude = InOverrideValue;
 	Mod.ExpireAtTick = InExpireAtTick;
 	Mod.ModifierId = InModifierId;
-	Mod.OverridePriority = InPriority;
+	Mod.Priority = InPriority;
 	return Mod;
 }
 
@@ -376,7 +431,7 @@ void FWSFAttributeModifier::AppendChecksum(FWSFChecksum& Checksum) const
 	Checksum.AddFloat(Magnitude);
 	Checksum.AddInt64(ExpireAtTick);
 	Checksum.AddInt32(ModifierId);
-	Checksum.AddInt32(OverridePriority);
+	Checksum.AddInt32(Priority);
 }
 
 float FWSFAttributeSetData::GetBaseValue(const FGameplayTag& AttributeTag, float DefaultValue) const
@@ -443,13 +498,40 @@ float FWSFAttributeSetData::EvaluateModifierStack(
 	float MinClamp,
 	int64 CurrentTick)
 {
+	/** 按 Priority 升序排列的单层上下限钳制聚合桶（栈上内联分配，零堆内存开销）。 */
+	struct FClampPriorityTier
+	{
+		int32 Priority = 0;
+		bool bHasMin = false;
+		bool bHasMax = false;
+		/** 同优先级层内若同时出现矛盾的 ClampMin > ClampMax，记录最后一次压入栈的边界方向用于确定性平局决胜。 */
+		bool bLastPushedWasMax = false;
+		float MinBound = 0.0f;
+		float MaxBound = 0.0f;
+	};
+
 	float SumFlat = 0.0f;
 	float SumPercentAdd = 0.0f;
 	float ProductFinalMult = 1.0f;
+	float SumFinalFlat = 0.0f;
 
 	bool bHasOverride = false;
 	int32 BestOverridePriority = MIN_int32;
 	float WinningOverrideValue = 0.0f;
+
+	TArray<FClampPriorityTier, TInlineAllocator<8>> ClampTiers;
+	auto FindOrInsertClampTier = [&ClampTiers](int32 InPriority) -> FClampPriorityTier&
+	{
+		const int32 InsertIdx = Algo::LowerBoundBy(ClampTiers, InPriority, &FClampPriorityTier::Priority);
+		if (ClampTiers.IsValidIndex(InsertIdx) && ClampTiers[InsertIdx].Priority == InPriority)
+		{
+			return ClampTiers[InsertIdx];
+		}
+		FClampPriorityTier NewTier;
+		NewTier.Priority = InPriority;
+		ClampTiers.Insert(NewTier, InsertIdx);
+		return ClampTiers[InsertIdx];
+	};
 
 	for (const FWSFAttributeModifier& Mod : ActiveModifiers)
 	{
@@ -473,12 +555,31 @@ float FWSFAttributeSetData::EvaluateModifierStack(
 		case EWSFModifierOp::FinalMultiply:
 			ProductFinalMult *= Mod.Magnitude;
 			break;
+		case EWSFModifierOp::FinalFlatAdd:
+			SumFinalFlat += Mod.Magnitude;
+			break;
+		case EWSFModifierOp::ClampMin:
+		{
+			FClampPriorityTier& Tier = FindOrInsertClampTier(Mod.Priority);
+			Tier.MinBound = Tier.bHasMin ? FMath::Max(Tier.MinBound, Mod.Magnitude) : Mod.Magnitude;
+			Tier.bHasMin = true;
+			Tier.bLastPushedWasMax = false;
+			break;
+		}
+		case EWSFModifierOp::ClampMax:
+		{
+			FClampPriorityTier& Tier = FindOrInsertClampTier(Mod.Priority);
+			Tier.MaxBound = Tier.bHasMax ? FMath::Min(Tier.MaxBound, Mod.Magnitude) : Mod.Magnitude;
+			Tier.bHasMax = true;
+			Tier.bLastPushedWasMax = true;
+			break;
+		}
 		case EWSFModifierOp::Override:
 			// >= 保证同优先级时后压入栈的硬控覆写先压入栈的旧状态，顺序确定
-			if (!bHasOverride || Mod.OverridePriority >= BestOverridePriority)
+			if (!bHasOverride || Mod.Priority >= BestOverridePriority)
 			{
 				bHasOverride = true;
-				BestOverridePriority = Mod.OverridePriority;
+				BestOverridePriority = Mod.Priority;
 				WinningOverrideValue = Mod.Magnitude;
 			}
 			break;
@@ -495,8 +596,35 @@ float FWSFAttributeSetData::EvaluateModifierStack(
 	const float FlatStage = BaseValue + SumFlat;
 	const float PercentFactor = FMath::Max(0.0f, 1.0f + SumPercentAdd);
 	const float ScaledStage = FlatStage * PercentFactor;
-	const float RawFinal = ScaledStage * ProductFinalMult;
-	return FMath::Max(MinClamp, RawFinal);
+	const float MultipliedStage = ScaledStage * ProductFinalMult;
+	float EvaluatedValue = MultipliedStage + SumFinalFlat;
+
+	// 按 Priority 从低到高依次收紧/覆盖动态上下限约束
+	for (const FClampPriorityTier& Tier : ClampTiers)
+	{
+		if (Tier.bHasMin && Tier.bHasMax)
+		{
+			if (Tier.MinBound <= Tier.MaxBound)
+			{
+				EvaluatedValue = FMath::Clamp(EvaluatedValue, Tier.MinBound, Tier.MaxBound);
+			}
+			else
+			{
+				// 同一优先级内保底高于封顶时，与 Override 规则一致，由后压入栈的一方胜出
+				EvaluatedValue = Tier.bLastPushedWasMax ? Tier.MaxBound : Tier.MinBound;
+			}
+		}
+		else if (Tier.bHasMin)
+		{
+			EvaluatedValue = FMath::Max(EvaluatedValue, Tier.MinBound);
+		}
+		else if (Tier.bHasMax)
+		{
+			EvaluatedValue = FMath::Min(EvaluatedValue, Tier.MaxBound);
+		}
+	}
+
+	return FMath::Max(MinClamp, EvaluatedValue);
 }
 
 int32 FWSFAttributeSetData::PruneExpiredModifiers(TArray<FWSFAttributeModifier>& InOutModifiers, int64 CurrentTick)

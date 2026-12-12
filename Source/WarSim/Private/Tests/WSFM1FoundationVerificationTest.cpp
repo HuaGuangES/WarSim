@@ -491,6 +491,57 @@ bool FWSFM1CoreDeterminismHandlesAndTagModifiersTest::RunTest(const FString& Par
 		TestEqual(TEXT("PruneExpiredModifiers at Tick 130 removes 3 expired modifiers"), PrunedCount, 3);
 		TestEqual(TEXT("Only 1 permanent modifier remains"), Mods.Num(), 1);
 		TestEqual(TEXT("Remaining modifier ID is 10"), Mods[0].ModifierId, 10);
+
+		// 5. FinalFlatAdd (unscaled post-multiplier) & ClampMin / ClampMax multi-tier Priority conflict resolution
+		{
+			// (100 + 20) * (1 + 0.5) * 0.5 + 15 = 120 * 1.5 * 0.5 + 15 = 90 + 15 = 105 (FinalFlatAdd +15 is NOT scaled by 0.5!)
+			TArray<FWSFAttributeModifier> ArithMods;
+			ArithMods.Add(FWSFAttributeModifier::MakeFlat(Tag_Source_Weapon.GetTag(), Tag_Attr_Valor.GetTag(), 20.0f));
+			ArithMods.Add(FWSFAttributeModifier::MakePercentAdd(Tag_Source_Formation.GetTag(), Tag_Attr_Valor.GetTag(), 0.50f));
+			ArithMods.Add(FWSFAttributeModifier::MakeFinalMultiply(Tag_Source_Weather.GetTag(), Tag_Attr_Valor.GetTag(), 0.50f));
+			ArithMods.Add(FWSFAttributeModifier::MakeFinalFlat(Tag_Source_Title.GetTag(), Tag_Attr_Valor.GetTag(), 15.0f));
+
+			const float EvalFinalFlat = FWSFAttributeSetData::EvaluateModifierStack(100.0f, Tag_Attr_Valor.GetTag(), ArithMods, 0.0f);
+			TestEqual(TEXT("FinalFlatAdd applies after PercentAdd & FinalMultiply without scaling"), EvalFinalFlat, 105.0f, 1e-3f);
+
+			// Fog visibility ClampMax(600): Scout (1500) -> 600, Heavy Infantry (400) -> stays 400 (unlike Override!)
+			TArray<FWSFAttributeModifier> FogMods;
+			FogMods.Add(FWSFAttributeModifier::MakeClampMax(Tag_Source_Weather.GetTag(), WSFTags::Attr::Hero::MoveSpeed, 600.0f, 10));
+			TestEqual(TEXT("ClampMax(600) caps 1500 down to 600"),
+				FWSFAttributeSetData::EvaluateModifierStack(1500.0f, WSFTags::Attr::Hero::MoveSpeed, FogMods, 0.0f), 600.0f, 1e-3f);
+			TestEqual(TEXT("ClampMax(600) leaves 400 untouched (does NOT inflate like Override)"),
+				FWSFAttributeSetData::EvaluateModifierStack(400.0f, WSFTags::Attr::Hero::MoveSpeed, FogMods, 0.0f), 400.0f, 1e-3f);
+
+			// Non-contradictory window [ClampMin(240), ClampMax(600)]: multiple bounds tighten deterministically
+			TArray<FWSFAttributeModifier> WindowMods;
+			WindowMods.Add(FWSFAttributeModifier::MakeClampMin(Tag_Source_Title.GetTag(), WSFTags::Attr::Hero::MoveSpeed, 180.0f, 0));
+			WindowMods.Add(FWSFAttributeModifier::MakeClampMin(Tag_Source_Formation.GetTag(), WSFTags::Attr::Hero::MoveSpeed, 240.0f, 0));
+			WindowMods.Add(FWSFAttributeModifier::MakeClampMax(Tag_Source_Weather.GetTag(), WSFTags::Attr::Hero::MoveSpeed, 800.0f, 0));
+			WindowMods.Add(FWSFAttributeModifier::MakeClampMax(Tag_Source_Weapon.GetTag(), WSFTags::Attr::Hero::MoveSpeed, 600.0f, 0));
+			TestEqual(TEXT("Window [240, 600] raises 120 up to 240"),
+				FWSFAttributeSetData::EvaluateModifierStack(120.0f, WSFTags::Attr::Hero::MoveSpeed, WindowMods, 0.0f), 240.0f, 1e-3f);
+			TestEqual(TEXT("Window [240, 600] keeps 350 unchanged"),
+				FWSFAttributeSetData::EvaluateModifierStack(350.0f, WSFTags::Attr::Hero::MoveSpeed, WindowMods, 0.0f), 350.0f, 1e-3f);
+
+			// 3-tier conflict resolution: ClampMin(260, P=0) -> beaten by ClampMax(150, P=10) -> beaten by ClampMin(200, P=50) => 200!
+			TArray<FWSFAttributeModifier> ConflictMods;
+			ConflictMods.Add(FWSFAttributeModifier::MakeClampMin(Tag_Source_Title.GetTag(), WSFTags::Attr::Hero::MoveSpeed, 260.0f, 0));
+			ConflictMods.Add(FWSFAttributeModifier::MakeClampMax(Tag_Source_Weather.GetTag(), WSFTags::Attr::Hero::MoveSpeed, 150.0f, 10));
+			TestEqual(TEXT("Priority 10 ClampMax(150) beats Priority 0 ClampMin(260) -> 150"),
+				FWSFAttributeSetData::EvaluateModifierStack(180.0f, WSFTags::Attr::Hero::MoveSpeed, ConflictMods, 0.0f), 150.0f, 1e-3f);
+
+			ConflictMods.Add(FWSFAttributeModifier::MakeClampMin(Tag_Source_Formation.GetTag(), WSFTags::Attr::Hero::MoveSpeed, 200.0f, 50));
+			TestEqual(TEXT("Priority 50 ClampMin(200) overrides Priority 10 ClampMax(150) without leaking P=0 260 -> 200"),
+				FWSFAttributeSetData::EvaluateModifierStack(180.0f, WSFTags::Attr::Hero::MoveSpeed, ConflictMods, 0.0f), 200.0f, 1e-3f);
+
+			// Equal-priority contradiction tie-break: later pushed modifier in stack wins
+			TArray<FWSFAttributeModifier> SamePrioConflict;
+			SamePrioConflict.Add(FWSFAttributeModifier::MakeClampMax(Tag_Source_Weather.GetTag(), WSFTags::Attr::Hero::MoveSpeed, 150.0f, 5));
+			SamePrioConflict.Add(FWSFAttributeModifier::MakeClampMin(Tag_Source_Formation.GetTag(), WSFTags::Attr::Hero::MoveSpeed, 250.0f, 5));
+			TestEqual(TEXT("Same-priority ClampMin pushed after ClampMax wins -> 250"),
+				FWSFAttributeSetData::EvaluateModifierStack(180.0f, WSFTags::Attr::Hero::MoveSpeed, SamePrioConflict, 0.0f), 250.0f, 1e-3f);
+		}
+
 		TestEqual(TEXT("ExpDecayFactor(0, dt) equals 1.0"), WSFFloatMath::ExpDecayFactor(0.0f, 0.033f), 1.0f, 1e-6f);
 		TestEqual(TEXT("ExpDecayFactor(3.0, 1/30) matches exp(-0.1) within 5e-4"),
 			WSFFloatMath::ExpDecayFactor(3.0f, 1.0f / 30.0f), FMath::Exp(-0.1f), 5e-4f);

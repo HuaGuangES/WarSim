@@ -67,7 +67,7 @@ flowchart TD
 - **`WSFCore`（零业务概念纯核心）**：
   - 强类型 64 位世代句柄代码生成宏（`WSF_IMPLEMENT_ID_HANDLE_BODY` / `WSF_IMPLEMENT_RAW_ID_HANDLE_BODY`，具体业务句柄全部按领域就近声明于上层模块）与防 ABA 悬垂引用的确定性保序对象池 `TWSFGenerationalArena`。
   - 跨架构纯多项式 IEEE-754 浮点数学库 `WSFFloatMath`、双流确定性随机源 `FWSFDeterministicRng`（PCG32 + SplitMix64）、64-bit FNV-1a 规范化 UTF-8 状态指纹 `FWSFChecksum`，以及 30Hz 纯整数逻辑帧时钟 / 大地图日程时钟。
-  - 确定性引用计数 Tag 账本（`FWSFTagCountLedger`）、按字典序（`LexicalLess`）有序存储的资源账本与四阶段限时属性修饰器管线（`Base -> FlatAdd -> PercentAdd -> FinalMultiply -> Override`）。
+  - 确定性引用计数 Tag 账本（`FWSFTagCountLedger`）、按字典序（`LexicalLess`）有序存储的资源账本与六阶段七运算限时属性修饰器管线（`Base -> FlatAdd -> PercentAdd -> FinalMultiply -> FinalFlatAdd -> ClampMin/ClampMax -> Override`）。
 - **`WSFSpatial`（零业务耦合空间算法层）**：
   - **战术战场（`FWSFBattleField25D`）**：单层连续高度场 + 星际 2 式离散悬崖层级（`CliffLevel`）与斜坡（`bIsRamp`）、动态高程形变、`RaycastHeightField25D` 三维视线/平射弹道地形遮挡查询、`FWSFFlowField25D` 流场寻路与 `FWSFSpatialHash2D` 零分配空间哈希。
   - **城池建设（`FWSFCityGrid2D`）**：单层 2D 离散网格，支持矩形占地检测与 Chebyshev 邻接加成扫描。

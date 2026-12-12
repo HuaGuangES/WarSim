@@ -12,7 +12,7 @@
  * @file WSFTagValueMap.h
  * @brief 轻量化确定性 GameplayTag 驱动底座（替代笨重的 UE GAS）：
  *        包含引用计数状态标签账本（FWSFTagCountLedger）、确定性有序资源账本（FWSFResourceLedger）、
- *        以及支持纯整数 Tick 自动过期与硬控强制覆写（Override）的四阶段属性修饰器管线（FWSFAttributeSetData）。
+ *        以及支持纯整数 Tick 自动过期、动态上下限钳制（ClampMin/ClampMax）与硬控强制覆写（Override）的六阶段七运算属性修饰器管线（FWSFAttributeSetData）。
  *
  * 确定性存储设计：
  * 本文件所有键值容器均放弃了顺序依赖运行时 FName 注册次序的无序哈希表 TMap<FGameplayTag, ...>，
@@ -147,18 +147,23 @@ public:
 };
 
 /**
- * 属性修饰器四阶段运算类型枚举。
+ * 属性修饰器六阶段七运算类型枚举。
  *
- * 标准求值管线公式：
- * - 若存在未过期的 `Override` 修饰器：取 `OverridePriority` 最高者（同优先级取栈中最后压入者）直接作为覆写值，再与 MinClamp 取较大值；
- * - 若不存在 `Override` 修饰器：
- *   `Final = Max(MinClamp, (Base + SumFlatAdd) * Max(0.0f, 1.0f + SumPercentAdd) * ProductFinalMultiply)`
+ * 标准确定性求值管线：
+ * 1. 若存在未过期的 `Override` 修饰器：取 `Priority` 最高者（同优先级取栈中最后压入者）作为覆写值，最后经调用方物理安全底线 `MinClamp` 保护后返回；
+ * 2. 若不存在 `Override` 修饰器，依次执行以下算术与上下限钳制阶段：
+ *    - 阶段 A~D（算术合成）：
+ *      `Raw = (Base + SumFlatAdd) * Max(0.0f, 1.0f + SumPercentAdd) * ProductFinalMultiply + SumFinalFlatAdd`
+ *    - 阶段 E（动态上下限钳制 `ClampMin` / `ClampMax`）：
+ *      按 `Priority` 从低到高分层应用：同一优先级层内多条 `ClampMin` 取最大下界、多条 `ClampMax` 取最小上界；
+ *      若同层出现 `TierMin > TierMax` 矛盾，按栈中后压入者胜出；高优先级层的保底或封顶自然裁决覆盖低优先级层的越界约束；
+ *    - 阶段 F（物理安全底线）：`Final = Max(MinClamp, ClampedValue)`。
  */
 UENUM(BlueprintType)
 enum class EWSFModifierOp : uint8
 {
-	/** 基础固定值加减（+X，在百分比放大前生效，例如宝物武器 +15 武力）。 */
-	FlatAdd       UMETA(DisplayName = "Flat Add (固定值加减 +X)"),
+	/** 内层基础固定值加减（+X，吃后续百分比放大与终乘，例如宝物武器 +15 武力）。 */
+	FlatAdd       UMETA(DisplayName = "Flat Add (基础固定加减 +X)"),
 
 	/** 同乘区百分比累加（+X%，例如官职 +20% 与阵型 +10% 合并为 1.30 倍）。 */
 	PercentAdd    UMETA(DisplayName = "Additive Percent (累加百分比 +X%)"),
@@ -166,7 +171,16 @@ enum class EWSFModifierOp : uint8
 	/** 独立终乘倍率（*X，例如暴雨泥泞移速 *0.75）。 */
 	FinalMultiply UMETA(DisplayName = "Final Multiplier (独立终乘 *X)"),
 
-	/** 硬控/规则强制覆写（=X，按 OverridePriority 裁决，例如冰封定身强制移速 = 0，或死战状态锁定属性）。 */
+	/** 终段固定值加减（+X，在所有百分比与独立乘区之后生效，不受倍率放大或缩水，例如城墙最终固定减伤 +8）。 */
+	FinalFlatAdd  UMETA(DisplayName = "Final Flat Add (终段固定加减 +X)"),
+
+	/** 动态保底下限（>= X，例如死战不退士气保底不低于 25、水师涉水移速保底不低于 240；与 ClampMax 冲突时按 Priority 裁决）。 */
+	ClampMin      UMETA(DisplayName = "Clamp Min (动态保底下限 >=X)"),
+
+	/** 动态封顶上限（<= X，例如子夜大雾全场视野封顶不超过 600、泥沼限速不超过 200；与 ClampMin 冲突时按 Priority 裁决）。 */
+	ClampMax      UMETA(DisplayName = "Clamp Max (动态封顶上限 <=X)"),
+
+	/** 硬控/规则强制覆写（= X，最高裁决级，按 Priority 裁决，例如冰封定身强制移速 = 0）。 */
 	Override      UMETA(DisplayName = "Override (强制覆写 =X)")
 };
 
@@ -191,7 +205,7 @@ struct WSFCORE_API FWSFAttributeModifier
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Attributes")
 	EWSFModifierOp Operation = EWSFModifierOp::FlatAdd;
 
-	/** 修饰数值（FlatAdd 填 +15.0f；PercentAdd 填 +0.20f 代表 +20%；FinalMultiply 填 0.85f；Override 填目标覆写值）。 */
+	/** 修饰数值（FlatAdd/FinalFlatAdd 填加减值；PercentAdd 填 +0.20f 代表 +20%；FinalMultiply 填 0.85f；ClampMin/ClampMax/Override 填目标阈值）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Attributes")
 	float Magnitude = 0.0f;
 
@@ -207,9 +221,12 @@ struct WSFCORE_API FWSFAttributeModifier
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Attributes")
 	int32 ModifierId = INDEX_NONE;
 
-	/** 当 Operation == Override 且多条强制覆写同时作用于同一属性时的裁决优先级（数值越大优先级越高；相等时后添加者覆盖先添加者）。 */
+	/**
+	 * 规则冲突裁决优先级（同时服务于 Override 多重覆写裁决，以及 ClampMin 与 ClampMax 互相矛盾时的保底/封顶胜出裁决）：
+	 * 数值越大优先级越高；优先级相同时，修饰器栈中后添加者覆盖先添加者。
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Attributes")
-	int32 OverridePriority = 0;
+	int32 Priority = 0;
 
 public:
 	/** 判断本修饰器在给定整数帧号 CurrentTick 下是否已经到期失效（CurrentTick < 0 时视作不做时间过滤）。 */
@@ -218,7 +235,7 @@ public:
 		return (CurrentTick >= 0) && (ExpireAtTick >= 0) && (CurrentTick >= ExpireAtTick);
 	}
 
-	/** 静态工厂：快速构造一条固定值加减修饰器。 */
+	/** 静态工厂：快速构造一条内层基础固定值加减修饰器（吃百分比缩放）。 */
 	static FWSFAttributeModifier MakeFlat(
 		const FGameplayTag& InSourceTag,
 		const FGameplayTag& InAttributeTag,
@@ -242,7 +259,33 @@ public:
 		int64 InExpireAtTick = -1,
 		int32 InModifierId = INDEX_NONE);
 
-	/** 静态工厂：快速构造一条带优先级的强制覆写修饰器。 */
+	/** 静态工厂：快速构造一条终段固定值加减修饰器（不吃百分比与终乘缩放）。 */
+	static FWSFAttributeModifier MakeFinalFlat(
+		const FGameplayTag& InSourceTag,
+		const FGameplayTag& InAttributeTag,
+		float InFinalDelta,
+		int64 InExpireAtTick = -1,
+		int32 InModifierId = INDEX_NONE);
+
+	/** 静态工厂：快速构造一条带裁决优先级的动态保底下限修饰器（>= InMinBound）。 */
+	static FWSFAttributeModifier MakeClampMin(
+		const FGameplayTag& InSourceTag,
+		const FGameplayTag& InAttributeTag,
+		float InMinBound,
+		int32 InPriority = 0,
+		int64 InExpireAtTick = -1,
+		int32 InModifierId = INDEX_NONE);
+
+	/** 静态工厂：快速构造一条带裁决优先级的动态封顶上限修饰器（<= InMaxBound）。 */
+	static FWSFAttributeModifier MakeClampMax(
+		const FGameplayTag& InSourceTag,
+		const FGameplayTag& InAttributeTag,
+		float InMaxBound,
+		int32 InPriority = 0,
+		int64 InExpireAtTick = -1,
+		int32 InModifierId = INDEX_NONE);
+
+	/** 静态工厂：快速构造一条带裁决优先级的强制覆写修饰器（= InOverrideValue）。 */
 	static FWSFAttributeModifier MakeOverride(
 		const FGameplayTag& InSourceTag,
 		const FGameplayTag& InAttributeTag,
@@ -269,7 +312,7 @@ struct WSFCORE_API FWSFAttributeBaseEntry
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Attributes")
 	float BaseValue = 0.0f;
 };
-
+  
 /**
  * 题材无关的确定性属性表与零堆分配修饰器栈求值器（服务于武将、兵种模板与运行时军团）。
  */
@@ -311,7 +354,7 @@ public:
 		float MinClamp = 0.0f,
 		int64 CurrentTick = -1) const;
 
-	/** 静态无状态四阶段修饰器栈求值核心（严格启用 IEEE-754 确定性浮点契约）。 */
+	/** 静态无状态六阶段修饰器栈求值核心（严格启用 IEEE-754 确定性浮点契约，零堆内存分配）。 */
 	static float EvaluateModifierStack(
 		float BaseValue,
 		const FGameplayTag& AttributeTag,
