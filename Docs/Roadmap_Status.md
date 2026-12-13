@@ -1,7 +1,7 @@
 # WarSim & WarSimFramework — 研发进度与跨端交接看板
 
-> 最后更新：2026-12-12
-> 当前状态：**第 1 站 `WSFCore` 与 `WSFSpatial` 深度打磨及全中文注释汉化已完成（11/11 自动化测试全绿），当前处于 `WSFSpatial` Review 阶段，下一步进入第 2 站：`WSFEnvironment` 天时地利环境求解器深度打磨。**
+> 最后更新：2026-12-13
+> 当前状态：**第 1 站 `WSFCore` 已封板，`WSFSpatial` 已完成亚格三维形状/连续屏障几何层（`WSFObstacleField25D`）与连续半径战术 A*/逃逸搜索器（`WSFTacticalPathfinder25D`）合流升级（12/12 自动化测试全绿），待制作人到公司后继续 `WSFSpatial` Review 收尾并进入第 2 站 `WSFEnvironment`。**
 
 ---
 
@@ -26,7 +26,7 @@
   - 新增替代 GAS 的引用计数状态标签账本 `FWSFTagCountLedger`；将资源账本与基础属性表底层升级为按标签字典序（`LexicalLess`）有序存储的确定性数组；属性修饰器补齐纯整数 `ExpireAtTick` 自动到期与带优先级的 `EWSFModifierOp::Override` 硬控强制覆写。
   - 将 `FWSFBattleEnvironmentState` 与单格元素结构 `FWSFCellElementState`（`WSFEnvironmentTypes.h`）彻底迁出 `WSFCore` / `WSFSpatial` 并归位至 `WSFEnvironment`（以平行连续数组 `ElementCells` + `CellHazardCosts` SoA 图层解耦）。
   - 将全局 `WSFLog` 拆回全部 10 个模块各自的 `Public/WSF<Module>Module.h` 中；将平铺的原生 `GameplayTag` 重构为 C++17 多层嵌套命名空间 `WSFTags::<子域>::*`，补齐 `UE_DEFINE_GAMEPLAY_TAG_COMMENT` 中文编辑器悬浮说明，并按领域就近下放至 `WSFEnvironmentTags.h` / `WSFUnitTags.h` / `WSFBattleTags.h`。
-  - 将 `WSFHandleTypes.h` 彻底提纯为强类型 64 位世代句柄生成宏（`WSF_IMPLEMENT_ID_HANDLE_BODY` / `WSF_IMPLEMENT_RAW_ID_HANDLE_BODY`），将全部 6 个业务实体句柄按归属下放至领域模块（`WSFUnit`: `FWSFFactionId` / `FWSFHeroId` / `FWSFSquadId`；`WSFEnvironment`: `FWSFObstacleId`；`WSFCampaign`: `FWSFArmyId` / `FWSFSettlementId`；`WSFSpatial::FWSFCampaignGraph` 提纯为 `FWSFGraphNodeId` + `OwnerGroupId`）。
+  - 将 `WSFHandleTypes.h` 彻底提纯为强类型 64 位世代句柄生成宏（`WSF_IMPLEMENT_ID_HANDLE_BODY` / `WSF_IMPLEMENT_RAW_ID_HANDLE_BODY`），将全部 6 个业务实体句柄按归属下放至领域模块（`WSFUnit`: `FWSFFactionId` / `FWSFHeroId` / `FWSFSquadId`；`WSFSpatial`: `FWSFObstacleId` / `FWSFGraphNodeId`；`WSFCampaign`: `FWSFArmyId` / `FWSFSettlementId`）。
   - 将 `WSFFixedTickClock.h` 彻底通用化：移除硬编码玩法枚举 `EWSFTimeOfDay` 与 `EWSFBattleSpeedPreset`；战术时钟与战略大地图历法时钟统一采用正交 `bPaused + float TimeScale` 无级变速与防卡顿死亡螺旋保护；战略历法支持任意 `PhasesPerDay`（1/4/12/24）并导出 `[0.0, 1.0)` 连续天时至 `WSFEnvironment` 的 `FixedTimeOfDayNormalized`；加固 `TWSFGenerationalArena` 原位生命周期、`ReleaseIf` 与 `FArchive` 存读档序列化，并补完 `EWSFModifierOp` 六阶段七运算（`FinalFlatAdd / ClampMin / ClampMax`）。
 - **[x] 逐模块深度打磨 —— `WSFSpatial` 六大升级与全模块中文注释汉化**
   - **跨架构 100% 确定性**：全面包裹 `WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT`、以精确 `1.0f / FMath::Sqrt` 替换 `FMath::InvSqrt`（并将 `FMath::InvSqrt` 纳入静态门禁审计）、补齐流场二叉最小堆同分 `CellIndex` 平局决胜、将 `FWSFCityGrid2D::PlacedBuildings` 由无序 `TMap` 升级为有序 `TArray`，并为全部 5 大空间结构补齐 `AppendChecksum`。
@@ -34,31 +34,34 @@
   - **`KxK` 多格通行净空（True Clearance）与多地形流场代价**：`FWSFFlowField25D` 支持 `ComputeTrueClearanceMap` 及 `RequiredClearanceCells = 1 / 2 / 3+` 大体积兵种自动绕开窄巷与桥门中轴向心导引，并扩展上下坡、涉水、半身掩体、自定义阻挡掩码与地形调色板行动代价。
   - **异构大体积双层空间哈希（`FWSFSpatialHash2D`）**：新增 `RebuildWithRadii` / `QueryOverlappingDiscs` / `ForEachOverlappingDisc` 不相交双层分桶（常规步骑兵走窄网格链表、巨型攻城器械走紧凑数组），零去重位图、100% `ParallelFor` 多线程只读安全且零漏检。
   - **多地形加权/水陆禁行/顺逆流拓扑图 A*（`FWSFCampaignGraph`）**：支持 `FWSFGraphPathParams` 按道路地形标签定制通行代价或禁行（`<= 0`），支持有向边动态代价回调（如顺逆流/大雪封山）与自动可采纳启发缩放。
+  - **亚格三维形状与连续屏障几何约束层（`FWSFObstacleField25D`）**：吸收 `RTSMovement` 连续几何约束思想并扩展三维高度区间 `[BottomZ, TopZ]`，支持亚格圆柱（`Circle`）与任意偏航角有向箱体（`OrientedBox`）障碍（`FWSFObstacleId` 下沉归位至 `WSFSpatial`），提取地图边界/星际 2 悬崖断层/阻挡格边为扁平 CSR 屏障桶，提供 100% 多线程只读安全的 `IsFree`（相切合法）、`IsCorridorClear`、`ClipMotion`（轴向/弧面斜墙切向滑移 + 16 步精确二分硬裁剪）、`CanInteractLocally`（二维前缀和 $O(1)$ 隔墙/隔断崖推挤隔离）以及统一 3D 弹道射线求交 `RaycastBattleFieldAndShapes3D`，并与 `FWSFFlowField25D` 实现跨格缝薄障碍及兵种身高包络联动（矮拒马挡骑兵不挡箭、悬空门楣放过步兵与平射箭但拦截高大井阑与高抛投石）。
+  - **微观连续半径战术 A* 与动态障碍逃逸搜索器（`FWSFTacticalPathfinder25D`）**：补齐单骑武将/独行攻城车/AI 探路点对点寻路（开阔最优走廊 `DirectClear` 0 节点展开、定容 LRU 体型净空缓存、全序防切角 A*、防切回泥沼火海的代价感知折线拉直 String-Pulling），以及动态关城门/落石/筑土墙时的单向退出 Dijkstra 逃逸搜索（`PlanEscapeFromShape` / `PlanEscapeToTargetField`，严格区分 `AlreadyClear` / `EscapeRouteFound` / `AllExitsOccupied` / `TrappedByTerrain`）。
 
 ---
 
-## 2. 现有自动化测试回归基线（11 / 11 全绿）
+## 2. 现有自动化测试回归基线（12 / 12 全绿）
 
 每次核心重构或模块打磨后，均须保持以下测试套件 100% `Result={Success}`（并随打磨继续扩充新用例）：
 1. `WarSim.M1.CoreClockAndAttributes`
 2. `WarSim.M1.CoreDeterminismHandlesAndTagModifiers`（`WSFCore` 确定性随机流、跨架构纯多项式三角函数、UTF-8 状态指纹、世代对象池、引用计数标签与限时/覆写修饰器测试）
-3. `WarSim.M1.PluginPurityAndDeterminismAudit`（新增：插件 10 模块零 `/Game/` 硬编码污染 + 已封板仿真模块零 `libm` 超越函数与零 `FRandomStream` 源码静态合规看门狗门禁）
+3. `WarSim.M1.PluginPurityAndDeterminismAudit`（插件 10 模块零 `/Game/` 硬编码污染 + 已封板仿真模块零 `libm` 超越函数与零 `FRandomStream` 源码静态合规看门狗门禁）
 4. `WarSim.M1.BattleField25DAndFlowField`
-5. `WarSim.M1.SpatialHash2000Units`
-6. `WarSim.M1.CityGridAndCampaignGraph`
-7. `WarSim.M2.SC2PushAndBracedSpearVsCavalry`
-8. `WarSim.M2.WindFireScorchAndDamFloodQuench`
-9. `WarSim.M2.DualTrajectoryAndMidnightIllumination`
-10. `WarSim.M2.FullDemoScenario1600Units`
-11. `WarSim.M2.Environment4SubSolversToggleAndRay25D`
+5. `WarSim.M1.ObstacleShapesAndTacticalPathfinder`（新增：三维 `[BottomZ, TopZ]` 矮拒马/悬空门楣地面与弹道过滤、悬崖相切净空、`ClipMotion` 斜墙/悬崖滑移裁剪、`CanInteractLocally` 隔崖隔离、流场骑缝门楣身高联动、连续半径 A* 窄缝/绕沼泽平滑及动态障碍三态逃逸搜索测试）
+6. `WarSim.M1.SpatialHash2000Units`
+7. `WarSim.M1.CityGridAndCampaignGraph`
+8. `WarSim.M2.SC2PushAndBracedSpearVsCavalry`
+9. `WarSim.M2.WindFireScorchAndDamFloodQuench`
+10. `WarSim.M2.DualTrajectoryAndMidnightIllumination`
+11. `WarSim.M2.FullDemoScenario1600Units`
+12. `WarSim.M2.Environment4SubSolversToggleAndRay25D`
 
 ---
 
 ## 3. 当前激活任务（无缝接力点）
 
-### 当前节点：`WSFSpatial` Review 收尾 $\rightarrow$ 准备进入第 2 站 `WSFEnvironment`
-1. 核对 `WSFSpatial` 各空间组件接口与算法细节；
-2. 随后进入 **`WSFEnvironment`**（`Terrain / Hydrology / Weather / Elements` 四子域确定性加固、中文注释汉化与封板审计）。
+### 当前节点：公司端继续 `WSFSpatial` Review 收尾 $\rightarrow$ 进入第 2 站 `WSFEnvironment`
+1. 审阅 `WSFSpatial` 全部 7 个空间组件（重点为新增的 `WSFObstacleField25D` 与 `WSFTacticalPathfinder25D` 架构契约）；
+2. 确认无误后将 `WSFSpatial` 正式封板，并进入 **`WSFEnvironment`**（`Terrain / Hydrology / Weather / Elements` 四子域确定性加固、中文注释汉化与封板审计），以及后续在 `WSFBattle::Kinematics / Combat` 打磨站将 `ClipMotion` / `CanInteractLocally` / `RaycastBattleFieldAndShapes3D` / `PlanEscape` 接入实战管线。
 
 ---
 

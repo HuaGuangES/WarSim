@@ -5,6 +5,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "BattleField/WSFBattleField25D.h"
+#include "BattleField/WSFObstacleField25D.h"
 #include "Containers/WSFGenerationalArena.h"
 #include "Data/WSFHeroTypes.h"
 #include "Data/WSFUnitHandleTypes.h"
@@ -20,6 +21,7 @@
 #include "Misc/Paths.h"
 #include "NativeGameplayTags.h"
 #include "Navigation/WSFFlowField25D.h"
+#include "Navigation/WSFTacticalPathfinder25D.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "SpatialHash/WSFSpatialHash2D.h"
@@ -1773,6 +1775,346 @@ bool FWSFM1CityGridAndCampaignGraphTest::RunTest(const FString& Parameters)
 			TestTrue(TEXT("Upstream switches to NMountain"), NodePath.Num() == 3 && NodePath[1] == NMountain);
 			TestEqual(TEXT("Upstream land cost is 160.0"), TotalCost, 160.0f, 1e-2f);
 		}
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWSFM1ObstacleShapesAndTacticalPathfinderTest,
+	"WarSim.M1.ObstacleShapesAndTacticalPathfinder",
+	WSFM1Tests::M1TestFlags)
+
+bool FWSFM1ObstacleShapesAndTacticalPathfinderTest::RunTest(const FString& Parameters)
+{
+	// 1. 3D Height-Ranged Shapes ([BottomZ, TopZ]), Free/Clear Tangent Precision, ClipMotion, Interacts & 3D Raycast
+	{
+		FWSFBattleField25D Field;
+		Field.Initialize(16, 16, 100.0f, FVector2f::ZeroVector);
+
+		// Raise upper terrace on X >= 8 (CliffLevel = 1, BaseHeight = 250cm) with a 2-cell ramp only at Y ∈ [7, 8]
+		for (int32 Y = 0; Y < 16; ++Y)
+		{
+			for (int32 X = 8; X < 16; ++X)
+			{
+				FWSFBattleCell& Cell = Field.GetCellMutable(X, Y);
+				Cell.CliffLevel = 1;
+				Cell.BaseHeight = 250.0f;
+			}
+		}
+		for (int32 RampY = 7; RampY <= 8; ++RampY)
+		{
+			Field.GetCellMutable(7, RampY).bIsRamp = 1;
+			Field.GetCellMutable(7, RampY).BaseHeight = 125.0f;
+			Field.GetCellMutable(8, RampY).bIsRamp = 1;
+		}
+
+		FWSFObstacleField25D ObstacleField;
+		ObstacleField.RebuildFromField(Field);
+		TestTrue(TEXT("ObstacleField synchronized with 16x16 heightfield"), ObstacleField.IsSynchronizedWithField(Field));
+
+		FWSFMovementBodySpec InfantrySpec;
+		InfantrySpec.Radius = 35.0f;
+		InfantrySpec.BodyHeight = 180.0f;
+
+		FWSFMovementBodySpec SiegeTowerSpec;
+		SiegeTowerSpec.Radius = 45.0f;
+		SiegeTowerSpec.BodyHeight = 360.0f;
+
+		// (a) Cliff barrier exact tangent legality: cliff edge is at X = 800.0f (for Y = 3 -> non-ramp)
+		// Center at X = 765.0f with Radius = 35.0f touches X = 800.0f tangentially -> MUST be Free!
+		// Center at X = 765.2f penetrates cliff barrier by 0.2cm -> MUST be Blocked!
+		TestTrue(TEXT("Disc tangentially touching cliff barrier (Dist == Radius) is legal"),
+			ObstacleField.IsFree(Field, FVector2f(765.0f, 350.0f), InfantrySpec));
+		TestFalse(TEXT("Disc overhanging cliff barrier by 0.2cm is blocked"),
+			ObstacleField.IsFree(Field, FVector2f(765.2f, 350.0f), InfantrySpec));
+
+		// (b) ClipMotion against cliff edge: pushing +X toward cliff at Y=350 must never cross X=765 and must slide along +Y!
+		const FVector2f ClippedCliffMove = ObstacleField.ClipMotion(Field, FVector2f(755.0f, 350.0f), FVector2f(40.0f, 30.0f), InfantrySpec);
+		const FVector2f PostCliffPos = FVector2f(755.0f, 350.0f) + ClippedCliffMove;
+		TestTrue(TEXT("ClipMotion keeps soldier legally Free before cliff edge"),
+			ObstacleField.IsFree(Field, PostCliffPos, InfantrySpec));
+		TestTrue(TEXT("ClipMotion slides smoothly along cliff Y axis"), ClippedCliffMove.Y > 25.0f);
+
+		// (c) CanInteractLocally (Interacts):
+		// - Open plain (200,200) <-> (260,200): O(1) prefix-sum proves unobstructed -> true
+		// - Same side of cliff (755,320) <-> (755,380): parallel along cliff edge -> true (comrades still push each other!)
+		// - Across cliff edge (755,350) <-> (845,350): 90cm apart in 2D but separated by cliff barrier -> false (never push across cliff!)
+		TestTrue(TEXT("Open-plain neighbors can interact locally via O(1) prefix-sum"),
+			ObstacleField.CanInteractLocally(Field, FVector2f(200.0f, 200.0f), FVector2f(260.0f, 200.0f)));
+		TestTrue(TEXT("Comrades side-by-side along same side of cliff can interact locally"),
+			ObstacleField.CanInteractLocally(Field, FVector2f(755.0f, 320.0f), FVector2f(755.0f, 380.0f)));
+		TestFalse(TEXT("Soldiers across cliff discontinuity CANNOT push each other through cliff"),
+			ObstacleField.CanInteractLocally(Field, FVector2f(755.0f, 350.0f), FVector2f(845.0f, 350.0f)));
+
+		// (d) Low Barricade [0 ~ 110cm] vs Overhead Gate Lintel [240 ~ 450cm]
+		const FWSFObstacleShape25D LowBarricade = FWSFObstacleShape25D::MakeGroundRelativeBox(
+			Field,
+			FVector2f(400.0f, 300.0f),
+			FVector2f(30.0f, 80.0f),
+			/*InYawRadians=*/0.0f,
+			/*LocalBottomOffsetCm=*/0.0f,
+			/*LocalTopOffsetCm=*/110.0f);
+		const FWSFObstacleId BarricadeId = ObstacleField.AddObstacle(Field, LowBarricade);
+
+		const FWSFObstacleShape25D GateLintel = FWSFObstacleShape25D::MakeGroundRelativeBox(
+			Field,
+			FVector2f(400.0f, 1150.0f),
+			FVector2f(40.0f, 100.0f),
+			/*InYawRadians=*/0.0f,
+			/*LocalBottomOffsetCm=*/240.0f,
+			/*LocalTopOffsetCm=*/450.0f);
+		const FWSFObstacleId LintelId = ObstacleField.AddObstacle(Field, GateLintel);
+
+		// Low barricade blocks infantry ground movement, blocks low 60cm ray, but lets 150cm arrow fly over!
+		TestFalse(TEXT("Low barricade [0~110cm] blocks infantry movement"),
+			ObstacleField.IsFree(Field, FVector2f(400.0f, 300.0f), InfantrySpec));
+
+		FWSFSpatialRayHit3D RayHit;
+		TestTrue(TEXT("Low knee-height shot (Z=60cm) hits low barricade [0~110cm]"),
+			ObstacleField.RaycastBattleFieldAndShapes3D(
+				Field,
+				FVector3f(200.0f, 300.0f, 60.0f),
+				FVector3f(600.0f, 300.0f, 60.0f),
+				5.0f,
+				FWSFBattleCell::DefaultBlockingMask,
+				FWSFBattleCell::DefaultBlockingMask,
+				RayHit));
+		TestTrue(TEXT("Low shot reports exact BarricadeId"), RayHit.HitObstacleId == BarricadeId);
+
+		TestFalse(TEXT("Chest-height arrow (Z=150cm) flies cleanly OVER low barricade [0~110cm]"),
+			ObstacleField.RaycastBattleFieldAndShapes3D(
+				Field,
+				FVector3f(200.0f, 300.0f, 150.0f),
+				FVector3f(600.0f, 300.0f, 150.0f),
+				5.0f,
+				FWSFBattleCell::DefaultBlockingMask,
+				FWSFBattleCell::DefaultBlockingMask,
+				RayHit));
+
+		// Overhead gate lintel [240~450cm]: infantry (180cm) walks freely underneath, tall siege tower (360cm) is blocked!
+		TestTrue(TEXT("Infantry (180cm) walks freely under overhead gate lintel [240~450cm]"),
+			ObstacleField.IsCorridorClear(Field, FVector2f(250.0f, 1150.0f), FVector2f(550.0f, 1150.0f), InfantrySpec));
+		TestFalse(TEXT("Tall siege tower (360cm) is blocked by overhead gate lintel [240~450cm]"),
+			ObstacleField.IsCorridorClear(Field, FVector2f(250.0f, 1150.0f), FVector2f(550.0f, 1150.0f), SiegeTowerSpec));
+
+		// High projectile at Z=320cm hits the overhead lintel, while flat arrow at Z=150cm shoots right through the open gate!
+		TestFalse(TEXT("Flat arrow (Z=150cm) passes underneath gate lintel [240~450cm]"),
+			ObstacleField.RaycastShapes3D(FVector3f(200.0f, 1150.0f, 150.0f), FVector3f(600.0f, 1150.0f, 150.0f), FWSFBattleCell::DefaultBlockingMask, RayHit));
+		TestTrue(TEXT("High catapult stone (Z=320cm) collides with gate lintel [240~450cm]"),
+			ObstacleField.RaycastShapes3D(FVector3f(200.0f, 1150.0f, 320.0f), FVector3f(600.0f, 1150.0f, 320.0f), FWSFBattleCell::DefaultBlockingMask, RayHit));
+		TestTrue(TEXT("High projectile reports exact LintelId"), RayHit.HitObstacleId == LintelId);
+
+		// Verify FlowField integration with 3D height-ranged shapes (even when thin lintel sits right on grid line X=400 between cell 3 and cell 4!):
+		// Infantry FlowField flows straight +X from (3, 11) -> (6, 11) under lintel (Cost == 3.0);
+		// SiegeTower FlowField is blocked at the X=400 seam under the lintel and must detour around (Cost > 4.5, vertical detour flow)!
+		FWSFFlowField25D InfantryFlow, SiegeFlow;
+		const FIntPoint GoalSeed(6, 11);
+		FWSFFlowFieldCostParams InfFlowParams;
+		InfFlowParams.ObstacleField = &ObstacleField;
+		InfFlowParams.UnitBodyHeight = 180.0f;
+		InfantryFlow.GenerateFlowField(Field, MakeArrayView(&GoalSeed, 1), InfFlowParams);
+		TestEqual(TEXT("Infantry FlowField marches straight 3 cells underneath overhead gate lintel"),
+			InfantryFlow.GetCellIntegrationCost(3, 11), 3.0f, 1.0e-3f);
+		TestTrue(TEXT("Infantry FlowField at (3,11) points straight +X through open archway"),
+			InfantryFlow.GetCellFlowVector(3, 11).X > 0.95f);
+
+		FWSFFlowFieldCostParams SiegeFlowParams;
+		SiegeFlowParams.ObstacleField = &ObstacleField;
+		SiegeFlowParams.UnitBodyHeight = 360.0f;
+		SiegeFlow.GenerateFlowField(Field, MakeArrayView(&GoalSeed, 1), SiegeFlowParams);
+		TestTrue(TEXT("SiegeTower FlowField is blocked from crossing grid-line lintel and detours around (Cost > 4.5)"),
+			SiegeFlow.GetCellIntegrationCost(3, 11) > 4.5f);
+		TestTrue(TEXT("SiegeTower FlowField at (3,11) steers laterally to bypass low gate lintel"),
+			FMath::Abs(SiegeFlow.GetCellFlowVector(3, 11).Y) > 0.5f);
+
+		// (e) Tangent sliding along a 45-degree rotated OrientedBox shield wall
+		const FWSFObstacleShape25D AngledShieldWall = FWSFObstacleShape25D::MakeGroundRelativeBox(
+			Field,
+			FVector2f(300.0f, 700.0f),
+			FVector2f(120.0f, 20.0f),
+			/*InYawRadians=*/0.25f * WSFFloatMath::Pi, // 45 degrees
+			0.0f,
+			220.0f);
+		ObstacleField.AddObstacle(Field, AngledShieldWall);
+
+		// Position a soldier near the 45-deg wall face and push +X into the angled face -> should deflect diagonally (+X, +Y)!
+		const FVector2f AngledStart(210.0f, 700.0f);
+		TestTrue(TEXT("Start position outside 45-deg wall is Free"), ObstacleField.IsFree(Field, AngledStart, InfantrySpec));
+		const FVector2f AngledClip = ObstacleField.ClipMotion(Field, AngledStart, FVector2f(60.0f, 0.0f), InfantrySpec);
+		TestTrue(TEXT("ClipMotion against 45-deg rotated OBB produces smooth diagonal tangent slide"),
+			AngledClip.X > 10.0f && FMath::Abs(AngledClip.Y) > 10.0f);
+		TestTrue(TEXT("Post-slide position against 45-deg OBB stays 100% Free"),
+			ObstacleField.IsFree(Field, AngledStart + AngledClip, InfantrySpec));
+	}
+
+	// 2. Continuous-Radius Tactical A* (DirectClear, Sub-Cell Boulder Gap Filtering, Swamp vs Highway Cost-Aware String-Pulling)
+	{
+		FWSFBattleField25D Field;
+		Field.Initialize(16, 12, 100.0f, FVector2f::ZeroVector);
+		FWSFObstacleField25D ObstacleField;
+		ObstacleField.RebuildFromField(Field);
+
+		FWSFTacticalPathfinder25D Pathfinder;
+		Pathfinder.ReserveForGrid(16, 12);
+
+		FWSFTacticalPathParams HeroParams;
+		HeroParams.BodySpec.Radius = 35.0f;
+		HeroParams.BodySpec.BodyHeight = 190.0f;
+
+		FWSFTacticalRoute25D Route;
+
+		// (a) Open plain DirectClear fast path (0 A* node expansions)
+		TestTrue(TEXT("Open plain PlanRoute succeeds"),
+			Pathfinder.PlanRoute(Field, ObstacleField, FVector2f(150.0f, 150.0f), FVector2f(1450.0f, 250.0f), HeroParams, Route));
+		TestTrue(TEXT("Open plain uses DirectClear fast path"), Route.Outcome == EWSFTacticalPathOutcome::DirectClear);
+		TestEqual(TEXT("DirectClear expands 0 grid nodes"), Route.ExpandedNodes, 0);
+		TestEqual(TEXT("DirectClear produces 1 direct waypoint"), Route.Waypoints.Num(), 1);
+
+		// (b) Place two circular boulders at X = 800 forming a 100cm clear gap centered at Y = 550:
+		// Boulder A at (800, 440) R=60 -> top edge at Y=500; Boulder B at (800, 660) R=60 -> bottom edge at Y=600.
+		// Clear gap width = 600 - 500 = 100cm!
+		// - Lone Hero (Radius = 35cm, Diameter = 70cm < 100cm) fits cleanly RIGHT THROUGH the gap!
+		// - Heavy Chariot (Radius = 55cm, Diameter = 110cm > 100cm) CANNOT fit through the 100cm gap and must detour around Y < 380 or Y > 720!
+		ObstacleField.AddObstacle(Field, FWSFObstacleShape25D::MakeGroundRelativeCircle(Field, FVector2f(800.0f, 440.0f), 60.0f, 0.0f, 250.0f));
+		ObstacleField.AddObstacle(Field, FWSFObstacleShape25D::MakeGroundRelativeCircle(Field, FVector2f(800.0f, 660.0f), 60.0f, 0.0f, 250.0f));
+
+		FWSFTacticalRoute25D HeroGapRoute;
+		TestTrue(TEXT("Hero (diameter 70cm) threads straight through 100cm sub-cell boulder gap"),
+			Pathfinder.PlanRoute(Field, ObstacleField, FVector2f(350.0f, 550.0f), FVector2f(1250.0f, 550.0f), HeroParams, HeroGapRoute));
+		TestEqual(TEXT("Hero threads boulder gap in 1 straight segment"), HeroGapRoute.Waypoints.Num(), 1);
+
+		FWSFTacticalPathParams ChariotParams = HeroParams;
+		ChariotParams.BodySpec.Radius = 55.0f; // Diameter 110cm > 100cm gap
+		FWSFTacticalRoute25D ChariotDetourRoute;
+		TestTrue(TEXT("Wide chariot (diameter 110cm) finds detour around 100cm boulder gap"),
+			Pathfinder.PlanRoute(Field, ObstacleField, FVector2f(350.0f, 550.0f), FVector2f(1250.0f, 550.0f), ChariotParams, ChariotDetourRoute));
+		TestTrue(TEXT("Wide chariot route has intermediate detour waypoints (>= 2)"), ChariotDetourRoute.Waypoints.Num() >= 2);
+
+		// Verify every segment of ChariotDetourRoute is 100% collision-free for Radius=55cm!
+		FVector2f PrevPt(350.0f, 550.0f);
+		for (const FVector2f& Wp : ChariotDetourRoute.Waypoints)
+		{
+			TestTrue(TEXT("Every smoothed chariot detour chord satisfies IsCorridorClear"),
+				ObstacleField.IsCorridorClear(Field, PrevPt, Wp, ChariotParams.BodySpec));
+			PrevPt = Wp;
+		}
+
+		// (c) Multi-terrain soft cost + Cost-Aware String-Pulling:
+		// Paint heavy mud swamp (Palette 1 -> cost 5.0x) across direct lane X ∈ [4..11], Y ∈ [9..11],
+		// while Y = 8 is paved highway (Palette 2 -> cost 0.5x).
+		for (int32 Y = 9; Y <= 11; ++Y)
+		{
+			for (int32 X = 4; X <= 11; ++X)
+			{
+				Field.GetCellMutable(X, Y).TerrainPaletteIndex = 1; // Swamp 5.0x
+			}
+		}
+		for (int32 X = 2; X <= 13; ++X)
+		{
+			Field.GetCellMutable(X, 8).TerrainPaletteIndex = 2; // Highway 0.5x
+		}
+
+		const float PaletteCosts[3] = { 1.0f, 5.0f, 0.5f };
+		HeroParams.PaletteTraversalCosts = PaletteCosts;
+
+		FWSFTacticalRoute25D SwampAvoidRoute;
+		TestTrue(TEXT("Hero plans route bypassing 5.0x mud swamp via 0.5x highway"),
+			Pathfinder.PlanRoute(Field, ObstacleField, FVector2f(250.0f, 1050.0f), FVector2f(1350.0f, 1050.0f), HeroParams, SwampAvoidRoute));
+		TestTrue(TEXT("Cost-aware string-pulling preserves highway detour instead of shortcutting back through swamp"),
+			SwampAvoidRoute.Waypoints.Num() >= 2);
+		bool bVisitedHighwayRow = false;
+		for (const FVector2f& Wp : SwampAvoidRoute.Waypoints)
+		{
+			if (Wp.Y < 900.0f)
+			{
+				bVisitedHighwayRow = true;
+			}
+		}
+		TestTrue(TEXT("Detour waypoints dip down onto Y=850 highway row"), bVisitedHighwayRow);
+	}
+
+	// 3. Dynamic Obstacle Escape Search (AlreadyClear / EscapeRouteFound / AllExitsOccupied / TrappedByTerrain)
+	{
+		FWSFBattleField25D Field;
+		Field.Initialize(10, 10, 100.0f, FVector2f::ZeroVector);
+		FWSFObstacleField25D ObstacleField;
+		ObstacleField.RebuildFromField(Field);
+
+		FWSFTacticalPathfinder25D Pathfinder;
+		FWSFMovementBodySpec SoldierSpec;
+		SoldierSpec.Radius = 30.0f;
+		SoldierSpec.BodyHeight = 180.0f;
+
+		// Candidate closing gate / falling boulder box covering [400..600] x [400..600]
+		const FWSFObstacleShape25D ClosingGate = FWSFObstacleShape25D::MakeGroundRelativeBox(
+			Field,
+			FVector2f(500.0f, 500.0f),
+			FVector2f(100.0f, 100.0f),
+			0.0f,
+			0.0f,
+			300.0f);
+
+		FWSFEscapePlan25D EscapePlan;
+
+		// (a) Soldier at (200, 200) is already outside the closing gate -> AlreadyClear
+		TestTrue(TEXT("Soldier outside candidate gate reports AlreadyClear"),
+			Pathfinder.PlanEscapeFromShape(Field, ObstacleField, ClosingGate, FVector2f(200.0f, 200.0f), SoldierSpec, {}, EscapePlan)
+			== EWSFEscapeOutcome::AlreadyClear);
+
+		// (b) Soldier standing inside the closing gate at (480, 500) -> EscapeRouteFound to nearest free cell outside [400..600]^2!
+		TestTrue(TEXT("Soldier inside closing gate finds legal escape route"),
+			Pathfinder.PlanEscapeFromShape(Field, ObstacleField, ClosingGate, FVector2f(480.0f, 500.0f), SoldierSpec, {}, EscapePlan)
+			== EWSFEscapeOutcome::EscapeRouteFound);
+		TestTrue(TEXT("Escape route endpoint is legally Free after gate closes"),
+			EscapePlan.bHasTerrainExit && ObstacleField.IsFree(Field, EscapePlan.Route.Goal2D, SoldierSpec, &ClosingGate));
+
+		// (c) Narrow 1-cell corridor at Y=5 bounded by static walls at Y=4 and Y=6, X ∈ [2..7], plus wall at X=7:
+		// Only terrain exit out of ClosingGate [400..600, 450..550] is leftward to cell (3, 5) = (350, 550)!
+		Field.SetDynamicObstacleRect(FVector2f(200.0f, 400.0f), FVector2f(800.0f, 500.0f), EWSFCellObstacleFlags::StaticBlock);
+		Field.SetDynamicObstacleRect(FVector2f(200.0f, 600.0f), FVector2f(800.0f, 700.0f), EWSFCellObstacleFlags::StaticBlock);
+		Field.SetDynamicObstacleRect(FVector2f(600.0f, 500.0f), FVector2f(800.0f, 600.0f), EWSFCellObstacleFlags::StaticBlock);
+		ObstacleField.RebuildFromField(Field);
+
+		const FWSFObstacleShape25D TunnelCollapse = FWSFObstacleShape25D::MakeGroundRelativeBox(
+			Field,
+			FVector2f(500.0f, 550.0f),
+			FVector2f(100.0f, 45.0f),
+			0.0f,
+			0.0f,
+			250.0f);
+
+		// With leftward tunnel open and unoccupied -> escapes to X <= 350!
+		TestTrue(TEXT("Tunnel soldier escapes leftward when exit is clear"),
+			Pathfinder.PlanEscapeFromShape(Field, ObstacleField, TunnelCollapse, FVector2f(450.0f, 550.0f), SoldierSpec, {}, EscapePlan)
+			== EWSFEscapeOutcome::EscapeRouteFound);
+
+		// Now block the leftward tunnel exit cells (X = 0..3, Y = 5) with crowded friendly soldiers -> AllExitsOccupied (bHasTerrainExit == true!)
+		const FWSFOccupiedDisc2D BlockingPeers[4] =
+		{
+			{ FVector2f(350.0f, 550.0f), 45.0f },
+			{ FVector2f(250.0f, 550.0f), 45.0f },
+			{ FVector2f(150.0f, 550.0f), 45.0f },
+			{ FVector2f(50.0f,  550.0f), 45.0f }
+		};
+		// Seal X=0..1 side walls too so the tunnel doesn't flare out before X=0
+		Field.SetDynamicObstacleRect(FVector2f(0.0f, 400.0f), FVector2f(200.0f, 500.0f), EWSFCellObstacleFlags::StaticBlock);
+		Field.SetDynamicObstacleRect(FVector2f(0.0f, 600.0f), FVector2f(200.0f, 700.0f), EWSFCellObstacleFlags::StaticBlock);
+		ObstacleField.RebuildFromField(Field);
+
+		TestTrue(TEXT("Crowded tunnel reports AllExitsOccupied while distinguishing bHasTerrainExit == true"),
+			Pathfinder.PlanEscapeFromShape(Field, ObstacleField, TunnelCollapse, FVector2f(450.0f, 550.0f), SoldierSpec, BlockingPeers, EscapePlan)
+			== EWSFEscapeOutcome::AllExitsOccupied);
+		TestTrue(TEXT("AllExitsOccupied preserves bHasTerrainExit == true"), EscapePlan.bHasTerrainExit);
+
+		// Finally seal X=3 with a permanent rock wall so zero terrain exit exists -> TrappedByTerrain (bHasTerrainExit == false!)
+		Field.SetDynamicObstacleRect(FVector2f(300.0f, 500.0f), FVector2f(400.0f, 600.0f), EWSFCellObstacleFlags::StaticBlock);
+		ObstacleField.RebuildFromField(Field);
+
+		TestTrue(TEXT("Completely walled-in soldier reports TrappedByTerrain"),
+			Pathfinder.PlanEscapeFromShape(Field, ObstacleField, TunnelCollapse, FVector2f(450.0f, 550.0f), SoldierSpec, {}, EscapePlan)
+			== EWSFEscapeOutcome::TrappedByTerrain);
+		TestFalse(TEXT("TrappedByTerrain reports bHasTerrainExit == false"), EscapePlan.bHasTerrainExit);
 	}
 
 	return true;

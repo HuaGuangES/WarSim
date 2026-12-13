@@ -4,21 +4,10 @@
 
 #include "CoreMinimal.h"
 #include "BattleField/WSFBattleField25D.h"
+#include "BattleField/WSFObstacleField25D.h"
 #include "Engine/DataAsset.h"
 #include "GameplayTagContainer.h"
-#include "Types/WSFHandleTypes.h"
 #include "WSFTerrainProfile.generated.h"
-
-/**
- * 战术战场上动态可交互/可摧毁地形障碍物（如城门、水坝、拒马、鹿角、落石堆）强类型世代句柄。
- * 配合 TWSFGenerationalArena 管理战时动态刷出与击毁的物理阻挡实体。
- */
-USTRUCT(BlueprintType)
-struct WSFENVIRONMENT_API FWSFObstacleId
-{
-	GENERATED_BODY()
-	WSF_IMPLEMENT_ID_HANDLE_BODY(FWSFObstacleId)
-};
 
 /**
  * Data-driven terrain profile describing movement traversal costs, combat modifiers,

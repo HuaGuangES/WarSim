@@ -2,6 +2,7 @@
 
 #include "Navigation/WSFFlowField25D.h"
 
+#include "BattleField/WSFObstacleField25D.h"
 #include "Determinism/WSFFloatDeterminism.h"
 #include "HAL/UnrealMemory.h"
 
@@ -61,12 +62,31 @@ void FWSFFlowField25D::Reset()
 }
 
 float FWSFFlowField25D::EvaluateCellBaseCostMultiplier(
-	const FWSFBattleCell& Cell,
-	int32 CellIndex,
+	const FWSFBattleField25D& Field,
+	int32 CellX,
+	int32 CellY,
 	const FWSFFlowFieldCostParams& CostParams,
 	bool& bOutPassable)
 {
+	const int32 CellIndex = CellY * Field.GridWidth + CellX;
+	const FWSFBattleCell& Cell = Field.Cells[CellIndex];
+
 	if (Cell.IsBlockedByMask(CostParams.BlockingObstacleMask))
+	{
+		bOutPassable = false;
+		return UnreachableCost;
+	}
+
+	// 若绑定了亚格三维形状几何场，则按寻路兵种身高包络 [UnitBottomClearance, UnitBodyHeight] 校验格子中心是否被三维形状占据
+	if (CostParams.ObstacleField
+		&& CostParams.ObstacleField->IsCellCenterBlockedByShapes(
+			Field,
+			CellX,
+			CellY,
+			CostParams.ObstacleProbeRadius,
+			CostParams.UnitBottomClearance,
+			CostParams.UnitBodyHeight,
+			CostParams.BlockingObstacleMask))
 	{
 		bOutPassable = false;
 		return UnreachableCost;
@@ -154,7 +174,7 @@ void FWSFFlowField25D::ComputeTrueClearanceMap(
 		{
 			const int32 Idx = Y * Width + X;
 			bool bPassable = false;
-			EvaluateCellBaseCostMultiplier(CellData[Idx], Idx, CostParams, bPassable);
+			EvaluateCellBaseCostMultiplier(Field, X, Y, CostParams, bPassable);
 			if (!bPassable)
 			{
 				ClearData[Idx] = 0;
@@ -239,10 +259,14 @@ void FWSFFlowField25D::GenerateFlowField(
 	float* RESTRICT SingleCosts = ScratchSingleCellCosts.GetData();
 
 	// 第一阶段：单趟线性预计算所有单格的基础行动代价（消除 Dijkstra 8 邻域扩张中的重复求值）
-	for (int32 Index = 0; Index < NumCells; ++Index)
+	for (int32 CY = 0; CY < GridHeight; ++CY)
 	{
-		bool bPassable = false;
-		SingleCosts[Index] = EvaluateCellBaseCostMultiplier(CellData[Index], Index, CostParams, bPassable);
+		const int32 RowOffset = CY * GridWidth;
+		for (int32 CX = 0; CX < GridWidth; ++CX)
+		{
+			bool bPassable = false;
+			SingleCosts[RowOffset + CX] = EvaluateCellBaseCostMultiplier(Field, CX, CY, CostParams, bPassable);
+		}
 	}
 
 	// 第二阶段：当 ClearanceK > 1 时，聚合计算每个锚点 (FX, FY) 对应的 KxK 足迹代价（足迹内所有格均可达且无内部悬崖断层，代价取足迹内最慢格）
@@ -279,12 +303,16 @@ void FWSFFlowField25D::GenerateFlowField(
 							bFootprintValid = false;
 							break;
 						}
-						if (SubX > 0 && !Field.CanTraverseBetweenAdjacentCells(CX - 1, CY, CX, CY, CostParams.MaxClimbHeightDelta, CostParams.BlockingObstacleMask))
+						if (SubX > 0
+							&& (!Field.CanTraverseBetweenAdjacentCells(CX - 1, CY, CX, CY, CostParams.MaxClimbHeightDelta, CostParams.BlockingObstacleMask)
+								|| (CostParams.ObstacleField && CostParams.ObstacleField->IsCellStepBlockedByShapes(Field, CX - 1, CY, CX, CY, CostParams.ObstacleProbeRadius, CostParams.UnitBottomClearance, CostParams.UnitBodyHeight, CostParams.BlockingObstacleMask))))
 						{
 							bFootprintValid = false;
 							break;
 						}
-						if (SubY > 0 && !Field.CanTraverseBetweenAdjacentCells(CX, CY - 1, CX, CY, CostParams.MaxClimbHeightDelta, CostParams.BlockingObstacleMask))
+						if (SubY > 0
+							&& (!Field.CanTraverseBetweenAdjacentCells(CX, CY - 1, CX, CY, CostParams.MaxClimbHeightDelta, CostParams.BlockingObstacleMask)
+								|| (CostParams.ObstacleField && CostParams.ObstacleField->IsCellStepBlockedByShapes(Field, CX, CY - 1, CX, CY, CostParams.ObstacleProbeRadius, CostParams.UnitBottomClearance, CostParams.UnitBodyHeight, CostParams.BlockingObstacleMask))))
 						{
 							bFootprintValid = false;
 							break;
@@ -300,12 +328,30 @@ void FWSFFlowField25D::GenerateFlowField(
 		ActiveFootprintCosts = FootCosts;
 	}
 
-	// 校验两个相邻 KxK 足迹锚点 FromAnchor -> ToAnchor 之间是否可物理平滑推移（无悬崖跳变）
+	// 校验两个相邻 KxK 足迹锚点 FromAnchor -> ToAnchor 之间是否可物理平滑推移（无悬崖跳变且无跨格缝三维形状阻挡）
 	auto CanStepFootprint = [&](int32 FromFX, int32 FromFY, int32 ToFX, int32 ToFY) -> bool
 	{
 		if (ClearanceK == 1)
 		{
-			return Field.CanTraverseBetweenAdjacentCells(FromFX, FromFY, ToFX, ToFY, CostParams.MaxClimbHeightDelta, CostParams.BlockingObstacleMask);
+			if (!Field.CanTraverseBetweenAdjacentCells(FromFX, FromFY, ToFX, ToFY, CostParams.MaxClimbHeightDelta, CostParams.BlockingObstacleMask))
+			{
+				return false;
+			}
+			if (CostParams.ObstacleField
+				&& CostParams.ObstacleField->IsCellStepBlockedByShapes(
+					Field,
+					FromFX,
+					FromFY,
+					ToFX,
+					ToFY,
+					CostParams.ObstacleProbeRadius,
+					CostParams.UnitBottomClearance,
+					CostParams.UnitBodyHeight,
+					CostParams.BlockingObstacleMask))
+			{
+				return false;
+			}
+			return true;
 		}
 
 		for (int32 SubY = 0; SubY < ClearanceK; ++SubY)
@@ -319,6 +365,20 @@ void FWSFFlowField25D::GenerateFlowField(
 					ToFY + SubY,
 					CostParams.MaxClimbHeightDelta,
 					CostParams.BlockingObstacleMask))
+				{
+					return false;
+				}
+				if (CostParams.ObstacleField
+					&& CostParams.ObstacleField->IsCellStepBlockedByShapes(
+						Field,
+						FromFX + SubX,
+						FromFY + SubY,
+						ToFX + SubX,
+						ToFY + SubY,
+						CostParams.ObstacleProbeRadius,
+						CostParams.UnitBottomClearance,
+						CostParams.UnitBodyHeight,
+						CostParams.BlockingObstacleMask))
 				{
 					return false;
 				}

@@ -7,6 +7,8 @@
 #include "Containers/ArrayView.h"
 #include "Determinism/WSFChecksum.h"
 
+class FWSFObstacleField25D;
+
 /**
  * @file WSFFlowField25D.h
  * @brief 零热路径堆分配、跨架构 100% 确定性的 2.5D 多地形加权与多格净空（True Clearance）流场寻路系统。
@@ -71,6 +73,22 @@ struct WSFSPATIAL_API FWSFFlowFieldCostParams
 	 * - `3`：3x3 巨型攻城器械/战象（自动避开 1~2 格窄门与小桥，仅择宽阔大道通行）。
 	 */
 	int32 RequiredClearanceCells = 1;
+
+	/**
+	 * 可选关联的亚格三维形状与连续屏障几何场：
+	 * 若非空，流场生成时会自动按 [UnitBottomClearance, UnitBodyHeight] 垂直包络检查格子中心是否被三维形状阻挡
+	 * （例如：悬空高门楣对步兵流场畅通无阻，但自动阻断高大井阑流场；矮拒马阻断地面流场；边角小型碎石交由 ClipMotion 滑墙而不误封整格窄道）。
+	 */
+	const FWSFObstacleField25D* ObstacleField = nullptr;
+
+	/** 绑定 ObstacleField 时用于探测格子中心阻塞的水平半径（单位 cm，默认 0 表示仅测格子中心点落入形状内部）。 */
+	float ObstacleProbeRadius = 0.0f;
+
+	/** 绑定 ObstacleField 时寻路单位的底部离地净空（单位 cm，默认 0）。 */
+	float UnitBottomClearance = 0.0f;
+
+	/** 绑定 ObstacleField 时寻路单位的顶部相对身高（单位 cm，默认 180，<= 0 表示无限高）。 */
+	float UnitBodyHeight = 180.0f;
 };
 
 /**
@@ -198,8 +216,9 @@ private:
 	void HeapSiftDown(int32 HeapSlot);
 
 	static float EvaluateCellBaseCostMultiplier(
-		const FWSFBattleCell& Cell,
-		int32 CellIndex,
+		const FWSFBattleField25D& Field,
+		int32 CellX,
+		int32 CellY,
 		const FWSFFlowFieldCostParams& CostParams,
 		bool& bOutPassable);
 };
