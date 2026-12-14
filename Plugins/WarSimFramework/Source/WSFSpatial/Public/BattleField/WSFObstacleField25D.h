@@ -6,8 +6,8 @@
 #include "BattleField/WSFBattleField25D.h"
 #include "Containers/WSFGenerationalArena.h"
 #include "Determinism/WSFChecksum.h"
-#include "Navigation/WSFNavCostProfile.h"
 #include "Types/WSFHandleTypes.h"
+#include "WSFSpatialTypes.h"
 #include "WSFObstacleField25D.generated.h"
 
 /**
@@ -26,62 +26,22 @@ struct WSFSPATIAL_API FWSFObstacleId
 };
 
 /**
- * 亚格三维形状纯物理碰撞通道位掩码（题材无关，对齐 PhysX / UE Collision Channel 正交思路）：
- * - Bit 0~2 为标准物理交互通道（实体移动 / 弹道射线 / 视线探测），可任意按位或组合；
- *   例如：城墙/落石堆 = Movement | Projectile | Vision；多孔铁栅栏 = Movement；透明防箭盾 = Projectile；
- * - Bit 3~7（Custom0~Custom4）预留给具体游戏/上层模块自由语义映射（例如：轻型可碾压障碍、可破障标记、反特定兵种屏障等）。
- */
-UENUM(BlueprintType, Meta = (Bitflags, UseEnumValuesAsMaskValuesInEditor = "true"))
-enum class EWSFObstacleCollisionLayer : uint8
-{
-	None       = 0 UMETA(Hidden),
-	/** 实体移动阻挡通道（常规地面/步行/车辆等实体运动裁剪与寻路阻挡）。 */
-	Movement   = 1 << 0,
-	/** 弹道射线阻挡通道（平射/抛射三维射线求交）。 */
-	Projectile = 1 << 1,
-	/** 视线探测阻挡通道（LOS 视觉遮蔽检测）。 */
-	Vision     = 1 << 2,
-	/** 题材/玩法自定义物理通道 0（由上层业务模块自由定义语义）。 */
-	Custom0    = 1 << 3,
-	/** 题材/玩法自定义物理通道 1（由上层业务模块自由定义语义）。 */
-	Custom1    = 1 << 4,
-	/** 题材/玩法自定义物理通道 2（由上层业务模块自由定义语义）。 */
-	Custom2    = 1 << 5,
-	/** 题材/玩法自定义物理通道 3（由上层业务模块自由定义语义）。 */
-	Custom3    = 1 << 6,
-	/** 题材/玩法自定义物理通道 4（由上层业务模块自由定义语义）。 */
-	Custom4    = 1 << 7
-};
-ENUM_CLASS_FLAGS(EWSFObstacleCollisionLayer);
-
-/** 默认实体移动阻挡查询掩码（Movement）。 */
-inline constexpr uint8 WSFDefaultSolidObstacleMask =
-	static_cast<uint8>(EWSFObstacleCollisionLayer::Movement);
-
-/** 默认三维弹道阻挡查询掩码（Projectile）。 */
-inline constexpr uint8 WSFDefaultProjectileObstacleMask =
-	static_cast<uint8>(EWSFObstacleCollisionLayer::Projectile);
-
-/** 默认视线遮蔽查询掩码（Vision）。 */
-inline constexpr uint8 WSFDefaultVisionObstacleMask =
-	static_cast<uint8>(EWSFObstacleCollisionLayer::Vision);
-
-/** 默认全阻挡刚体障碍所属通道掩码（同时阻挡实体移动、弹道与视线）。 */
-inline constexpr uint8 WSFDefaultFullObstacleLayers =
-	static_cast<uint8>(EWSFObstacleCollisionLayer::Movement)
-	| static_cast<uint8>(EWSFObstacleCollisionLayer::Projectile)
-	| static_cast<uint8>(EWSFObstacleCollisionLayer::Vision);
-
-/**
- * 亚格三维基本形状障碍几何类别。
+ * 亚格三维基本形状障碍几何类别（2.5D 直立有限高柱体黄金完备集）。
+ * - Circle：直立圆柱（Center2D + Radius + [BottomZ, TopZ]）；
+ * - Box：轴对齐或任意偏航角旋转箱体（Center2D + HalfExtents2D + YawRadians + [BottomZ, TopZ]）；
+ *   当 Radius > 0 时自然表现为圆角矩形（内芯 HalfExtents2D 向外膨胀 Radius，外轮廓半尺寸 = HalfExtents2D + Radius）；
+ * - Capsule：有限高圆角胶囊体/圆角墙段（Center2D + HalfExtents2D.X 作为半轴长 + Radius 作为端帽半径 + YawRadians + [BottomZ, TopZ]），
+ *   拼接折线城墙、木栅或倒木时拐角天然圆滑无 V 型缝隙。
  */
 UENUM(BlueprintType)
 enum class EWSFObstacleShapeKind : uint8
 {
-	/** 三维有限高直立圆柱体（由 Center2D + Radius + [BottomZ, TopZ] 定义）。 */
-	Circle      = 0,
-	/** 三维有限高轴对齐或任意水平偏航角旋转箱体（由 Center2D + HalfExtents2D + YawRadians + [BottomZ, TopZ] 定义）。 */
-	OrientedBox = 1
+	/** 三维有限高直立圆柱体。 */
+	Circle  = 0,
+	/** 三维有限高箱体（YawRadians == 0 为 AABB，非 0 为 OBB；Radius > 0 时自动成为圆角矩形）。 */
+	Box     = 1,
+	/** 三维有限高圆角胶囊体（线段膨胀体，适合折线城墙、木栅栏、拒马排与倒木）。 */
+	Capsule = 2
 };
 
 /**
@@ -93,7 +53,7 @@ struct WSFSPATIAL_API FWSFObstacleShape25D
 {
 	GENERATED_BODY()
 
-	/** 基本几何形状类型（圆柱或有向箱体）。 */
+	/** 基本几何形状类型（Circle / Box / Capsule）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Obstacle")
 	EWSFObstacleShapeKind Kind = EWSFObstacleShapeKind::Circle;
 
@@ -101,15 +61,25 @@ struct WSFSPATIAL_API FWSFObstacleShape25D
 	UPROPERTY(EditAnywhere, SaveGame, Category = "WSF|Obstacle")
 	FVector2f Center2D = FVector2f::ZeroVector;
 
-	/** 当 Kind == Circle 时的水平半径（单位 cm）。 */
+	/**
+	 * 水平半径（单位 cm）：
+	 * - Circle：圆柱半径；
+	 * - Capsule：胶囊端帽与壁厚半宽半径；
+	 * - Box：可选圆角膨胀半径（0 = 标准直角矩形；> 0 = 内芯 HalfExtents2D 向外均匀膨胀形成圆角矩形）。
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Obstacle")
 	float Radius = 50.0f;
 
-	/** 当 Kind == OrientedBox 时的局部 X（朝向轴）与局部 Y（侧向轴）半尺寸（单位 cm）。 */
+	/**
+	 * 局部内芯半尺寸（单位 cm）：
+	 * - Box：局部 X（朝向轴）与局部 Y（侧向轴）内芯半尺寸（外轮廓半尺寸 = HalfExtents2D + Radius）；
+	 * - Capsule：X 为胶囊中轴半长（两端点距中心距离），Y 固定视为 0；
+	 * - Circle：不使用。
+	 */
 	UPROPERTY(EditAnywhere, SaveGame, Category = "WSF|Obstacle")
 	FVector2f HalfExtents2D = FVector2f(50.0f, 50.0f);
 
-	/** 当 Kind == OrientedBox 时的水平偏航角（单位：弧度，0 表示与世界 XY 轴对齐的标准 AABB）。 */
+	/** 当 Kind == Box 或 Capsule 时的水平偏航角（单位：弧度，0 表示局部 X 轴对齐世界 +X）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Obstacle")
 	float YawRadians = 0.0f;
 
@@ -142,6 +112,29 @@ public:
 	/** 计算形状在世界 XY 平面上的紧密外接轴对齐包围盒 [OutMin, OutMax]。 */
 	void ComputeWorldAABB2D(FVector2f& OutMin, FVector2f& OutMax) const;
 
+	/**
+	 * 将任意形状（Circle / Box / RoundedBox / Capsule）统一归一化为“内芯矩形 + 膨胀圆半径”的 Minkowski 表达：
+	 * - Circle  -> CoreHalfExtents = (0, 0), InflationRadius = Radius
+	 * - Capsule -> CoreHalfExtents = (HalfExtents2D.X, 0), InflationRadius = Radius
+	 * - Box     -> CoreHalfExtents = HalfExtents2D, InflationRadius = Radius（0 为直角矩形，> 0 为圆角矩形）
+	 */
+	FORCEINLINE void GetEffectiveCoreBoxAndRadius(FVector2f& OutCoreHalfExtents, float& OutInflationRadius) const
+	{
+		OutInflationRadius = FMath::Max(0.0f, Radius);
+		if (Kind == EWSFObstacleShapeKind::Circle)
+		{
+			OutCoreHalfExtents = FVector2f::ZeroVector;
+		}
+		else if (Kind == EWSFObstacleShapeKind::Capsule)
+		{
+			OutCoreHalfExtents = FVector2f(FMath::Max(0.0f, HalfExtents2D.X), 0.0f);
+		}
+		else
+		{
+			OutCoreHalfExtents = FVector2f(FMath::Max(0.0f, HalfExtents2D.X), FMath::Max(0.0f, HalfExtents2D.Y));
+		}
+	}
+
 	/** 判断给定世界 Z 区间 [QueryBottomZ, QueryTopZ] 是否与本形状的 [BottomZ, TopZ] 存在有效垂直交集。 */
 	FORCEINLINE bool OverlapsVerticalRange(float QueryBottomZ, float QueryTopZ) const
 	{
@@ -157,7 +150,7 @@ public:
 		float LocalTopOffsetCm = 300.0f,
 		uint8 InCollisionLayerMask = WSFDefaultFullObstacleLayers);
 
-	/** 快速构造相对于战场当地地面高程 [LocalBottomOffsetCm, LocalTopOffsetCm] 的有向箱体（AABB / OBB）障碍定义。 */
+	/** 快速构造相对于战场当地地面高程 [LocalBottomOffsetCm, LocalTopOffsetCm] 的标准直角箱体（AABB / OBB）障碍定义。 */
 	static FWSFObstacleShape25D MakeGroundRelativeBox(
 		const FWSFBattleField25D& Field,
 		FVector2f InCenter2D,
@@ -167,42 +160,35 @@ public:
 		float LocalTopOffsetCm = 300.0f,
 		uint8 InCollisionLayerMask = WSFDefaultFullObstacleLayers);
 
-	/** 将形状语义字段写入确定性状态指纹。 */
-	void AppendChecksum(FWSFChecksum& Checksum) const;
-};
-
-/**
- * 地面运动实体的三维物理碰撞与通行能力规格（纯空间几何，不含水文/元素概念）。
- */
-struct WSFSPATIAL_API FWSFMovementBodySpec
-{
-	/** 单位在水平 XY 平面上的圆形碰撞净空半径（单位 cm，0 表示点查询）。 */
-	float Radius = 35.0f;
-
-	/** 单位顶部相对于脚下地表的身高（单位 cm，<= 0 表示无限高，与任意高度障碍相交）。 */
-	float BodyHeight = 180.0f;
-
-	/** 单位底部相对于脚下地表的离地净空（单位 cm，默认 0）。 */
-	float BottomClearance = 0.0f;
-
-	/** 判定为硬阻挡的 EWSFObstacleCollisionLayer 位掩码（默认 WSFDefaultSolidObstacleMask）。 */
-	uint8 BlockingLayerMask = WSFDefaultSolidObstacleMask;
-
-	/** 相邻格步进允许的最大地表高程阶跃差（单位 cm，< 0 表示不限制连续坡度高差）。 */
-	float MaxClimbHeightDelta = 150.0f;
+	/**
+	 * 快速构造相对于战场当地地面高程的圆角矩形障碍定义（按外部总半尺寸 OuterHalfExtents2D 与圆角半径 CornerRadius 直观配置，
+	 * 内部自动拆分为内芯 HalfExtents2D = OuterHalfExtents2D - CornerRadius 与膨胀半径 Radius = CornerRadius）。
+	 */
+	static FWSFObstacleShape25D MakeGroundRelativeRoundedBox(
+		const FWSFBattleField25D& Field,
+		FVector2f InCenter2D,
+		FVector2f InOuterHalfExtents2D,
+		float InCornerRadius,
+		float InYawRadians = 0.0f,
+		float LocalBottomOffsetCm = 0.0f,
+		float LocalTopOffsetCm = 300.0f,
+		uint8 InCollisionLayerMask = WSFDefaultFullObstacleLayers);
 
 	/**
-	 * 可选绑定的地形通行代价契约：
-	 * 若非空，IsFree / IsCorridorClear / ClipMotion 将同步校验单位圆盘/扫掠走廊是否踏入静态/动态禁行格，
-	 * 并结合 PaletteMaxClimbScales 按地表抓地力动态缩放有效可攀爬高差。
+	 * 快速构造以两端点 [EndpointA -> EndpointB] 为中轴、端帽半径为 InRadius 的有限高圆角胶囊体障碍定义
+	 * （使用跨架构确定性 WSFFloatMath::Atan2Rad 计算偏航角，适合首尾零缝隙拼接折线城墙、木栅与倒木）。
 	 */
-	const FWSFNavTerrainCostProfile* TerrainCostProfile = nullptr;
+	static FWSFObstacleShape25D MakeGroundRelativeCapsule(
+		const FWSFBattleField25D& Field,
+		FVector2f EndpointA,
+		FVector2f EndpointB,
+		float InRadius,
+		float LocalBottomOffsetCm = 0.0f,
+		float LocalTopOffsetCm = 300.0f,
+		uint8 InCollisionLayerMask = WSFDefaultFullObstacleLayers);
 
-	/** 按策划直观坡度角（度）设置 MaxClimbHeightDelta（使用确定性纯多项式 tan 换算）。 */
-	FORCEINLINE void SetMaxWalkableSlopeDegrees(float MaxWalkableSlopeDegrees, float CellSizeCm = 100.0f)
-	{
-		MaxClimbHeightDelta = FWSFNavTerrainCostProfile::SlopeDegreesToMaxClimbHeight(MaxWalkableSlopeDegrees, CellSizeCm);
-	}
+	/** 将形状语义字段写入确定性状态指纹。 */
+	void AppendChecksum(FWSFChecksum& Checksum) const;
 };
 
 /**
@@ -358,7 +344,7 @@ public:
 		FVector2f PosA,
 		FVector2f PosB,
 		float VerticalProbeHeightCm = 180.0f,
-		uint8 BlockingLayerMask = WSFDefaultSolidObstacleMask,
+		uint8 BlockingLayerMask = WSFToObstacleMask(EWSFObstacleCollisionLayer::Movement),
 		float MaxInteractClimbHeightDelta = 150.0f) const;
 
 	bool IsCellCenterBlockedByShapes(

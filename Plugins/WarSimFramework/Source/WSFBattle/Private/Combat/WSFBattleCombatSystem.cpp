@@ -633,7 +633,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				Proj.PrevPos3D,
 				Proj.Pos3D,
 				20.0f,
-				WSFDefaultProjectileObstacleMask,
+				WSFToObstacleMask(EWSFObstacleCollisionLayer::Projectile),
 				RayHit);
 			float BlockedFraction = RayHit.HitFraction;
 

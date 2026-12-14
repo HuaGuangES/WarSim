@@ -6,16 +6,64 @@
 #include "BattleField/WSFBattleField25D.h"
 #include "Containers/ArrayView.h"
 #include "Determinism/WSFFloatDeterminism.h"
+#include "WSFSpatialTypes.generated.h"
 
 /**
- * @file WSFNavCostProfile.h
- * @brief 流场寻路（FWSFFlowField25D）、微观战术 A*（FWSFTacticalPathfinder25D）与亚格几何约束场（FWSFObstacleField25D）共享的纯空间地形通行代价契约。
+ * @file WSFSpatialTypes.h
+ * @brief WSFSpatial 模块共享基础空间契约（正交物理碰撞通道、纯空间地形通行代价与坡度换算、移动实体三维通行体型规格）。
  *
- * 架构边界：
- * - 本结构彻底不含水文（涉水/深水/冰面）、火海、浓烟等任何环境业务概念；
- * - 静态不可通行地形（如岩壁/深渊）与地形移速差异由 PaletteTraversalCosts 唯一表达（<= 0.0f 即禁行）；
- * - 一切上层动态环境因素（深水禁行、浅水涉水减速、冰面畅通、火海绕行、泥沼减速）均由 WSFEnvironment 汇总为通用的
- *   ExternalCellCostPenalties 单格数值数组注入（< 0.0f 临时禁行，> 0.0f 附加绕行代价）。
+ * 架构边界与单向依赖契约：
+ * - 本文件仅依赖 WSFBattleField25D.h 与 WSFFloatDeterminism.h，由 BattleField/（WSFObstacleField25D）与
+ *   Navigation/（WSFFlowField25D、WSFTacticalPathfinder25D）共同单向引用，彻底消除子目录间交叉依赖；
+ * - 彻底不含水文（涉水/深水/冰面）、火海、浓烟或具体历史题材业务概念；
+ * - 静态不可通行地形与移速差异由 PaletteTraversalCosts 表达，地表抓地力由可选一维 PaletteMaxClimbScales 缩放，
+ *   一切上层动态环境因素由外部注入通用单格数组 ExternalCellCostPenalties（< 0 临时禁行，> 0 附加绕行代价）。
+ */
+
+/**
+ * 亚格三维形状纯物理碰撞通道位掩码（题材无关，对齐 PhysX / UE Collision Channel 正交思路）：
+ * - Bit 0~2 为标准物理交互通道（实体移动 / 弹道射线 / 视线探测），可任意按位或组合；
+ *   例如：城墙/落石堆 = Movement | Projectile | Vision；多孔铁栅栏 = Movement；透明防箭盾 = Projectile；
+ * - Bit 3~7（Custom0~Custom4）预留给具体游戏/上层模块自由语义映射（例如：轻型可碾压障碍、可破障标记、反特定兵种屏障等）。
+ */
+UENUM(BlueprintType, Meta = (Bitflags, UseEnumValuesAsMaskValuesInEditor = "true"))
+enum class EWSFObstacleCollisionLayer : uint8
+{
+	None       = 0 UMETA(Hidden),
+	/** 实体移动阻挡通道（常规地面/步行/车辆等实体运动裁剪与寻路阻挡）。 */
+	Movement   = 1 << 0,
+	/** 弹道射线阻挡通道（平射/抛射三维射线求交）。 */
+	Projectile = 1 << 1,
+	/** 视线探测阻挡通道（LOS 视觉遮蔽检测）。 */
+	Vision     = 1 << 2,
+	/** 题材/玩法自定义物理通道 0（由上层业务模块自由定义语义）。 */
+	Custom0    = 1 << 3,
+	/** 题材/玩法自定义物理通道 1（由上层业务模块自由定义语义）。 */
+	Custom1    = 1 << 4,
+	/** 题材/玩法自定义物理通道 2（由上层业务模块自由定义语义）。 */
+	Custom2    = 1 << 5,
+	/** 题材/玩法自定义物理通道 3（由上层业务模块自由定义语义）。 */
+	Custom3    = 1 << 6,
+	/** 题材/玩法自定义物理通道 4（由上层业务模块自由定义语义）。 */
+	Custom4    = 1 << 7
+};
+ENUM_CLASS_FLAGS(EWSFObstacleCollisionLayer);
+
+/** 将 EWSFObstacleCollisionLayer 枚举或其按位或组合转为 uint8 位掩码。 */
+FORCEINLINE constexpr uint8 WSFToObstacleMask(EWSFObstacleCollisionLayer Layers)
+{
+	return static_cast<uint8>(Layers);
+}
+
+/** 默认全阻挡刚体障碍所属通道掩码（同时阻挡实体移动、弹道与视线）。 */
+inline constexpr uint8 WSFDefaultFullObstacleLayers = WSFToObstacleMask(
+	EWSFObstacleCollisionLayer::Movement
+	| EWSFObstacleCollisionLayer::Projectile
+	| EWSFObstacleCollisionLayer::Vision);
+
+/**
+ * 流场寻路（FWSFFlowField25D）、微观战术 A*（FWSFTacticalPathfinder25D）与亚格几何约束场（FWSFObstacleField25D）
+ * 共享的纯空间地形通行代价、地表抓地力与坡度换算契约。
  */
 struct WSFSPATIAL_API FWSFNavTerrainCostProfile
 {
@@ -179,5 +227,39 @@ struct WSFSPATIAL_API FWSFNavTerrainCostProfile
 			FromCell.TerrainPaletteIndex,
 			ToCell.TerrainPaletteIndex);
 		return Field.CanTraverseBetweenAdjacentCells(FromX, FromY, ToX, ToY, EffectiveMaxClimb);
+	}
+};
+
+/**
+ * 移动实体的三维物理碰撞与通行能力规格（供障碍约束场、流场与战术 A* 共同消费的纯空间值对象）。
+ */
+struct WSFSPATIAL_API FWSFMovementBodySpec
+{
+	/** 单位在水平 XY 平面上的圆形碰撞净空半径（单位 cm，0 表示点查询）。 */
+	float Radius = 35.0f;
+
+	/** 单位顶部相对于脚下地表的身高（单位 cm，<= 0 表示无限高，与任意高度障碍相交）。 */
+	float BodyHeight = 180.0f;
+
+	/** 单位底部相对于脚下地表的离地净空（单位 cm，默认 0）。 */
+	float BottomClearance = 0.0f;
+
+	/** 判定为硬阻挡的 EWSFObstacleCollisionLayer 位掩码（默认 Movement）。 */
+	uint8 BlockingLayerMask = WSFToObstacleMask(EWSFObstacleCollisionLayer::Movement);
+
+	/** 相邻格步进允许的最大地表高程阶跃差（单位 cm，< 0 表示不限制连续坡度高差）。 */
+	float MaxClimbHeightDelta = 150.0f;
+
+	/**
+	 * 可选绑定的地形通行代价契约：
+	 * 若非空，几何约束与寻路将同步校验单位圆盘/扫掠走廊是否踏入静态/动态禁行格，
+	 * 并结合 PaletteMaxClimbScales 按地表抓地力动态缩放有效可攀爬高差。
+	 */
+	const FWSFNavTerrainCostProfile* TerrainCostProfile = nullptr;
+
+	/** 按策划直观坡度角（度）设置 MaxClimbHeightDelta（使用确定性纯多项式 tan 换算）。 */
+	FORCEINLINE void SetMaxWalkableSlopeDegrees(float MaxWalkableSlopeDegrees, float CellSizeCm = 100.0f)
+	{
+		MaxClimbHeightDelta = FWSFNavTerrainCostProfile::SlopeDegreesToMaxClimbHeight(MaxWalkableSlopeDegrees, CellSizeCm);
 	}
 };

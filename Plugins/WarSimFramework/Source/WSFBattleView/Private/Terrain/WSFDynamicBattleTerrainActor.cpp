@@ -393,7 +393,7 @@ float AWSFDynamicBattleTerrainActor::ComputeCellVisualGroundHeight(
 	{
 		Height += 170.0f;
 	}
-	else if (Simulation.GetObstacleField().IsCellCenterBlockedByShapes(Field, CellX, CellY, 0.0f, 0.0f, 180.0f, WSFDefaultSolidObstacleMask))
+	else if (Simulation.GetObstacleField().IsCellCenterBlockedByShapes(Field, CellX, CellY, 0.0f, 0.0f, 180.0f, WSFToObstacleMask(EWSFObstacleCollisionLayer::Movement)))
 	{
 		Height += 115.0f;
 	}
@@ -500,7 +500,7 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 	{
 		BaseColor = WaterDamTimber;
 	}
-	else if (Simulation.GetObstacleField().IsCellCenterBlockedByShapes(Field, CellX, CellY, 0.0f, 0.0f, 180.0f, WSFDefaultSolidObstacleMask))
+	else if (Simulation.GetObstacleField().IsCellCenterBlockedByShapes(Field, CellX, CellY, 0.0f, 0.0f, 180.0f, WSFToObstacleMask(EWSFObstacleCollisionLayer::Movement)))
 	{
 		BaseColor = DynamicBarricadeWood;
 	}
@@ -685,7 +685,7 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 									Weight = 2.6f;
 								}
 								else if (TouchElem.HasHydraulicStructure()
-									|| Simulation.GetObstacleField().IsCellCenterBlockedByShapes(Field, Cx, Cy, 0.0f, 0.0f, 180.0f, WSFDefaultSolidObstacleMask))
+									|| Simulation.GetObstacleField().IsCellCenterBlockedByShapes(Field, Cx, Cy, 0.0f, 0.0f, 180.0f, WSFToObstacleMask(EWSFObstacleCollisionLayer::Movement)))
 								{
 									Weight = 2.2f;
 								}

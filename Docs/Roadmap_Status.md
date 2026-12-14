@@ -37,7 +37,8 @@
   - **亚格三维形状与连续屏障几何约束层（`FWSFObstacleField25D`）**：吸收 `RTSMovement` 连续几何约束思想并扩展三维高度区间 `[BottomZ, TopZ]`，支持亚格圆柱（`Circle`）与任意偏航角有向箱体（`OrientedBox`）障碍（`FWSFObstacleId` 下沉归位至 `WSFSpatial`），提取地图边界/星际 2 悬崖断层/阻挡格边为扁平 CSR 屏障桶，提供 100% 多线程只读安全的 `IsFree`（相切合法）、`IsCorridorClear`、`ClipMotion`（轴向/弧面斜墙切向滑移 + 16 步精确二分硬裁剪）、`CanInteractLocally`（二维前缀和 $O(1)$ 隔墙/隔断崖推挤隔离）以及统一 3D 弹道射线求交 `RaycastBattleFieldAndShapes3D`，并与 `FWSFFlowField25D` 实现跨格缝薄障碍及兵种身高包络联动（矮拒马挡骑兵不挡箭、悬空门楣放过步兵与平射箭但拦截高大井阑与高抛投石）。
   - **微观连续半径战术 A* 与动态障碍逃逸搜索器（`FWSFTacticalPathfinder25D`）**：补齐单骑武将/独行攻城车/AI 探路点对点寻路（开阔最优走廊 `DirectClear` 0 节点展开、定容 LRU 体型净空缓存、全序防切角 A*、防切回泥沼火海的代价感知折线拉直 String-Pulling），以及动态关城门/落石/筑土墙时的单向退出 Dijkstra 逃逸搜索（`PlanEscapeFromShape` / `PlanEscapeToTargetField`，严格区分 `AlreadyClear` / `EscapeRouteFound` / `AllExitsOccupied` / `TrappedByTerrain`）。
   - **全模块 5 项架构残留净化与边界提纯**：彻底删除 `EWSFCellObstacleFlags`、`FWSFBattleCell::ObstacleFlags`、`SetDynamicObstacleRect` 与 `WaterDepth`（`FWSFBattleCell` 瘦身至纯 8 字节）；水深（`WaterDepthCells`）与静态光源/水坝/石堤/冰面/烟雾语义全面归位至 `WSFEnvironmentSimulator`；抽出共享 `FWSFNavTerrainCostProfile` 消除流场与战术 A* 重复参数；`WSFCityGrid2D` 切换为题材无关 `EWSFGridTerrainMask`；`WSFCampaignGraph` 净化军事命名并消除 `mutable` 懒更新缓存，实现 100% `ParallelFor` 只读线程安全。
-  - **正交物理碰撞通道 + 纯连续 2.5D 高度场 + 兵种/地表可配置坡角**：将 `EWSFObstacleCollisionLayer` 提纯为 `Movement / Projectile / Vision / Custom0..4`（删除冗余 `bBlocksMovement / bBlocksProjectiles` 布尔，交还静态/动态与可破坏语义给上层业务）；彻底删除离散 `CliffLevel` 与 `bIsRamp` 阶梯平面约束，全面转向纯连续 `BaseHeight` + 连续高差高打低战斗加成 + 连续缓坡渲染与调试着色；并在 `WSFNavCostProfile`、`WSFObstacleField25D`、`WSFFlowField25D`、`WSFTacticalPathfinder25D` 全链路统一落地确定性 `SlopeDegreesToMaxClimbHeight` 与可选一维地表抓地力系数 `PaletteMaxClimbScales`（单一 `ObstacleField` 零重建支持全兵种差异化爬坡角与地表滑坡/石阶滤坡）。
+  - **正交物理碰撞通道 + 纯连续 2.5D 高度场 + 兵种/地表可配置坡角**：将 `EWSFObstacleCollisionLayer` 提纯为 `Movement / Projectile / Vision / Custom0..4`（删除冗余 `bBlocksMovement / bBlocksProjectiles` 布尔与单 bit 别名常量，提供 `WSFToObstacleMask(...)` 助手，交还静态/动态与可破坏语义给上层业务）；彻底删除离散 `CliffLevel` 与 `bIsRamp` 阶梯平面约束，全面转向纯连续 `BaseHeight` + 连续高差高打低战斗加成 + 连续缓坡渲染与调试着色；并在 `WSFSpatialTypes`、`WSFObstacleField25D`、`WSFFlowField25D`、`WSFTacticalPathfinder25D` 全链路统一落地确定性 `SlopeDegreesToMaxClimbHeight` 与可选一维地表抓地力系数 `PaletteMaxClimbScales`（单一 `ObstacleField` 零重建支持全兵种差异化爬坡角与地表滑坡/石阶滤坡）。
+  - **图元完备化与头文件单向解耦（`WSFSpatialTypes.h`）**：`EWSFObstacleShapeKind` 定型为 2.5D 黄金三图元 `{ Circle, Box, Capsule }`（`Box` 零字段膨胀支持可选圆角半径 `Radius >= 0` 即 `MakeGroundRelativeRoundedBox`，`Capsule` 支持按两端点 `MakeGroundRelativeCapsule` 零缝隙拼接折线墙/倒木）；`ClipMotion` 升级为“精确二分推进至接触点 + 接触点局部外法线切平面滑移”，彻底解决圆弧贴角向内割圆问题；新增根层共享契约 `Public/WSFSpatialTypes.h` 集中承载 `EWSFObstacleCollisionLayer / FWSFNavTerrainCostProfile / FWSFMovementBodySpec`，移除旧 `Navigation/WSFNavCostProfile.h`，实现 `BattleField/` 与 `Navigation/` 完全单向无环依赖。
 
 ---
 
@@ -61,8 +62,8 @@
 
 ## 3. 当前激活任务（无缝接力点）
 
-### 当前节点：公司端继续 `WSFSpatial` Review 收尾 $\rightarrow$ 进入第 2 站 `WSFEnvironment`
-1. 审阅 `WSFSpatial` 全部 7 个空间组件（重点为新增的 `WSFObstacleField25D` 与 `WSFTacticalPathfinder25D` 架构契约）；
+### 当前节点：继续 `WSFSpatial` Review 收尾 $\rightarrow$ 封板进入第 2 站 `WSFEnvironment`
+1. 继续审阅 `WSFSpatial` 剩余文件（`WSFObstacleField25D` 下半部分、`WSFFlowField25D`、`WSFTacticalPathfinder25D`、`WSFSpatialHash2D`、`WSFCityGrid2D`、`WSFCampaignGraph`）；
 2. 确认无误后将 `WSFSpatial` 正式封板，并进入 **`WSFEnvironment`**（`Terrain / Hydrology / Weather / Elements` 四子域确定性加固、中文注释汉化与封板审计），以及后续在 `WSFBattle::Kinematics / Combat` 打磨站将 `ClipMotion` / `CanInteractLocally` / `RaycastBattleFieldAndShapes3D` / `PlanEscape` 接入实战管线。
 
 ---

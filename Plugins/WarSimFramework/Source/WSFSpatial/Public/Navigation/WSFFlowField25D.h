@@ -7,7 +7,7 @@
 #include "BattleField/WSFObstacleField25D.h"
 #include "Containers/ArrayView.h"
 #include "Determinism/WSFChecksum.h"
-#include "Navigation/WSFNavCostProfile.h"
+#include "WSFSpatialTypes.h"
 
 /**
  * @file WSFFlowField25D.h
@@ -54,8 +54,8 @@ struct WSFSPATIAL_API FWSFFlowFieldCostParams
 	/** 绑定 ObstacleField 时寻路单位的顶部相对身高（单位 cm，默认 180，<= 0 表示无限高）。 */
 	float UnitBodyHeight = 180.0f;
 
-	/** 绑定 ObstacleField 时判定为阻挡的 EWSFObstacleCollisionLayer 通道位掩码。 */
-	uint8 ObstacleBlockingLayerMask = WSFDefaultSolidObstacleMask;
+	/** 绑定 ObstacleField 时判定为阻挡的 EWSFObstacleCollisionLayer 通道位掩码（默认 Movement）。 */
+	uint8 ObstacleBlockingLayerMask = WSFToObstacleMask(EWSFObstacleCollisionLayer::Movement);
 };
 
 /**

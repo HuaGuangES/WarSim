@@ -1883,7 +1883,7 @@ bool FWSFM1ObstacleShapesAndTacticalPathfinderTest::RunTest(const FString& Param
 				FVector3f(200.0f, 300.0f, 60.0f),
 				FVector3f(600.0f, 300.0f, 60.0f),
 				5.0f,
-				WSFDefaultProjectileObstacleMask,
+				WSFToObstacleMask(EWSFObstacleCollisionLayer::Projectile),
 				RayHit));
 		TestTrue(TEXT("Low shot reports exact BarricadeId"), RayHit.HitObstacleId == BarricadeId);
 
@@ -1893,7 +1893,7 @@ bool FWSFM1ObstacleShapesAndTacticalPathfinderTest::RunTest(const FString& Param
 				FVector3f(200.0f, 300.0f, 150.0f),
 				FVector3f(600.0f, 300.0f, 150.0f),
 				5.0f,
-				WSFDefaultProjectileObstacleMask,
+				WSFToObstacleMask(EWSFObstacleCollisionLayer::Projectile),
 				RayHit));
 
 		// Overhead gate lintel [240~450cm]: infantry (180cm) walks freely underneath, tall siege tower (360cm) is blocked!
@@ -1904,9 +1904,9 @@ bool FWSFM1ObstacleShapesAndTacticalPathfinderTest::RunTest(const FString& Param
 
 		// High projectile at Z=320cm hits the overhead lintel, while flat arrow at Z=150cm shoots right through the open gate!
 		TestFalse(TEXT("Flat arrow (Z=150cm) passes underneath gate lintel [240~450cm]"),
-			ObstacleField.RaycastShapes3D(FVector3f(200.0f, 1150.0f, 150.0f), FVector3f(600.0f, 1150.0f, 150.0f), WSFDefaultProjectileObstacleMask, RayHit));
+			ObstacleField.RaycastShapes3D(FVector3f(200.0f, 1150.0f, 150.0f), FVector3f(600.0f, 1150.0f, 150.0f), WSFToObstacleMask(EWSFObstacleCollisionLayer::Projectile), RayHit));
 		TestTrue(TEXT("High catapult stone (Z=320cm) collides with gate lintel [240~450cm]"),
-			ObstacleField.RaycastShapes3D(FVector3f(200.0f, 1150.0f, 320.0f), FVector3f(600.0f, 1150.0f, 320.0f), WSFDefaultProjectileObstacleMask, RayHit));
+			ObstacleField.RaycastShapes3D(FVector3f(200.0f, 1150.0f, 320.0f), FVector3f(600.0f, 1150.0f, 320.0f), WSFToObstacleMask(EWSFObstacleCollisionLayer::Projectile), RayHit));
 		TestTrue(TEXT("High projectile reports exact LintelId"), RayHit.HitObstacleId == LintelId);
 
 		// Verify FlowField integration with 3D height-ranged shapes (even when thin lintel sits right on grid line X=400 between cell 3 and cell 4!):
@@ -1948,7 +1948,7 @@ bool FWSFM1ObstacleShapesAndTacticalPathfinderTest::RunTest(const FString& Param
 		TestFalse(TEXT("Movement-only iron fence blocks infantry walking"),
 			ObstacleField.IsFree(Field, FVector2f(400.0f, 1450.0f), InfantrySpec));
 		TestFalse(TEXT("Movement-only iron fence lets Projectile ray pass cleanly through"),
-			ObstacleField.RaycastShapes3D(FVector3f(250.0f, 1450.0f, 100.0f), FVector3f(550.0f, 1450.0f, 100.0f), WSFDefaultProjectileObstacleMask, RayHit));
+			ObstacleField.RaycastShapes3D(FVector3f(250.0f, 1450.0f, 100.0f), FVector3f(550.0f, 1450.0f, 100.0f), WSFToObstacleMask(EWSFObstacleCollisionLayer::Projectile), RayHit));
 
 		const FWSFObstacleShape25D CustomBarricade = FWSFObstacleShape25D::MakeGroundRelativeCircle(
 			Field,
@@ -1960,7 +1960,7 @@ bool FWSFM1ObstacleShapesAndTacticalPathfinderTest::RunTest(const FString& Param
 		ObstacleField.AddObstacle(Field, CustomBarricade);
 
 		FWSFMovementBodySpec InfantryWithCustom0 = InfantrySpec;
-		InfantryWithCustom0.BlockingLayerMask = WSFDefaultSolidObstacleMask | static_cast<uint8>(EWSFObstacleCollisionLayer::Custom0);
+		InfantryWithCustom0.BlockingLayerMask = WSFToObstacleMask(EWSFObstacleCollisionLayer::Movement | EWSFObstacleCollisionLayer::Custom0);
 		TestFalse(TEXT("Infantry opting into Custom0 channel is blocked by Custom0 obstacle"),
 			ObstacleField.IsFree(Field, FVector2f(200.0f, 1450.0f), InfantryWithCustom0));
 		TestTrue(TEXT("Heavy ram querying Movement-only ignores Custom0 obstacle"),
@@ -2287,6 +2287,81 @@ bool FWSFM1ObstacleShapesAndTacticalPathfinderTest::RunTest(const FString& Param
 			SlopePathfinder.PlanRoute(SlopeField, SharedObstacles, FVector2f(450.0f, 450.0f), FVector2f(750.0f, 450.0f), MtnPathParams, MtnRoute));
 		TestTrue(TEXT("MountainInfantry climbs straight over SlipperyMud slope in 1 direct segment (distinct LRU cache entry!)"),
 			MtnRoute.IsSuccess() && MtnRoute.Waypoints.Num() == 1);
+	}
+
+	// 5. Capsule & RoundedBox (Box with Radius > 0) closed-form IsFree, IsCorridorClear, ClipMotion & 3D Raycast
+	{
+		FWSFBattleField25D ShapeField;
+		ShapeField.Initialize(12, 12, 100.0f, FVector2f::ZeroVector);
+		FWSFObstacleField25D ShapeObs;
+		ShapeObs.RebuildFromField(ShapeField);
+
+		FWSFMovementBodySpec UnitSpec;
+		UnitSpec.Radius = 30.0f;
+		UnitSpec.BodyHeight = 180.0f;
+
+		// (a) Capsule wall segment from (300, 300) to (500, 300), Radius = 40cm, Height [0..200cm]
+		// Outer span: X in [260..540], Y in [260..340] with circular endcaps at (300,300) and (500,300)!
+		const FWSFObstacleShape25D LogWall = FWSFObstacleShape25D::MakeGroundRelativeCapsule(
+			ShapeField,
+			FVector2f(300.0f, 300.0f),
+			FVector2f(500.0f, 300.0f),
+			40.0f,
+			0.0f,
+			200.0f);
+		const FWSFObstacleId LogId = ShapeObs.AddObstacle(ShapeField, LogWall);
+
+		// Endcap exact tangent check: at X = 260 - 30 = 230 -> Dist from (300,300) = 70 == 40+30 -> Free! At 230.2 -> Blocked!
+		TestTrue(TEXT("Unit tangentially touching Capsule endcap (Dist == 70cm) is Free"),
+			ShapeObs.IsFree(ShapeField, FVector2f(230.0f, 300.0f), UnitSpec));
+		TestFalse(TEXT("Unit penetrating Capsule endcap by 0.2cm is Blocked"),
+			ShapeObs.IsFree(ShapeField, FVector2f(230.2f, 300.0f), UnitSpec));
+		TestFalse(TEXT("Corridor crossing Capsule shaft is Blocked"),
+			ShapeObs.IsCorridorClear(ShapeField, FVector2f(400.0f, 200.0f), FVector2f(400.0f, 400.0f), UnitSpec));
+
+		// Smooth ClipMotion sliding around curved Capsule endcap
+		const FVector2f CapSlideStart(240.0f, 345.0f);
+		TestTrue(TEXT("Position outside curved Capsule endcap is Free"), ShapeObs.IsFree(ShapeField, CapSlideStart, UnitSpec));
+		const FVector2f CapSlide = ShapeObs.ClipMotion(ShapeField, CapSlideStart, FVector2f(50.0f, -15.0f), UnitSpec);
+		TestTrue(TEXT("ClipMotion slides smoothly around Capsule endcap while remaining Free"),
+			ShapeObs.IsFree(ShapeField, CapSlideStart + CapSlide, UnitSpec) && CapSlide.Size() > 15.0f);
+
+		// 3D Raycast hits Capsule shaft and curved endcap, and flies cleanly over Z=220cm
+		FWSFSpatialRayHit3D Hit;
+		TestTrue(TEXT("3D Ray at Z=100cm hits Capsule curved endcap"),
+			ShapeObs.RaycastShapes3D(FVector3f(150.0f, 315.0f, 100.0f), FVector3f(350.0f, 315.0f, 100.0f), WSFToObstacleMask(EWSFObstacleCollisionLayer::Projectile), Hit));
+		TestTrue(TEXT("Capsule endcap hit reports exact LogId and curved outward normal"),
+			Hit.HitObstacleId == LogId && Hit.HitNormal.X < -0.5f && Hit.HitNormal.Y > 0.1f);
+		TestFalse(TEXT("3D Ray at Z=220cm clears Capsule [0..200cm]"),
+			ShapeObs.RaycastShapes3D(FVector3f(400.0f, 200.0f, 220.0f), FVector3f(400.0f, 400.0f, 220.0f), WSFToObstacleMask(EWSFObstacleCollisionLayer::Projectile), Hit));
+
+		// (b) RoundedBox centered at (800, 800), OuterHalfExtents = (100, 80), CornerRadius = 40cm
+		// CoreHalfExtents = (60, 40), InflationRadius = 40 -> outer corner point (900, 880) is at distance sqrt(40^2 + 40^2) = 56.57cm > 40cm from core corner (860, 840)!
+		const FWSFObstacleShape25D RoundedTent = FWSFObstacleShape25D::MakeGroundRelativeRoundedBox(
+			ShapeField,
+			FVector2f(800.0f, 800.0f),
+			FVector2f(100.0f, 80.0f),
+			40.0f,
+			0.0f,
+			0.0f,
+			240.0f);
+		const FWSFObstacleId TentId = ShapeObs.AddObstacle(ShapeField, RoundedTent);
+
+		// Sharp box would block point (895, 875), whereas RoundedBox corner arc leaves (895, 875) open!
+		FWSFMovementBodySpec PointProbe = UnitSpec;
+		PointProbe.Radius = 0.0f;
+		TestTrue(TEXT("RoundedBox corner void (895,875) is Free (unlike sharp box)"),
+			ShapeObs.IsFree(ShapeField, FVector2f(895.0f, 875.0f), PointProbe));
+		TestFalse(TEXT("RoundedBox outer flat side midpoint (895,800) is Blocked"),
+			ShapeObs.IsFree(ShapeField, FVector2f(895.0f, 800.0f), PointProbe));
+
+		// 3D Ray grazing corner void misses RoundedBox, while ray hitting curved corner arc hits with 45-deg diagonal normal!
+		TestFalse(TEXT("3D Ray grazing RoundedBox outer corner void misses cleanly"),
+			ShapeObs.RaycastShapes3D(FVector3f(895.0f, 920.0f, 100.0f), FVector3f(920.0f, 875.0f, 100.0f), WSFToObstacleMask(EWSFObstacleCollisionLayer::Projectile), Hit));
+		TestTrue(TEXT("3D Ray aimed diagonally at RoundedBox curved corner hits with diagonal normal"),
+			ShapeObs.RaycastShapes3D(FVector3f(950.0f, 930.0f, 100.0f), FVector3f(800.0f, 780.0f, 100.0f), WSFToObstacleMask(EWSFObstacleCollisionLayer::Projectile), Hit));
+		TestTrue(TEXT("RoundedBox curved corner hit reports TentId and diagonal (+X, +Y) outward normal"),
+			Hit.HitObstacleId == TentId && Hit.HitNormal.X > 0.5f && Hit.HitNormal.Y > 0.5f);
 	}
 
 	return true;

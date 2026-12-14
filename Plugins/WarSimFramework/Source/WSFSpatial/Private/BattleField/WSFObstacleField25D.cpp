@@ -185,16 +185,12 @@ void FWSFObstacleShape25D::RefreshDerivedGeometry()
 
 void FWSFObstacleShape25D::ComputeWorldAABB2D(FVector2f& OutMin, FVector2f& OutMax) const
 {
-	if (Kind == EWSFObstacleShapeKind::Circle)
-	{
-		const FVector2f Ext(FMath::Max(0.0f, Radius), FMath::Max(0.0f, Radius));
-		OutMin = Center2D - Ext;
-		OutMax = Center2D + Ext;
-		return;
-	}
+	FVector2f CoreHalf;
+	float CoreR = 0.0f;
+	GetEffectiveCoreBoxAndRadius(CoreHalf, CoreR);
 
-	const float ExtentX = FMath::Abs(CachedAxisX.X) * HalfExtents2D.X + FMath::Abs(CachedAxisY.X) * HalfExtents2D.Y;
-	const float ExtentY = FMath::Abs(CachedAxisX.Y) * HalfExtents2D.X + FMath::Abs(CachedAxisY.Y) * HalfExtents2D.Y;
+	const float ExtentX = FMath::Abs(CachedAxisX.X) * CoreHalf.X + FMath::Abs(CachedAxisY.X) * CoreHalf.Y + CoreR;
+	const float ExtentY = FMath::Abs(CachedAxisX.Y) * CoreHalf.X + FMath::Abs(CachedAxisY.Y) * CoreHalf.Y + CoreR;
 	const FVector2f WorldExt(ExtentX, ExtentY);
 	OutMin = Center2D - WorldExt;
 	OutMax = Center2D + WorldExt;
@@ -213,6 +209,8 @@ FWSFObstacleShape25D FWSFObstacleShape25D::MakeGroundRelativeCircle(
 	Shape.Kind = EWSFObstacleShapeKind::Circle;
 	Shape.Center2D = InCenter2D;
 	Shape.Radius = FMath::Max(0.0f, InRadius);
+	Shape.HalfExtents2D = FVector2f::ZeroVector;
+	Shape.YawRadians = 0.0f;
 	Shape.BottomZ = GroundZ + LocalBottomOffsetCm;
 	Shape.TopZ = GroundZ + LocalTopOffsetCm;
 	Shape.CollisionLayerMask = InCollisionLayerMask;
@@ -231,10 +229,68 @@ FWSFObstacleShape25D FWSFObstacleShape25D::MakeGroundRelativeBox(
 {
 	const float GroundZ = Field.IsValidGrid() ? Field.SampleGroundHeight(InCenter2D) : 0.0f;
 	FWSFObstacleShape25D Shape;
-	Shape.Kind = EWSFObstacleShapeKind::OrientedBox;
+	Shape.Kind = EWSFObstacleShapeKind::Box;
 	Shape.Center2D = InCenter2D;
-	Shape.HalfExtents2D = InHalfExtents2D;
+	Shape.Radius = 0.0f;
+	Shape.HalfExtents2D = FVector2f(FMath::Max(0.0f, InHalfExtents2D.X), FMath::Max(0.0f, InHalfExtents2D.Y));
 	Shape.YawRadians = InYawRadians;
+	Shape.BottomZ = GroundZ + LocalBottomOffsetCm;
+	Shape.TopZ = GroundZ + LocalTopOffsetCm;
+	Shape.CollisionLayerMask = InCollisionLayerMask;
+	Shape.RefreshDerivedGeometry();
+	return Shape;
+}
+
+FWSFObstacleShape25D FWSFObstacleShape25D::MakeGroundRelativeRoundedBox(
+	const FWSFBattleField25D& Field,
+	FVector2f InCenter2D,
+	FVector2f InOuterHalfExtents2D,
+	float InCornerRadius,
+	float InYawRadians,
+	float LocalBottomOffsetCm,
+	float LocalTopOffsetCm,
+	uint8 InCollisionLayerMask)
+{
+	const float OuterX = FMath::Max(0.0f, InOuterHalfExtents2D.X);
+	const float OuterY = FMath::Max(0.0f, InOuterHalfExtents2D.Y);
+	const float ClampedCornerR = FMath::Clamp(InCornerRadius, 0.0f, FMath::Min(OuterX, OuterY));
+
+	const float GroundZ = Field.IsValidGrid() ? Field.SampleGroundHeight(InCenter2D) : 0.0f;
+	FWSFObstacleShape25D Shape;
+	Shape.Kind = EWSFObstacleShapeKind::Box;
+	Shape.Center2D = InCenter2D;
+	Shape.Radius = ClampedCornerR;
+	Shape.HalfExtents2D = FVector2f(FMath::Max(0.0f, OuterX - ClampedCornerR), FMath::Max(0.0f, OuterY - ClampedCornerR));
+	Shape.YawRadians = InYawRadians;
+	Shape.BottomZ = GroundZ + LocalBottomOffsetCm;
+	Shape.TopZ = GroundZ + LocalTopOffsetCm;
+	Shape.CollisionLayerMask = InCollisionLayerMask;
+	Shape.RefreshDerivedGeometry();
+	return Shape;
+}
+
+FWSFObstacleShape25D FWSFObstacleShape25D::MakeGroundRelativeCapsule(
+	const FWSFBattleField25D& Field,
+	FVector2f EndpointA,
+	FVector2f EndpointB,
+	float InRadius,
+	float LocalBottomOffsetCm,
+	float LocalTopOffsetCm,
+	uint8 InCollisionLayerMask)
+{
+	const FVector2f Center2D = (EndpointA + EndpointB) * 0.5f;
+	const FVector2f Delta = EndpointB - EndpointA;
+	const float LengthSq = Delta.SizeSquared();
+	const float Length = (LengthSq > 1.0e-10f) ? FMath::Sqrt(LengthSq) : 0.0f;
+	const float YawRad = (Length > 1.0e-5f) ? WSFFloatMath::Atan2Rad(Delta.Y, Delta.X) : 0.0f;
+
+	const float GroundZ = Field.IsValidGrid() ? Field.SampleGroundHeight(Center2D) : 0.0f;
+	FWSFObstacleShape25D Shape;
+	Shape.Kind = EWSFObstacleShapeKind::Capsule;
+	Shape.Center2D = Center2D;
+	Shape.Radius = FMath::Max(0.0f, InRadius);
+	Shape.HalfExtents2D = FVector2f(0.5f * Length, 0.0f);
+	Shape.YawRadians = YawRad;
 	Shape.BottomZ = GroundZ + LocalBottomOffsetCm;
 	Shape.TopZ = GroundZ + LocalTopOffsetCm;
 	Shape.CollisionLayerMask = InCollisionLayerMask;
@@ -720,22 +776,28 @@ bool FWSFObstacleField25D::DoesShapeBlockDisc25D(
 		return (SafeRadius > 0.0f) ? (DistSq < CombinedR * CombinedR) : (DistSq <= Shape.Radius * Shape.Radius);
 	}
 
+	FVector2f CoreHalf;
+	float CoreR = 0.0f;
+	Shape.GetEffectiveCoreBoxAndRadius(CoreHalf, CoreR);
+
 	const FVector2f Rel = WorldPos2D - Shape.Center2D;
 	const FVector2f LocalP(
 		FVector2f::DotProduct(Rel, Shape.CachedAxisX),
 		FVector2f::DotProduct(Rel, Shape.CachedAxisY));
 
-	if (FMath::Abs(LocalP.X) <= Shape.HalfExtents2D.X && FMath::Abs(LocalP.Y) <= Shape.HalfExtents2D.Y)
+	if (FMath::Abs(LocalP.X) <= CoreHalf.X && FMath::Abs(LocalP.Y) <= CoreHalf.Y)
 	{
 		return true;
 	}
-	if (SafeRadius <= 0.0f)
+
+	const float CombinedR = CoreR + SafeRadius;
+	if (CombinedR <= 0.0f)
 	{
 		return false;
 	}
 
-	const float DistSq = WSFObstacleGeometryInternal::PointToCenteredBoxDistSq2D(LocalP, Shape.HalfExtents2D);
-	return DistSq < (SafeRadius * SafeRadius);
+	const float DistSq = WSFObstacleGeometryInternal::PointToCenteredBoxDistSq2D(LocalP, CoreHalf);
+	return (SafeRadius > 0.0f) ? (DistSq < CombinedR * CombinedR) : (DistSq <= CoreR * CoreR);
 }
 
 bool FWSFObstacleField25D::DoesShapeBlockCapsule25D(
@@ -765,6 +827,11 @@ bool FWSFObstacleField25D::DoesShapeBlockCapsule25D(
 		return (SafeRadius > 0.0f) ? (DistSq < CombinedR * CombinedR) : (DistSq <= Shape.Radius * Shape.Radius);
 	}
 
+	FVector2f CoreHalf;
+	float CoreR = 0.0f;
+	Shape.GetEffectiveCoreBoxAndRadius(CoreHalf, CoreR);
+	const float CombinedR = CoreR + SafeRadius;
+
 	const FVector2f RelA = Start2D - Shape.Center2D;
 	const FVector2f RelB = End2D - Shape.Center2D;
 	const FVector2f LocalA(
@@ -774,35 +841,35 @@ bool FWSFObstacleField25D::DoesShapeBlockCapsule25D(
 		FVector2f::DotProduct(RelB, Shape.CachedAxisX),
 		FVector2f::DotProduct(RelB, Shape.CachedAxisY));
 
-	const FVector2f ExpandedHalf = Shape.HalfExtents2D + FVector2f(SafeRadius, SafeRadius);
+	const FVector2f ExpandedHalf = CoreHalf + FVector2f(CombinedR, CombinedR);
 	if (FMath::Max(LocalA.X, LocalB.X) < -ExpandedHalf.X || FMath::Min(LocalA.X, LocalB.X) > ExpandedHalf.X
 		|| FMath::Max(LocalA.Y, LocalB.Y) < -ExpandedHalf.Y || FMath::Min(LocalA.Y, LocalB.Y) > ExpandedHalf.Y)
 	{
 		return false;
 	}
 
-	if (WSFObstacleGeometryInternal::SegmentHitsCenteredBox2D(LocalA, LocalB, Shape.HalfExtents2D))
+	if (WSFObstacleGeometryInternal::SegmentHitsCenteredBox2D(LocalA, LocalB, CoreHalf))
 	{
 		return true;
 	}
 
-	if (SafeRadius <= 0.0f)
+	if (CombinedR <= 0.0f)
 	{
 		return false;
 	}
 
-	const float HX = Shape.HalfExtents2D.X;
-	const float HY = Shape.HalfExtents2D.Y;
+	const float HX = CoreHalf.X;
+	const float HY = CoreHalf.Y;
 	const float D0 = WSFObstacleGeometryInternal::PointToSegmentDistSq2D(FVector2f(-HX, -HY), LocalA, LocalB);
 	const float D1 = WSFObstacleGeometryInternal::PointToSegmentDistSq2D(FVector2f(HX, -HY), LocalA, LocalB);
 	const float D2 = WSFObstacleGeometryInternal::PointToSegmentDistSq2D(FVector2f(HX, HY), LocalA, LocalB);
 	const float D3 = WSFObstacleGeometryInternal::PointToSegmentDistSq2D(FVector2f(-HX, HY), LocalA, LocalB);
-	const float DA = WSFObstacleGeometryInternal::PointToCenteredBoxDistSq2D(LocalA, Shape.HalfExtents2D);
-	const float DB = WSFObstacleGeometryInternal::PointToCenteredBoxDistSq2D(LocalB, Shape.HalfExtents2D);
+	const float DA = WSFObstacleGeometryInternal::PointToCenteredBoxDistSq2D(LocalA, CoreHalf);
+	const float DB = WSFObstacleGeometryInternal::PointToCenteredBoxDistSq2D(LocalB, CoreHalf);
 
 	const float MinCornerDistSq = FMath::Min(FMath::Min(D0, D1), FMath::Min(D2, D3));
 	const float MinDistSq = FMath::Min(MinCornerDistSq, FMath::Min(DA, DB));
-	return MinDistSq < (SafeRadius * SafeRadius);
+	return (SafeRadius > 0.0f) ? (MinDistSq < CombinedR * CombinedR) : (MinDistSq <= CoreR * CoreR);
 }
 
 bool FWSFObstacleField25D::IsFree(
@@ -1054,8 +1121,9 @@ bool FWSFObstacleField25D::IsCorridorClear(
 				if (!BodySpec.TerrainCostProfile->IsCellPassable(Field, RowOff + X))
 				{
 					FWSFObstacleShape25D ImpassableCellBox;
-					ImpassableCellBox.Kind = EWSFObstacleShapeKind::OrientedBox;
+					ImpassableCellBox.Kind = EWSFObstacleShapeKind::Box;
 					ImpassableCellBox.Center2D = Field.CellToWorldCenter(X, Y);
+					ImpassableCellBox.Radius = 0.0f;
 					ImpassableCellBox.HalfExtents2D = FVector2f(0.5f * CellSize, 0.5f * CellSize);
 					ImpassableCellBox.CachedAxisX = FVector2f(1.0f, 0.0f);
 					ImpassableCellBox.CachedAxisY = FVector2f(0.0f, 1.0f);
@@ -1199,20 +1267,24 @@ bool FWSFObstacleField25D::FindClosestBlockingNormalAtPosition(
 				}
 				else
 				{
+					FVector2f CoreHalf;
+					float CoreR = 0.0f;
+					ShapePtr->GetEffectiveCoreBoxAndRadius(CoreHalf, CoreR);
+
 					const FVector2f Rel = ProbePos2D - ShapePtr->Center2D;
 					const FVector2f LocalP(
 						FVector2f::DotProduct(Rel, ShapePtr->CachedAxisX),
 						FVector2f::DotProduct(Rel, ShapePtr->CachedAxisY));
 					const FVector2f Clamped(
-						FMath::Clamp(LocalP.X, -ShapePtr->HalfExtents2D.X, ShapePtr->HalfExtents2D.X),
-						FMath::Clamp(LocalP.Y, -ShapePtr->HalfExtents2D.Y, ShapePtr->HalfExtents2D.Y));
+						FMath::Clamp(LocalP.X, -CoreHalf.X, CoreHalf.X),
+						FMath::Clamp(LocalP.Y, -CoreHalf.Y, CoreHalf.Y));
 
 					const FVector2f LocalOut = LocalP - Clamped;
 					const float OutLenSq = LocalOut.SizeSquared();
 					if (OutLenSq > 1.0e-8f)
 					{
 						const float Dist = FMath::Sqrt(OutLenSq);
-						const float Penetration = SafeRadius - Dist;
+						const float Penetration = (CoreR + SafeRadius) - Dist;
 						if (Penetration > -1.0f && Penetration > BestPenetrationScore)
 						{
 							const FVector2f LocalNormal = LocalOut * (1.0f / Dist);
@@ -1223,9 +1295,9 @@ bool FWSFObstacleField25D::FindClosestBlockingNormalAtPosition(
 					}
 					else
 					{
-						const float RemX = ShapePtr->HalfExtents2D.X - FMath::Abs(LocalP.X);
-						const float RemY = ShapePtr->HalfExtents2D.Y - FMath::Abs(LocalP.Y);
-						const float Penetration = SafeRadius + FMath::Min(RemX, RemY);
+						const float RemX = CoreHalf.X - FMath::Abs(LocalP.X);
+						const float RemY = CoreHalf.Y - FMath::Abs(LocalP.Y);
+						const float Penetration = CoreR + SafeRadius + FMath::Min(RemX, RemY);
 						if (Penetration > BestPenetrationScore)
 						{
 							const FVector2f LocalNormal = (RemX <= RemY)
@@ -1322,7 +1394,37 @@ FVector2f FWSFObstacleField25D::ClipMotion(
 		}
 	}
 
-	return DesiredMotion2D * LowAlpha;
+	// 推进至精确接触点后，在接触点局部表面法线切平面上执行剩余位移滑移（对胶囊端帽、圆角矩形角弧、圆柱均严格贴外切线不回切）
+	const FVector2f ContactDelta = DesiredMotion2D * LowAlpha;
+	const FVector2f ContactPos = Position2D + ContactDelta;
+	const FVector2f RemainingMotion = DesiredMotion2D - ContactDelta;
+	if (RemainingMotion.SizeSquared() > 1.0e-8f)
+	{
+		FVector2f ContactNormal;
+		const FVector2f ProbeJustInside = Position2D + DesiredMotion2D * HighAlpha;
+		if (FindClosestBlockingNormalAtPosition(Field, ProbeJustInside, BodySpec, ContactNormal))
+		{
+			const float IntoContactDot = FVector2f::DotProduct(RemainingMotion, ContactNormal);
+			if (IntoContactDot < 0.0f)
+			{
+				const FVector2f ContactTangent = RemainingMotion - (ContactNormal * IntoContactDot);
+				if (ContactTangent.SizeSquared() > 1.0e-8f)
+				{
+					if (IsCorridorClear(Field, ContactPos, ContactPos + ContactTangent, BodySpec))
+					{
+						return ContactDelta + ContactTangent;
+					}
+					const FVector2f HalfTangent = ContactTangent * 0.5f;
+					if (IsCorridorClear(Field, ContactPos, ContactPos + HalfTangent, BodySpec))
+					{
+						return ContactDelta + HalfTangent;
+					}
+				}
+			}
+		}
+	}
+
+	return ContactDelta;
 }
 
 bool FWSFObstacleField25D::HasUnobstructedInteractionRect(FVector2f PosA, FVector2f PosB) const
@@ -1633,6 +1735,10 @@ bool FWSFObstacleField25D::RaycastShapes3D(
 		}
 		else
 		{
+			FVector2f CoreHalf;
+			float CoreR = 0.0f;
+			Shape.GetEffectiveCoreBoxAndRadius(CoreHalf, CoreR);
+
 			const FVector2f RelStart(Start3D.X - Shape.Center2D.X, Start3D.Y - Shape.Center2D.Y);
 			const FVector2f Delta2D(RayDelta.X, RayDelta.Y);
 
@@ -1641,52 +1747,155 @@ bool FWSFObstacleField25D::RaycastShapes3D(
 			const float LocalDirX = FVector2f::DotProduct(Delta2D, Shape.CachedAxisX);
 			const float LocalDirY = FVector2f::DotProduct(Delta2D, Shape.CachedAxisY);
 
-			float TEnter = TZMin;
-			float TExit = TZMax;
-			FVector3f EnterNormal = (ZEnterNormalSign != 0.0f)
-				? FVector3f(0.0f, 0.0f, ZEnterNormalSign)
-				: WSFObstacleGeometryInternal::NormalizeSafe3D(-RayDelta);
-
-			auto ClipOBBAxis = [&](float StartVal, float DirVal, float HalfExtent, FVector2f WorldAxis) -> bool
+			auto TestLocalRectPrism = [&](float HalfX, float HalfY)
 			{
-				if (FMath::Abs(DirVal) <= 1.0e-7f)
+				float TEnter = TZMin;
+				float TExit = TZMax;
+				FVector3f EnterNormal = (ZEnterNormalSign != 0.0f)
+					? FVector3f(0.0f, 0.0f, ZEnterNormalSign)
+					: WSFObstacleGeometryInternal::NormalizeSafe3D(-RayDelta);
+
+				auto ClipAxis = [&](float StartVal, float DirVal, float HalfExtent, FVector2f WorldAxis) -> bool
 				{
-					return (StartVal >= -HalfExtent) && (StartVal <= HalfExtent);
-				}
-				const float InvD = 1.0f / DirVal;
-				float T0 = (-HalfExtent - StartVal) * InvD;
-				float T1 = (HalfExtent - StartVal) * InvD;
-				float Sign = -1.0f;
-				if (T0 > T1)
+					if (FMath::Abs(DirVal) <= 1.0e-7f)
+					{
+						return (StartVal >= -HalfExtent) && (StartVal <= HalfExtent);
+					}
+					const float InvD = 1.0f / DirVal;
+					float T0 = (-HalfExtent - StartVal) * InvD;
+					float T1 = (HalfExtent - StartVal) * InvD;
+					float Sign = -1.0f;
+					if (T0 > T1)
+					{
+						const float Tmp = T0;
+						T0 = T1;
+						T1 = Tmp;
+						Sign = 1.0f;
+					}
+					if (T0 > TEnter)
+					{
+						TEnter = T0;
+						EnterNormal = FVector3f(WorldAxis.X * Sign, WorldAxis.Y * Sign, 0.0f);
+					}
+					TExit = FMath::Min(TExit, T1);
+					return TEnter <= TExit;
+				};
+
+				if (!ClipAxis(LocalStartX, LocalDirX, HalfX, Shape.CachedAxisX)
+					|| !ClipAxis(LocalStartY, LocalDirY, HalfY, Shape.CachedAxisY))
 				{
-					const float Tmp = T0;
-					T0 = T1;
-					T1 = Tmp;
-					Sign = 1.0f;
+					return;
 				}
-				if (T0 > TEnter)
+
+				if (TEnter <= TExit && TEnter < BestHitT)
 				{
-					TEnter = T0;
-					EnterNormal = FVector3f(WorldAxis.X * Sign, WorldAxis.Y * Sign, 0.0f);
+					BestHitT = TEnter;
+					OutHit.bBlocked = true;
+					OutHit.HitFraction = TEnter;
+					OutHit.HitLocation = Start3D + RayDelta * TEnter;
+					OutHit.HitNormal = EnterNormal;
+					OutHit.HitObstacleId = Handle;
 				}
-				TExit = FMath::Min(TExit, T1);
-				return TEnter <= TExit;
 			};
 
-			if (!ClipOBBAxis(LocalStartX, LocalDirX, Shape.HalfExtents2D.X, Shape.CachedAxisX)
-				|| !ClipOBBAxis(LocalStartY, LocalDirY, Shape.HalfExtents2D.Y, Shape.CachedAxisY))
+			auto TestLocalCylinder = [&](float LocalCenterX, float LocalCenterY, float CylRadius)
 			{
-				return;
-			}
+				const FVector2f O(LocalStartX - LocalCenterX, LocalStartY - LocalCenterY);
+				const FVector2f D(LocalDirX, LocalDirY);
+				const float A = D.SizeSquared();
+				const float C = O.SizeSquared() - (CylRadius * CylRadius);
 
-			if (TEnter <= TExit && TEnter < BestHitT)
+				float TEnter = TZMin;
+				float TExit = TZMax;
+				bool bHitCap = (ZEnterNormalSign != 0.0f);
+
+				if (A <= 1.0e-8f)
+				{
+					if (C > 0.0f)
+					{
+						return;
+					}
+				}
+				else
+				{
+					const float HalfB = FVector2f::DotProduct(O, D);
+					const float Disc = (HalfB * HalfB) - (A * C);
+					if (Disc < 0.0f)
+					{
+						return;
+					}
+					const float SqrtDisc = FMath::Sqrt(Disc);
+					const float InvA = 1.0f / A;
+					const float TCyl0 = (-HalfB - SqrtDisc) * InvA;
+					const float TCyl1 = (-HalfB + SqrtDisc) * InvA;
+					if (TCyl0 > TEnter)
+					{
+						TEnter = TCyl0;
+						bHitCap = false;
+					}
+					TExit = FMath::Min(TExit, TCyl1);
+				}
+
+				if (TEnter <= TExit && TEnter < BestHitT)
+				{
+					BestHitT = TEnter;
+					OutHit.bBlocked = true;
+					OutHit.HitFraction = TEnter;
+					OutHit.HitLocation = Start3D + RayDelta * TEnter;
+					OutHit.HitObstacleId = Handle;
+					if (bHitCap && ZEnterNormalSign != 0.0f)
+					{
+						OutHit.HitNormal = FVector3f(0.0f, 0.0f, ZEnterNormalSign);
+					}
+					else
+					{
+						const FVector2f LocalHit(LocalStartX + LocalDirX * TEnter - LocalCenterX, LocalStartY + LocalDirY * TEnter - LocalCenterY);
+						const FVector2f LocalRadial = WSFObstacleGeometryInternal::NormalizeSafe2D(LocalHit);
+						const FVector2f WorldRadial = Shape.CachedAxisX * LocalRadial.X + Shape.CachedAxisY * LocalRadial.Y;
+						OutHit.HitNormal = FVector3f(WorldRadial.X, WorldRadial.Y, 0.0f);
+					}
+				}
+			};
+
+			if (CoreR <= 1.0e-5f)
 			{
-				BestHitT = TEnter;
-				OutHit.bBlocked = true;
-				OutHit.HitFraction = TEnter;
-				OutHit.HitLocation = Start3D + RayDelta * TEnter;
-				OutHit.HitNormal = EnterNormal;
-				OutHit.HitObstacleId = Handle;
+				// 标准直角 Box（AABB / OBB）
+				TestLocalRectPrism(CoreHalf.X, CoreHalf.Y);
+			}
+			else
+			{
+				// 圆角矩形（Box + Radius > 0）或胶囊体（Capsule）：精确分解为 1~2 个轴向矩形柱 + 1~4 个角/端帽圆柱之并集，取最早命中 TEnter
+				const bool bHasX = (CoreHalf.X > 1.0e-5f);
+				const bool bHasY = (CoreHalf.Y > 1.0e-5f);
+				if (bHasX)
+				{
+					TestLocalRectPrism(CoreHalf.X, CoreHalf.Y + CoreR);
+				}
+				if (bHasY)
+				{
+					TestLocalRectPrism(CoreHalf.X + CoreR, CoreHalf.Y);
+				}
+				if (bHasX && bHasY)
+				{
+					TestLocalCylinder(CoreHalf.X, CoreHalf.Y, CoreR);
+					TestLocalCylinder(CoreHalf.X, -CoreHalf.Y, CoreR);
+					TestLocalCylinder(-CoreHalf.X, CoreHalf.Y, CoreR);
+					TestLocalCylinder(-CoreHalf.X, -CoreHalf.Y, CoreR);
+				}
+				else if (bHasX)
+				{
+					TestLocalCylinder(-CoreHalf.X, 0.0f, CoreR);
+					TestLocalCylinder(CoreHalf.X, 0.0f, CoreR);
+				}
+				else if (bHasY)
+				{
+					TestLocalCylinder(0.0f, -CoreHalf.Y, CoreR);
+					TestLocalCylinder(0.0f, CoreHalf.Y, CoreR);
+				}
+				else
+				{
+					TestLocalCylinder(0.0f, 0.0f, CoreR);
+				}
 			}
 		}
 	};

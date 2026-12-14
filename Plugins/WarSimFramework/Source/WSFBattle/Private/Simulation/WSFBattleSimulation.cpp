@@ -989,7 +989,7 @@ bool FWSFBattleSimulation::IsCellBlockedForGround(int32 CellX, int32 CellY) cons
 	{
 		return true;
 	}
-	if (ObstacleField.IsCellCenterBlockedByShapes(BattleField, CellX, CellY, 0.0f, 0.0f, 180.0f, WSFDefaultSolidObstacleMask))
+	if (ObstacleField.IsCellCenterBlockedByShapes(BattleField, CellX, CellY, 0.0f, 0.0f, 180.0f, WSFToObstacleMask(EWSFObstacleCollisionLayer::Movement)))
 	{
 		return true;
 	}

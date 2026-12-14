@@ -6,7 +6,7 @@
 #include "BattleField/WSFBattleField25D.h"
 #include "BattleField/WSFObstacleField25D.h"
 #include "Navigation/WSFFlowField25D.h"
-#include "Navigation/WSFNavCostProfile.h"
+#include "WSFSpatialTypes.h"
 
 /**
  * @file WSFTacticalPathfinder25D.h
