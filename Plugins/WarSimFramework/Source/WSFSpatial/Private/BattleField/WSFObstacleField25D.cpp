@@ -252,8 +252,6 @@ void FWSFObstacleShape25D::AppendChecksum(FWSFChecksum& Checksum) const
 	Checksum.AddFloat(BottomZ);
 	Checksum.AddFloat(TopZ);
 	Checksum.AddUInt8(CollisionLayerMask);
-	Checksum.AddBool(bBlocksMovement);
-	Checksum.AddBool(bBlocksProjectiles);
 	Checksum.AddBool(bEnabled);
 }
 
@@ -290,9 +288,11 @@ void FWSFObstacleField25D::RefreshAliveHandleCache()
 
 void FWSFObstacleField25D::RebuildFromField(
 	const FWSFBattleField25D& Field,
+	float MinSlopeBarrierHeightStep,
 	TConstArrayView<uint8> OptionalImpassablePaletteFlags)
 {
 	RefreshAliveHandleCache();
+	CachedMinSlopeBarrierHeightStep = MinSlopeBarrierHeightStep;
 	if (!Field.IsValidGrid())
 	{
 		GridWidth = 0;
@@ -312,7 +312,7 @@ void FWSFObstacleField25D::RebuildFromField(
 	CellSize = Field.CellSize;
 	Origin2D = Field.Origin2D;
 
-	BuildBarriersFromField(Field, OptionalImpassablePaletteFlags);
+	BuildBarriersFromField(Field, MinSlopeBarrierHeightStep, OptionalImpassablePaletteFlags);
 	RebuildShapeSpatialIndexAndPrefixSum();
 	++GeometryRevision;
 }
@@ -329,7 +329,7 @@ FWSFObstacleId FWSFObstacleField25D::AddObstacle(const FWSFBattleField25D& Field
 	{
 		if (!IsSynchronizedWithField(Field))
 		{
-			RebuildFromField(Field);
+			RebuildFromField(Field, CachedMinSlopeBarrierHeightStep);
 			return NewId;
 		}
 		RebuildShapeSpatialIndexAndPrefixSum();
@@ -351,7 +351,7 @@ bool FWSFObstacleField25D::RemoveObstacle(const FWSFBattleField25D& Field, FWSFO
 	{
 		if (!IsSynchronizedWithField(Field))
 		{
-			RebuildFromField(Field);
+			RebuildFromField(Field, CachedMinSlopeBarrierHeightStep);
 			return true;
 		}
 		RebuildShapeSpatialIndexAndPrefixSum();
@@ -379,7 +379,7 @@ bool FWSFObstacleField25D::SetObstacleEnabled(const FWSFBattleField25D& Field, F
 	{
 		if (!IsSynchronizedWithField(Field))
 		{
-			RebuildFromField(Field);
+			RebuildFromField(Field, CachedMinSlopeBarrierHeightStep);
 			return true;
 		}
 		RebuildShapeSpatialIndexAndPrefixSum();
@@ -404,7 +404,7 @@ bool FWSFObstacleField25D::UpdateObstacle(const FWSFBattleField25D& Field, FWSFO
 	{
 		if (!IsSynchronizedWithField(Field))
 		{
-			RebuildFromField(Field);
+			RebuildFromField(Field, CachedMinSlopeBarrierHeightStep);
 			return true;
 		}
 		RebuildShapeSpatialIndexAndPrefixSum();
@@ -421,6 +421,7 @@ const FWSFObstacleShape25D* FWSFObstacleField25D::FindObstacle(FWSFObstacleId Ob
 
 void FWSFObstacleField25D::BuildBarriersFromField(
 	const FWSFBattleField25D& Field,
+	float MinSlopeBarrierHeightStep,
 	TConstArrayView<uint8> ImpassablePaletteFlags)
 {
 	Barriers.Reset();
@@ -432,13 +433,26 @@ void FWSFObstacleField25D::BuildBarriersFromField(
 		return PaletteIdx < ImpassablePaletteFlags.Num() && ImpassablePaletteFlags[PaletteIdx] != 0;
 	};
 
-	auto IsSharedEdgeBarrier = [&](bool bSideAValid, int32 AX, int32 AY, bool bSideBValid, int32 BX, int32 BY) -> bool
+	auto EvaluateSharedEdgeBarrier = [&](
+		bool bSideAValid,
+		int32 AX,
+		int32 AY,
+		bool bSideBValid,
+		int32 BX,
+		int32 BY,
+		float& OutHeightStepCm,
+		uint8& OutPaletteA,
+		uint8& OutPaletteB) -> bool
 	{
+		OutHeightStepCm = 0.0f;
+		OutPaletteA = 0;
+		OutPaletteB = 0;
+
 		if (!bSideAValid && !bSideBValid)
 		{
 			return false;
 		}
-		// 地图四条外边界
+		// 地图四条外边界：绝对硬屏障（HeightStepCm = 0）
 		if (!bSideAValid || !bSideBValid)
 		{
 			return true;
@@ -446,18 +460,24 @@ void FWSFObstacleField25D::BuildBarriersFromField(
 
 		const FWSFBattleCell& CellA = Field.GetCell(AX, AY);
 		const FWSFBattleCell& CellB = Field.GetCell(BX, BY);
+		OutPaletteA = CellA.TerrainPaletteIndex;
+		OutPaletteB = CellB.TerrainPaletteIndex;
 
-		// 星际 2 式离散悬崖断层边
-		const int32 CliffDiff = FMath::Abs(static_cast<int32>(CellA.CliffLevel) - static_cast<int32>(CellB.CliffLevel));
-		if (CliffDiff > 1 || (CliffDiff == 1 && !CellA.bIsRamp && !CellB.bIsRamp))
+		// 静态禁行地形（如深渊/岩壁）与可通行地面的交界边：绝对硬屏障（HeightStepCm = 0）
+		if (IsStaticImpassablePalette(CellA) != IsStaticImpassablePalette(CellB))
 		{
 			return true;
 		}
 
-		// 静态禁行地形（如深渊/岩壁）与可通行地面的交界边
-		if (IsStaticImpassablePalette(CellA) != IsStaticImpassablePalette(CellB))
+		// 潜在连续陡坡边：高差超过 MinSlopeBarrierHeightStep 时登记具体高差与两侧调色板，查询期按各兵种与地表抓地系数精确过滤
+		if (MinSlopeBarrierHeightStep >= 0.0f)
 		{
-			return true;
+			const float HeightStep = FMath::Abs(CellA.BaseHeight - CellB.BaseHeight);
+			if (HeightStep > MinSlopeBarrierHeightStep)
+			{
+				OutHeightStepCm = HeightStep;
+				return true;
+			}
 		}
 
 		return false;
@@ -469,12 +489,18 @@ void FWSFObstacleField25D::BuildBarriersFromField(
 		const float WorldY1 = Origin2D.Y + static_cast<float>(Y + 1) * CellSize;
 		for (int32 X = 0; X <= GridWidth; ++X)
 		{
-			if (IsSharedEdgeBarrier(X > 0, X - 1, Y, X < GridWidth, X, Y))
+			float HeightStepCm = 0.0f;
+			uint8 PaletteA = 0;
+			uint8 PaletteB = 0;
+			if (EvaluateSharedEdgeBarrier(X > 0, X - 1, Y, X < GridWidth, X, Y, HeightStepCm, PaletteA, PaletteB))
 			{
 				const float WorldX = Origin2D.X + static_cast<float>(X) * CellSize;
 				FWSFBarrierSegment25D& Seg = Barriers.AddDefaulted_GetRef();
 				Seg.PointA = FVector2f(WorldX, WorldY0);
 				Seg.PointB = FVector2f(WorldX, WorldY1);
+				Seg.HeightStepCm = HeightStepCm;
+				Seg.PaletteA = PaletteA;
+				Seg.PaletteB = PaletteB;
 			}
 		}
 	}
@@ -484,13 +510,19 @@ void FWSFObstacleField25D::BuildBarriersFromField(
 		const float WorldY = Origin2D.Y + static_cast<float>(Y) * CellSize;
 		for (int32 X = 0; X < GridWidth; ++X)
 		{
-			if (IsSharedEdgeBarrier(Y > 0, X, Y - 1, Y < GridHeight, X, Y))
+			float HeightStepCm = 0.0f;
+			uint8 PaletteA = 0;
+			uint8 PaletteB = 0;
+			if (EvaluateSharedEdgeBarrier(Y > 0, X, Y - 1, Y < GridHeight, X, Y, HeightStepCm, PaletteA, PaletteB))
 			{
 				const float WorldX0 = Origin2D.X + static_cast<float>(X) * CellSize;
 				const float WorldX1 = Origin2D.X + static_cast<float>(X + 1) * CellSize;
 				FWSFBarrierSegment25D& Seg = Barriers.AddDefaulted_GetRef();
 				Seg.PointA = FVector2f(WorldX0, WorldY);
 				Seg.PointB = FVector2f(WorldX1, WorldY);
+				Seg.HeightStepCm = HeightStepCm;
+				Seg.PaletteA = PaletteA;
+				Seg.PaletteB = PaletteB;
 			}
 		}
 	}
@@ -641,11 +673,15 @@ void FWSFObstacleField25D::RebuildShapeSpatialIndexAndPrefixSum()
 			const int32 CellIdx = CellRowOff + X;
 			const bool bHasBarrier = (BarrierCellOffsets[CellIdx + 1] > BarrierCellOffsets[CellIdx]);
 
+			constexpr uint8 NonMovementOnlyMask =
+				static_cast<uint8>(EWSFObstacleCollisionLayer::Projectile)
+				| static_cast<uint8>(EWSFObstacleCollisionLayer::Vision);
+
 			bool bHasMovementShape = false;
 			for (int32 Cursor = ShapeCellOffsets[CellIdx]; Cursor < ShapeCellOffsets[CellIdx + 1]; ++Cursor)
 			{
 				const FWSFObstacleShape25D* ShapePtr = Obstacles.TryGet(ShapeCellHandles[Cursor]);
-				if (ShapePtr && ShapePtr->bEnabled && ShapePtr->bBlocksMovement)
+				if (ShapePtr && ShapePtr->bEnabled && ((ShapePtr->CollisionLayerMask & ~NonMovementOnlyMask) != 0))
 				{
 					bHasMovementShape = true;
 					break;
@@ -667,11 +703,7 @@ bool FWSFObstacleField25D::DoesShapeBlockDisc25D(
 	bool bInfiniteAgentHeight,
 	uint8 BlockingLayerMask)
 {
-	if (!Shape.bEnabled || !Shape.bBlocksMovement)
-	{
-		return false;
-	}
-	if (Shape.CollisionLayerMask != 0 && (Shape.CollisionLayerMask & BlockingLayerMask) == 0)
+	if (!Shape.bEnabled || (Shape.CollisionLayerMask & BlockingLayerMask) == 0)
 	{
 		return false;
 	}
@@ -716,11 +748,7 @@ bool FWSFObstacleField25D::DoesShapeBlockCapsule25D(
 	bool bInfiniteAgentHeight,
 	uint8 BlockingLayerMask)
 {
-	if (!Shape.bEnabled || !Shape.bBlocksMovement)
-	{
-		return false;
-	}
-	if (Shape.CollisionLayerMask != 0 && (Shape.CollisionLayerMask & BlockingLayerMask) == 0)
+	if (!Shape.bEnabled || (Shape.CollisionLayerMask & BlockingLayerMask) == 0)
 	{
 		return false;
 	}
@@ -855,6 +883,10 @@ bool FWSFObstacleField25D::IsFree(
 				for (int32 Cursor = BarrierCellOffsets[CellIdx]; Cursor < BarrierCellOffsets[CellIdx + 1]; ++Cursor)
 				{
 					const FWSFBarrierSegment25D& Seg = Barriers[BarrierCellIndices[Cursor]];
+					if (!Seg.DoesBlockBodySpec(BodySpec))
+					{
+						continue;
+					}
 					if (WSFObstacleGeometryInternal::PointToSegmentDistSq2D(WorldPos2D, Seg.PointA, Seg.PointB) < RadiusSq)
 					{
 						return false;
@@ -939,7 +971,10 @@ bool FWSFObstacleField25D::IsCorridorClear(
 			const int32 StepDY = FMath::Abs(CurrCell.Y - PrevCell.Y);
 			if (StepDX <= 1 && StepDY <= 1)
 			{
-				if (!Field.CanTraverseBetweenAdjacentCells(PrevCell.X, PrevCell.Y, CurrCell.X, CurrCell.Y, BodySpec.MaxClimbHeightDelta))
+				const bool bStepTraversable = BodySpec.TerrainCostProfile
+					? BodySpec.TerrainCostProfile->CanTraverseSlopeBetweenCells(Field, PrevCell.X, PrevCell.Y, CurrCell.X, CurrCell.Y, BodySpec.MaxClimbHeightDelta)
+					: Field.CanTraverseBetweenAdjacentCells(PrevCell.X, PrevCell.Y, CurrCell.X, CurrCell.Y, BodySpec.MaxClimbHeightDelta);
+				if (!bStepTraversable)
 				{
 					return false;
 				}
@@ -981,6 +1016,10 @@ bool FWSFObstacleField25D::IsCorridorClear(
 				for (int32 Cursor = BarrierCellOffsets[CellIdx]; Cursor < BarrierCellOffsets[CellIdx + 1]; ++Cursor)
 				{
 					const FWSFBarrierSegment25D& Seg = Barriers[BarrierCellIndices[Cursor]];
+					if (!Seg.DoesBlockBodySpec(BodySpec))
+					{
+						continue;
+					}
 					if (WSFObstacleGeometryInternal::CapsuleHitsBarrierSegment2D(Start2D, End2D, SafeRadius, Seg.PointA, Seg.PointB))
 					{
 						return false;
@@ -993,6 +1032,10 @@ bool FWSFObstacleField25D::IsCorridorClear(
 	{
 		for (const FWSFBarrierSegment25D& Seg : Barriers)
 		{
+			if (!Seg.DoesBlockBodySpec(BodySpec))
+			{
+				continue;
+			}
 			if (WSFObstacleGeometryInternal::CapsuleHitsBarrierSegment2D(Start2D, End2D, SafeRadius, Seg.PointA, Seg.PointB))
 			{
 				return false;
@@ -1016,10 +1059,9 @@ bool FWSFObstacleField25D::IsCorridorClear(
 					ImpassableCellBox.HalfExtents2D = FVector2f(0.5f * CellSize, 0.5f * CellSize);
 					ImpassableCellBox.CachedAxisX = FVector2f(1.0f, 0.0f);
 					ImpassableCellBox.CachedAxisY = FVector2f(0.0f, 1.0f);
-					ImpassableCellBox.CollisionLayerMask = 0;
+					ImpassableCellBox.CollisionLayerMask = 0xFFu;
 					ImpassableCellBox.bEnabled = true;
-					ImpassableCellBox.bBlocksMovement = true;
-					if (DoesShapeBlockCapsule25D(ImpassableCellBox, Start2D, End2D, SafeRadius, 0.0f, 0.0f, /*bInfiniteAgentHeight=*/true, BodySpec.BlockingLayerMask))
+					if (DoesShapeBlockCapsule25D(ImpassableCellBox, Start2D, End2D, SafeRadius, 0.0f, 0.0f, /*bInfiniteAgentHeight=*/true, 0xFFu))
 					{
 						return false;
 					}
@@ -1105,6 +1147,10 @@ bool FWSFObstacleField25D::FindClosestBlockingNormalAtPosition(
 			for (int32 Cursor = BarrierCellOffsets[CellIdx]; Cursor < BarrierCellOffsets[CellIdx + 1]; ++Cursor)
 			{
 				const FWSFBarrierSegment25D& Seg = Barriers[BarrierCellIndices[Cursor]];
+				if (!Seg.DoesBlockBodySpec(BodySpec))
+				{
+					continue;
+				}
 				FVector2f ClosestPt;
 				const float DistSq = WSFObstacleGeometryInternal::PointToSegmentDistSq2D(ProbePos2D, Seg.PointA, Seg.PointB, &ClosestPt);
 				const float Dist = FMath::Sqrt(DistSq);
@@ -1130,11 +1176,7 @@ bool FWSFObstacleField25D::FindClosestBlockingNormalAtPosition(
 			for (int32 Cursor = ShapeCellOffsets[CellIdx]; Cursor < ShapeCellOffsets[CellIdx + 1]; ++Cursor)
 			{
 				const FWSFObstacleShape25D* ShapePtr = Obstacles.TryGet(ShapeCellHandles[Cursor]);
-				if (!ShapePtr || !ShapePtr->bEnabled || !ShapePtr->bBlocksMovement)
-				{
-					continue;
-				}
-				if (ShapePtr->CollisionLayerMask != 0 && (ShapePtr->CollisionLayerMask & BodySpec.BlockingLayerMask) == 0)
+				if (!ShapePtr || !ShapePtr->bEnabled || (ShapePtr->CollisionLayerMask & BodySpec.BlockingLayerMask) == 0)
 				{
 					continue;
 				}
@@ -1320,7 +1362,8 @@ bool FWSFObstacleField25D::CanInteractLocally(
 	FVector2f PosA,
 	FVector2f PosB,
 	float VerticalProbeHeightCm,
-	uint8 BlockingLayerMask) const
+	uint8 BlockingLayerMask,
+	float MaxInteractClimbHeightDelta) const
 {
 	if (!Field.IsValidGrid())
 	{
@@ -1337,7 +1380,7 @@ bool FWSFObstacleField25D::CanInteractLocally(
 	ZeroRadiusProbe.BodyHeight = VerticalProbeHeightCm;
 	ZeroRadiusProbe.BottomClearance = 0.0f;
 	ZeroRadiusProbe.BlockingLayerMask = BlockingLayerMask;
-	ZeroRadiusProbe.MaxClimbHeightDelta = -1.0f;
+	ZeroRadiusProbe.MaxClimbHeightDelta = MaxInteractClimbHeightDelta;
 
 	return IsCorridorClear(Field, PosA, PosB, ZeroRadiusProbe);
 }
@@ -1484,11 +1527,7 @@ bool FWSFObstacleField25D::RaycastShapes3D(
 
 	auto TestSingleShape3D = [&](FWSFObstacleId Handle, const FWSFObstacleShape25D& Shape)
 	{
-		if (!Shape.bEnabled || !Shape.bBlocksProjectiles)
-		{
-			return;
-		}
-		if (Shape.CollisionLayerMask != 0 && (Shape.CollisionLayerMask & BlockingLayerMask) == 0)
+		if (!Shape.bEnabled || (Shape.CollisionLayerMask & BlockingLayerMask) == 0)
 		{
 			return;
 		}
@@ -1717,6 +1756,7 @@ void FWSFObstacleField25D::AppendChecksum(FWSFChecksum& Checksum) const
 	Checksum.AddInt32(GridWidth);
 	Checksum.AddInt32(GridHeight);
 	Checksum.AddFloat(CellSize);
+	Checksum.AddFloat(CachedMinSlopeBarrierHeightStep);
 	Checksum.AddVector2f(Origin2D);
 	Checksum.AddUInt64(GeometryRevision);
 	Obstacles.AppendChecksum(Checksum, [](FWSFChecksum& Cs, FWSFObstacleId /*Handle*/, const FWSFObstacleShape25D& Shape)

@@ -69,7 +69,22 @@ const TArray<uint8>& FWSFTacticalPathfinder25D::GetOrBuildClearanceMap(
 	TargetKey.RadiusTenthsMm = WSFTacticalPathInternal::QuantizeToTenthsMm(GeometryOnlySpec.Radius);
 	TargetKey.BottomClearanceTenthsMm = WSFTacticalPathInternal::QuantizeToTenthsMm(GeometryOnlySpec.BottomClearance);
 	TargetKey.BodyHeightTenthsMm = WSFTacticalPathInternal::QuantizeToTenthsMm(GeometryOnlySpec.BodyHeight);
+	TargetKey.MaxClimbHeightTenthsMm = WSFTacticalPathInternal::QuantizeToTenthsMm(GeometryOnlySpec.MaxClimbHeightDelta);
 	TargetKey.BlockingLayerMask = GeometryOnlySpec.BlockingLayerMask;
+
+	if (GeometryOnlySpec.TerrainCostProfile && !GeometryOnlySpec.TerrainCostProfile->PaletteMaxClimbScales.IsEmpty())
+	{
+		FWSFChecksum ScaleHash;
+		for (float Scale : GeometryOnlySpec.TerrainCostProfile->PaletteMaxClimbScales)
+		{
+			ScaleHash.AddFloat(Scale);
+		}
+		TargetKey.PaletteClimbScalesHash = ScaleHash.Finalize();
+	}
+	else
+	{
+		TargetKey.PaletteClimbScalesHash = 0;
+	}
 
 	++CacheAccessCounter;
 
@@ -105,9 +120,15 @@ const TArray<uint8>& FWSFTacticalPathfinder25D::GetOrBuildClearanceMap(
 	TargetSlot.Key = TargetKey;
 	TargetSlot.LastUseStamp = CacheAccessCounter;
 
-	// 净空缓存仅缓存纯几何（边界/悬崖屏障 + 3D 形状），外部动态地形代价在每次寻路时叠加过滤，避免不同地形代价配置击穿缓存！
+	// 净空缓存仅缓存纯几何（边界/陡坡屏障 + 3D 形状 + 地表抓地缩放），外部动态地形代价在每次寻路时叠加过滤，避免不同移速代价配置击穿缓存！
+	FWSFNavTerrainCostProfile ClimbScalesOnlyProfile;
+	if (GeometryOnlySpec.TerrainCostProfile && !GeometryOnlySpec.TerrainCostProfile->PaletteMaxClimbScales.IsEmpty())
+	{
+		ClimbScalesOnlyProfile.PaletteMaxClimbScales = GeometryOnlySpec.TerrainCostProfile->PaletteMaxClimbScales;
+	}
+
 	FWSFMovementBodySpec PureGeomSpec = GeometryOnlySpec;
-	PureGeomSpec.TerrainCostProfile = nullptr;
+	PureGeomSpec.TerrainCostProfile = ClimbScalesOnlyProfile.PaletteMaxClimbScales.IsEmpty() ? nullptr : &ClimbScalesOnlyProfile;
 
 	const int32 NumCells = Field.GetNumCells();
 	TargetSlot.CellCenterFree.SetNumUninitialized(NumCells, EAllowShrinking::No);
@@ -276,7 +297,7 @@ bool FWSFTacticalPathfinder25D::PlanRoute(
 		}
 	}
 
-	const TArray<uint8>& CellFreeMap = GetOrBuildClearanceMap(Field, ObstacleField, Params.BodySpec);
+	const TArray<uint8>& CellFreeMap = GetOrBuildClearanceMap(Field, ObstacleField, EffectiveBodySpec);
 	const uint8* RESTRICT FreeData = CellFreeMap.GetData();
 
 	GScoreBuffer.SetNumUninitialized(NumCells, EAllowShrinking::No);
@@ -425,7 +446,7 @@ bool FWSFTacticalPathfinder25D::PlanRoute(
 				continue;
 			}
 
-			if (!Field.CanTraverseBetweenAdjacentCells(CurrX, CurrY, NX, NY, Params.BodySpec.MaxClimbHeightDelta))
+			if (!Params.TerrainCosts.CanTraverseSlopeBetweenCells(Field, CurrX, CurrY, NX, NY, Params.BodySpec.MaxClimbHeightDelta))
 			{
 				continue;
 			}

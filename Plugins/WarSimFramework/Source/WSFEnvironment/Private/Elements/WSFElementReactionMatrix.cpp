@@ -437,9 +437,9 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 				continue;
 			}
 
-			// Heavy rain / wetness softens dry low-ground (CliffLevel == 0 && no water) into MudBog
+			// Heavy rain / wetness softens dry low-ground soil (BaseHeight <= 80cm && no standing water) into MudBog
 			if (bHeavyRainWetness
-				&& Cell.CliffLevel == 0
+				&& Cell.BaseHeight <= 80.0f
 				&& CellWaterDepth <= KINDA_SMALL_NUMBER
 				&& !Elem.HasHydraulicStructure()
 				&& Elem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::None)

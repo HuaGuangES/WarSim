@@ -1060,35 +1060,26 @@ bool FWSFM1BattleField25DAndFlowFieldTest::RunTest(const FString& Parameters)
 {
 	using namespace WSFM1Tests;
 
-	// 1. Cliff plateau + narrow SC2-style bIsRamp choke + FWSFFlowField25D steering
+	// 1. Continuous steep-drop plateau + carved walkable slope choke + FWSFFlowField25D steering
 	{
 		FWSFBattleField25D Field;
 		Field.Initialize(32, 16, 100.0f, FVector2f::ZeroVector);
 		TestTrue(TEXT("BattleField25D is valid 32x16"), Field.IsValidGrid());
 		TestEqual(TEXT("BattleField25D has 512 cells"), Field.GetNumCells(), 512);
 
-		// Raise right half (X >= 16) to CliffLevel 1, BaseHeight = 200 cm
+		// Raise right half (X >= 16) to BaseHeight = 200 cm (200cm drop > MaxClimb=100cm -> steep impassable cliff)
 		for (int32 Y = 0; Y < 16; ++Y)
 		{
 			for (int32 X = 16; X < 32; ++X)
 			{
-				FWSFBattleCell& Cell = Field.GetCellMutable(X, Y);
-				Cell.BaseHeight = 200.0f;
-				Cell.CliffLevel = 1;
+				Field.GetCellMutable(X, Y).BaseHeight = 200.0f;
 			}
 		}
 
-		// Carve a narrow ramp choke at Y = 12 bridging CliffLevel 0 -> CliffLevel 1
+		// Carve a smooth continuous walkable slope choke at Y = 12 (0 -> 66.7 -> 133.3 -> 200cm, each step <= 66.7cm < 100cm)
 		{
-			FWSFBattleCell& RampLow = Field.GetCellMutable(15, 12);
-			RampLow.BaseHeight = 66.7f;
-			RampLow.CliffLevel = 0;
-			RampLow.bIsRamp = 1;
-
-			FWSFBattleCell& RampHigh = Field.GetCellMutable(16, 12);
-			RampHigh.BaseHeight = 133.3f;
-			RampHigh.CliffLevel = 1;
-			RampHigh.bIsRamp = 1;
+			Field.GetCellMutable(15, 12).BaseHeight = 66.7f;
+			Field.GetCellMutable(16, 12).BaseHeight = 133.3f;
 		}
 
 		constexpr float MaxClimb = 100.0f;
@@ -1129,13 +1120,13 @@ bool FWSFM1BattleField25DAndFlowFieldTest::RunTest(const FString& Parameters)
 			SampledFlow.Size() > 0.9f && SampledFlow.Y > 0.25f);
 	}
 
-	// 2. DeformHeightCircle: crater depression & mound raising with CliffLevel update
+	// 2. DeformHeightCircle: continuous crater depression & mound raising (pure BaseHeight)
 	{
 		FWSFBattleField25D DeformField;
 		DeformField.Initialize(16, 16, 100.0f, FVector2f::ZeroVector);
 
 		const FVector2f CraterCenter = DeformField.CellToWorldCenter(5, 5);
-		DeformField.DeformHeightCircle(CraterCenter, 250.0f, -120.0f, 200.0f);
+		DeformField.DeformHeightCircle(CraterCenter, 250.0f, -120.0f);
 
 		const float CenterHeight = DeformField.GetCell(5, 5).BaseHeight;
 		const float NeighborHeight = DeformField.GetCell(6, 5).BaseHeight;
@@ -1146,10 +1137,11 @@ bool FWSFM1BattleField25DAndFlowFieldTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Cell outside crater radius is untouched"), FarHeight, 0.0f, KINDA_SMALL_NUMBER);
 
 		const FVector2f MoundCenter = DeformField.CellToWorldCenter(11, 11);
-		DeformField.DeformHeightCircle(MoundCenter, 250.0f, 250.0f, 200.0f);
+		DeformField.DeformHeightCircle(MoundCenter, 250.0f, 250.0f);
 
 		TestTrue(TEXT("Mound center elevated >= 200 cm"), DeformField.GetCell(11, 11).BaseHeight >= 200.0f);
-		TestEqual(TEXT("Mound center CliffLevel updated to 1"), static_cast<int32>(DeformField.GetCell(11, 11).CliffLevel), 1);
+		TestTrue(TEXT("Mound neighbor smoothly tapers between ground and peak"),
+			DeformField.GetCell(12, 11).BaseHeight > 20.0f && DeformField.GetCell(12, 11).BaseHeight < DeformField.GetCell(11, 11).BaseHeight);
 	}
 
 	// 3. Water dam breach flooding via StepWaterFloodAutomata (WSFEnvironment-owned SoA water depth + hydraulic structures) & volume conservation
@@ -1810,21 +1802,17 @@ bool FWSFM1ObstacleShapesAndTacticalPathfinderTest::RunTest(const FString& Param
 		FWSFBattleField25D Field;
 		Field.Initialize(16, 16, 100.0f, FVector2f::ZeroVector);
 
-		// Raise upper terrace on X >= 8 (CliffLevel = 1, BaseHeight = 250cm) with a 2-cell ramp only at Y ∈ [7, 8]
+		// Raise upper terrace on X >= 8 (BaseHeight = 250cm > default 150cm walkable step) with a continuous 2-cell walkable slope at Y ∈ [7, 8]
 		for (int32 Y = 0; Y < 16; ++Y)
 		{
 			for (int32 X = 8; X < 16; ++X)
 			{
-				FWSFBattleCell& Cell = Field.GetCellMutable(X, Y);
-				Cell.CliffLevel = 1;
-				Cell.BaseHeight = 250.0f;
+				Field.GetCellMutable(X, Y).BaseHeight = 250.0f;
 			}
 		}
 		for (int32 RampY = 7; RampY <= 8; ++RampY)
 		{
-			Field.GetCellMutable(7, RampY).bIsRamp = 1;
 			Field.GetCellMutable(7, RampY).BaseHeight = 125.0f;
-			Field.GetCellMutable(8, RampY).bIsRamp = 1;
 		}
 
 		FWSFObstacleField25D ObstacleField;
@@ -1944,7 +1932,41 @@ bool FWSFM1ObstacleShapesAndTacticalPathfinderTest::RunTest(const FString& Param
 		TestTrue(TEXT("SiegeTower FlowField at (3,11) steers laterally to bypass low gate lintel"),
 			FMath::Abs(SiegeFlow.GetCellFlowVector(3, 11).Y) > 0.5f);
 
-		// (e) Tangent sliding along a 45-degree rotated OrientedBox shield wall
+		// (e) Orthogonal collision channel filtering:
+		// - Movement-only iron fence blocks infantry walking, but lets Projectile arrows & Vision rays pass right through!
+		// - Custom0-only light obstacle blocks infantry with (Movement | Custom0), while heavy ram with (Movement) ignores it!
+		const FWSFObstacleShape25D IronFence = FWSFObstacleShape25D::MakeGroundRelativeBox(
+			Field,
+			FVector2f(400.0f, 1450.0f),
+			FVector2f(20.0f, 60.0f),
+			0.0f,
+			0.0f,
+			220.0f,
+			static_cast<uint8>(EWSFObstacleCollisionLayer::Movement));
+		ObstacleField.AddObstacle(Field, IronFence);
+
+		TestFalse(TEXT("Movement-only iron fence blocks infantry walking"),
+			ObstacleField.IsFree(Field, FVector2f(400.0f, 1450.0f), InfantrySpec));
+		TestFalse(TEXT("Movement-only iron fence lets Projectile ray pass cleanly through"),
+			ObstacleField.RaycastShapes3D(FVector3f(250.0f, 1450.0f, 100.0f), FVector3f(550.0f, 1450.0f, 100.0f), WSFDefaultProjectileObstacleMask, RayHit));
+
+		const FWSFObstacleShape25D CustomBarricade = FWSFObstacleShape25D::MakeGroundRelativeCircle(
+			Field,
+			FVector2f(200.0f, 1450.0f),
+			40.0f,
+			0.0f,
+			150.0f,
+			static_cast<uint8>(EWSFObstacleCollisionLayer::Custom0));
+		ObstacleField.AddObstacle(Field, CustomBarricade);
+
+		FWSFMovementBodySpec InfantryWithCustom0 = InfantrySpec;
+		InfantryWithCustom0.BlockingLayerMask = WSFDefaultSolidObstacleMask | static_cast<uint8>(EWSFObstacleCollisionLayer::Custom0);
+		TestFalse(TEXT("Infantry opting into Custom0 channel is blocked by Custom0 obstacle"),
+			ObstacleField.IsFree(Field, FVector2f(200.0f, 1450.0f), InfantryWithCustom0));
+		TestTrue(TEXT("Heavy ram querying Movement-only ignores Custom0 obstacle"),
+			ObstacleField.IsFree(Field, FVector2f(200.0f, 1450.0f), SiegeTowerSpec));
+
+		// (f) Tangent sliding along a 45-degree rotated OrientedBox shield wall
 		const FWSFObstacleShape25D AngledShieldWall = FWSFObstacleShape25D::MakeGroundRelativeBox(
 			Field,
 			FVector2f(300.0f, 700.0f),
@@ -2100,7 +2122,7 @@ bool FWSFM1ObstacleShapesAndTacticalPathfinderTest::RunTest(const FString& Param
 					0.0f,
 					0.0f,
 					300.0f,
-					static_cast<uint8>(EWSFObstacleCollisionLayer::StaticStructure)));
+					WSFDefaultFullObstacleLayers));
 		};
 
 		AddStaticWallBox(FVector2f(200.0f, 400.0f), FVector2f(800.0f, 500.0f));
@@ -2144,6 +2166,127 @@ bool FWSFM1ObstacleShapesAndTacticalPathfinderTest::RunTest(const FString& Param
 			Pathfinder.PlanEscapeFromShape(Field, ObstacleField, TunnelCollapse, FVector2f(450.0f, 550.0f), SoldierSpec, {}, EscapePlan)
 			== EWSFEscapeOutcome::TrappedByTerrain);
 		TestFalse(TEXT("TrappedByTerrain reports bHasTerrainExit == false"), EscapePlan.bHasTerrainExit);
+	}
+
+	// 4. Per-Unit MaxWalkableSlopeDegrees x Per-Surface PaletteMaxClimbScales (Single ObstacleField + FlowField + TacticalPathfinder consistency)
+	{
+		FWSFBattleField25D SlopeField;
+		SlopeField.Initialize(12, 10, 100.0f, FVector2f::ZeroVector);
+
+		// Terrain palettes:
+		// 0 = Plain (Scale 1.0), 1 = SlipperyMud (Scale 0.6), 2 = StoneRoad (Scale 1.3)
+		// Build a north-south ridge step between X=5 and X=6:
+		// - Y in [0..2]: Plain, step = +60cm (~31 deg)
+		// - Y in [3..5]: SlipperyMud, step = +60cm (~31 deg)
+		// - Y in [6..9]: StoneRoad, step = +84cm (~40 deg)
+		for (int32 Y = 0; Y < 10; ++Y)
+		{
+			const uint8 PaletteIdx = (Y <= 2) ? 0 : ((Y <= 5) ? 1 : 2);
+			const float RidgeHeight = (Y <= 5) ? 60.0f : 84.0f;
+			for (int32 X = 0; X < 12; ++X)
+			{
+				FWSFBattleCell& Cell = SlopeField.GetCellMutable(X, Y);
+				Cell.TerrainPaletteIndex = PaletteIdx;
+				Cell.BaseHeight = (X >= 6) ? RidgeHeight : 0.0f;
+			}
+		}
+
+		// Rebuild ONE single ObstacleField (default MinSlopeBarrierHeightStep = 25cm) shared across all unit archetypes!
+		FWSFObstacleField25D SharedObstacles;
+		SharedObstacles.RebuildFromField(SlopeField);
+
+		const float ClimbScales[3] = { 1.0f, 0.6f, 1.3f };
+		FWSFNavTerrainCostProfile SharedTerrainProfile;
+		SharedTerrainProfile.PaletteMaxClimbScales = TConstArrayView<float>(ClimbScales, 3);
+
+		// Deterministic angle -> height conversion sanity check
+		const float RamMaxClimb = FWSFNavTerrainCostProfile::SlopeDegreesToMaxClimbHeight(18.0f, 100.0f);
+		const float CavMaxClimb = FWSFNavTerrainCostProfile::SlopeDegreesToMaxClimbHeight(35.0f, 100.0f);
+		const float MtnMaxClimb = FWSFNavTerrainCostProfile::SlopeDegreesToMaxClimbHeight(50.0f, 100.0f);
+		TestTrue(TEXT("18 deg on 100cm cell converts to ~32.5cm"), RamMaxClimb > 31.5f && RamMaxClimb < 33.5f);
+		TestTrue(TEXT("35 deg on 100cm cell converts to ~70.0cm"), CavMaxClimb > 69.0f && CavMaxClimb < 71.0f);
+		TestTrue(TEXT("50 deg on 100cm cell converts to ~119.2cm"), MtnMaxClimb > 118.0f && MtnMaxClimb < 120.5f);
+
+		FWSFMovementBodySpec SiegeRamSpec;
+		SiegeRamSpec.Radius = 30.0f;
+		SiegeRamSpec.SetMaxWalkableSlopeDegrees(18.0f, 100.0f);
+		SiegeRamSpec.TerrainCostProfile = &SharedTerrainProfile;
+
+		FWSFMovementBodySpec HeavyCavSpec;
+		HeavyCavSpec.Radius = 30.0f;
+		HeavyCavSpec.SetMaxWalkableSlopeDegrees(35.0f, 100.0f);
+		HeavyCavSpec.TerrainCostProfile = &SharedTerrainProfile;
+
+		FWSFMovementBodySpec MountainInfSpec;
+		MountainInfSpec.Radius = 30.0f;
+		MountainInfSpec.SetMaxWalkableSlopeDegrees(50.0f, 100.0f);
+		MountainInfSpec.TerrainCostProfile = &SharedTerrainProfile;
+
+		// (a) Single ObstacleField dynamically filters per unit & per surface!
+		// Plain 31 deg (60cm): SiegeRam blocked (32.5 < 60), HeavyCav clear (70.0 >= 60), MountainInf clear (119.2 >= 60)
+		TestFalse(TEXT("SiegeRam (18 deg) is blocked by 31 deg plain slope"),
+			SharedObstacles.IsCorridorClear(SlopeField, FVector2f(450.0f, 150.0f), FVector2f(750.0f, 150.0f), SiegeRamSpec));
+		TestTrue(TEXT("HeavyCavalry (35 deg) climbs 31 deg plain slope cleanly"),
+			SharedObstacles.IsCorridorClear(SlopeField, FVector2f(450.0f, 150.0f), FVector2f(750.0f, 150.0f), HeavyCavSpec));
+
+		// SlipperyMud 31 deg (60cm, scale 0.6): HeavyCav blocked (42.0 < 60), MountainInf still climbs (71.5 >= 60)!
+		TestFalse(TEXT("HeavyCavalry (35 deg) slips & is blocked on 31 deg slippery mud slope (scale 0.6 -> 42cm < 60cm)"),
+			SharedObstacles.IsCorridorClear(SlopeField, FVector2f(450.0f, 450.0f), FVector2f(750.0f, 450.0f), HeavyCavSpec));
+		TestTrue(TEXT("MountainInfantry (50 deg) still climbs 31 deg slippery mud slope (scale 0.6 -> 71.5cm >= 60cm)"),
+			SharedObstacles.IsCorridorClear(SlopeField, FVector2f(450.0f, 450.0f), FVector2f(750.0f, 450.0f), MountainInfSpec));
+
+		// StoneRoad 40 deg (84cm, scale 1.3): SiegeRam blocked (42.2 < 84), HeavyCav climbs thanks to stone steps (91.0 >= 84)!
+		TestFalse(TEXT("SiegeRam (18 deg) is blocked even on 40 deg stone steps (42.2 < 84)"),
+			SharedObstacles.IsCorridorClear(SlopeField, FVector2f(450.0f, 750.0f), FVector2f(750.0f, 750.0f), SiegeRamSpec));
+		TestTrue(TEXT("HeavyCavalry (35 deg) climbs 40 deg stone-stepped road (scale 1.3 -> 91cm >= 84cm)"),
+			SharedObstacles.IsCorridorClear(SlopeField, FVector2f(450.0f, 750.0f), FVector2f(750.0f, 750.0f), HeavyCavSpec));
+
+		// (b) FlowField consistency on the same ridge (Goal on high ground behind SlipperyMud at (9, 4))
+		const FIntPoint RidgeGoal(9, 4);
+		FWSFFlowField25D RamFlow, CavFlow, MtnFlow;
+
+		FWSFFlowFieldCostParams RamFlowParams;
+		RamFlowParams.TerrainCosts = SharedTerrainProfile;
+		RamFlowParams.SetMaxWalkableSlopeDegrees(18.0f, 100.0f);
+		RamFlow.GenerateFlowField(SlopeField, MakeArrayView(&RidgeGoal, 1), RamFlowParams);
+		TestFalse(TEXT("SiegeRam FlowField cannot reach high ground from valley (3,4)"), RamFlow.IsCellReachable(3, 4));
+
+		FWSFFlowFieldCostParams CavFlowParams;
+		CavFlowParams.TerrainCosts = SharedTerrainProfile;
+		CavFlowParams.SetMaxWalkableSlopeDegrees(35.0f, 100.0f);
+		CavFlow.GenerateFlowField(SlopeField, MakeArrayView(&RidgeGoal, 1), CavFlowParams);
+		TestTrue(TEXT("HeavyCavalry FlowField reaches (9,4) by detouring off SlipperyMud onto Plain/StoneRoad"), CavFlow.IsCellReachable(3, 4));
+		TestTrue(TEXT("HeavyCavalry at foot of SlipperyMud (5,4) steers laterally (|Y| > 0.3) instead of straight +X"),
+			FMath::Abs(CavFlow.GetCellFlowVector(5, 4).Y) > 0.3f);
+
+		FWSFFlowFieldCostParams MtnFlowParams;
+		MtnFlowParams.TerrainCosts = SharedTerrainProfile;
+		MtnFlowParams.SetMaxWalkableSlopeDegrees(50.0f, 100.0f);
+		MtnFlow.GenerateFlowField(SlopeField, MakeArrayView(&RidgeGoal, 1), MtnFlowParams);
+		TestTrue(TEXT("MountainInfantry at foot of SlipperyMud (5,4) marches straight +X over muddy slope"),
+			MtnFlow.GetCellFlowVector(5, 4).X > 0.85f);
+
+		// (c) TacticalPathfinder consistency & LRU clearance cache separation across different slope limits
+		FWSFTacticalPathfinder25D SlopePathfinder;
+		SlopePathfinder.ReserveForGrid(12, 10);
+
+		FWSFTacticalPathParams CavPathParams;
+		CavPathParams.BodySpec = HeavyCavSpec;
+		CavPathParams.TerrainCosts = SharedTerrainProfile;
+
+		FWSFTacticalPathParams MtnPathParams;
+		MtnPathParams.BodySpec = MountainInfSpec;
+		MtnPathParams.TerrainCosts = SharedTerrainProfile;
+
+		FWSFTacticalRoute25D CavRoute, MtnRoute;
+		TestTrue(TEXT("HeavyCavalry tactical A* detours around SlipperyMud 31 deg slope"),
+			SlopePathfinder.PlanRoute(SlopeField, SharedObstacles, FVector2f(450.0f, 450.0f), FVector2f(750.0f, 450.0f), CavPathParams, CavRoute));
+		TestTrue(TEXT("HeavyCavalry detour uses >= 2 waypoints (not direct through mud)"), CavRoute.Waypoints.Num() >= 2);
+
+		TestTrue(TEXT("MountainInfantry tactical A* climbs directly over SlipperyMud 31 deg slope"),
+			SlopePathfinder.PlanRoute(SlopeField, SharedObstacles, FVector2f(450.0f, 450.0f), FVector2f(750.0f, 450.0f), MtnPathParams, MtnRoute));
+		TestTrue(TEXT("MountainInfantry climbs straight over SlipperyMud slope in 1 direct segment (distinct LRU cache entry!)"),
+			MtnRoute.IsSuccess() && MtnRoute.Waypoints.Num() == 1);
 	}
 
 	return true;

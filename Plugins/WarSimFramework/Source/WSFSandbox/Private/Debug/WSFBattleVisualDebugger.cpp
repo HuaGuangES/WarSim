@@ -618,7 +618,9 @@ namespace WSFVisualDebugInternal
 				const FWSFBattleCell& Cell = Field.GetCell(Cx, Cy);
 				const FWSFCellElementState& CellElem = Sim.GetCellElement(Cx, Cy);
 				const bool bCellBlocked = Sim.IsCellBlockedForGround(Cx, Cy);
-				const bool bDrawCellOutline = Cell.bIsRamp || bCellBlocked;
+				const float CellSlope = Field.SampleSlopeGradient(Field.CellToWorldCenter(Cx, Cy)).Size();
+				const bool bIsWalkableSlope = !bCellBlocked && (CellSlope > 0.35f && CellSlope <= 1.50f);
+				const bool bDrawCellOutline = bIsWalkableSlope || bCellBlocked;
 				const bool bSampleFlowArrow = bFlowValid && ((Cx & 1) == 0) && ((Cy & 1) == 0);
 
 				if (!bDrawCellOutline && !bSampleFlowArrow)
@@ -636,14 +638,14 @@ namespace WSFVisualDebugInternal
 					continue;
 				}
 
-				// 1. SC2 Ramp (Green) and Blocked / WaterDam (Red) Cell Outlines
+				// 1. Walkable Slope (Green) and Blocked / WaterDam (Red) Cell Outlines
 				if (bDrawCellOutline)
 				{
 					FLinearColor OutlineColor(0.96f, 0.16f, 0.14f, 0.84f);
 					float OutlineThickness = 1.7f;
 					float OutlineZ = SurfaceZ;
 
-					if (Cell.bIsRamp && !bCellBlocked)
+					if (bIsWalkableSlope)
 					{
 						OutlineColor = FLinearColor(0.16f, 0.96f, 0.38f, 0.86f);
 						OutlineThickness = 1.9f;
@@ -828,20 +830,17 @@ namespace WSFVisualDebugInternal
 
 				if (BaseRange > 20.0f)
 				{
-					int32 CliffTier = 0;
+					float ElevBonusTiers = 0.0f;
 					if (bValidGrid)
 					{
-						const FIntPoint AnchorCell = Field.WorldToCell(Squad.AnchorPos2D);
-						if (Field.IsValidCell(AnchorCell))
-						{
-							CliffTier = Field.GetCell(AnchorCell).CliffLevel;
-						}
+						const float AnchorHeight = Field.SampleGroundHeight(Squad.AnchorPos2D);
+						ElevBonusTiers = FMath::Clamp(AnchorHeight / 200.0f, 0.0f, 3.0f);
 					}
 
 					const float HighGroundBonusPerCliff = Sim.GetRuleConfig()
 						? Sim.GetRuleConfig()->HighGroundRangeBonusPerCliff
 						: 0.15f;
-					const float EffectiveRange3D = BaseRange * (1.0f + static_cast<float>(CliffTier) * HighGroundBonusPerCliff);
+					const float EffectiveRange3D = BaseRange * (1.0f + ElevBonusTiers * HighGroundBonusPerCliff);
 
 					const FLinearColor RangeRingColor = (Squad.TrajectoryType == EWSFProjectileTrajectory::DirectFlat)
 						? FLinearColor(0.20f, 0.95f, 1.00f, 0.92f)
@@ -860,7 +859,7 @@ namespace WSFVisualDebugInternal
 						GCircleLUT.Ring36,
 						FPrecomputedUnitCircle::LargeRingSegs);
 
-					if (CliffTier > 0 && EffectiveRange3D > BaseRange + 10.0f)
+					if (ElevBonusTiers > 0.05f && EffectiveRange3D > BaseRange + 10.0f)
 					{
 						DrawTerrainCircle3D(
 							Canvas,

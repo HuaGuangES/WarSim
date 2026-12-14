@@ -507,14 +507,12 @@ bool FWSFM2DualTrajectoryAndMidnightIlluminationTest::RunTest(const FString& Par
 			FWSFBattleField25D RidgeField;
 			RidgeField.Initialize(44, 20, 100.0f, FVector2f(-2200.0f, -1000.0f));
 
-			// Raise an intervening CliffLevel=1 ridge wall across X in [-200 .. +200] (Cx 20..23), BaseHeight = 190cm
+			// Raise an intervening ridge wall across X in [-200 .. +200] (Cx 20..23), BaseHeight = 190cm
 			for (int32 Cy = 0; Cy < 20; ++Cy)
 			{
 				for (int32 Cx = 20; Cx <= 23; ++Cx)
 				{
-					FWSFBattleCell& RidgeCell = RidgeField.GetCellMutable(Cx, Cy);
-					RidgeCell.BaseHeight = 190.0f;
-					RidgeCell.CliffLevel = 1;
+					RidgeField.GetCellMutable(Cx, Cy).BaseHeight = 190.0f;
 				}
 			}
 
@@ -855,7 +853,6 @@ bool FWSFM2Environment4SubSolversToggleAndRay25DTest::RunTest(const FString& Par
 		for (int32 Y = 0; Y < 10; ++Y)
 		{
 			Field.GetCellMutable(10, Y).BaseHeight = 260.0f;
-			Field.GetCellMutable(10, Y).CliffLevel = 1;
 		}
 
 		float HitFrac = 1.0f;

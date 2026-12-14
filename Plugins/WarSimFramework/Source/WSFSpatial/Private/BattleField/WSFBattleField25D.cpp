@@ -125,12 +125,6 @@ bool FWSFBattleField25D::CanTraverseBetweenAdjacentCells(
 	const FWSFBattleCell& FromCell = Cells[FromY * GridWidth + FromX];
 	const FWSFBattleCell& ToCell = Cells[ToY * GridWidth + ToX];
 
-	const int32 CliffDiff = FMath::Abs(static_cast<int32>(ToCell.CliffLevel) - static_cast<int32>(FromCell.CliffLevel));
-	if (CliffDiff > 1 || (CliffDiff == 1 && !FromCell.bIsRamp && !ToCell.bIsRamp))
-	{
-		return false;
-	}
-
 	if (MaxClimbHeightDelta >= 0.0f)
 	{
 		const float HeightDiff = FMath::Abs(ToCell.BaseHeight - FromCell.BaseHeight);
@@ -146,8 +140,7 @@ bool FWSFBattleField25D::CanTraverseBetweenAdjacentCells(
 bool FWSFBattleField25D::DeformHeightCircle(
 	FVector2f WorldCenter,
 	float WorldRadius,
-	float HeightDelta,
-	float CliffStepHeight)
+	float HeightDelta)
 {
 	if (!IsValidGrid() || WorldRadius <= KINDA_SMALL_NUMBER || FMath::IsNearlyZero(HeightDelta))
 	{
@@ -169,8 +162,6 @@ bool FWSFBattleField25D::DeformHeightCircle(
 
 	const float RadiusSq = WorldRadius * WorldRadius;
 	const float InvRadius = 1.0f / WorldRadius;
-	const bool bUpdateCliffTier = (CliffStepHeight > KINDA_SMALL_NUMBER);
-	const float InvCliffStep = bUpdateCliffTier ? (1.0f / CliffStepHeight) : 0.0f;
 
 	bool bAnyCellChanged = false;
 
@@ -197,12 +188,6 @@ bool FWSFBattleField25D::DeformHeightCircle(
 			FWSFBattleCell& Cell = Cells[RowOffset + X];
 			Cell.BaseHeight += AppliedDelta;
 			bAnyCellChanged = true;
-
-			if (bUpdateCliffTier && !Cell.bIsRamp)
-			{
-				const int32 NewTier = FMath::FloorToInt(FMath::Max(0.0f, Cell.BaseHeight) * InvCliffStep);
-				Cell.CliffLevel = static_cast<uint8>(FMath::Clamp(NewTier, 0, 255));
-			}
 		}
 	}
 

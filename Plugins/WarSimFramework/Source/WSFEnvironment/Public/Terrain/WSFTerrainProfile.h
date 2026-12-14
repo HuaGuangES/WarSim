@@ -72,13 +72,11 @@ class WSFENVIRONMENT_API FWSFTerrainDeformSolver
 {
 public:
 	/**
-	 * Smoothly deforms BaseHeight (and updates discrete CliffLevel on non-ramp cells when CliffStepHeight > 0)
-	 * within a circular disc, returning true if any cell was modified.
+	 * Smoothly deforms continuous BaseHeight within a circular disc, returning true if any cell was modified.
 	 */
 	static bool ApplyCraterOrMound(
 		FWSFBattleField25D& Field,
 		FVector2f WorldCenter,
 		float WorldRadius,
-		float HeightDelta,
-		float CliffStepHeight = 200.0f);
+		float HeightDelta);
 };

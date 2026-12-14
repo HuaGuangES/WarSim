@@ -8,57 +8,42 @@
 
 /**
  * @file WSFBattleField25D.h
- * @brief 战术单局纯空间 2.5D 可形变战场高度场底座（仅包含连续地表高程、星际 2 离散悬崖/斜坡、地形调色板索引与精确 2D 网格 DDA 棱线射线检测）。
+ * @brief 战术单局纯空间 2.5D 可形变连续高度场底座（仅包含连续地表高程、地形调色板索引、连续陡坡通行判定与精确 2D 网格 DDA 棱线射线检测）。
  *
  * 架构纯洁性契约：
- * - 本文件零水文（水深/水坝/结冰）、零环境照明（篝火）、零元素（浓烟）、零动态障碍标志位污染；
- * - 静态地形不可通行由地形调色板代价（<= 0）与 CliffLevel 悬崖层级表达；
- * - 动态/亚格三维障碍体由 FWSFObstacleField25D（带 [BottomZ, TopZ]）统一管理；
+ * - 本文件零离散阶梯平面束缚（无缝兼容任意 UE Landscape 自然起伏地形与人工高台斜坡），零水文/光照/烟雾/动态障碍污染；
+ * - 静态地形不可通行由地形调色板代价（<= 0）与相邻格连续高差阈值（MaxClimbHeightDelta）共同驱动；
+ * - 动态/亚格三维障碍体由 FWSFObstacleField25D（带 [BottomZ, TopZ] 与纯物理通道掩码）统一管理；
  * - 水深、冰面、火光、浓烟等自然环境图层全部归由 WSFEnvironment 以平行 SoA 数组托管。
  */
 
 /**
- * 2.5D 战术战场高度场极致紧凑单格记录（仅 8 字节，单个 64B 缓存行可容纳 8 个格子）。
+ * 2.5D 战术战场连续高度场极致紧凑单格记录（仅 8 字节，单个 64B 缓存行可容纳 8 个格子）。
  */
 USTRUCT(BlueprintType)
 struct WSFSPATIAL_API FWSFBattleCell
 {
 	GENERATED_BODY()
 
-	/** 地表基础高程（单位：UE 厘米 cm）。 */
+	/** 地表基础高程（单位：UE 厘米 cm，支持任意连绵起伏与战时平滑形变）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|BattleField")
 	float BaseHeight = 0.0f;
-
-	/** 星际争霸 2 式离散悬崖层级（不同层级之间仅允许通过 bIsRamp 斜坡格跨越）。 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|BattleField")
-	uint8 CliffLevel = 0;
 
 	/** 指向当前战局 TerrainPalette 地形配置资产数组的紧凑 O(1) 索引（静态通行代价与不可通行岩壁均由此驱动）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|BattleField")
 	uint8 TerrainPaletteIndex = 0;
 
-	/** 是否为连接相邻悬崖层级的斜坡通行格。 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|BattleField")
-	uint8 bIsRamp : 1;
-
-	FWSFBattleCell()
-		: bIsRamp(0)
-	{
-	}
-
 	/** 将单格纯空间几何状态写入确定性校验指纹。 */
 	void AppendChecksum(FWSFChecksum& Checksum) const
 	{
 		Checksum.AddFloat(BaseHeight);
-		Checksum.AddUInt8(CliffLevel);
 		Checksum.AddUInt8(TerrainPaletteIndex);
-		Checksum.AddBool(bIsRamp != 0);
 	}
 };
 
 /**
  * 连续内存行优先 2.5D 战术战场空间高度场。
- * 提供 O(1) 网格寻址、双线性地表高程与坡度梯度采样、星际 2 悬崖斜坡邻接通行判定、
+ * 提供 O(1) 网格寻址、双线性地表高程与坡度梯度采样、连续陡坡邻接通行判定、
  * 战时弹坑/土垒平滑高程形变，以及基于精确 2D 网格 DDA 步进的零漏检 3D 地表棱线射线遮挡查询。
  */
 USTRUCT(BlueprintType)
@@ -180,8 +165,7 @@ public:
 	FVector2f SampleSlopeGradient(FVector2f WorldPos2D) const;
 
 	/**
-	 * 星际争霸 2 式相邻格（含对角邻格）悬崖/斜坡通行判定：
-	 * - 若两格 CliffLevel 差值 > 1，或差值 == 1 但两端均非斜坡（!bIsRamp），返回 false；
+	 * 相邻格（含对角邻格）纯连续坡度高差通行判定：
 	 * - 若 |To.BaseHeight - From.BaseHeight| > MaxClimbHeightDelta（>=0 时启用），返回 false。
 	 */
 	bool CanTraverseBetweenAdjacentCells(
@@ -189,18 +173,16 @@ public:
 		int32 FromY,
 		int32 ToX,
 		int32 ToY,
-		float MaxClimbHeightDelta) const;
+		float MaxClimbHeightDelta = 150.0f) const;
 
 	/**
-	 * 在圆形区域内按 SmoothStep 径向平滑抬升或下陷地表 BaseHeight（如巨石砸坑、土垒隆起），
-	 * 当 CliffStepHeight > 0 时自动同步更新非斜坡格的离散 CliffLevel。
-	 * @return 若至少有 1 个格子的高程或悬崖层级发生实质改变，返回 true（供上层触发动态网格、障碍屏障与流场脏刷新）。
+	 * 在圆形区域内按 SmoothStep 径向平滑抬升或下陷地表 BaseHeight（如巨石砸坑、土垒隆起）。
+	 * @return 若至少有 1 个格子的高程发生实质改变，返回 true（供上层触发动态网格、陡坡屏障与流场脏刷新）。
 	 */
 	bool DeformHeightCircle(
 		FVector2f WorldCenter,
 		float WorldRadius,
-		float HeightDelta,
-		float CliffStepHeight = 200.0f);
+		float HeightDelta);
 
 	/**
 	 * 基于精确 2D 网格 DDA（Amanatides & Woo Fast Voxel Traversal）的三维线段 [Start3D -> End3D] 纯地表高程棱线遮挡射线检测：

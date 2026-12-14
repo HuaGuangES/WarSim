@@ -18,10 +18,14 @@
 namespace WSFBattleSimInternal
 {
 	inline constexpr float DefaultMaxClimbDelta = 150.0f;
+	/** 连续高打低战术优势的基准高差单位（每高出 200cm 折算为 1 档连续高地加成）。 */
+	inline constexpr float HighGroundElevationUnitCm = 200.0f;
 	inline constexpr float DeepWaterImpassableDepth = 120.0f;
 	inline constexpr float ProjectileGravityZ = 980.0f;
 	inline constexpr float EnvAutomataIntervalSeconds = 0.2f; // 5Hz natural physics step
 	inline constexpr float FlowFieldRefreshIntervalSeconds = 0.5f;
+	/** WSFBattle 业务层对 WSFSpatial 自定义碰撞位 Custom0 的约定：标记可被破障/爆破技能移除的动态障碍。 */
+	inline constexpr uint8 DestructibleObstacleLayerBit = static_cast<uint8>(EWSFObstacleCollisionLayer::Custom0);
 
 	// ========================================================================
 	// 2D / 2.5D Deterministic Geometry & Angle Helpers

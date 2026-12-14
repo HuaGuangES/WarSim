@@ -90,15 +90,13 @@ namespace WSFDemoBuilderInternal
 				{
 					FWSFBattleCell& Cell = Field.GetCellMutable(Cx, Cy);
 					Cell.BaseHeight = PlateauHeight;
-					Cell.CliffLevel = 1;
-					Cell.bIsRamp = 0;
 					Cell.TerrainPaletteIndex = PlateauPaletteIndex;
 				}
 			}
 		}
 	}
 
-	/** Stamps a 2-cell-deep SC2 ramp along X bridging CliffLevel 1 (HighCellX) down to CliffLevel 0 (LowCellX). */
+	/** Stamps a smooth 2-cell continuous ramp along X bridging 220cm plateau (HighCellX) down to 0cm valley floor (LowCellX). */
 	static void StampHorizontalSC2Ramp(
 		FWSFBattleField25D& Field,
 		int32 HighCellX,
@@ -114,22 +112,18 @@ namespace WSFDemoBuilderInternal
 			{
 				FWSFBattleCell& HighRamp = Field.GetCellMutable(HighCellX, Cy);
 				HighRamp.BaseHeight = 148.0f;
-				HighRamp.CliffLevel = 1;
-				HighRamp.bIsRamp = 1;
 				HighRamp.TerrainPaletteIndex = HighPaletteIdx;
 			}
 			if (Field.IsValidCell(LowCellX, Cy))
 			{
 				FWSFBattleCell& LowRamp = Field.GetCellMutable(LowCellX, Cy);
 				LowRamp.BaseHeight = 74.0f;
-				LowRamp.CliffLevel = 0;
-				LowRamp.bIsRamp = 1;
 				LowRamp.TerrainPaletteIndex = LowPaletteIdx;
 			}
 		}
 	}
 
-	/** Stamps a 2-cell-deep SC2 ramp along Y bridging CliffLevel 1 (HighCellY) down to CliffLevel 0 (LowCellY). */
+	/** Stamps a smooth 2-cell continuous ramp along Y bridging 220cm plateau (HighCellY) down to 0cm valley floor (LowCellY). */
 	static void StampVerticalSC2Ramp(
 		FWSFBattleField25D& Field,
 		int32 MinX,
@@ -145,16 +139,12 @@ namespace WSFDemoBuilderInternal
 			{
 				FWSFBattleCell& HighRamp = Field.GetCellMutable(Cx, HighCellY);
 				HighRamp.BaseHeight = 148.0f;
-				HighRamp.CliffLevel = 1;
-				HighRamp.bIsRamp = 1;
 				HighRamp.TerrainPaletteIndex = HighPaletteIdx;
 			}
 			if (Field.IsValidCell(Cx, LowCellY))
 			{
 				FWSFBattleCell& LowRamp = Field.GetCellMutable(Cx, LowCellY);
 				LowRamp.BaseHeight = 74.0f;
-				LowRamp.CliffLevel = 0;
-				LowRamp.bIsRamp = 1;
 				LowRamp.TerrainPaletteIndex = LowPaletteIdx;
 			}
 		}
@@ -295,9 +285,7 @@ void FWSFDemoBattleScenarioBuilder::BuildBowangFieldAndTerrainPalette(
 	// Initialize 120 x 56 grid centered around (0, 0) -> Origin2D = (-6000.0f, -2800.0f)
 	FWSFBattleCell DefaultPlainCell;
 	DefaultPlainCell.BaseHeight = 0.0f;
-	DefaultPlainCell.CliffLevel = 0;
 	DefaultPlainCell.TerrainPaletteIndex = PaletteIdx_Plain;
-	DefaultPlainCell.bIsRamp = 0;
 
 	OutField.Initialize(120, 56, 100.0f, FVector2f(-6000.0f, -2800.0f), DefaultPlainCell);
 
@@ -354,8 +342,6 @@ void FWSFDemoBattleScenarioBuilder::BuildBowangFieldAndTerrainPalette(
 		{
 			FWSFBattleCell& RiverCell = OutField.GetCellMutable(Cx, Cy);
 			RiverCell.BaseHeight = -35.0f;
-			RiverCell.CliffLevel = 0;
-			RiverCell.bIsRamp = 0;
 			RiverCell.TerrainPaletteIndex = PaletteIdx_RiverFord;
 		}
 	}
@@ -368,8 +354,6 @@ void FWSFDemoBattleScenarioBuilder::BuildBowangFieldAndTerrainPalette(
 		{
 			FWSFBattleCell& ResCell = OutField.GetCellMutable(Cx, Cy);
 			ResCell.BaseHeight = 45.0f;
-			ResCell.CliffLevel = 0;
-			ResCell.bIsRamp = 0;
 			ResCell.TerrainPaletteIndex = PaletteIdx_RiverFord;
 		}
 	}
@@ -396,9 +380,6 @@ void FWSFDemoBattleScenarioBuilder::BuildBowangFieldAndTerrainPalette(
 	for (int32 Cx = 47; Cx <= 72; ++Cx)
 	{
 		FWSFBattleCell& DamRowCell = OutField.GetCellMutable(Cx, 44);
-		DamRowCell.CliffLevel = 0;
-		DamRowCell.bIsRamp = 0;
-
 		if (Cx >= 55 && Cx <= 64)
 		{
 			DamRowCell.BaseHeight = -15.0f;

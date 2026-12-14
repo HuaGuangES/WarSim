@@ -26,33 +26,51 @@ struct WSFSPATIAL_API FWSFObstacleId
 };
 
 /**
- * 亚格三维形状物理碰撞通道位标志（取代旧的网格级 EWSFCellObstacleFlags，与地形底板彻底解耦）。
+ * 亚格三维形状纯物理碰撞通道位掩码（题材无关，对齐 PhysX / UE Collision Channel 正交思路）：
+ * - Bit 0~2 为标准物理交互通道（实体移动 / 弹道射线 / 视线探测），可任意按位或组合；
+ *   例如：城墙/落石堆 = Movement | Projectile | Vision；多孔铁栅栏 = Movement；透明防箭盾 = Projectile；
+ * - Bit 3~7（Custom0~Custom4）预留给具体游戏/上层模块自由语义映射（例如：轻型可碾压障碍、可破障标记、反特定兵种屏障等）。
  */
 UENUM(BlueprintType, Meta = (Bitflags, UseEnumValuesAsMaskValuesInEditor = "true"))
 enum class EWSFObstacleCollisionLayer : uint8
 {
-	None             = 0 UMETA(Hidden),
-	/** 静态刚体结构（永久城墙、不可摧毁巨石、门楼门楣、岩柱）。 */
-	StaticStructure  = 1 << 0,
-	/** 动态可交互/可摧毁刚体（城门、蓄水坝实体、土墙、落石堆）。 */
-	DynamicStructure = 1 << 1,
-	/** 轻型可破障路障（拒马、鹿角、木栅，重型冲车/攻城巨兽可按掩码忽略或碾毁）。 */
-	LightBarricade   = 1 << 2,
-	/** 仅弹道/视线遮挡体（如不阻碍地面行军的特殊半透屏障）。 */
-	ProjectileOnly   = 1 << 3
+	None       = 0 UMETA(Hidden),
+	/** 实体移动阻挡通道（常规地面/步行/车辆等实体运动裁剪与寻路阻挡）。 */
+	Movement   = 1 << 0,
+	/** 弹道射线阻挡通道（平射/抛射三维射线求交）。 */
+	Projectile = 1 << 1,
+	/** 视线探测阻挡通道（LOS 视觉遮蔽检测）。 */
+	Vision     = 1 << 2,
+	/** 题材/玩法自定义物理通道 0（由上层业务模块自由定义语义）。 */
+	Custom0    = 1 << 3,
+	/** 题材/玩法自定义物理通道 1（由上层业务模块自由定义语义）。 */
+	Custom1    = 1 << 4,
+	/** 题材/玩法自定义物理通道 2（由上层业务模块自由定义语义）。 */
+	Custom2    = 1 << 5,
+	/** 题材/玩法自定义物理通道 3（由上层业务模块自由定义语义）。 */
+	Custom3    = 1 << 6,
+	/** 题材/玩法自定义物理通道 4（由上层业务模块自由定义语义）。 */
+	Custom4    = 1 << 7
 };
 ENUM_CLASS_FLAGS(EWSFObstacleCollisionLayer);
 
-/** 默认地面实体碰撞通道掩码（静态刚体 | 动态刚体 | 轻型路障）。 */
+/** 默认实体移动阻挡查询掩码（Movement）。 */
 inline constexpr uint8 WSFDefaultSolidObstacleMask =
-	static_cast<uint8>(EWSFObstacleCollisionLayer::StaticStructure)
-	| static_cast<uint8>(EWSFObstacleCollisionLayer::DynamicStructure)
-	| static_cast<uint8>(EWSFObstacleCollisionLayer::LightBarricade);
+	static_cast<uint8>(EWSFObstacleCollisionLayer::Movement);
 
-/** 默认三维弹道/视线碰撞通道掩码（静态刚体 | 动态刚体 | 轻型路障 | 弹道遮挡体）。 */
+/** 默认三维弹道阻挡查询掩码（Projectile）。 */
 inline constexpr uint8 WSFDefaultProjectileObstacleMask =
-	WSFDefaultSolidObstacleMask
-	| static_cast<uint8>(EWSFObstacleCollisionLayer::ProjectileOnly);
+	static_cast<uint8>(EWSFObstacleCollisionLayer::Projectile);
+
+/** 默认视线遮蔽查询掩码（Vision）。 */
+inline constexpr uint8 WSFDefaultVisionObstacleMask =
+	static_cast<uint8>(EWSFObstacleCollisionLayer::Vision);
+
+/** 默认全阻挡刚体障碍所属通道掩码（同时阻挡实体移动、弹道与视线）。 */
+inline constexpr uint8 WSFDefaultFullObstacleLayers =
+	static_cast<uint8>(EWSFObstacleCollisionLayer::Movement)
+	| static_cast<uint8>(EWSFObstacleCollisionLayer::Projectile)
+	| static_cast<uint8>(EWSFObstacleCollisionLayer::Vision);
 
 /**
  * 亚格三维基本形状障碍几何类别。
@@ -103,17 +121,9 @@ struct WSFSPATIAL_API FWSFObstacleShape25D
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Obstacle")
 	float TopZ = 300.0f;
 
-	/** 所属纯物理碰撞通道掩码（EWSFObstacleCollisionLayer，默认 DynamicStructure）。 */
+	/** 所属纯物理碰撞通道掩码（EWSFObstacleCollisionLayer 的单一真相源，默认同时开启 Movement | Projectile | Vision）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Obstacle", Meta = (Bitmask, BitmaskEnum = "/Script/WSFSpatial.EWSFObstacleCollisionLayer"))
-	uint8 CollisionLayerMask = static_cast<uint8>(EWSFObstacleCollisionLayer::DynamicStructure);
-
-	/** 是否参与地面单位运动与推挤阻挡（IsFree / IsCorridorClear / ClipMotion / CanInteractLocally）。 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Obstacle")
-	bool bBlocksMovement = true;
-
-	/** 是否参与三维弹道与视线射线阻挡（RaycastShapes3D / RaycastBattleFieldAndShapes3D）。 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Obstacle")
-	bool bBlocksProjectiles = true;
+	uint8 CollisionLayerMask = WSFDefaultFullObstacleLayers;
 
 	/** 当前是否处于激活生效状态（例如城门开启时可置为 false，关闭时置为 true，无需反复销毁句柄）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Obstacle")
@@ -145,7 +155,7 @@ public:
 		float InRadius,
 		float LocalBottomOffsetCm = 0.0f,
 		float LocalTopOffsetCm = 300.0f,
-		uint8 InCollisionLayerMask = static_cast<uint8>(EWSFObstacleCollisionLayer::DynamicStructure));
+		uint8 InCollisionLayerMask = WSFDefaultFullObstacleLayers);
 
 	/** 快速构造相对于战场当地地面高程 [LocalBottomOffsetCm, LocalTopOffsetCm] 的有向箱体（AABB / OBB）障碍定义。 */
 	static FWSFObstacleShape25D MakeGroundRelativeBox(
@@ -155,7 +165,7 @@ public:
 		float InYawRadians = 0.0f,
 		float LocalBottomOffsetCm = 0.0f,
 		float LocalTopOffsetCm = 300.0f,
-		uint8 InCollisionLayerMask = static_cast<uint8>(EWSFObstacleCollisionLayer::DynamicStructure));
+		uint8 InCollisionLayerMask = WSFDefaultFullObstacleLayers);
 
 	/** 将形状语义字段写入确定性状态指纹。 */
 	void AppendChecksum(FWSFChecksum& Checksum) const;
@@ -183,19 +193,55 @@ struct WSFSPATIAL_API FWSFMovementBodySpec
 
 	/**
 	 * 可选绑定的地形通行代价契约：
-	 * 若非空，IsFree / IsCorridorClear 将同步校验单位圆盘/扫掠走廊是否踏入 PaletteTraversalCosts <= 0（静态禁行地形）
-	 * 或 ExternalCellCostPenalties < 0（如未结冰深水、封锁危险区等外部动态禁行格）。
+	 * 若非空，IsFree / IsCorridorClear / ClipMotion 将同步校验单位圆盘/扫掠走廊是否踏入静态/动态禁行格，
+	 * 并结合 PaletteMaxClimbScales 按地表抓地力动态缩放有效可攀爬高差。
 	 */
 	const FWSFNavTerrainCostProfile* TerrainCostProfile = nullptr;
+
+	/** 按策划直观坡度角（度）设置 MaxClimbHeightDelta（使用确定性纯多项式 tan 换算）。 */
+	FORCEINLINE void SetMaxWalkableSlopeDegrees(float MaxWalkableSlopeDegrees, float CellSizeCm = 100.0f)
+	{
+		MaxClimbHeightDelta = FWSFNavTerrainCostProfile::SlopeDegreesToMaxClimbHeight(MaxWalkableSlopeDegrees, CellSizeCm);
+	}
 };
 
 /**
- * 从 2.5D 高度场提取的连续不可跨越屏障线段（地图外框、星际 2 悬崖断层边、静态禁行地形边界）。
+ * 从 2.5D 高度场提取的连续屏障线段（地图外框、静态禁行地形边界，以及带高差/地表元数据供按兵种动态滤坡的潜在陡坡边）。
  */
 struct WSFSPATIAL_API FWSFBarrierSegment25D
 {
 	FVector2f PointA = FVector2f::ZeroVector;
 	FVector2f PointB = FVector2f::ZeroVector;
+
+	/**
+	 * 屏障物理高差元数据：
+	 * - `<= 0.0f`：绝对硬屏障（地图外边界、静态禁行地形边界），对所有兵种一律阻挡；
+	 * - `> 0.0f`：相邻两格地表高程差 |HeightA - HeightB|（cm），运行时按兵种 MaxClimbHeightDelta × 地表 ClimbScale 动态判定是否放行。
+	 */
+	float HeightStepCm = 0.0f;
+
+	/** 陡坡边一侧网格的 TerrainPaletteIndex（供 PaletteMaxClimbScales 缩放查询）。 */
+	uint8 PaletteA = 0;
+
+	/** 陡坡边另一侧网格的 TerrainPaletteIndex（供 PaletteMaxClimbScales 缩放查询）。 */
+	uint8 PaletteB = 0;
+
+	/** 判定该屏障边是否阻挡给定的运动实体规格（一套 ObstacleField 零重建支持全兵种差异化爬坡角与地表抓地系数）。 */
+	FORCEINLINE bool DoesBlockBodySpec(const FWSFMovementBodySpec& BodySpec) const
+	{
+		if (HeightStepCm <= 0.0f)
+		{
+			return true;
+		}
+		if (BodySpec.MaxClimbHeightDelta < 0.0f)
+		{
+			return false;
+		}
+		const float EffectiveMaxClimb = BodySpec.TerrainCostProfile
+			? BodySpec.TerrainCostProfile->ComputeEffectiveMaxClimb(BodySpec.MaxClimbHeightDelta, PaletteA, PaletteB)
+			: BodySpec.MaxClimbHeightDelta;
+		return HeightStepCm > EffectiveMaxClimb;
+	}
 };
 
 /**
@@ -235,12 +281,17 @@ public:
 	void Reset();
 
 	/**
-	 * 绑定目标高度场尺寸并全量重建地图边界屏障、星际 2 悬崖断层屏障、静态禁行地形屏障、形状分桶索引与二维局部交互前缀和表。
-	 * @param OptionalImpassablePaletteFlags 可选数组（按 TerrainPaletteIndex 下标索引，非 0 表示该静态地形全局不可通行，自动沿其边界生成连续碰撞屏障线段）。
+	 * 绑定目标高度场尺寸并全量重建地图边界屏障、带高差/地表元数据的潜在陡坡屏障、静态禁行地形屏障、形状分桶索引与二维局部交互前缀和表。
+	 * @param MinSlopeBarrierHeightStep 纳入屏障桶的最小相邻格高差基准（默认 25cm ≈ 14°，平地与微缓坡不入桶保持空桶 O(1)；< 0 禁用自动陡坡屏障）。
+	 *                                  运行时各兵种在查询期按自身 MaxClimbHeightDelta 与地表 PaletteMaxClimbScales 精确动态滤坡！
+	 * @param OptionalImpassablePaletteFlags 可选数组（按 TerrainPaletteIndex 下标索引，非 0 表示该静态地形全局不可通行，自动沿其边界生成绝对硬屏障线段）。
 	 */
 	void RebuildFromField(
 		const FWSFBattleField25D& Field,
+		float MinSlopeBarrierHeightStep = 25.0f,
 		TConstArrayView<uint8> OptionalImpassablePaletteFlags = {});
+
+	FORCEINLINE float GetMinSlopeBarrierHeightStep() const { return CachedMinSlopeBarrierHeightStep; }
 
 	FORCEINLINE bool IsSynchronizedWithField(const FWSFBattleField25D& Field) const
 	{
@@ -307,7 +358,8 @@ public:
 		FVector2f PosA,
 		FVector2f PosB,
 		float VerticalProbeHeightCm = 180.0f,
-		uint8 BlockingLayerMask = WSFDefaultSolidObstacleMask) const;
+		uint8 BlockingLayerMask = WSFDefaultSolidObstacleMask,
+		float MaxInteractClimbHeightDelta = 150.0f) const;
 
 	bool IsCellCenterBlockedByShapes(
 		const FWSFBattleField25D& Field,
@@ -372,6 +424,7 @@ private:
 	int32 GridWidth = 0;
 	int32 GridHeight = 0;
 	float CellSize = 100.0f;
+	float CachedMinSlopeBarrierHeightStep = 25.0f;
 	FVector2f Origin2D = FVector2f::ZeroVector;
 	uint64 GeometryRevision = 0;
 
@@ -386,7 +439,10 @@ private:
 
 private:
 	void RefreshAliveHandleCache();
-	void BuildBarriersFromField(const FWSFBattleField25D& Field, TConstArrayView<uint8> ImpassablePaletteFlags);
+	void BuildBarriersFromField(
+		const FWSFBattleField25D& Field,
+		float MinSlopeBarrierHeightStep,
+		TConstArrayView<uint8> ImpassablePaletteFlags);
 	void RebuildShapeSpatialIndexAndPrefixSum();
 	bool HasUnobstructedInteractionRect(FVector2f PosA, FVector2f PosB) const;
 

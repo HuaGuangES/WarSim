@@ -650,7 +650,7 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 			0.0f,
 			0.0f,
 			220.0f,
-			static_cast<uint8>(EWSFObstacleCollisionLayer::DynamicStructure));
+			WSFDefaultFullObstacleLayers | WSFBattleSimInternal::DestructibleObstacleLayerBit);
 		ObstacleField.AddObstacle(BattleField, DynamicShape);
 
 		if (WSFBattleSimInternal::IsWaterDamSemanticTag(Key.TargetElementOrWeatherTag))

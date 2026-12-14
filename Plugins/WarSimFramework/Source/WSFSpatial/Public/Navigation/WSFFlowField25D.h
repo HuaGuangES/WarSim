@@ -22,8 +22,14 @@ struct WSFSPATIAL_API FWSFFlowFieldCostParams
 	/** 共享纯空间静态地形配表倍率、坡度惩罚与外部动态单格代价契约。 */
 	FWSFNavTerrainCostProfile TerrainCosts;
 
-	/** 相邻格步进允许的最大地表高程阶跃差（单位 cm）。 */
+	/** 相邻格步进允许的最大地表高程阶跃差（单位 cm，< 0 表示不限制连续坡度高差）。 */
 	float MaxClimbHeightDelta = 150.0f;
+
+	/** 按策划直观坡度角（度）设置 MaxClimbHeightDelta（使用确定性纯多项式 tan 换算）。 */
+	FORCEINLINE void SetMaxWalkableSlopeDegrees(float MaxWalkableSlopeDegrees, float CellSizeCm = 100.0f)
+	{
+		MaxClimbHeightDelta = FWSFNavTerrainCostProfile::SlopeDegreesToMaxClimbHeight(MaxWalkableSlopeDegrees, CellSizeCm);
+	}
 
 	/**
 	 * 单位通行所需的最小正方形净空跨度（格数 K，即 KxK True Clearance）：
@@ -136,6 +142,8 @@ private:
 	int32 GridWidth = 0;
 	int32 GridHeight = 0;
 	int32 ActiveClearanceCells = 1;
+	float ActiveMaxClimbHeightDelta = 150.0f;
+	TArray<float> ActivePaletteClimbScales;
 
 	TArray<int32> OpenHeapCellIndices;
 	TArray<int32> CellHeapPositions;

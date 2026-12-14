@@ -148,6 +148,8 @@ private:
 		int32 RadiusTenthsMm = 0;
 		int32 BottomClearanceTenthsMm = 0;
 		int32 BodyHeightTenthsMm = 0;
+		int32 MaxClimbHeightTenthsMm = 0;
+		uint64 PaletteClimbScalesHash = 0;
 		uint8 BlockingLayerMask = 0;
 
 		bool operator==(const FClearanceCacheKey& Other) const
@@ -158,6 +160,8 @@ private:
 				&& RadiusTenthsMm == Other.RadiusTenthsMm
 				&& BottomClearanceTenthsMm == Other.BottomClearanceTenthsMm
 				&& BodyHeightTenthsMm == Other.BodyHeightTenthsMm
+				&& MaxClimbHeightTenthsMm == Other.MaxClimbHeightTenthsMm
+				&& PaletteClimbScalesHash == Other.PaletteClimbScalesHash
 				&& BlockingLayerMask == Other.BlockingLayerMask;
 		}
 	};

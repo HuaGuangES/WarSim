@@ -443,19 +443,22 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 		}
 	}
 
-	if (Simulation.GetEnvironmentSimulator().HasWater(Field.GetCellIndex(CellX, CellY)) && Cell.CliffLevel == 0 && !Cell.bIsRamp)
+	const float LocalSlope = Field.SampleSlopeGradient(Field.CellToWorldCenter(CellX, CellY)).Size();
+	const bool bIsWalkableSlope = (LocalSlope > 0.35f && LocalSlope <= 1.50f);
+
+	if (Simulation.GetEnvironmentSimulator().HasWater(Field.GetCellIndex(CellX, CellY)) && Cell.BaseHeight <= 80.0f)
 	{
 		BaseColor = RiverbedSand;
 	}
-	else if (Cell.bIsRamp)
+	else if (bIsWalkableSlope)
 	{
 		BaseColor = RampPackedDirt;
 	}
-	else if (Cell.CliffLevel >= 2)
+	else if (Cell.BaseHeight >= 340.0f)
 	{
 		BaseColor = CliffSlateTier2;
 	}
-	else if (Cell.CliffLevel == 1)
+	else if (Cell.BaseHeight >= 140.0f)
 	{
 		BaseColor = CliffOchreTier1;
 	}
@@ -477,7 +480,7 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 	BaseColor.B = FMath::Clamp(BaseColor.B * (1.0f + MicroNoise), 0.01f, 1.0f);
 
 	// Ambient rain wetness softens and darkens exposed low-ground soil
-	if (Environment.AmbientWetness > 0.1f && Cell.CliffLevel == 0)
+	if (Environment.AmbientWetness > 0.1f && Cell.BaseHeight <= 80.0f)
 	{
 		const float MudBlend = FMath::Clamp(Environment.AmbientWetness * 0.45f, 0.0f, 0.45f);
 		BaseColor = FMath::Lerp(BaseColor, MudBogBrown, MudBlend);

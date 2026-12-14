@@ -1288,8 +1288,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 		}
 
 		const FWSFBattleCell& SrcCell = BattleField.GetCell(PrevCell);
-		const int32 CliffDiff = FMath::Abs(static_cast<int32>(DestCell.CliffLevel) - static_cast<int32>(SrcCell.CliffLevel));
-		return (CliffDiff == 0) || (CliffDiff == 1 && (SrcCell.bIsRamp || DestCell.bIsRamp));
+		return FMath::Abs(DestCell.BaseHeight - SrcCell.BaseHeight) <= WSFBattleSimInternal::DefaultMaxClimbDelta;
 	};
 
 	for (int32 UnitIdx = 0; UnitIdx < Units.NumUnits; ++UnitIdx)

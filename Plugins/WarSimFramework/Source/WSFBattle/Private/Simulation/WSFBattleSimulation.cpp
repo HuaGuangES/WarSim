@@ -939,7 +939,7 @@ void FWSFBattleSimulation::SandboxBreachObstacleRect(FVector2f WorldMin, FVector
 
 	bool bAnyChanged = EnvironmentSimulator.SetWaterDamRect(BattleField, ActualMin, ActualMax, false);
 
-	// 清除与决堤/破障矩形重叠的动态刚体与轻型路障三维形状
+	// 清除与决堤/破障矩形重叠且带有战局可破坏通道位（Custom0）的三维形状障碍
 	TArray<FWSFObstacleId, TInlineAllocator<16>> ShapesToRemove;
 	ObstacleField.ForEachObstacle([&](FWSFObstacleId Handle, const FWSFObstacleShape25D& Shape)
 	{
@@ -947,9 +947,7 @@ void FWSFBattleSimulation::SandboxBreachObstacleRect(FVector2f WorldMin, FVector
 		{
 			return;
 		}
-		constexpr uint8 BreachableLayers = static_cast<uint8>(EWSFObstacleCollisionLayer::DynamicStructure)
-			| static_cast<uint8>(EWSFObstacleCollisionLayer::LightBarricade);
-		if ((Shape.CollisionLayerMask & BreachableLayers) == 0)
+		if ((Shape.CollisionLayerMask & WSFBattleSimInternal::DestructibleObstacleLayerBit) == 0)
 		{
 			return;
 		}

@@ -228,9 +228,10 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				}
 				else
 				{
+					const float MaxPotentialElevTiers = FMath::Clamp(AttackerCell.BaseHeight / WSFBattleSimInternal::HighGroundElevationUnitCm, 0.0f, 3.0f);
 					const float MaxKeepRange = (Trajectory == EWSFProjectileTrajectory::None)
 						? (Units.AttackRange[UnitIdx] + Units.Radius[UnitIdx] + Units.Radius[TrackedTarget] + 40.0f)
-						: (Units.AttackRange[UnitIdx] * (1.0f + static_cast<float>(AttackerCell.CliffLevel) * HighGroundRangePerCliff) * (1.0f + Environment.WindStrength * DownwindArcBonus) + 40.0f);
+						: (Units.AttackRange[UnitIdx] * (1.0f + MaxPotentialElevTiers * HighGroundRangePerCliff) * (1.0f + Environment.WindStrength * DownwindArcBonus) + 40.0f);
 					if (FVector2f::DistSquared(AttackerPos, Units.Pos2D[TrackedTarget]) > (MaxKeepRange * MaxKeepRange))
 					{
 						Units.LastTargetUnitIndex[UnitIdx] = INDEX_NONE;
@@ -272,8 +273,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				if (BattleField.IsValidCell(TargetCellCoord))
 				{
 					const FWSFBattleCell& TargetCell = BattleField.GetCell(TargetCellCoord);
-					const int32 CliffDiff = FMath::Abs(static_cast<int32>(AttackerCell.CliffLevel) - static_cast<int32>(TargetCell.CliffLevel));
-					if (CliffDiff > 1 || (CliffDiff == 1 && !AttackerCell.bIsRamp && !TargetCell.bIsRamp))
+					if (FMath::Abs(AttackerCell.BaseHeight - TargetCell.BaseHeight) > WSFBattleSimInternal::DefaultMaxClimbDelta)
 					{
 						continue;
 					}
@@ -305,10 +305,13 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					const FIntPoint VictimCellCoord = BattleField.WorldToCell(Units.Pos2D[VictimIdx]);
 					if (BattleField.IsValidCell(VictimCellCoord))
 					{
-						const int32 CliffAdv = static_cast<int32>(AttackerCell.CliffLevel) - static_cast<int32>(BattleField.GetCell(VictimCellCoord).CliffLevel);
-						if (CliffAdv > 0)
+						const float ElevAdvTiers = FMath::Clamp(
+							(AttackerCell.BaseHeight - BattleField.GetCell(VictimCellCoord).BaseHeight) / WSFBattleSimInternal::HighGroundElevationUnitCm,
+							0.0f,
+							3.0f);
+						if (ElevAdvTiers > 0.0f)
 						{
-							Dmg *= (1.0f + static_cast<float>(CliffAdv) * HighGroundDmgPerCliff);
+							Dmg *= (1.0f + ElevAdvTiers * HighGroundDmgPerCliff);
 						}
 					}
 
@@ -363,8 +366,12 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			const FWSFSquadRuntime& AttackerSquad = Squads[SqIdx];
 			const float BaseRange = Units.AttackRange[UnitIdx];
 
-			// High-ground range bonus + downwind parabolic arc range bonus
-			const float MaxPotentialCliffBoost = 1.0f + static_cast<float>(AttackerCell.CliffLevel) * HighGroundRangePerCliff;
+			// Continuous high-ground range bonus + downwind parabolic arc range bonus
+			const float MaxPotentialElevTiers = FMath::Clamp(
+				(AttackerCell.BaseHeight + 100.0f) / WSFBattleSimInternal::HighGroundElevationUnitCm,
+				0.0f,
+				3.0f);
+			const float MaxPotentialCliffBoost = 1.0f + MaxPotentialElevTiers * HighGroundRangePerCliff;
 			const float MaxSearchRange = BaseRange * MaxPotentialCliffBoost * (1.0f + Environment.WindStrength * DownwindArcBonus);
 
 			int32 ChosenTarget = INDEX_NONE;
@@ -390,12 +397,15 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				}
 
 				const FIntPoint TargetCellCoord = BattleField.WorldToCell(CandidatePos);
-				const int32 TargetCliff = BattleField.IsValidCell(TargetCellCoord)
-					? static_cast<int32>(BattleField.GetCell(TargetCellCoord).CliffLevel)
-					: 0;
-				const int32 CliffDelta = static_cast<int32>(AttackerCell.CliffLevel) - TargetCliff;
+				const float TargetBaseHeight = BattleField.IsValidCell(TargetCellCoord)
+					? BattleField.GetCell(TargetCellCoord).BaseHeight
+					: 0.0f;
+				const float ElevDeltaTiers = FMath::Clamp(
+					(AttackerCell.BaseHeight - TargetBaseHeight) / WSFBattleSimInternal::HighGroundElevationUnitCm,
+					0.0f,
+					3.0f);
 
-				float EffectiveRange = BaseRange * (1.0f + static_cast<float>(FMath::Max(0, CliffDelta)) * HighGroundRangePerCliff);
+				float EffectiveRange = BaseRange * (1.0f + ElevDeltaTiers * HighGroundRangePerCliff);
 				if (Trajectory == EWSFProjectileTrajectory::ParabolicArc && Environment.WindStrength > KINDA_SMALL_NUMBER)
 				{
 					const FVector2f AimDir = (CandidatePos - AttackerPos).GetSafeNormal();
@@ -474,14 +484,17 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					? BattleField.GetCell(TargetCellCoord)
 					: FWSFBattleCell();
 
-				const int32 CliffDelta = static_cast<int32>(AttackerCell.CliffLevel) - static_cast<int32>(TargetCell.CliffLevel);
-				const float ElevDmgBonus = 1.0f + static_cast<float>(FMath::Max(0, CliffDelta)) * HighGroundDmgPerCliff;
+				const float ElevDeltaTiers = FMath::Clamp(
+					(AttackerCell.BaseHeight - TargetCell.BaseHeight) / WSFBattleSimInternal::HighGroundElevationUnitCm,
+					-2.0f,
+					3.0f);
+				const float ElevDmgBonus = 1.0f + FMath::Max(0.0f, ElevDeltaTiers) * HighGroundDmgPerCliff;
 
 				// Compute accuracy penalty from Low->High shooting, DenseSmoke occlusion, and terrain cover
 				float AccuracyPenalty = 0.0f;
-				if (CliffDelta < 0)
+				if (ElevDeltaTiers < 0.0f)
 				{
-					AccuracyPenalty += LowToHighAccPenalty * static_cast<float>(FMath::Min(2, -CliffDelta));
+					AccuracyPenalty += LowToHighAccPenalty * (-ElevDeltaTiers);
 				}
 
 				const FIntPoint MidCellCoord = BattleField.WorldToCell((AttackerPos + TargetPos) * 0.5f);

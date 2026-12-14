@@ -53,6 +53,8 @@ void FWSFFlowField25D::Reset()
 	GridWidth = 0;
 	GridHeight = 0;
 	ActiveClearanceCells = 1;
+	ActiveMaxClimbHeightDelta = 150.0f;
+	ActivePaletteClimbScales.Reset();
 	IntegrationCost.Reset();
 	FlowVectors.Reset();
 	OpenHeapCellIndices.Reset();
@@ -133,17 +135,17 @@ void FWSFFlowField25D::ComputeTrueClearanceMap(
 				const uint8 CandidateExtra = FMath::Min3(RightK, DownK, DiagK);
 
 				if (CandidateExtra > 0
-					&& Field.CanTraverseBetweenAdjacentCells(X, Y, X + 1, Y, CostParams.MaxClimbHeightDelta)
-					&& Field.CanTraverseBetweenAdjacentCells(X, Y, X, Y + 1, CostParams.MaxClimbHeightDelta))
+					&& CostParams.TerrainCosts.CanTraverseSlopeBetweenCells(Field, X, Y, X + 1, Y, CostParams.MaxClimbHeightDelta)
+					&& CostParams.TerrainCosts.CanTraverseSlopeBetweenCells(Field, X, Y, X, Y + 1, CostParams.MaxClimbHeightDelta))
 				{
-					// 验证新增首行与首列的内部连通性，防止悬崖台阶在 KxK 方块内部发生断层割裂
+					// 验证新增首行与首列的内部连通性，防止陡坡台阶在 KxK 方块内部发生断层割裂
 					uint8 VerifiedExtra = 0;
 					for (uint8 Step = 1; Step <= CandidateExtra && (1 + Step) <= ClampedCap; ++Step)
 					{
-						if (!Field.CanTraverseBetweenAdjacentCells(X + Step - 1, Y, X + Step, Y, CostParams.MaxClimbHeightDelta)
-							|| !Field.CanTraverseBetweenAdjacentCells(X, Y + Step - 1, X, Y + Step, CostParams.MaxClimbHeightDelta)
-							|| !Field.CanTraverseBetweenAdjacentCells(X + Step, Y, X + Step, Y + 1, CostParams.MaxClimbHeightDelta)
-							|| !Field.CanTraverseBetweenAdjacentCells(X, Y + Step, X + 1, Y + Step, CostParams.MaxClimbHeightDelta))
+						if (!CostParams.TerrainCosts.CanTraverseSlopeBetweenCells(Field, X + Step - 1, Y, X + Step, Y, CostParams.MaxClimbHeightDelta)
+							|| !CostParams.TerrainCosts.CanTraverseSlopeBetweenCells(Field, X, Y + Step - 1, X, Y + Step, CostParams.MaxClimbHeightDelta)
+							|| !CostParams.TerrainCosts.CanTraverseSlopeBetweenCells(Field, X + Step, Y, X + Step, Y + 1, CostParams.MaxClimbHeightDelta)
+							|| !CostParams.TerrainCosts.CanTraverseSlopeBetweenCells(Field, X, Y + Step, X + 1, Y + Step, CostParams.MaxClimbHeightDelta))
 						{
 							break;
 						}
@@ -172,6 +174,17 @@ void FWSFFlowField25D::GenerateFlowField(
 	GridWidth = Field.GridWidth;
 	GridHeight = Field.GridHeight;
 	ActiveClearanceCells = FMath::Clamp(CostParams.RequiredClearanceCells, 1, FMath::Max(1, FMath::Min(GridWidth, GridHeight)));
+	ActiveMaxClimbHeightDelta = CostParams.MaxClimbHeightDelta;
+	if (!CostParams.TerrainCosts.PaletteMaxClimbScales.IsEmpty())
+	{
+		const int32 NumScales = CostParams.TerrainCosts.PaletteMaxClimbScales.Num();
+		ActivePaletteClimbScales.SetNumUninitialized(NumScales, EAllowShrinking::No);
+		FMemory::Memcpy(ActivePaletteClimbScales.GetData(), CostParams.TerrainCosts.PaletteMaxClimbScales.GetData(), sizeof(float) * static_cast<SIZE_T>(NumScales));
+	}
+	else
+	{
+		ActivePaletteClimbScales.Reset();
+	}
 	const int32 ClearanceK = ActiveClearanceCells;
 	const int32 NumCells = GridWidth * GridHeight;
 	const float ReachableThreshold = UnreachableCost * 0.5f;
@@ -247,14 +260,14 @@ void FWSFFlowField25D::GenerateFlowField(
 							break;
 						}
 						if (SubX > 0
-							&& (!Field.CanTraverseBetweenAdjacentCells(CX - 1, CY, CX, CY, CostParams.MaxClimbHeightDelta)
+							&& (!CostParams.TerrainCosts.CanTraverseSlopeBetweenCells(Field, CX - 1, CY, CX, CY, CostParams.MaxClimbHeightDelta)
 								|| (CostParams.ObstacleField && CostParams.ObstacleField->IsCellStepBlockedByShapes(Field, CX - 1, CY, CX, CY, CostParams.ObstacleProbeRadius, CostParams.UnitBottomClearance, CostParams.UnitBodyHeight, CostParams.ObstacleBlockingLayerMask))))
 						{
 							bFootprintValid = false;
 							break;
 						}
 						if (SubY > 0
-							&& (!Field.CanTraverseBetweenAdjacentCells(CX, CY - 1, CX, CY, CostParams.MaxClimbHeightDelta)
+							&& (!CostParams.TerrainCosts.CanTraverseSlopeBetweenCells(Field, CX, CY - 1, CX, CY, CostParams.MaxClimbHeightDelta)
 								|| (CostParams.ObstacleField && CostParams.ObstacleField->IsCellStepBlockedByShapes(Field, CX, CY - 1, CX, CY, CostParams.ObstacleProbeRadius, CostParams.UnitBottomClearance, CostParams.UnitBodyHeight, CostParams.ObstacleBlockingLayerMask))))
 						{
 							bFootprintValid = false;
@@ -276,7 +289,7 @@ void FWSFFlowField25D::GenerateFlowField(
 	{
 		if (ClearanceK == 1)
 		{
-			if (!Field.CanTraverseBetweenAdjacentCells(FromFX, FromFY, ToFX, ToFY, CostParams.MaxClimbHeightDelta))
+			if (!CostParams.TerrainCosts.CanTraverseSlopeBetweenCells(Field, FromFX, FromFY, ToFX, ToFY, CostParams.MaxClimbHeightDelta))
 			{
 				return false;
 			}
@@ -301,7 +314,8 @@ void FWSFFlowField25D::GenerateFlowField(
 		{
 			for (int32 SubX = 0; SubX < ClearanceK; ++SubX)
 			{
-				if (!Field.CanTraverseBetweenAdjacentCells(
+				if (!CostParams.TerrainCosts.CanTraverseSlopeBetweenCells(
+					Field,
 					FromFX + SubX,
 					FromFY + SubY,
 					ToFX + SubX,
@@ -683,15 +697,21 @@ FVector2f FWSFFlowField25D::SampleFlowVector(const FWSFBattleField25D& Field, FV
 	float TotalWeight = 0.0f;
 	bool bCornerReachable[4] = { false, false, false, false };
 
+	FWSFNavTerrainCostProfile ActiveClimbProfile;
+	ActiveClimbProfile.PaletteMaxClimbScales = ActivePaletteClimbScales;
+
 	for (int32 Corner = 0; Corner < 4; ++Corner)
 	{
 		const int32 CellIdx = Indices[Corner];
 		const FWSFBattleCell& CornerCell = Field.Cells[CellIdx];
-		const bool bCliffCompatible = (ActiveClearanceCells > 1)
-			|| (CornerCell.CliffLevel == RefCell.CliffLevel)
-			|| RefCell.bIsRamp
-			|| CornerCell.bIsRamp;
-		if (bCliffCompatible && IntegrationCost[CellIdx] < ReachableThreshold)
+		const float EffectiveCornerClimb = ActiveClimbProfile.ComputeEffectiveMaxClimb(
+			ActiveMaxClimbHeightDelta,
+			RefCell.TerrainPaletteIndex,
+			CornerCell.TerrainPaletteIndex);
+		const bool bSlopeCompatible = (ActiveClearanceCells > 1)
+			|| (EffectiveCornerClimb < 0.0f)
+			|| (FMath::Abs(CornerCell.BaseHeight - RefCell.BaseHeight) <= EffectiveCornerClimb);
+		if (bSlopeCompatible && IntegrationCost[CellIdx] < ReachableThreshold)
 		{
 			bCornerReachable[Corner] = true;
 			Blended += FlowVectors[CellIdx] * Weights[Corner];
