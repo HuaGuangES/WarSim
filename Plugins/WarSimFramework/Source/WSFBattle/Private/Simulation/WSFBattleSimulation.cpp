@@ -151,6 +151,9 @@ void FWSFBattleSimulation::InitializeBattle(
 		BattleField.Initialize(64, 64, 100.0f, FVector2f(-3200.0f, -3200.0f));
 	}
 
+	ObstacleField.Reset();
+	ObstacleField.RebuildFromField(BattleField);
+
 	int32 ExpectedTotalUnits = InContext.ParticipatingHeroes.Num() + 64;
 	for (const FWSFSquadSpawnSnapshot& Snap : InContext.ParticipatingSquads)
 	{
@@ -191,7 +194,7 @@ void FWSFBattleSimulation::InitializeBattle(
 	LeftToRightFlowField.ReserveForGrid(BattleField.GridWidth, BattleField.GridHeight);
 	RightToLeftFlowField.ReserveForGrid(BattleField.GridWidth, BattleField.GridHeight);
 	EnvironmentSimulator.ReserveBuffers(BattleField.GetNumCells());
-	EnvironmentSimulator.SyncSpatialFlagsAndHazardCosts(BattleField);
+	EnvironmentSimulator.RefreshHazardCosts(BattleField);
 	QueryNeighborScratch.Reserve(128);
 
 	// 1. Spawn all participating troop squads around their DeployOffset2D
@@ -352,8 +355,7 @@ void FWSFBattleSimulation::InitializeBattle(
 		const FIntPoint SpawnCell = BattleField.WorldToCell(HeroSpawnPos);
 		if (BattleField.IsValidCell(SpawnCell))
 		{
-			const FWSFBattleCell& CellObj = BattleField.GetCell(SpawnCell);
-			if (CellObj.IsBlocked() || (CellObj.WaterDepth >= WSFBattleSimInternal::DeepWaterImpassableDepth && CellObj.HasLiquidWater()))
+			if (IsCellBlockedForGround(SpawnCell.X, SpawnCell.Y))
 			{
 				for (int32 SearchR = 1; SearchR <= 8; ++SearchR)
 				{
@@ -362,15 +364,12 @@ void FWSFBattleSimulation::InitializeBattle(
 					{
 						for (int32 DX = -SearchR; DX <= SearchR; ++DX)
 						{
-							if (BattleField.IsValidCell(SpawnCell.X + DX, SpawnCell.Y + DY))
+							if (BattleField.IsValidCell(SpawnCell.X + DX, SpawnCell.Y + DY)
+								&& !IsCellBlockedForGround(SpawnCell.X + DX, SpawnCell.Y + DY))
 							{
-								const FWSFBattleCell& Candidate = BattleField.GetCell(SpawnCell.X + DX, SpawnCell.Y + DY);
-								if (!Candidate.IsBlocked() && (Candidate.WaterDepth < WSFBattleSimInternal::DeepWaterImpassableDepth || !Candidate.HasLiquidWater()))
-								{
-									HeroSpawnPos = BattleField.CellToWorldCenter(SpawnCell.X + DX, SpawnCell.Y + DY);
-									bFoundSafe = true;
-									break;
-								}
+								HeroSpawnPos = BattleField.CellToWorldCenter(SpawnCell.X + DX, SpawnCell.Y + DY);
+								bFoundSafe = true;
+								break;
 							}
 						}
 					}
@@ -898,6 +897,7 @@ void FWSFBattleSimulation::SandboxApplySurfaceElementCircle(
 	EnvironmentSimulator.EnsureSized(BattleField.GetNumCells());
 	if (EnvironmentSimulator.ElementalSolver.ApplySurfaceElementCircle(
 		BattleField,
+		EnvironmentSimulator.GetWaterDepthCells(),
 		EnvironmentSimulator.GetElementCellsMutable(),
 		Center2D,
 		Radius,
@@ -906,7 +906,7 @@ void FWSFBattleSimulation::SandboxApplySurfaceElementCircle(
 		ReactionMatrix,
 		TerrainPalette))
 	{
-		EnvironmentSimulator.SyncSpatialFlagsAndHazardCosts(BattleField);
+		EnvironmentSimulator.RefreshHazardCosts(BattleField, WSFBattleSimInternal::DeepWaterImpassableDepth, 1.0f, false);
 		++TerrainRenderRevision;
 		bFlowFieldsDirty = true;
 	}
@@ -921,6 +921,7 @@ void FWSFBattleSimulation::SandboxDeformTerrainCircle(FVector2f Center2D, float 
 
 	if (EnvironmentSimulator.TerrainDeformSolver.ApplyCraterOrMound(BattleField, Center2D, Radius, HeightDelta))
 	{
+		ObstacleField.RebuildFromField(BattleField);
 		++TerrainRenderRevision;
 		bFlowFieldsDirty = true;
 	}
@@ -933,11 +934,68 @@ void FWSFBattleSimulation::SandboxBreachObstacleRect(FVector2f WorldMin, FVector
 		return;
 	}
 
-	if (EnvironmentSimulator.TerrainDeformSolver.BreachObstacleOrDamRect(BattleField, WorldMin, WorldMax))
+	const FVector2f ActualMin(FMath::Min(WorldMin.X, WorldMax.X), FMath::Min(WorldMin.Y, WorldMax.Y));
+	const FVector2f ActualMax(FMath::Max(WorldMin.X, WorldMax.X), FMath::Max(WorldMin.Y, WorldMax.Y));
+
+	bool bAnyChanged = EnvironmentSimulator.SetWaterDamRect(BattleField, ActualMin, ActualMax, false);
+
+	// 清除与决堤/破障矩形重叠的动态刚体与轻型路障三维形状
+	TArray<FWSFObstacleId, TInlineAllocator<16>> ShapesToRemove;
+	ObstacleField.ForEachObstacle([&](FWSFObstacleId Handle, const FWSFObstacleShape25D& Shape)
+	{
+		if (!Shape.bEnabled)
+		{
+			return;
+		}
+		constexpr uint8 BreachableLayers = static_cast<uint8>(EWSFObstacleCollisionLayer::DynamicStructure)
+			| static_cast<uint8>(EWSFObstacleCollisionLayer::LightBarricade);
+		if ((Shape.CollisionLayerMask & BreachableLayers) == 0)
+		{
+			return;
+		}
+		FVector2f ShapeMin, ShapeMax;
+		Shape.ComputeWorldAABB2D(ShapeMin, ShapeMax);
+		if (ShapeMax.X >= ActualMin.X && ShapeMin.X <= ActualMax.X
+			&& ShapeMax.Y >= ActualMin.Y && ShapeMin.Y <= ActualMax.Y)
+		{
+			ShapesToRemove.Add(Handle);
+		}
+	});
+
+	for (const FWSFObstacleId Handle : ShapesToRemove)
+	{
+		bAnyChanged |= ObstacleField.RemoveObstacle(BattleField, Handle);
+	}
+
+	if (bAnyChanged)
 	{
 		++TerrainRenderRevision;
 		bFlowFieldsDirty = true;
 	}
+}
+
+bool FWSFBattleSimulation::IsCellBlockedForGround(int32 CellX, int32 CellY) const
+{
+	if (!BattleField.IsValidCell(CellX, CellY))
+	{
+		return true;
+	}
+
+	const int32 CellIdx = BattleField.GetCellIndex(CellX, CellY);
+	const FWSFCellElementState& Elem = EnvironmentSimulator.GetCellElement(CellIdx);
+	if (Elem.HasHydraulicStructure())
+	{
+		return true;
+	}
+	if (EnvironmentSimulator.IsCellDeepLiquidWater(CellIdx, WSFBattleSimInternal::DeepWaterImpassableDepth))
+	{
+		return true;
+	}
+	if (ObstacleField.IsCellCenterBlockedByShapes(BattleField, CellX, CellY, 0.0f, 0.0f, 180.0f, WSFDefaultSolidObstacleMask))
+	{
+		return true;
+	}
+	return false;
 }
 
 // ============================================================================

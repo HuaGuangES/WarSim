@@ -142,7 +142,8 @@ public:
 	 * Returns true if at least one cell's elemental state was modified.
 	 */
 	static bool ApplySurfaceElementCircle(
-		FWSFBattleField25D& Field,
+		const FWSFBattleField25D& Field,
+		TConstArrayView<float> WaterDepthCells,
 		TArrayView<FWSFCellElementState> ElementCells,
 		FVector2f Center2D,
 		float Radius,
@@ -159,7 +160,8 @@ public:
 	 * - Fuel burnout permanently marks cells bScorchedInert = 1 for historical-tactical restraint
 	 */
 	void StepElementalAutomata(
-		FWSFBattleField25D& Field,
+		const FWSFBattleField25D& Field,
+		TConstArrayView<float> WaterDepthCells,
 		TArrayView<FWSFCellElementState> ElementCells,
 		const FWSFBattleEnvironmentState& EnvState,
 		TConstArrayView<TObjectPtr<UWSFTerrainProfile>> TerrainPalette,

@@ -161,11 +161,12 @@ void AWSFDynamicBattleTerrainActor::Tick(float DeltaTime)
 	}
 
 	bool bWaterHeightsChanged = bTerrainRevisionChanged || bEnvInstantChanged;
-	if (!bWaterHeightsChanged && CachedWaterDepthSnapshot.Num() == Field.Cells.Num())
+	const TConstArrayView<float> WaterDepths = Sim.GetEnvironmentSimulator().GetWaterDepthCells();
+	if (!bWaterHeightsChanged && CachedWaterDepthSnapshot.Num() == Field.Cells.Num() && WaterDepths.Num() >= Field.Cells.Num())
 	{
 		for (int32 CellIdx = 0; CellIdx < Field.Cells.Num(); ++CellIdx)
 		{
-			if (!FMath::IsNearlyEqual(Field.Cells[CellIdx].WaterDepth, CachedWaterDepthSnapshot[CellIdx], 0.5f))
+			if (!FMath::IsNearlyEqual(WaterDepths[CellIdx], CachedWaterDepthSnapshot[CellIdx], 0.5f))
 			{
 				bWaterHeightsChanged = true;
 				break;
@@ -342,11 +343,10 @@ void AWSFDynamicBattleTerrainActor::BuildNightIlluminationGrid(const FWSFBattleS
 	{
 		for (int32 Cx = 0; Cx < Field.GridWidth; ++Cx)
 		{
-			const FWSFBattleCell& Cell = Field.GetCell(Cx, Cy);
 			const FWSFCellElementState& CellElem = Simulation.GetCellElement(Cx, Cy);
 			const bool bIsFire = CellElem.HasActiveElement()
 				&& CellElem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire);
-			if (Cell.HasObstacleFlag(EWSFCellObstacleFlags::LightSource) || CellElem.bEmitsLight || bIsFire)
+			if (CellElem.IsLuminous() || bIsFire)
 			{
 				SplatLightDisk(Field.CellToWorldCenter(Cx, Cy), BrazierRadius, 1.05f);
 			}
@@ -376,18 +376,24 @@ void AWSFDynamicBattleTerrainActor::BuildNightIlluminationGrid(const FWSFBattleS
 	}
 }
 
-float AWSFDynamicBattleTerrainActor::ComputeCellVisualGroundHeight(const FWSFBattleCell& Cell) const
+float AWSFDynamicBattleTerrainActor::ComputeCellVisualGroundHeight(
+	const FWSFBattleSimulation& Simulation,
+	const FWSFBattleField25D& Field,
+	int32 CellX,
+	int32 CellY) const
 {
+	const FWSFBattleCell& Cell = Field.GetCell(CellX, CellY);
+	const FWSFCellElementState& Elem = Simulation.GetCellElement(CellX, CellY);
 	float Height = Cell.BaseHeight;
-	if (Cell.HasObstacleFlag(EWSFCellObstacleFlags::StaticBlock))
+	if (Elem.bHydraulicWall != 0)
 	{
 		Height += 185.0f;
 	}
-	else if (Cell.HasObstacleFlag(EWSFCellObstacleFlags::WaterDam))
+	else if (Elem.bWaterDamBarrier != 0)
 	{
 		Height += 170.0f;
 	}
-	else if (Cell.HasObstacleFlag(EWSFCellObstacleFlags::DynamicBlock))
+	else if (Simulation.GetObstacleField().IsCellCenterBlockedByShapes(Field, CellX, CellY, 0.0f, 0.0f, 180.0f, WSFDefaultSolidObstacleMask))
 	{
 		Height += 115.0f;
 	}
@@ -437,7 +443,7 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 		}
 	}
 
-	if (Cell.HasWater() && Cell.CliffLevel == 0 && !Cell.bIsRamp)
+	if (Simulation.GetEnvironmentSimulator().HasWater(Field.GetCellIndex(CellX, CellY)) && Cell.CliffLevel == 0 && !Cell.bIsRamp)
 	{
 		BaseColor = RiverbedSand;
 	}
@@ -482,20 +488,20 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 		BaseColor = FMath::Lerp(BaseColor, FLinearColor(0.55f, 0.62f, 0.68f, 1.0f), FrostBlend);
 	}
 
-	// Raised structural obstacles
-	if (Cell.HasObstacleFlag(EWSFCellObstacleFlags::StaticBlock))
+	// Raised structural obstacles & static braziers
+	if (CellElem.bHydraulicWall != 0)
 	{
 		BaseColor = StaticWallStone;
 	}
-	else if (Cell.HasObstacleFlag(EWSFCellObstacleFlags::WaterDam))
+	else if (CellElem.bWaterDamBarrier != 0)
 	{
 		BaseColor = WaterDamTimber;
 	}
-	else if (Cell.HasObstacleFlag(EWSFCellObstacleFlags::DynamicBlock))
+	else if (Simulation.GetObstacleField().IsCellCenterBlockedByShapes(Field, CellX, CellY, 0.0f, 0.0f, 180.0f, WSFDefaultSolidObstacleMask))
 	{
 		BaseColor = DynamicBarricadeWood;
 	}
-	else if (Cell.HasObstacleFlag(EWSFCellObstacleFlags::LightSource))
+	else if (CellElem.bStaticLightSource != 0)
 	{
 		BaseColor = LightBrazierGold;
 	}
@@ -507,7 +513,7 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 	}
 
 	// Active 5Hz physical surface elements
-	bool bSelfEmitsFireGlow = Cell.HasObstacleFlag(EWSFCellObstacleFlags::LightSource);
+	bool bSelfEmitsFireGlow = (CellElem.bStaticLightSource != 0);
 	if (CellElem.HasActiveElement())
 	{
 		const EWSFBuiltinElementType ElemType = static_cast<EWSFBuiltinElementType>(CellElem.ElementIndex);
@@ -606,7 +612,7 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 	}
 	for (int32 CellIdx = 0; CellIdx < NumCells; ++CellIdx)
 	{
-		CachedWaterDepthSnapshot[CellIdx] = Field.Cells[CellIdx].WaterDepth;
+		CachedWaterDepthSnapshot[CellIdx] = Simulation.GetEnvironmentSimulator().GetWaterDepth(CellIdx);
 	}
 
 	const TConstArrayView<TObjectPtr<UWSFTerrainProfile>> ActivePalette = !OptionalTerrainPalette.IsEmpty()
@@ -663,19 +669,20 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 							const int32 Cy = Vy + Dy;
 							if (Field.IsValidCell(Cx, Cy))
 							{
-								const FWSFBattleCell& TouchCell = Field.GetCell(Cx, Cy);
 								const FLinearColor& CellColor = CellGroundColors[Field.GetCellIndex(Cx, Cy)];
 
-								HeightAccum += ComputeCellVisualGroundHeight(TouchCell);
+								HeightAccum += ComputeCellVisualGroundHeight(Simulation, Field, Cx, Cy);
 								++TouchingCount;
 
 								// Give active fire, obstacles, and cliffs stronger visual crispness at boundaries
 								float Weight = 1.0f;
-								if (Simulation.GetCellElement(Cx, Cy).HasActiveElement())
+								const FWSFCellElementState& TouchElem = Simulation.GetCellElement(Cx, Cy);
+								if (TouchElem.HasActiveElement())
 								{
 									Weight = 2.6f;
 								}
-								else if (TouchCell.IsBlocked())
+								else if (TouchElem.HasHydraulicStructure()
+									|| Simulation.GetObstacleField().IsCellCenterBlockedByShapes(Field, Cx, Cy, 0.0f, 0.0f, 180.0f, WSFDefaultSolidObstacleMask))
 								{
 									Weight = 2.2f;
 								}
@@ -763,10 +770,11 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 								}
 
 								const bool bTouchFrozen = Simulation.GetCellElement(Cx, Cy).bFrozenSurface != 0;
-								if (TouchCell.WaterDepth > 1.0f || bTouchFrozen)
+								const float TouchWaterDepth = Simulation.GetEnvironmentSimulator().GetWaterDepth(Field, Cx, Cy);
+								if (TouchWaterDepth > 1.0f || bTouchFrozen)
 								{
-									WetSurfaceSum += TouchCell.BaseHeight + FMath::Max(TouchCell.WaterDepth, 6.0f);
-									MaxWaterDepth = FMath::Max(MaxWaterDepth, TouchCell.WaterDepth);
+									WetSurfaceSum += TouchCell.BaseHeight + FMath::Max(TouchWaterDepth, 6.0f);
+									MaxWaterDepth = FMath::Max(MaxWaterDepth, TouchWaterDepth);
 									++WetCount;
 									if (bTouchFrozen)
 									{

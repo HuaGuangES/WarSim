@@ -199,6 +199,7 @@ void AWSFDemoBattleGameMode::LaunchOrResetDemoScenario()
 		ScenarioPkg.TroopTable,
 		ScenarioPkg.HeroTable,
 		ScenarioPkg.ReactionMatrix);
+	FWSFDemoBattleScenarioBuilder::ApplyBowangEnvironmentSetup(BattleSubsystem->GetSimulation());
 	BattleSubsystem->SetBattleTimeScale(1.0f, /*bAutoUnpause=*/true);
 
 	BattleSubsystem->GetSimulation().AnnounceBanner(

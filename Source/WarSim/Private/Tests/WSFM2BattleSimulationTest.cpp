@@ -309,30 +309,16 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 		}
 	}
 
-	// Upper channel (Cy 17..25): Enclosed upstream reservoir (Cx 4..11, WaterDepth=175) + WaterDam at Cx=12 + downstream channel (Cx 13..26)
-	const uint8 StaticWall = static_cast<uint8>(EWSFCellObstacleFlags::StaticBlock);
-	const uint8 DamFlag = static_cast<uint8>(EWSFCellObstacleFlags::WaterDam);
-
-	for (int32 Cx = 3; Cx <= 27; ++Cx)
-	{
-		EnvField.GetCellMutable(Cx, 17).ObstacleFlags = StaticWall;
-		EnvField.GetCellMutable(Cx, 25).ObstacleFlags = StaticWall;
-	}
-	for (int32 Cy = 17; Cy <= 25; ++Cy)
-	{
-		EnvField.GetCellMutable(3, Cy).ObstacleFlags = StaticWall;
-		EnvField.GetCellMutable(27, Cy).ObstacleFlags = StaticWall;
-	}
+	// Upper channel (Cy 17..25): Enclosed upstream reservoir basin (Cx 4..11) + downstream channel (Cx 13..26)
+	// Water depths, hydraulic retaining walls, and destructible water dam live in WSFEnvironmentSimulator!
 	for (int32 Cy = 18; Cy <= 24; ++Cy)
 	{
 		for (int32 Cx = 4; Cx <= 11; ++Cx)
 		{
 			FWSFBattleCell& ResCell = EnvField.GetCellMutable(Cx, Cy);
 			ResCell.BaseHeight = 45.0f;
-			ResCell.WaterDepth = 175.0f;
 			ResCell.TerrainPaletteIndex = FWSFDemoBattleScenarioBuilder::PaletteIdx_RiverFord;
 		}
-		EnvField.GetCellMutable(12, Cy).ObstacleFlags = DamFlag;
 	}
 
 	TMap<FName, FWSFTroopTableRow> TroopTable;
@@ -355,6 +341,31 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 
 	FWSFBattleSimulation Sim;
 	Sim.InitializeBattle(Ctx, EnvField, TroopTable, EmptyHeroTable);
+
+	// Stamp upstream reservoir water depth (175cm), hydraulic walls & destructible dam in WSFEnvironmentSimulator
+	{
+		const FWSFBattleField25D& SimField = Sim.GetBattleField();
+		FWSFEnvironmentSimulator& EnvSim = Sim.GetEnvironmentSimulator();
+		for (int32 Cx = 3; Cx <= 27; ++Cx)
+		{
+			EnvSim.GetCellElementMutable(SimField.GetCellIndex(Cx, 17)).bHydraulicWall = 1;
+			EnvSim.GetCellElementMutable(SimField.GetCellIndex(Cx, 25)).bHydraulicWall = 1;
+		}
+		for (int32 Cy = 17; Cy <= 25; ++Cy)
+		{
+			EnvSim.GetCellElementMutable(SimField.GetCellIndex(3, Cy)).bHydraulicWall = 1;
+			EnvSim.GetCellElementMutable(SimField.GetCellIndex(27, Cy)).bHydraulicWall = 1;
+		}
+		for (int32 Cy = 18; Cy <= 24; ++Cy)
+		{
+			for (int32 Cx = 4; Cx <= 11; ++Cx)
+			{
+				EnvSim.SetWaterDepth(SimField, Cx, Cy, 175.0f);
+			}
+			EnvSim.GetCellElementMutable(SimField.GetCellIndex(12, Cy)).bWaterDamBarrier = 1;
+		}
+		EnvSim.RefreshHazardCosts(SimField);
+	}
 	Sim.StartCombat();
 	Sim.IssueMacroCommand(LeftFaction, EWSFMacroCommandType::HoldAndBrace, false);
 	Sim.IssueMacroCommand(RightFaction, EWSFMacroCommandType::HoldAndBrace, false);
@@ -406,7 +417,7 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 		DownwindAffected >= UpwindAffected + 6 && DownwindAffected > UpwindAffected * 2);
 
 	// Intact WaterDam must still hold back all reservoir water from downstream cell (14, 21)
-	TestEqual(TEXT("Intact WaterDam prevents downstream flooding"), Sim.GetBattleField().GetCell(14, 21).WaterDepth, 0.0f, KINDA_SMALL_NUMBER);
+	TestEqual(TEXT("Intact WaterDam prevents downstream flooding"), Sim.GetEnvironmentSimulator().GetWaterDepth(Sim.GetBattleField(), 14, 21), 0.0f, KINDA_SMALL_NUMBER);
 
 	// Step 24 more fixed ticks (total 108 ticks = 18 env steps > 15 initial fuel ticks) so origin cell burns out
 	for (int32 Tick = 0; Tick < 24; ++Tick)
@@ -448,9 +459,9 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 		{
 			for (int32 Cx = 13; Cx <= 17; ++Cx)
 			{
-				const FWSFBattleCell& C = Sim.GetBattleField().GetCell(Cx, Cy);
+				const float CellWaterDepth = Sim.GetEnvironmentSimulator().GetWaterDepth(Sim.GetBattleField(), Cx, Cy);
 				const FWSFCellElementState& CElem = Sim.GetCellElement(Cx, Cy);
-				if (C.WaterDepth > 25.0f
+				if (CellWaterDepth > 25.0f
 					&& CElem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::DenseSmoke)
 					&& CElem.bObscuredBySmoke != 0)
 				{
@@ -461,7 +472,7 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 		ObservedQuenchedSmokeCells = FMath::Max(ObservedQuenchedSmokeCells, CurrentSmokeCount);
 	}
 
-	TestTrue(TEXT("Breached WaterDam floods downstream cell (15,21) above 25cm"), Sim.GetBattleField().GetCell(15, 21).WaterDepth > 25.0f);
+	TestTrue(TEXT("Breached WaterDam floods downstream cell (15,21) above 25cm"), Sim.GetEnvironmentSimulator().GetWaterDepth(Sim.GetBattleField(), 15, 21) > 25.0f);
 	TestTrue(
 		FString::Printf(TEXT("Floodwater quenches burning downstream cells into DenseSmoke (%d cells)"), ObservedQuenchedSmokeCells),
 		ObservedQuenchedSmokeCells >= 6);
@@ -637,6 +648,7 @@ bool FWSFM2FullDemoScenario1600UnitsTest::RunTest(const FString& Parameters)
 		ScenarioPkg.TroopTable,
 		ScenarioPkg.HeroTable,
 		ScenarioPkg.ReactionMatrix);
+	FWSFDemoBattleScenarioBuilder::ApplyBowangEnvironmentSetup(Sim);
 
 	const FWSFFactionId LeftFaction = Sim.GetLeftFactionId();
 	const FWSFFactionId RightFaction = Sim.GetRightFactionId();
@@ -852,7 +864,6 @@ bool FWSFM2Environment4SubSolversToggleAndRay25DTest::RunTest(const FString& Par
 			FVector3f(250.0f, 500.0f, 90.0f),
 			FVector3f(1750.0f, 500.0f, 90.0f),
 			20.0f,
-			static_cast<uint8>(EWSFCellObstacleFlags::StaticBlock),
 			HitFrac,
 			HitCell);
 		TestTrue(TEXT("Low ray hits intervening 260cm ridge"), bBlockedLow);
@@ -862,7 +873,6 @@ bool FWSFM2Environment4SubSolversToggleAndRay25DTest::RunTest(const FString& Par
 			FVector3f(250.0f, 500.0f, 340.0f),
 			FVector3f(1750.0f, 500.0f, 340.0f),
 			20.0f,
-			static_cast<uint8>(EWSFCellObstacleFlags::StaticBlock),
 			HitFrac,
 			HitCell);
 		TestFalse(TEXT("Elevated ray clears 260cm ridge"), bBlockedHigh);
@@ -872,7 +882,6 @@ bool FWSFM2Environment4SubSolversToggleAndRay25DTest::RunTest(const FString& Par
 	{
 		FWSFBattleField25D Field;
 		Field.Initialize(12, 8, 100.0f, FVector2f::ZeroVector);
-		Field.GetCellMutable(3, 4).WaterDepth = 120.0f;
 
 		FWSFBattleEnvironmentState EnvState;
 		EnvState.FixedTimeOfDayNormalized = WSFTimeOfDayNormalized::Midnight;
@@ -882,18 +891,19 @@ bool FWSFM2Environment4SubSolversToggleAndRay25DTest::RunTest(const FString& Par
 		FRandomStream Rng(998877);
 		FWSFEnvironmentSimulator EnvSim;
 		EnvSim.ReserveBuffers(Field.GetNumCells());
+		EnvSim.SetWaterDepth(Field, 3, 4, 120.0f);
 
 		// Disable Hydrology -> water must NOT flood to neighbor (4,4) or freeze
 		EnvSim.Toggles.bEnableHydrology = false;
 		EnvSim.Step5Hz(Field, EnvState, {}, Rng, 2.5f);
-		TestEqual(TEXT("Disabled Hydrology solver leaves neighbor dry"), Field.GetCell(4, 4).WaterDepth, 0.0f, KINDA_SMALL_NUMBER);
+		TestEqual(TEXT("Disabled Hydrology solver leaves neighbor dry"), EnvSim.GetWaterDepth(Field, 4, 4), 0.0f, KINDA_SMALL_NUMBER);
 		TestEqual(TEXT("Disabled Hydrology solver leaves water unfrozen"),
 			static_cast<int32>(EnvSim.GetCellElement(Field.GetCellIndex(3, 4)).bFrozenSurface), 0);
 
 		// Re-enable Hydrology -> water floods & shallow water freezes under coldness
 		EnvSim.Toggles.bEnableHydrology = true;
 		EnvSim.Step5Hz(Field, EnvState, {}, Rng, 2.5f);
-		TestTrue(TEXT("Enabled Hydrology solver floods adjacent cell"), Field.GetCell(4, 4).WaterDepth > 0.1f);
+		TestTrue(TEXT("Enabled Hydrology solver floods adjacent cell"), EnvSim.GetWaterDepth(Field, 4, 4) > 0.1f);
 
 		// Illumination grid splatting at Midnight
 		TArray<float> LightGrid;

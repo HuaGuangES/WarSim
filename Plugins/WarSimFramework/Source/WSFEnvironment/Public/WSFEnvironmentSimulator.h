@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "BattleField/WSFBattleField25D.h"
+#include "BattleField/WSFObstacleField25D.h"
 #include "Containers/ArrayView.h"
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Hydrology/WSFHydrologySolver.h"
@@ -55,9 +56,9 @@ struct WSFENVIRONMENT_API FWSFEnvironmentStepResult
 };
 
 /**
- * Unified "外合内分" (single module DLL, 4 decoupled internal sub-solvers) natural physics & environment coordinator.
- * Owns the SoA per-cell elemental state layer (ElementCells) and derived pathing hazard cost buffer (CellHazardCosts),
- * keeping WSFSpatial::FWSFBattleField25D 100% pure spatial geometry.
+ * 统一“外合内分”自然物理与环境协调器：
+ * 全面托管平行连续 SoA 图层（WaterDepthCells 水深、ElementCells 元素/冰封/篝火/水坝/浓烟、CellHazardCosts 派生寻路代价），
+ * 使 WSFSpatial::FWSFBattleField25D 保持 100% 纯空间 8 字节高度场，零环境概念污染。
  */
 class WSFENVIRONMENT_API FWSFEnvironmentSimulator
 {
@@ -71,8 +72,14 @@ public:
 	/** Default configuration for the 5Hz elemental surface automata sub-solver. */
 	FWSFElementalStepParams ElementalParams;
 
-	/** Default flow-field traversal cost penalty written into CellHazardCosts for cells with an active surface element. */
+	/** Default pathing hazard penalty for cells with an active surface element (e.g. Fire / MudBog). */
 	float ActiveElementPathHazardPenalty = 10.0f;
+
+	/** 默认判定为深水禁行的液态水深阈值（单位 cm，汇总至 CellHazardCosts 时标记为 -1.0f 禁行）。 */
+	float DefaultDeepWaterThreshold = 120.0f;
+
+	/** 默认液态浅水涉水减速附加寻路代价倍率（汇总至 CellHazardCosts）。 */
+	float DefaultLiquidWadingCostScale = 1.0f;
 
 	/** Decoupled internal sub-solvers. */
 	FWSFTerrainDeformSolver TerrainDeformSolver;
@@ -81,25 +88,81 @@ public:
 	FWSFElementalSurfaceSolver ElementalSolver;
 
 private:
-	/** SoA per-cell surface element array indexed identically to FWSFBattleField25D::Cells (Y * GridWidth + X). */
+	/** SoA 单格积水/流水深度数组（单位 cm，与 FWSFBattleField25D::Cells 等长）。 */
+	TArray<float> WaterDepthCells;
+
+	/** SoA 单格地表元素、冰封、浓烟、固定篝火与水工屏障状态数组。 */
 	TArray<FWSFCellElementState> ElementCells;
 
-	/** Derived per-cell pathing hazard penalty array fed into FWSFFlowFieldCostParams::ExternalCellCostPenalties. */
+	/** 派生单格寻路外部代价数组（喂给 FWSFNavTerrainCostProfile::ExternalCellCostPenalties：< 0 禁行，> 0 附加代价）。 */
 	TArray<float> CellHazardCosts;
 
 public:
-	/** Pre-sizes ElementCells, CellHazardCosts, and all sub-solver scratch buffers for NumCells cells (resetting states). */
+	/** 预分配并清零 WaterDepthCells、ElementCells、CellHazardCosts 及子求解器工作缓冲。 */
 	void ReserveBuffers(int32 NumCells);
 
-	/** Ensures ElementCells and CellHazardCosts match NumCells without wiping existing states when already sized. */
+	/** 确保所有平行环境图层数组长度等于 NumCells（已有数据时保留原内容）。 */
 	void EnsureSized(int32 NumCells);
 
-	/** Synchronizes SolidSurfaceBridge / VisionObscured spatial flags onto Field.Cells and refreshes CellHazardCosts. */
-	void SyncSpatialFlagsAndHazardCosts(FWSFBattleField25D& Field);
+	/** 根据当前水深、冰封、水坝/岸壁与活跃元素刷新派生寻路代价表 CellHazardCosts。 */
+	void RefreshHazardCosts(
+		const FWSFBattleField25D& Field,
+		float DeepWaterThreshold = -1.0f,
+		float LiquidWadingCostScale = -1.0f,
+		bool bAllowDeepWater = false);
 
+	TConstArrayView<float> GetWaterDepthCells() const { return WaterDepthCells; }
+	TArrayView<float> GetWaterDepthCellsMutable() { return WaterDepthCells; }
 	TConstArrayView<FWSFCellElementState> GetElementCells() const { return ElementCells; }
 	TArrayView<FWSFCellElementState> GetElementCellsMutable() { return ElementCells; }
 	TConstArrayView<float> GetCellHazardCosts() const { return CellHazardCosts; }
+
+	FORCEINLINE float GetWaterDepth(int32 CellIndex) const
+	{
+		return WaterDepthCells.IsValidIndex(CellIndex) ? WaterDepthCells[CellIndex] : 0.0f;
+	}
+
+	FORCEINLINE float GetWaterDepth(const FWSFBattleField25D& Field, int32 CellX, int32 CellY) const
+	{
+		return Field.IsValidCell(CellX, CellY) ? GetWaterDepth(Field.GetCellIndex(CellX, CellY)) : 0.0f;
+	}
+
+	FORCEINLINE void SetWaterDepth(int32 CellIndex, float DepthCm)
+	{
+		if (CellIndex >= 0)
+		{
+			if (CellIndex >= WaterDepthCells.Num())
+			{
+				EnsureSized(CellIndex + 1);
+			}
+			WaterDepthCells[CellIndex] = FMath::Max(0.0f, DepthCm);
+		}
+	}
+
+	FORCEINLINE void SetWaterDepth(const FWSFBattleField25D& Field, int32 CellX, int32 CellY, float DepthCm)
+	{
+		if (Field.IsValidCell(CellX, CellY))
+		{
+			EnsureSized(Field.GetNumCells());
+			WaterDepthCells[Field.GetCellIndex(CellX, CellY)] = FMath::Max(0.0f, DepthCm);
+		}
+	}
+
+	FORCEINLINE bool HasWater(int32 CellIndex) const
+	{
+		return GetWaterDepth(CellIndex) > KINDA_SMALL_NUMBER;
+	}
+
+	/** 是否为未结冰液态水体（水深 > 0 且 bFrozenSurface == 0）。 */
+	FORCEINLINE bool HasLiquidWater(int32 CellIndex) const
+	{
+		return HasWater(CellIndex) && (GetCellElement(CellIndex).bFrozenSurface == 0);
+	}
+
+	FORCEINLINE bool IsCellDeepLiquidWater(int32 CellIndex, float DeepWaterThresholdCm = 120.0f) const
+	{
+		return HasLiquidWater(CellIndex) && (GetWaterDepth(CellIndex) >= DeepWaterThresholdCm);
+	}
 
 	FORCEINLINE const FWSFCellElementState& GetCellElement(int32 CellIndex) const
 	{
@@ -116,11 +179,23 @@ public:
 		return ElementCells[CellIndex];
 	}
 
+	/** 结合高度场 BaseHeight 与环境层 WaterDepth 双线性采样总表面高程（地表 + 水柱厚度）。 */
+	float SampleSurfaceHeight(const FWSFBattleField25D& Field, FVector2f WorldPos2D) const;
+
+	/** 批量设置或清除矩形区域内的可摧毁蓄水坝位（决堤时置 bIntact = false 触发下游洪水漫灌）。 */
+	bool SetWaterDamRect(const FWSFBattleField25D& Field, FVector2f WorldMin, FVector2f WorldMax, bool bIntact);
+
+	/** 批量设置或清除矩形区域内的永久水文岸壁位（防止河道蓄水向外渗漏）。 */
+	bool SetHydraulicWallRect(const FWSFBattleField25D& Field, FVector2f WorldMin, FVector2f WorldMax, bool bWall);
+
+	/** 在指定格点设置或取消固定篝火/烽火台夜战光源。 */
+	void SetStaticLightSource(const FWSFBattleField25D& Field, int32 CellX, int32 CellY, bool bEnabled);
+
 	/**
 	 * Executes one deterministic 5Hz natural physics & elemental automata tick across enabled sub-solvers.
 	 */
 	FWSFEnvironmentStepResult Step5Hz(
-		FWSFBattleField25D& Field,
+		const FWSFBattleField25D& Field,
 		const FWSFBattleEnvironmentState& EnvState,
 		TConstArrayView<TObjectPtr<UWSFTerrainProfile>> TerrainPalette,
 		FRandomStream& RandomStream,

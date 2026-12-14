@@ -69,15 +69,8 @@ float FWSFFlowField25D::EvaluateCellBaseCostMultiplier(
 	bool& bOutPassable)
 {
 	const int32 CellIndex = CellY * Field.GridWidth + CellX;
-	const FWSFBattleCell& Cell = Field.Cells[CellIndex];
 
-	if (Cell.IsBlockedByMask(CostParams.BlockingObstacleMask))
-	{
-		bOutPassable = false;
-		return UnreachableCost;
-	}
-
-	// 若绑定了亚格三维形状几何场，则按寻路兵种身高包络 [UnitBottomClearance, UnitBodyHeight] 校验格子中心是否被三维形状占据
+	// 1. 若绑定了亚格三维形状几何场，则按寻路兵种身高包络校验格子中心是否被三维形状占据
 	if (CostParams.ObstacleField
 		&& CostParams.ObstacleField->IsCellCenterBlockedByShapes(
 			Field,
@@ -86,64 +79,14 @@ float FWSFFlowField25D::EvaluateCellBaseCostMultiplier(
 			CostParams.ObstacleProbeRadius,
 			CostParams.UnitBottomClearance,
 			CostParams.UnitBodyHeight,
-			CostParams.BlockingObstacleMask))
+			CostParams.ObstacleBlockingLayerMask))
 	{
 		bOutPassable = false;
 		return UnreachableCost;
 	}
 
-	float CostMultiplier = CostParams.DefaultTerrainCostMultiplier;
-	const int32 PaletteIdx = static_cast<int32>(Cell.TerrainPaletteIndex);
-	if (!CostParams.PaletteTraversalCosts.IsEmpty() && PaletteIdx < CostParams.PaletteTraversalCosts.Num())
-	{
-		CostMultiplier = CostParams.PaletteTraversalCosts[PaletteIdx];
-	}
-
-	if (CostMultiplier <= 0.0f)
-	{
-		bOutPassable = false;
-		return UnreachableCost;
-	}
-
-	// 半身掩体（如灌木、矮拒马丛）对特定兵种的附加通行阻力
-	if (CostParams.PartialCoverCostPenalty > 0.0f && Cell.HasObstacleFlag(EWSFCellObstacleFlags::PartialCover))
-	{
-		CostMultiplier += CostParams.PartialCoverCostPenalty;
-	}
-
-	// 液态水深通行限制与涉水阻力（若水面存在冰封/浮桥 SolidSurfaceBridge 则直接视作旱地桥面通行）
-	if (Cell.HasLiquidWater())
-	{
-		if (!CostParams.bAllowDeepWater && Cell.WaterDepth >= CostParams.DeepWaterThreshold)
-		{
-			bOutPassable = false;
-			return UnreachableCost;
-		}
-
-		if (CostParams.DeepWaterThreshold > KINDA_SMALL_NUMBER && CostParams.LiquidWadingCostScale > 0.0f)
-		{
-			const float WadingRatio = FMath::Clamp(Cell.WaterDepth / CostParams.DeepWaterThreshold, 0.0f, 2.0f);
-			CostMultiplier += WadingRatio * CostParams.LiquidWadingCostScale;
-		}
-	}
-
-	// 外部环境危险度图层注入（> 0 增加绕行代价；< 0 动态封死该格通行）
-	if (CellIndex >= 0 && CellIndex < CostParams.ExternalCellCostPenalties.Num())
-	{
-		const float ExtraPenalty = CostParams.ExternalCellCostPenalties[CellIndex];
-		if (ExtraPenalty < 0.0f)
-		{
-			bOutPassable = false;
-			return UnreachableCost;
-		}
-		if (ExtraPenalty > 0.0f)
-		{
-			CostMultiplier += ExtraPenalty;
-		}
-	}
-
-	bOutPassable = true;
-	return CostMultiplier;
+	// 2. 委托共享纯空间地形代价契约求值（静动态禁行与地形倍率）
+	return CostParams.TerrainCosts.EvaluateCellCost(Field, CellIndex, bOutPassable);
 }
 
 void FWSFFlowField25D::ComputeTrueClearanceMap(
@@ -190,17 +133,17 @@ void FWSFFlowField25D::ComputeTrueClearanceMap(
 				const uint8 CandidateExtra = FMath::Min3(RightK, DownK, DiagK);
 
 				if (CandidateExtra > 0
-					&& Field.CanTraverseBetweenAdjacentCells(X, Y, X + 1, Y, CostParams.MaxClimbHeightDelta, CostParams.BlockingObstacleMask)
-					&& Field.CanTraverseBetweenAdjacentCells(X, Y, X, Y + 1, CostParams.MaxClimbHeightDelta, CostParams.BlockingObstacleMask))
+					&& Field.CanTraverseBetweenAdjacentCells(X, Y, X + 1, Y, CostParams.MaxClimbHeightDelta)
+					&& Field.CanTraverseBetweenAdjacentCells(X, Y, X, Y + 1, CostParams.MaxClimbHeightDelta))
 				{
 					// 验证新增首行与首列的内部连通性，防止悬崖台阶在 KxK 方块内部发生断层割裂
 					uint8 VerifiedExtra = 0;
 					for (uint8 Step = 1; Step <= CandidateExtra && (1 + Step) <= ClampedCap; ++Step)
 					{
-						if (!Field.CanTraverseBetweenAdjacentCells(X + Step - 1, Y, X + Step, Y, CostParams.MaxClimbHeightDelta, CostParams.BlockingObstacleMask)
-							|| !Field.CanTraverseBetweenAdjacentCells(X, Y + Step - 1, X, Y + Step, CostParams.MaxClimbHeightDelta, CostParams.BlockingObstacleMask)
-							|| !Field.CanTraverseBetweenAdjacentCells(X + Step, Y, X + Step, Y + 1, CostParams.MaxClimbHeightDelta, CostParams.BlockingObstacleMask)
-							|| !Field.CanTraverseBetweenAdjacentCells(X, Y + Step, X + 1, Y + Step, CostParams.MaxClimbHeightDelta, CostParams.BlockingObstacleMask))
+						if (!Field.CanTraverseBetweenAdjacentCells(X + Step - 1, Y, X + Step, Y, CostParams.MaxClimbHeightDelta)
+							|| !Field.CanTraverseBetweenAdjacentCells(X, Y + Step - 1, X, Y + Step, CostParams.MaxClimbHeightDelta)
+							|| !Field.CanTraverseBetweenAdjacentCells(X + Step, Y, X + Step, Y + 1, CostParams.MaxClimbHeightDelta)
+							|| !Field.CanTraverseBetweenAdjacentCells(X, Y + Step, X + 1, Y + Step, CostParams.MaxClimbHeightDelta))
 						{
 							break;
 						}
@@ -304,15 +247,15 @@ void FWSFFlowField25D::GenerateFlowField(
 							break;
 						}
 						if (SubX > 0
-							&& (!Field.CanTraverseBetweenAdjacentCells(CX - 1, CY, CX, CY, CostParams.MaxClimbHeightDelta, CostParams.BlockingObstacleMask)
-								|| (CostParams.ObstacleField && CostParams.ObstacleField->IsCellStepBlockedByShapes(Field, CX - 1, CY, CX, CY, CostParams.ObstacleProbeRadius, CostParams.UnitBottomClearance, CostParams.UnitBodyHeight, CostParams.BlockingObstacleMask))))
+							&& (!Field.CanTraverseBetweenAdjacentCells(CX - 1, CY, CX, CY, CostParams.MaxClimbHeightDelta)
+								|| (CostParams.ObstacleField && CostParams.ObstacleField->IsCellStepBlockedByShapes(Field, CX - 1, CY, CX, CY, CostParams.ObstacleProbeRadius, CostParams.UnitBottomClearance, CostParams.UnitBodyHeight, CostParams.ObstacleBlockingLayerMask))))
 						{
 							bFootprintValid = false;
 							break;
 						}
 						if (SubY > 0
-							&& (!Field.CanTraverseBetweenAdjacentCells(CX, CY - 1, CX, CY, CostParams.MaxClimbHeightDelta, CostParams.BlockingObstacleMask)
-								|| (CostParams.ObstacleField && CostParams.ObstacleField->IsCellStepBlockedByShapes(Field, CX, CY - 1, CX, CY, CostParams.ObstacleProbeRadius, CostParams.UnitBottomClearance, CostParams.UnitBodyHeight, CostParams.BlockingObstacleMask))))
+							&& (!Field.CanTraverseBetweenAdjacentCells(CX, CY - 1, CX, CY, CostParams.MaxClimbHeightDelta)
+								|| (CostParams.ObstacleField && CostParams.ObstacleField->IsCellStepBlockedByShapes(Field, CX, CY - 1, CX, CY, CostParams.ObstacleProbeRadius, CostParams.UnitBottomClearance, CostParams.UnitBodyHeight, CostParams.ObstacleBlockingLayerMask))))
 						{
 							bFootprintValid = false;
 							break;
@@ -333,7 +276,7 @@ void FWSFFlowField25D::GenerateFlowField(
 	{
 		if (ClearanceK == 1)
 		{
-			if (!Field.CanTraverseBetweenAdjacentCells(FromFX, FromFY, ToFX, ToFY, CostParams.MaxClimbHeightDelta, CostParams.BlockingObstacleMask))
+			if (!Field.CanTraverseBetweenAdjacentCells(FromFX, FromFY, ToFX, ToFY, CostParams.MaxClimbHeightDelta))
 			{
 				return false;
 			}
@@ -347,7 +290,7 @@ void FWSFFlowField25D::GenerateFlowField(
 					CostParams.ObstacleProbeRadius,
 					CostParams.UnitBottomClearance,
 					CostParams.UnitBodyHeight,
-					CostParams.BlockingObstacleMask))
+					CostParams.ObstacleBlockingLayerMask))
 			{
 				return false;
 			}
@@ -363,8 +306,7 @@ void FWSFFlowField25D::GenerateFlowField(
 					FromFY + SubY,
 					ToFX + SubX,
 					ToFY + SubY,
-					CostParams.MaxClimbHeightDelta,
-					CostParams.BlockingObstacleMask))
+					CostParams.MaxClimbHeightDelta))
 				{
 					return false;
 				}
@@ -378,7 +320,7 @@ void FWSFFlowField25D::GenerateFlowField(
 						CostParams.ObstacleProbeRadius,
 						CostParams.UnitBottomClearance,
 						CostParams.UnitBodyHeight,
-						CostParams.BlockingObstacleMask))
+						CostParams.ObstacleBlockingLayerMask))
 				{
 					return false;
 				}
@@ -534,15 +476,15 @@ void FWSFFlowField25D::GenerateFlowField(
 			const float HeightGain = CurrElevation - NeighborElevation;
 
 			float SlopePenalty = 0.0f;
-			if (HeightGain > 0.0f && CostParams.UphillSlopePenaltyScale > 0.0f)
+			if (HeightGain > 0.0f && CostParams.TerrainCosts.UphillSlopePenaltyScale > 0.0f)
 			{
 				const float SlopeRiseOverRun = (HeightGain * InvCellSize) / StepCellsDist;
-				SlopePenalty = SlopeRiseOverRun * CostParams.UphillSlopePenaltyScale;
+				SlopePenalty = SlopeRiseOverRun * CostParams.TerrainCosts.UphillSlopePenaltyScale;
 			}
-			else if (HeightGain < 0.0f && CostParams.DownhillSlopePenaltyScale > 0.0f)
+			else if (HeightGain < 0.0f && CostParams.TerrainCosts.DownhillSlopePenaltyScale > 0.0f)
 			{
 				const float SlopeDropOverRun = ((-HeightGain) * InvCellSize) / StepCellsDist;
-				SlopePenalty = SlopeDropOverRun * CostParams.DownhillSlopePenaltyScale;
+				SlopePenalty = SlopeDropOverRun * CostParams.TerrainCosts.DownhillSlopePenaltyScale;
 			}
 
 			const float StepCost = StepCellsDist * (0.5f * (CurrBaseMultiplier + NeighborBaseMultiplier) + SlopePenalty);

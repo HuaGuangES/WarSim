@@ -64,38 +64,6 @@ float FWSFBattleField25D::SampleGroundHeight(FVector2f WorldPos2D) const
 	return FMath::Lerp(H0, H1, FracY);
 }
 
-float FWSFBattleField25D::SampleSurfaceHeight(FVector2f WorldPos2D) const
-{
-	if (!IsValidGrid())
-	{
-		return 0.0f;
-	}
-
-	const float InvCellSize = 1.0f / CellSize;
-	const float ContinuousX = ((WorldPos2D.X - Origin2D.X) * InvCellSize) - 0.5f;
-	const float ContinuousY = ((WorldPos2D.Y - Origin2D.Y) * InvCellSize) - 0.5f;
-
-	const int32 RawX0 = FMath::FloorToInt(ContinuousX);
-	const int32 RawY0 = FMath::FloorToInt(ContinuousY);
-
-	const float FracX = FMath::Clamp(ContinuousX - static_cast<float>(RawX0), 0.0f, 1.0f);
-	const float FracY = FMath::Clamp(ContinuousY - static_cast<float>(RawY0), 0.0f, 1.0f);
-
-	const int32 X0 = FMath::Clamp(RawX0, 0, GridWidth - 1);
-	const int32 X1 = FMath::Clamp(RawX0 + 1, 0, GridWidth - 1);
-	const int32 Y0 = FMath::Clamp(RawY0, 0, GridHeight - 1);
-	const int32 Y1 = FMath::Clamp(RawY0 + 1, 0, GridHeight - 1);
-
-	const float H00 = Cells[Y0 * GridWidth + X0].GetSurfaceHeight();
-	const float H10 = Cells[Y0 * GridWidth + X1].GetSurfaceHeight();
-	const float H01 = Cells[Y1 * GridWidth + X0].GetSurfaceHeight();
-	const float H11 = Cells[Y1 * GridWidth + X1].GetSurfaceHeight();
-
-	const float H0 = FMath::Lerp(H00, H10, FracX);
-	const float H1 = FMath::Lerp(H01, H11, FracX);
-	return FMath::Lerp(H0, H1, FracY);
-}
-
 FVector2f FWSFBattleField25D::SampleSlopeGradient(FVector2f WorldPos2D) const
 {
 	if (!IsValidGrid())
@@ -135,8 +103,7 @@ bool FWSFBattleField25D::CanTraverseBetweenAdjacentCells(
 	int32 FromY,
 	int32 ToX,
 	int32 ToY,
-	float MaxClimbHeightDelta,
-	uint8 BlockingMask) const
+	float MaxClimbHeightDelta) const
 {
 	if (!IsValidGrid() || !IsValidCell(FromX, FromY) || !IsValidCell(ToX, ToY))
 	{
@@ -150,17 +117,13 @@ bool FWSFBattleField25D::CanTraverseBetweenAdjacentCells(
 		return false;
 	}
 
-	const FWSFBattleCell& FromCell = Cells[FromY * GridWidth + FromX];
-	const FWSFBattleCell& ToCell = Cells[ToY * GridWidth + ToX];
-	if (FromCell.IsBlockedByMask(BlockingMask) || ToCell.IsBlockedByMask(BlockingMask))
-	{
-		return false;
-	}
-
 	if (DeltaX == 0 && DeltaY == 0)
 	{
 		return true;
 	}
+
+	const FWSFBattleCell& FromCell = Cells[FromY * GridWidth + FromX];
+	const FWSFBattleCell& ToCell = Cells[ToY * GridWidth + ToX];
 
 	const int32 CliffDiff = FMath::Abs(static_cast<int32>(ToCell.CliffLevel) - static_cast<int32>(FromCell.CliffLevel));
 	if (CliffDiff > 1 || (CliffDiff == 1 && !FromCell.bIsRamp && !ToCell.bIsRamp))
@@ -246,66 +209,10 @@ bool FWSFBattleField25D::DeformHeightCircle(
 	return bAnyCellChanged;
 }
 
-bool FWSFBattleField25D::SetDynamicObstacleRect(
-	FVector2f WorldMin,
-	FVector2f WorldMax,
-	uint8 FlagsToSet,
-	uint8 FlagsToClear)
-{
-	if (!IsValidGrid() || (FlagsToSet == 0 && FlagsToClear == 0))
-	{
-		return false;
-	}
-
-	const FVector2f ActualMin(FMath::Min(WorldMin.X, WorldMax.X), FMath::Min(WorldMin.Y, WorldMax.Y));
-	const FVector2f ActualMax(FMath::Max(WorldMin.X, WorldMax.X), FMath::Max(WorldMin.Y, WorldMax.Y));
-
-	const FVector2f GridMaxWorld(
-		Origin2D.X + static_cast<float>(GridWidth) * CellSize,
-		Origin2D.Y + static_cast<float>(GridHeight) * CellSize);
-
-	if (ActualMax.X < Origin2D.X || ActualMax.Y < Origin2D.Y || ActualMin.X > GridMaxWorld.X || ActualMin.Y > GridMaxWorld.Y)
-	{
-		return false;
-	}
-
-	const float InvCellSize = (CellSize > KINDA_SMALL_NUMBER) ? (1.0f / CellSize) : 0.0f;
-	const FIntPoint MinCell = WorldToCell(ActualMin);
-	const FIntPoint MaxCell(
-		(ActualMax.X > ActualMin.X) ? (FMath::CeilToInt((ActualMax.X - Origin2D.X) * InvCellSize) - 1) : MinCell.X,
-		(ActualMax.Y > ActualMin.Y) ? (FMath::CeilToInt((ActualMax.Y - Origin2D.Y) * InvCellSize) - 1) : MinCell.Y);
-
-	const int32 ClampedMinX = FMath::Clamp(MinCell.X, 0, GridWidth - 1);
-	const int32 ClampedMaxX = FMath::Clamp(MaxCell.X, 0, GridWidth - 1);
-	const int32 ClampedMinY = FMath::Clamp(MinCell.Y, 0, GridHeight - 1);
-	const int32 ClampedMaxY = FMath::Clamp(MaxCell.Y, 0, GridHeight - 1);
-
-	const uint8 PreserveMask = static_cast<uint8>(~FlagsToClear);
-	bool bAnyCellChanged = false;
-
-	for (int32 Y = ClampedMinY; Y <= ClampedMaxY; ++Y)
-	{
-		const int32 RowOffset = Y * GridWidth;
-		for (int32 X = ClampedMinX; X <= ClampedMaxX; ++X)
-		{
-			FWSFBattleCell& Cell = Cells[RowOffset + X];
-			const uint8 NewFlags = static_cast<uint8>((Cell.ObstacleFlags & PreserveMask) | FlagsToSet);
-			if (Cell.ObstacleFlags != NewFlags)
-			{
-				Cell.ObstacleFlags = NewFlags;
-				bAnyCellChanged = true;
-			}
-		}
-	}
-
-	return bAnyCellChanged;
-}
-
 bool FWSFBattleField25D::RaycastHeightField25D(
 	const FVector3f& Start3D,
 	const FVector3f& End3D,
 	float RidgeClearanceCm,
-	uint8 BlockingObstacleMask,
 	float& OutHitFraction,
 	FIntPoint& OutBlockedCell) const
 {
@@ -371,7 +278,7 @@ bool FWSFBattleField25D::RaycastHeightField25D(
 		return false;
 	};
 
-	// 退化情况：纯垂直线段或极短二维投影线段（直接在所在单格内检测）
+	// 退化情况：纯垂直线段或极短二维投影线段（直接在所在单格内检测地表高程）
 	if (FMath::Abs(DeltaX) <= 1.0e-5f && FMath::Abs(DeltaY) <= 1.0e-5f)
 	{
 		const FVector2f EnterXY(Start3D.X + TEnter * DeltaX, Start3D.Y + TEnter * DeltaY);
@@ -379,12 +286,6 @@ bool FWSFBattleField25D::RaycastHeightField25D(
 			FMath::Clamp(FMath::FloorToInt((EnterXY.X - Origin2D.X) * InvCellSize), 0, GridWidth - 1),
 			FMath::Clamp(FMath::FloorToInt((EnterXY.Y - Origin2D.Y) * InvCellSize), 0, GridHeight - 1));
 
-		if (BlockingObstacleMask != 0 && (GetCell(SingleCell).ObstacleFlags & BlockingObstacleMask) != 0)
-		{
-			OutHitFraction = TEnter;
-			OutBlockedCell = SingleCell;
-			return true;
-		}
 		if ((TEnter > 0.0f && EvalSampleHeightBlocked(TEnter, SingleCell))
 			|| EvalSampleHeightBlocked(TExit, SingleCell))
 		{
@@ -393,11 +294,10 @@ bool FWSFBattleField25D::RaycastHeightField25D(
 		return false;
 	}
 
-	// 第二步：Amanatides & Woo 精确 2D 网格 DDA 体素遍历（保证射线路径穿过的每一个格子 100% 不漏检）
+	// 第二步：Amanatides & Woo 精确 2D 网格 DDA 体素遍历（保证射线路径穿过的每一个格子 100% 不漏检山脊棱线）
 	const int32 StepX = (DeltaX > 1.0e-6f) ? 1 : ((DeltaX < -1.0e-6f) ? -1 : 0);
 	const int32 StepY = (DeltaY > 1.0e-6f) ? 1 : ((DeltaY < -1.0e-6f) ? -1 : 0);
 
-	// 微小朝向偏置确保起点恰好落在网格边界线上时，准确踏入射线前进方向所在的格子
 	const float ProbeX = Start3D.X + TEnter * DeltaX + static_cast<float>(StepX) * 1.0e-4f;
 	const float ProbeY = Start3D.Y + TEnter * DeltaY + static_cast<float>(StepY) * 1.0e-4f;
 
@@ -436,50 +336,58 @@ bool FWSFBattleField25D::RaycastHeightField25D(
 		const float TCellOut = FMath::Min(TNextBoundary, TExit);
 		const FIntPoint CurrCellCoord(CellX, CellY);
 
-		// 仅当射线在该格内具有非零有效穿行段（跳过起点恰在边界离开前格的零长度退化切片）时进行阻挡与棱线高度判定
 		if (TCellOut > TCellIn + 1.0e-6f)
 		{
-			// 1. 离散障碍位掩码检查（如单格薄城墙、盾墙、水坝或浓烟视线遮蔽区）
-			if (BlockingObstacleMask != 0 && (GetCell(CellX, CellY).ObstacleFlags & BlockingObstacleMask) != 0)
+			if (TCellIn > 0.0f && EvalSampleHeightBlocked(TCellIn, CurrCellCoord))
 			{
-				OutHitFraction = FMath::Clamp((TCellIn > 0.0f) ? TCellIn : (0.5f * (TCellIn + TCellOut)), 0.0f, 1.0f);
-				OutBlockedCell = CurrCellCoord;
 				return true;
 			}
-
-			// 2. 连续双线性地表高程棱线遮挡检查（逐格测试进入点、格内中点与离开点，兼顾陡峭悬崖边缘与平滑坡顶）
-			const float TCellMid = 0.5f * (TCellIn + TCellOut);
-			if ((TCellIn > 1.0e-5f && EvalSampleHeightBlocked(TCellIn, CurrCellCoord))
-				|| EvalSampleHeightBlocked(TCellMid, CurrCellCoord)
-				|| EvalSampleHeightBlocked(TCellOut, CurrCellCoord))
+			if (EvalSampleHeightBlocked(0.5f * (TCellIn + TCellOut), CurrCellCoord))
+			{
+				return true;
+			}
+			if (TCellOut < 1.0f && EvalSampleHeightBlocked(TCellOut, CurrCellCoord))
 			{
 				return true;
 			}
 		}
 
-		if (TCellOut >= TExit - 1.0e-6f)
+		if (TNextBoundary >= TExit - 1.0e-6f)
 		{
 			break;
 		}
 
 		TCellIn = TNextBoundary;
 
-		// 步进至下一网格（当射线精准穿过网格十字交点时，额外拦截对角拼接双墙缝隙防斜穿漏光）
-		const float BoundaryDiff = TMaxX - TMaxY;
-		if (FMath::Abs(BoundaryDiff) <= 1.0e-6f && StepX != 0 && StepY != 0)
+		const float TieEpsilon = 1.0e-6f;
+		if (TMaxX < TMaxY - TieEpsilon)
 		{
-			if (BlockingObstacleMask != 0)
+			CellX += StepX;
+			TMaxX += TDeltaX;
+		}
+		else if (TMaxY < TMaxX - TieEpsilon)
+		{
+			CellY += StepY;
+			TMaxY += TDeltaY;
+		}
+		else
+		{
+			// 射线精确穿过网格对角顶点：同步推进 X/Y 并顺带校验两侧共享格中心高程，杜绝穿过对角山脊缝隙
+			const int32 SideAX = CellX + StepX;
+			const int32 SideAY = CellY;
+			const int32 SideBX = CellX;
+			const int32 SideBY = CellY + StepY;
+
+			if (IsValidCell(SideAX, SideAY) && IsValidCell(SideBX, SideBY))
 			{
-				const int32 FlankAX = CellX + StepX;
-				const int32 FlankAY = CellY;
-				const int32 FlankBX = CellX;
-				const int32 FlankBY = CellY + StepY;
-				const bool bFlankABlocked = IsValidCell(FlankAX, FlankAY) && ((GetCell(FlankAX, FlankAY).ObstacleFlags & BlockingObstacleMask) != 0);
-				const bool bFlankBBlocked = IsValidCell(FlankBX, FlankBY) && ((GetCell(FlankBX, FlankBY).ObstacleFlags & BlockingObstacleMask) != 0);
-				if (bFlankABlocked && bFlankBBlocked)
+				const FVector3f VertexPos = FMath::Lerp(Start3D, End3D, FMath::Clamp(TNextBoundary, 0.0f, 1.0f));
+				const float PeakCornerGround = FMath::Max(GetCell(SideAX, SideAY).BaseHeight, GetCell(SideBX, SideBY).BaseHeight);
+				if (VertexPos.Z < (PeakCornerGround + RidgeClearanceCm))
 				{
 					OutHitFraction = FMath::Clamp(TNextBoundary, 0.0f, 1.0f);
-					OutBlockedCell = FIntPoint(FlankAX, FlankAY);
+					OutBlockedCell = (GetCell(SideAX, SideAY).BaseHeight >= GetCell(SideBX, SideBY).BaseHeight)
+						? FIntPoint(SideAX, SideAY)
+						: FIntPoint(SideBX, SideBY);
 					return true;
 				}
 			}
@@ -487,16 +395,6 @@ bool FWSFBattleField25D::RaycastHeightField25D(
 			CellX += StepX;
 			CellY += StepY;
 			TMaxX += TDeltaX;
-			TMaxY += TDeltaY;
-		}
-		else if (TMaxX < TMaxY)
-		{
-			CellX += StepX;
-			TMaxX += TDeltaX;
-		}
-		else
-		{
-			CellY += StepY;
 			TMaxY += TDeltaY;
 		}
 	}

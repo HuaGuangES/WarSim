@@ -81,39 +81,4 @@ public:
 		float WorldRadius,
 		float HeightDelta,
 		float CliffStepHeight = 200.0f);
-
-	/**
-	 * Sets and clears obstacle bitflags across all cells overlapping [WorldMin, WorldMax],
-	 * returning true if any cell's ObstacleFlags bitmask changed.
-	 */
-	static bool ApplyDynamicObstacleRect(
-		FWSFBattleField25D& Field,
-		FVector2f WorldMin,
-		FVector2f WorldMax,
-		uint8 FlagsToSet,
-		uint8 FlagsToClear = 0);
-
-	static FORCEINLINE bool ApplyDynamicObstacleRect(
-		FWSFBattleField25D& Field,
-		FVector2f WorldMin,
-		FVector2f WorldMax,
-		EWSFCellObstacleFlags FlagsToSet,
-		EWSFCellObstacleFlags FlagsToClear = EWSFCellObstacleFlags::None)
-	{
-		return ApplyDynamicObstacleRect(
-			Field,
-			WorldMin,
-			WorldMax,
-			static_cast<uint8>(FlagsToSet),
-			static_cast<uint8>(FlagsToClear));
-	}
-
-	/**
-	 * Breaches static walls, dynamic barricades, and water dams overlapping [WorldMin, WorldMax],
-	 * returning true if any blocking/dam obstacle flag was cleared.
-	 */
-	static bool BreachObstacleOrDamRect(
-		FWSFBattleField25D& Field,
-		FVector2f WorldMin,
-		FVector2f WorldMax);
 };

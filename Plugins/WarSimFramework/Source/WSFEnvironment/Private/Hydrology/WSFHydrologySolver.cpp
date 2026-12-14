@@ -12,19 +12,10 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 namespace WSFHydrologyInternal
 {
 	FORCEINLINE bool IsCellLiquidFlowPassable(
-		const FWSFBattleCell& Cell,
 		int32 CellIndex,
 		TConstArrayView<FWSFCellElementState> ElementCells)
 	{
-		constexpr uint8 WaterBlockingMask = static_cast<uint8>(EWSFCellObstacleFlags::StaticBlock)
-			| static_cast<uint8>(EWSFCellObstacleFlags::WaterDam)
-			| static_cast<uint8>(EWSFCellObstacleFlags::SolidSurfaceBridge);
-
-		if ((Cell.ObstacleFlags & WaterBlockingMask) != 0)
-		{
-			return false;
-		}
-		if (CellIndex >= 0 && CellIndex < ElementCells.Num() && ElementCells[CellIndex].bFrozenSurface != 0)
+		if (CellIndex >= 0 && CellIndex < ElementCells.Num() && ElementCells[CellIndex].BlocksLiquidFlow())
 		{
 			return false;
 		}
@@ -41,12 +32,13 @@ void FWSFHydrologySolver::ReserveBuffers(int32 NumCells)
 }
 
 void FWSFHydrologySolver::StepWaterFloodAutomata(
-	FWSFBattleField25D& Field,
+	const FWSFBattleField25D& Field,
+	TArrayView<float> WaterDepthCells,
 	TConstArrayView<FWSFCellElementState> ElementCells,
 	TArray<float>& ScratchWaterDeltaBuffer,
 	float FlowRate)
 {
-	if (!Field.IsValidGrid())
+	if (!Field.IsValidGrid() || WaterDepthCells.Num() < Field.GetNumCells())
 	{
 		return;
 	}
@@ -72,6 +64,7 @@ void FWSFHydrologySolver::StepWaterFloodAutomata(
 
 	float* RESTRICT DeltaData = ScratchWaterDeltaBuffer.GetData();
 	const FWSFBattleCell* RESTRICT CellData = Field.Cells.GetData();
+	float* RESTRICT WaterData = WaterDepthCells.GetData();
 
 	for (int32 Y = 0; Y < Field.GridHeight; ++Y)
 	{
@@ -79,14 +72,14 @@ void FWSFHydrologySolver::StepWaterFloodAutomata(
 		for (int32 X = 0; X < Field.GridWidth; ++X)
 		{
 			const int32 SourceIndex = RowOffset + X;
-			const FWSFBattleCell& SourceCell = CellData[SourceIndex];
-			if (SourceCell.WaterDepth <= KINDA_SMALL_NUMBER
-				|| !WSFHydrologyInternal::IsCellLiquidFlowPassable(SourceCell, SourceIndex, ElementCells))
+			const float SourceDepth = WaterData[SourceIndex];
+			if (SourceDepth <= KINDA_SMALL_NUMBER
+				|| !WSFHydrologyInternal::IsCellLiquidFlowPassable(SourceIndex, ElementCells))
 			{
 				continue;
 			}
 
-			const float SourceSurface = SourceCell.GetSurfaceHeight();
+			const float SourceSurface = CellData[SourceIndex].BaseHeight + SourceDepth;
 
 			int32 LowerNeighborIndices[4];
 			float LowerSurfaceDiffs[4];
@@ -103,13 +96,13 @@ void FWSFHydrologySolver::StepWaterFloodAutomata(
 				}
 
 				const int32 NeighborIndex = NY * Field.GridWidth + NX;
-				const FWSFBattleCell& NeighborCell = CellData[NeighborIndex];
-				if (!WSFHydrologyInternal::IsCellLiquidFlowPassable(NeighborCell, NeighborIndex, ElementCells))
+				if (!WSFHydrologyInternal::IsCellLiquidFlowPassable(NeighborIndex, ElementCells))
 				{
 					continue;
 				}
 
-				const float SurfaceDiff = SourceSurface - NeighborCell.GetSurfaceHeight();
+				const float NeighborSurface = CellData[NeighborIndex].BaseHeight + WaterData[NeighborIndex];
+				const float SurfaceDiff = SourceSurface - NeighborSurface;
 				if (SurfaceDiff > KINDA_SMALL_NUMBER)
 				{
 					LowerNeighborIndices[LowerCount] = NeighborIndex;
@@ -125,7 +118,7 @@ void FWSFHydrologySolver::StepWaterFloodAutomata(
 			}
 
 			const float EquilibriumCap = TotalSurfaceDiff / static_cast<float>(LowerCount + 1);
-			const float TotalOutflow = FMath::Min(SourceCell.WaterDepth, EquilibriumCap) * ClampedFlowRate;
+			const float TotalOutflow = FMath::Min(SourceDepth, EquilibriumCap) * ClampedFlowRate;
 			const float InvTotalDiff = 1.0f / TotalSurfaceDiff;
 
 			DeltaData[SourceIndex] -= TotalOutflow;
@@ -137,19 +130,19 @@ void FWSFHydrologySolver::StepWaterFloodAutomata(
 		}
 	}
 
-	FWSFBattleCell* RESTRICT MutableCellData = Field.Cells.GetData();
 	for (int32 Index = 0; Index < NumCells; ++Index)
 	{
 		const float Delta = DeltaData[Index];
 		if (Delta != 0.0f)
 		{
-			MutableCellData[Index].WaterDepth = FMath::Max(0.0f, MutableCellData[Index].WaterDepth + Delta);
+			WaterData[Index] = FMath::Max(0.0f, WaterData[Index] + Delta);
 		}
 	}
 }
 
 void FWSFHydrologySolver::StepHydrology(
-	FWSFBattleField25D& Field,
+	const FWSFBattleField25D& Field,
+	TArrayView<float> WaterDepthCells,
 	TArrayView<FWSFCellElementState> ElementCells,
 	const FWSFBattleEnvironmentState& EnvState,
 	const FWSFHydrologyStepConfig& Config,
@@ -159,7 +152,7 @@ void FWSFHydrologySolver::StepHydrology(
 	bOutVisualChanged = false;
 	bOutTopologyChanged = false;
 
-	if (!Field.IsValidGrid())
+	if (!Field.IsValidGrid() || WaterDepthCells.Num() < Field.GetNumCells())
 	{
 		return;
 	}
@@ -168,10 +161,9 @@ void FWSFHydrologySolver::StepHydrology(
 	const int32 SubSteps = FMath::Max(0, Config.FloodSubSteps);
 	const TConstArrayView<FWSFCellElementState> ConstElemView(ElementCells.GetData(), ElementCells.Num());
 
-	// 1. Mass-conserving Jacobi hydrostatic flood sub-steps
 	for (int32 SubStep = 0; SubStep < SubSteps; ++SubStep)
 	{
-		StepWaterFloodAutomata(Field, ConstElemView, ScratchWaterDeltaBuffer, Config.JacobiFlowRate);
+		StepWaterFloodAutomata(Field, WaterDepthCells, ConstElemView, ScratchWaterDeltaBuffer, Config.JacobiFlowRate);
 		if (ScratchWaterDeltaBuffer.Num() == NumCells)
 		{
 			const float* RESTRICT WaterDeltas = ScratchWaterDeltaBuffer.GetData();
@@ -195,7 +187,6 @@ void FWSFHydrologySolver::StepHydrology(
 		return;
 	}
 
-	// 2. Ice formation under sub-zero coldness & ice thawing when warm + heat/fire nearby
 	const bool bFreezingCold = (EnvState.AmbientColdness >= Config.FreezingColdThreshold);
 	const bool bWarmAmbient = (EnvState.AmbientColdness < 0.15f);
 
@@ -208,25 +199,24 @@ void FWSFHydrologySolver::StepHydrology(
 		for (int32 CellX = 0; CellX < Field.GridWidth; ++CellX)
 		{
 			const int32 CellIdx = RowOffset + CellX;
-			FWSFBattleCell& Cell = Field.Cells[CellIdx];
+			const float Depth = WaterDepthCells[CellIdx];
 			FWSFCellElementState& Elem = ElementCells[CellIdx];
 
 			const bool bCellHasActiveHeat = Elem.HasActiveElement() && (Elem.bEmitsLight != 0);
 
 			if (bFreezingCold
 				&& !Elem.bFrozenSurface
-				&& Cell.WaterDepth > 5.0f
-				&& Cell.WaterDepth < Config.MaxFreezableDepth
+				&& Depth > 5.0f
+				&& Depth < Config.MaxFreezableDepth
 				&& !bCellHasActiveHeat)
 			{
 				Elem.bFrozenSurface = 1;
-				WSFEnvironmentSpatialSync::SyncElementToBattleCellFlags(Cell, Elem);
 				bOutVisualChanged = true;
 				bOutTopologyChanged = true;
 			}
 			else if (Elem.bFrozenSurface)
 			{
-				bool bShouldMelt = bCellHasActiveHeat || !Cell.HasWater();
+				bool bShouldMelt = bCellHasActiveHeat || (Depth <= KINDA_SMALL_NUMBER);
 
 				if (!bShouldMelt && bWarmAmbient)
 				{
@@ -240,11 +230,7 @@ void FWSFHydrologySolver::StepHydrology(
 						}
 
 						const int32 NeighborIdx = NY * Field.GridWidth + NX;
-						const FWSFBattleCell& Neighbor = Field.Cells[NeighborIdx];
-						const FWSFCellElementState& NeighborElem = ElementCells[NeighborIdx];
-						const bool bNeighborHeat = (NeighborElem.HasActiveElement() && NeighborElem.bEmitsLight != 0)
-							|| Neighbor.HasObstacleFlag(EWSFCellObstacleFlags::LightSource);
-						if (bNeighborHeat)
+						if (ElementCells[NeighborIdx].IsLuminous())
 						{
 							bShouldMelt = true;
 							break;
@@ -255,7 +241,6 @@ void FWSFHydrologySolver::StepHydrology(
 				if (bShouldMelt)
 				{
 					Elem.bFrozenSurface = 0;
-					WSFEnvironmentSpatialSync::SyncElementToBattleCellFlags(Cell, Elem);
 					bOutVisualChanged = true;
 					bOutTopologyChanged = true;
 				}
@@ -265,7 +250,8 @@ void FWSFHydrologySolver::StepHydrology(
 }
 
 bool FWSFHydrologySolver::ShatterFrozenIceCircle(
-	FWSFBattleField25D& Field,
+	const FWSFBattleField25D& Field,
+	TConstArrayView<float> WaterDepthCells,
 	TArrayView<FWSFCellElementState> ElementCells,
 	FVector2f Center2D,
 	float Radius,
@@ -274,7 +260,7 @@ bool FWSFHydrologySolver::ShatterFrozenIceCircle(
 {
 	OutShatteredCells.Reset();
 
-	if (!Field.IsValidGrid() || ElementCells.Num() < Field.GetNumCells() || Radius <= 0.0f)
+	if (!Field.IsValidGrid() || WaterDepthCells.Num() < Field.GetNumCells() || ElementCells.Num() < Field.GetNumCells() || Radius <= 0.0f)
 	{
 		return false;
 	}
@@ -306,12 +292,10 @@ bool FWSFHydrologySolver::ShatterFrozenIceCircle(
 			}
 
 			const int32 CellIdx = RowOffset + CellX;
-			FWSFBattleCell& Cell = Field.Cells[CellIdx];
 			FWSFCellElementState& Elem = ElementCells[CellIdx];
-			if (Elem.bFrozenSurface && Cell.WaterDepth >= EffectiveMinDepth)
+			if (Elem.bFrozenSurface && WaterDepthCells[CellIdx] >= EffectiveMinDepth)
 			{
 				Elem.bFrozenSurface = 0;
-				WSFEnvironmentSpatialSync::SyncElementToBattleCellFlags(Cell, Elem);
 				OutShatteredCells.Emplace(CellX, CellY);
 			}
 		}

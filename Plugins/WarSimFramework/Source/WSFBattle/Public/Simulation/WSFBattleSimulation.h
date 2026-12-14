@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "AI/WSFBattleAIDirector.h"
 #include "BattleField/WSFBattleField25D.h"
+#include "BattleField/WSFObstacleField25D.h"
 #include "Data/WSFHeroTypes.h"
 #include "Data/WSFTroopTypes.h"
 #include "Elements/WSFElementReactionMatrix.h"
@@ -364,10 +365,17 @@ public:
 	float GetRemainingCombatSeconds() const;
 	const FWSFBattleField25D& GetBattleField() const { return BattleField; }
 	FWSFBattleField25D& GetBattleFieldMutable() { ++TerrainRenderRevision; bFlowFieldsDirty = true; return BattleField; }
+	const FWSFObstacleField25D& GetObstacleField() const { return ObstacleField; }
+	FWSFObstacleField25D& GetObstacleFieldMutable() { ++TerrainRenderRevision; bFlowFieldsDirty = true; return ObstacleField; }
 	uint32 GetTerrainRenderRevision() const { return TerrainRenderRevision; }
 	const FWSFBattleEnvironmentState& GetEnvironment() const { return Environment; }
 	FWSFEnvironmentSimulator& GetEnvironmentSimulator() { return EnvironmentSimulator; }
 	const FWSFEnvironmentSimulator& GetEnvironmentSimulator() const { return EnvironmentSimulator; }
+	FORCEINLINE float SampleSurfaceHeight(FVector2f WorldPos2D) const
+	{
+		return EnvironmentSimulator.SampleSurfaceHeight(BattleField, WorldPos2D);
+	}
+	bool IsCellBlockedForGround(int32 CellX, int32 CellY) const;
 	FORCEINLINE const FWSFCellElementState& GetCellElement(int32 CellX, int32 CellY) const
 	{
 		return EnvironmentSimulator.GetCellElement(BattleField.GetCellIndex(CellX, CellY));
@@ -439,6 +447,7 @@ private:
 
 	FRandomStream RandomStream;
 	FWSFBattleField25D BattleField;
+	FWSFObstacleField25D ObstacleField;
 	FWSFBattleEnvironmentState Environment;
 	FWSFEnvironmentSimulator EnvironmentSimulator;
 	TUniquePtr<IWSFBattleAIDirector> OpponentAIDirector;

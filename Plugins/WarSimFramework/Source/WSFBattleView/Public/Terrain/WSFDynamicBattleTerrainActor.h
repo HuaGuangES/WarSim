@@ -69,7 +69,11 @@ private:
 		bool bUpdateWaterGeometry);
 
 	void BuildNightIlluminationGrid(const FWSFBattleSimulation& Simulation);
-	float ComputeCellVisualGroundHeight(const FWSFBattleCell& Cell) const;
+	float ComputeCellVisualGroundHeight(
+		const FWSFBattleSimulation& Simulation,
+		const FWSFBattleField25D& Field,
+		int32 CellX,
+		int32 CellY) const;
 	FLinearColor ComputeCellGroundColor(
 		const FWSFBattleSimulation& Simulation,
 		const FWSFBattleField25D& Field,

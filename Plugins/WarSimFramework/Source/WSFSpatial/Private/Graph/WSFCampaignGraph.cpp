@@ -71,17 +71,6 @@ void FWSFCampaignGraph::Reset()
 
 void FWSFCampaignGraph::RebuildAdjacency()
 {
-	bAdjacencyValid = false;
-	EnsureAdjacencyValid();
-}
-
-void FWSFCampaignGraph::EnsureAdjacencyValid() const
-{
-	if (bAdjacencyValid && CachedNodeCount == Nodes.Num() && CachedEdgeCount == Edges.Num())
-	{
-		return;
-	}
-
 	NodeIdToIndex.Reset();
 	EdgeIdToIndex.Reset();
 
@@ -102,7 +91,6 @@ void FWSFCampaignGraph::EnsureAdjacencyValid() const
 		}
 	}
 
-	// 计算全图所有可通行边「配置有效代价长度 / 2D 欧氏距离」的最小正比值，作为 A* 启发函数的基础可采纳缩放因子
 	float MinCostLengthToEuclideanRatio = TNumericLimits<float>::Max();
 	bool bFoundValidEdgeRatio = false;
 
@@ -161,23 +149,25 @@ void FWSFCampaignGraph::AddOrUpdateNode(const FWSFGraphNode& InNode)
 		return;
 	}
 
-	EnsureAdjacencyValid();
+	if (!IsAdjacencySynced())
+	{
+		RebuildAdjacency();
+	}
+
 	if (const int32* ExistingIdx = NodeIdToIndex.Find(InNode.NodeId))
 	{
 		const bool bPositionChanged = !Nodes[*ExistingIdx].MapPos2D.Equals(InNode.MapPos2D, KINDA_SMALL_NUMBER);
 		Nodes[*ExistingIdx] = InNode;
 		if (bPositionChanged)
 		{
-			bAdjacencyValid = false;
+			RebuildAdjacency();
 		}
 	}
 	else
 	{
 		Nodes.Add(InNode);
-		bAdjacencyValid = false;
+		RebuildAdjacency();
 	}
-
-	EnsureAdjacencyValid();
 }
 
 void FWSFCampaignGraph::AddOrUpdateEdge(const FWSFGraphEdge& InEdge)
@@ -187,7 +177,11 @@ void FWSFCampaignGraph::AddOrUpdateEdge(const FWSFGraphEdge& InEdge)
 		return;
 	}
 
-	EnsureAdjacencyValid();
+	if (!IsAdjacencySynced())
+	{
+		RebuildAdjacency();
+	}
+
 	if (const int32* ExistingIdx = EdgeIdToIndex.Find(InEdge.EdgeId))
 	{
 		Edges[*ExistingIdx] = InEdge;
@@ -197,8 +191,7 @@ void FWSFCampaignGraph::AddOrUpdateEdge(const FWSFGraphEdge& InEdge)
 		Edges.Add(InEdge);
 	}
 
-	bAdjacencyValid = false;
-	EnsureAdjacencyValid();
+	RebuildAdjacency();
 }
 
 bool FWSFCampaignGraph::SetNodeOwner(FWSFGraphNodeId NodeId, int32 NewOwnerGroupId)
@@ -218,9 +211,20 @@ const FWSFGraphNode* FWSFCampaignGraph::FindNode(FWSFGraphNodeId NodeId) const
 		return nullptr;
 	}
 
-	EnsureAdjacencyValid();
-	const int32* IdxPtr = NodeIdToIndex.Find(NodeId);
-	return IdxPtr ? &Nodes[*IdxPtr] : nullptr;
+	if (IsAdjacencySynced())
+	{
+		const int32* IdxPtr = NodeIdToIndex.Find(NodeId);
+		return IdxPtr ? &Nodes[*IdxPtr] : nullptr;
+	}
+
+	for (const FWSFGraphNode& Node : Nodes)
+	{
+		if (Node.NodeId == NodeId)
+		{
+			return &Node;
+		}
+	}
+	return nullptr;
 }
 
 FWSFGraphNode* FWSFCampaignGraph::FindNodeMutable(FWSFGraphNodeId NodeId)
@@ -230,7 +234,10 @@ FWSFGraphNode* FWSFCampaignGraph::FindNodeMutable(FWSFGraphNodeId NodeId)
 		return nullptr;
 	}
 
-	EnsureAdjacencyValid();
+	if (!IsAdjacencySynced())
+	{
+		RebuildAdjacency();
+	}
 	const int32* IdxPtr = NodeIdToIndex.Find(NodeId);
 	return IdxPtr ? &Nodes[*IdxPtr] : nullptr;
 }
@@ -242,9 +249,20 @@ const FWSFGraphEdge* FWSFCampaignGraph::FindEdge(int32 EdgeId) const
 		return nullptr;
 	}
 
-	EnsureAdjacencyValid();
-	const int32* IdxPtr = EdgeIdToIndex.Find(EdgeId);
-	return IdxPtr ? &Edges[*IdxPtr] : nullptr;
+	if (IsAdjacencySynced())
+	{
+		const int32* IdxPtr = EdgeIdToIndex.Find(EdgeId);
+		return IdxPtr ? &Edges[*IdxPtr] : nullptr;
+	}
+
+	for (const FWSFGraphEdge& Edge : Edges)
+	{
+		if (Edge.EdgeId == EdgeId)
+		{
+			return &Edge;
+		}
+	}
+	return nullptr;
 }
 
 float FWSFCampaignGraph::GetEffectiveEdgeLength(const FWSFGraphEdge& Edge) const
@@ -328,12 +346,10 @@ bool FWSFCampaignGraph::FindShortestPathAStar(
 		*OutTotalCost = 0.0f;
 	}
 
-	if (!StartNode.IsValid() || !GoalNode.IsValid())
+	if (!StartNode.IsValid() || !GoalNode.IsValid() || !IsAdjacencySynced())
 	{
 		return false;
 	}
-
-	EnsureAdjacencyValid();
 
 	const int32* StartIdxPtr = NodeIdToIndex.Find(StartNode);
 	const int32* GoalIdxPtr = NodeIdToIndex.Find(GoalNode);
@@ -483,15 +499,15 @@ bool FWSFCampaignGraph::FindShortestPathAStar(
 				continue;
 			}
 
-			// 对途经中转节点执行敌方关隘/据点阻断检查（GoalIdx 作为直接进攻目标时始终允许寻达）
-			if (PathParams.bRespectEnemyTransitBlock && NeighborIdx != StartIdx && NeighborIdx != GoalIdx)
+			// 对途经中转节点执行异组控制节点阻断检查（GoalIdx 作为直接目标时始终允许寻达）
+			if (PathParams.bRespectForeignGroupTransitBlock && NeighborIdx != StartIdx && NeighborIdx != GoalIdx)
 			{
 				const FWSFGraphNode& NeighborNode = Nodes[NeighborIdx];
 				const bool bOwnedByOtherGroup = (PathParams.MovingGroupId != INDEX_NONE)
 					&& (NeighborNode.OwnerGroupId != INDEX_NONE)
 					&& (NeighborNode.OwnerGroupId != PathParams.MovingGroupId);
 
-				if (NeighborNode.bBlocksEnemyTransit && bOwnedByOtherGroup)
+				if (NeighborNode.bBlocksForeignGroupTransit && bOwnedByOtherGroup)
 				{
 					continue;
 				}
@@ -524,7 +540,7 @@ bool FWSFCampaignGraph::FindShortestPathAStar(
 	return false;
 }
 
-bool FWSFCampaignGraph::AreArmiesCollidingOnEdgeNormalized(
+bool FWSFCampaignGraph::AreNormalizedEdgePositionsWithinContact(
 	int32 EdgeId,
 	float NormalizedProgressA_FromNodeA,
 	float NormalizedProgressB_FromNodeA,
@@ -539,7 +555,7 @@ bool FWSFCampaignGraph::AreArmiesCollidingOnEdgeNormalized(
 	const float EffectiveLen = GetEffectiveEdgeLength(*Edge);
 	const float DistA = NormalizedProgressA_FromNodeA * EffectiveLen;
 	const float DistB = NormalizedProgressB_FromNodeA * EffectiveLen;
-	return AreArmiesCollidingOnEdge(DistA, DistB, WorldContactRadius);
+	return AreEdgePositionsWithinContact(DistA, DistB, WorldContactRadius);
 }
 
 void FWSFCampaignGraph::AppendChecksum(FWSFChecksum& Checksum) const
@@ -551,7 +567,7 @@ void FWSFCampaignGraph::AppendChecksum(FWSFChecksum& Checksum) const
 		Checksum.AddVector2f(Node.MapPos2D);
 		Checksum.AddTag(Node.NodeTypeTag);
 		Checksum.AddInt32(Node.OwnerGroupId);
-		Checksum.AddBool(Node.bBlocksEnemyTransit);
+		Checksum.AddBool(Node.bBlocksForeignGroupTransit);
 	}
 	Checksum.AddInt32(Edges.Num());
 	for (const FWSFGraphEdge& Edge : Edges)

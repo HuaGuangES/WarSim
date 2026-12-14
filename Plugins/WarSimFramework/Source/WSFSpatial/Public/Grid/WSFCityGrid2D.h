@@ -12,29 +12,31 @@
  */
 
 /**
- * 2D 城建网格单格可建造地形属性位标志。
- * 建筑配表通过 RequiredTerrainMask（必需具备的位）与 ForbiddenTerrainMask（严禁包含的位）声明建造选址规则。
+ * 2D 离散网格单格可放置属性通用位标志（题材无关）：
+ * 仅定义基础可放置位、禁放位与 6 个由上层业务模块自由解释语义的自定义层位，避免在纯空间层硬编码具体历史/农业词汇。
  */
 UENUM(BlueprintType, Meta = (Bitflags, UseEnumValuesAsMaskValuesInEditor = "true"))
-enum class EWSFCityTerrainFlags : uint8
+enum class EWSFGridTerrainMask : uint8
 {
-	None            = 0 UMETA(Hidden),
-	/** 常规陆地可建地块。 */
-	LandBuildable   = 1 << 0,
-	/** 水域/河岸可建地块（如船坞、水车、漕运码头）。 */
-	WaterBuildable  = 1 << 1,
-	/** 肥沃良田地块（如高产屯田区）。 */
-	FertileSoil     = 1 << 2,
-	/** 矿脉/特殊资源点地块（如铁矿冶炼坊）。 */
-	ResourceDeposit = 1 << 3,
-	/** 城墙外围专属防御槽位（如箭楼、瓮城）。 */
-	PerimeterSlot   = 1 << 4,
-	/** 主干街道预留格。 */
-	RoadReserved    = 1 << 5,
-	/** 绝对不可建造障碍格（如岩石悬崖、官署禁地）。 */
-	Unbuildable     = 1 << 7
+	None       = 0 UMETA(Hidden),
+	/** 默认可放置基础地块。 */
+	Buildable  = 1 << 0,
+	/** 业务自定义地块属性位 1（上层可映射为水域、资源点、防御槽等）。 */
+	CustomBit1 = 1 << 1,
+	/** 业务自定义地块属性位 2。 */
+	CustomBit2 = 1 << 2,
+	/** 业务自定义地块属性位 3。 */
+	CustomBit3 = 1 << 3,
+	/** 业务自定义地块属性位 4。 */
+	CustomBit4 = 1 << 4,
+	/** 业务自定义地块属性位 5。 */
+	CustomBit5 = 1 << 5,
+	/** 业务自定义地块属性位 6。 */
+	CustomBit6 = 1 << 6,
+	/** 绝对不可放置阻挡格。 */
+	Blocked    = 1 << 7
 };
-ENUM_CLASS_FLAGS(EWSFCityTerrainFlags);
+ENUM_CLASS_FLAGS(EWSFGridTerrainMask);
 
 /**
  * 2D 城建棋盘单格运行期状态。
@@ -44,9 +46,9 @@ struct WSFSPATIAL_API FWSFCityGridCell
 {
 	GENERATED_BODY()
 
-	/** EWSFCityTerrainFlags 地形属性位掩码。 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|CityGrid", Meta = (Bitmask, BitmaskEnum = "/Script/WSFSpatial.EWSFCityTerrainFlags"))
-	uint8 TerrainMask = static_cast<uint8>(EWSFCityTerrainFlags::LandBuildable);
+	/** EWSFGridTerrainMask 通用地块属性位掩码。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|CityGrid", Meta = (Bitmask, BitmaskEnum = "/Script/WSFSpatial.EWSFGridTerrainMask"))
+	uint8 TerrainMask = static_cast<uint8>(EWSFGridTerrainMask::Buildable);
 
 	/** 可选的地块视觉调色板索引（供城建表现层渲染不同地砖材质）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|CityGrid")
@@ -134,11 +136,11 @@ public:
 			: BaseFootprintSize;
 	}
 
-	/** 初始化指定宽高的新城建棋盘。 */
+	/** 初始化指定宽高的新 2D 占位棋盘。 */
 	void Initialize(
 		int32 InWidth,
 		int32 InHeight,
-		uint8 DefaultTerrainMask = static_cast<uint8>(EWSFCityTerrainFlags::LandBuildable));
+		uint8 DefaultTerrainMask = static_cast<uint8>(EWSFGridTerrainMask::Buildable));
 
 	/** 清空所有格子与已放置建筑记录。 */
 	void Reset();
@@ -187,8 +189,8 @@ public:
 		FIntPoint AnchorCell,
 		FIntPoint BaseFootprintSize,
 		int32 RotationQuarterTurns = 0,
-		uint8 RequiredTerrainMask = static_cast<uint8>(EWSFCityTerrainFlags::LandBuildable),
-		uint8 ForbiddenTerrainMask = static_cast<uint8>(EWSFCityTerrainFlags::Unbuildable),
+		uint8 RequiredTerrainMask = static_cast<uint8>(EWSFGridTerrainMask::Buildable),
+		uint8 ForbiddenTerrainMask = static_cast<uint8>(EWSFGridTerrainMask::Blocked),
 		int32 IgnoreBuildingInstanceId = INDEX_NONE) const;
 
 	/**
@@ -199,8 +201,8 @@ public:
 		FIntPoint AnchorCell,
 		FIntPoint BaseFootprintSize,
 		int32 RotationQuarterTurns = 0,
-		uint8 RequiredTerrainMask = static_cast<uint8>(EWSFCityTerrainFlags::LandBuildable),
-		uint8 ForbiddenTerrainMask = static_cast<uint8>(EWSFCityTerrainFlags::Unbuildable));
+		uint8 RequiredTerrainMask = static_cast<uint8>(EWSFGridTerrainMask::Buildable),
+		uint8 ForbiddenTerrainMask = static_cast<uint8>(EWSFGridTerrainMask::Blocked));
 
 	/** 拆除并清理指定建筑实例占据的网格与元数据记录。 */
 	bool RemoveBuilding(int32 BuildingInstanceId);

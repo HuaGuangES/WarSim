@@ -458,35 +458,25 @@ namespace WSFBattleSimInternal
 			|| CustomTagContainsKeywordFallback(Tag, TEXT("Frost"));
 	}
 
-	inline uint8 ResolveDynamicObstacleExtraFlags(const FGameplayTag& Tag)
+	inline bool IsLightSourceSemanticTag(const FGameplayTag& Tag)
 	{
 		if (!Tag.IsValid())
 		{
-			return 0;
+			return false;
 		}
+		return Tag.MatchesTag(WSFTags::Element::Fire)
+			|| CustomTagContainsKeywordFallback(Tag, TEXT("Light"))
+			|| CustomTagContainsKeywordFallback(Tag, TEXT("Torch"))
+			|| CustomTagContainsKeywordFallback(Tag, TEXT("Brazier"));
+	}
 
-		uint8 ExtraFlags = 0;
-		if (Tag.MatchesTag(WSFTags::Element::Fire))
+	inline bool IsWaterDamSemanticTag(const FGameplayTag& Tag)
+	{
+		if (!Tag.IsValid())
 		{
-			ExtraFlags |= static_cast<uint8>(EWSFCellObstacleFlags::LightSource);
+			return false;
 		}
-		else if (Tag.MatchesTag(WSFTags::Element::WaterFlood))
-		{
-			ExtraFlags |= static_cast<uint8>(EWSFCellObstacleFlags::WaterDam);
-		}
-		else
-		{
-			if (CustomTagContainsKeywordFallback(Tag, TEXT("Light"))
-				|| CustomTagContainsKeywordFallback(Tag, TEXT("Torch"))
-				|| CustomTagContainsKeywordFallback(Tag, TEXT("Brazier")))
-			{
-				ExtraFlags |= static_cast<uint8>(EWSFCellObstacleFlags::LightSource);
-			}
-			if (CustomTagContainsKeywordFallback(Tag, TEXT("Dam")))
-			{
-				ExtraFlags |= static_cast<uint8>(EWSFCellObstacleFlags::WaterDam);
-			}
-		}
-		return ExtraFlags;
+		return Tag.MatchesTag(WSFTags::Element::WaterFlood)
+			|| CustomTagContainsKeywordFallback(Tag, TEXT("Dam"));
 	}
 }

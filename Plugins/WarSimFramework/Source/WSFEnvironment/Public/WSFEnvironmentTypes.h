@@ -3,20 +3,17 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "BattleField/WSFBattleField25D.h"
 #include "Determinism/WSFChecksum.h"
 #include "WSFEnvironmentTypes.generated.h"
 
 /**
  * @file WSFEnvironmentTypes.h
- * @brief 战场环境物理层（WSFEnvironment）专属的单格地表元素紧凑状态结构（SoA 并行图层元素）。
+ * @brief 战场环境物理层（WSFEnvironment）专属的单格地表元素、水工屏障与夜战光源紧凑状态结构（8 字节 SoA 并行图层元素）。
  *
  * 架构说明：
- * 本结构体已从 WSFCore / WSFSpatial::FWSFBattleCell 中彻底解耦剥离至 WSFEnvironment 模块，
- * 由 FWSFEnvironmentSimulator 以与地形网格（GridWidth * GridHeight）等大的平行连续数组 TArray<FWSFCellElementState> 托管：
- * 1. WSFCore 与 WSFSpatial 保持 100% 纯空间几何与通用核心算法，零环境元素耦合；
- * 2. 5Hz 元素反应元胞自动机扫描时，CPU 缓存行内全为高密度的 8 字节元素状态，无需跨过地形高程浮点字段，缓存局部性更优；
- * 3. 若衍生 SLG 项目关闭元素系统，空间底图无需承担任何多余字节开销。
+ * 本结构体与 WaterDepthCells 均托管于 WSFEnvironment 模块，彻底剥离出 WSFSpatial::FWSFBattleField25D：
+ * 1. WSFSpatial 保持 100% 纯空间几何与通用导航算法，零水文、零元素、零光源、零浓烟污染；
+ * 2. 5Hz 水文与元素元胞自动机扫描时，CPU 缓存行内全为高密度紧凑状态，零冗余同步胶水。
  */
 USTRUCT(BlueprintType)
 struct WSFENVIRONMENT_API FWSFCellElementState
@@ -42,37 +39,67 @@ struct WSFENVIRONMENT_API FWSFCellElementState
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
 	uint8 ReactionCooldownTicks = 0;
 
-	/**
-	 * “演义写实克制”焦土惰性标志位：
-	 * 一旦草木或火油燃尽，该格即退化为焦土（bScorchedInert = 1），在本场 90 秒单局剩余时间内不再无休止复燃。
-	 */
+	/** “演义写实克制”焦土惰性标志位：燃尽后退化为焦土，本局剩余时间不再无休止复燃。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
 	uint8 bScorchedInert : 1;
 
-	/** 浅水表面冰封标志位（1 = 已结冰，同步映射至空间格 SolidSurfaceBridge 位使骑兵可踏冰渡河，遇落石或烈火破冰坠河）。 */
+	/** 浅水表面冰封标志位（1 = 已结冰，骑兵可踏冰渡河，遇落石或烈火破冰坠河）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
 	uint8 bFrozenSurface : 1;
 
-	/** 浓烟/水蒸气遮蔽标志位（1 = 阻断跨格直线远程索敌视野，同步映射至空间格 VisionObscured 位）。 */
+	/** 浓烟/水蒸气视线遮蔽标志位（1 = 阻断跨格直线远程索敌视野）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
 	uint8 bObscuredBySmoke : 1;
 
-	/** 自发光标志位（1 = 在子夜夜战中作为动态光源照亮周边视野，例如烈火发光，而泥沼/浓烟不发光）。 */
+	/** 活跃元素自发光标志位（1 = 在子夜夜战中作为动态光源照亮周边视野，例如烈火）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
 	uint8 bEmitsLight : 1;
+
+	/** 固定环境光源标志位（1 = 战场固定篝火/烽火台，归由 WSFEnvironment 照明场采集）。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
+	uint8 bStaticLightSource : 1;
+
+	/** 可摧毁蓄水水坝标志位（1 = 拦截上游蓄水，决堤清除后触发下游洪水漫灌）。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
+	uint8 bWaterDamBarrier : 1;
+
+	/** 永久水文岸壁拦截位（1 = 河道堤岸/山体岩壁，防止水体向外渗漏且标记为不可通行边界）。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
+	uint8 bHydraulicWall : 1;
 
 	FWSFCellElementState()
 		: bScorchedInert(0)
 		, bFrozenSurface(0)
 		, bObscuredBySmoke(0)
 		, bEmitsLight(0)
+		, bStaticLightSource(0)
+		, bWaterDamBarrier(0)
+		, bHydraulicWall(0)
 	{
 	}
 
 	/** 当前格是否存在尚未燃尽/消散的活跃地表元素。 */
-	bool HasActiveElement() const { return ElementIndex != 0 && RemainingTicks > 0; }
+	FORCEINLINE bool HasActiveElement() const { return ElementIndex != 0 && RemainingTicks > 0; }
 
-	/** 清除活跃地表元素（保留焦土记忆位 bScorchedInert 与冰面位 bFrozenSurface 等持久物理痕迹）。 */
+	/** 当前格在子夜照明场中是否发出火光（固定篝火或燃烧中的烈火）。 */
+	FORCEINLINE bool IsLuminous() const
+	{
+		return (bStaticLightSource != 0) || (HasActiveElement() && bEmitsLight != 0);
+	}
+
+	/** 当前格是否在水文模拟中阻断液态水流（冰面、水坝或岸壁）。 */
+	FORCEINLINE bool BlocksLiquidFlow() const
+	{
+		return (bFrozenSurface != 0) || (bWaterDamBarrier != 0) || (bHydraulicWall != 0);
+	}
+
+	/** 当前格是否受水工结构硬阻挡（水坝或岸壁）。 */
+	FORCEINLINE bool HasHydraulicStructure() const
+	{
+		return (bWaterDamBarrier != 0) || (bHydraulicWall != 0);
+	}
+
+	/** 清除活跃地表元素（保留焦土记忆位、冰面位、固定篝火与水工结构等持久物理状态）。 */
 	void ClearActiveElement()
 	{
 		ElementIndex = 0;
@@ -81,7 +108,7 @@ struct WSFENVIRONMENT_API FWSFCellElementState
 		bEmitsLight = 0;
 	}
 
-	/** 将单格元素物理状态写入确定性校验指纹。 */
+	/** 将单格环境物理状态写入确定性校验指纹。 */
 	void AppendChecksum(FWSFChecksum& Checksum) const
 	{
 		Checksum.AddUInt8(ElementIndex);
@@ -92,29 +119,10 @@ struct WSFENVIRONMENT_API FWSFCellElementState
 			static_cast<uint8>((bScorchedInert ? 1u : 0u)
 			| ((bFrozenSurface ? 1u : 0u) << 1u)
 			| ((bObscuredBySmoke ? 1u : 0u) << 2u)
-			| ((bEmitsLight ? 1u : 0u) << 3u));
+			| ((bEmitsLight ? 1u : 0u) << 3u)
+			| ((bStaticLightSource ? 1u : 0u) << 4u)
+			| ((bWaterDamBarrier ? 1u : 0u) << 5u)
+			| ((bHydraulicWall ? 1u : 0u) << 6u));
 		Checksum.AddUInt8(PackedBits);
 	}
 };
-
-namespace WSFEnvironmentSpatialSync
-{
-	/** 将单格环境元素状态中的固态冰封承载面与浓烟视线遮挡同步映射至纯空间栅格单元标志位。 */
-	FORCEINLINE void SyncElementToBattleCellFlags(FWSFBattleCell& Cell, const FWSFCellElementState& Elem)
-	{
-		constexpr uint8 ClearMask = static_cast<uint8>(~(static_cast<uint8>(EWSFCellObstacleFlags::SolidSurfaceBridge)
-			| static_cast<uint8>(EWSFCellObstacleFlags::VisionObscured)));
-
-		uint8 SetFlags = 0u;
-		if (Elem.bFrozenSurface != 0)
-		{
-			SetFlags |= static_cast<uint8>(EWSFCellObstacleFlags::SolidSurfaceBridge);
-		}
-		if (Elem.bObscuredBySmoke != 0)
-		{
-			SetFlags |= static_cast<uint8>(EWSFCellObstacleFlags::VisionObscured);
-		}
-
-		Cell.ObstacleFlags = static_cast<uint8>((Cell.ObstacleFlags & ClearMask) | SetFlags);
-	}
-}

@@ -3,6 +3,7 @@
 #include "Demo/WSFDemoBattleScenarioBuilder.h"
 
 #include "NativeGameplayTags.h"
+#include "Simulation/WSFBattleSimulation.h"
 #include "Skills/WSFSkillDataAsset.h"
 #include "UObject/Package.h"
 
@@ -89,7 +90,6 @@ namespace WSFDemoBuilderInternal
 				{
 					FWSFBattleCell& Cell = Field.GetCellMutable(Cx, Cy);
 					Cell.BaseHeight = PlateauHeight;
-					Cell.WaterDepth = 0.0f;
 					Cell.CliffLevel = 1;
 					Cell.bIsRamp = 0;
 					Cell.TerrainPaletteIndex = PlateauPaletteIndex;
@@ -114,7 +114,6 @@ namespace WSFDemoBuilderInternal
 			{
 				FWSFBattleCell& HighRamp = Field.GetCellMutable(HighCellX, Cy);
 				HighRamp.BaseHeight = 148.0f;
-				HighRamp.WaterDepth = 0.0f;
 				HighRamp.CliffLevel = 1;
 				HighRamp.bIsRamp = 1;
 				HighRamp.TerrainPaletteIndex = HighPaletteIdx;
@@ -123,7 +122,6 @@ namespace WSFDemoBuilderInternal
 			{
 				FWSFBattleCell& LowRamp = Field.GetCellMutable(LowCellX, Cy);
 				LowRamp.BaseHeight = 74.0f;
-				LowRamp.WaterDepth = 0.0f;
 				LowRamp.CliffLevel = 0;
 				LowRamp.bIsRamp = 1;
 				LowRamp.TerrainPaletteIndex = LowPaletteIdx;
@@ -147,7 +145,6 @@ namespace WSFDemoBuilderInternal
 			{
 				FWSFBattleCell& HighRamp = Field.GetCellMutable(Cx, HighCellY);
 				HighRamp.BaseHeight = 148.0f;
-				HighRamp.WaterDepth = 0.0f;
 				HighRamp.CliffLevel = 1;
 				HighRamp.bIsRamp = 1;
 				HighRamp.TerrainPaletteIndex = HighPaletteIdx;
@@ -156,7 +153,6 @@ namespace WSFDemoBuilderInternal
 			{
 				FWSFBattleCell& LowRamp = Field.GetCellMutable(Cx, LowCellY);
 				LowRamp.BaseHeight = 74.0f;
-				LowRamp.WaterDepth = 0.0f;
 				LowRamp.CliffLevel = 0;
 				LowRamp.bIsRamp = 1;
 				LowRamp.TerrainPaletteIndex = LowPaletteIdx;
@@ -299,7 +295,6 @@ void FWSFDemoBattleScenarioBuilder::BuildBowangFieldAndTerrainPalette(
 	// Initialize 120 x 56 grid centered around (0, 0) -> Origin2D = (-6000.0f, -2800.0f)
 	FWSFBattleCell DefaultPlainCell;
 	DefaultPlainCell.BaseHeight = 0.0f;
-	DefaultPlainCell.WaterDepth = 0.0f;
 	DefaultPlainCell.CliffLevel = 0;
 	DefaultPlainCell.TerrainPaletteIndex = PaletteIdx_Plain;
 	DefaultPlainCell.bIsRamp = 0;
@@ -351,108 +346,157 @@ void FWSFDemoBattleScenarioBuilder::BuildBowangFieldAndTerrainPalette(
 	StampHorizontalSC2Ramp(OutField, /*HighCellX=*/82, /*LowCellX=*/81, /*MinY=*/44, /*MaxY=*/48, PaletteIdx_HighPlateau, PaletteIdx_Plain);
 	StampVerticalSC2Ramp(OutField, /*MinX=*/91, /*MaxX=*/97, /*HighCellY=*/41, /*LowCellY=*/40, PaletteIdx_HighPlateau, PaletteIdx_Plain);
 
-	// 3. Central North-South Shallow River Ford (X in [-300 .. +300] -> Cx 57..62, Y < 1600 -> Cy 0..43)
-	// BaseHeight = -35.0f + WaterDepth = 35.0f keeps hydrostatic surface level with valley floor (0.0f) prior to dam breach!
+	// 3. 中央南北浅滩河道（X ∈ [-300..+300] -> Cx 57..62, Y < 1600 -> Cy 0..43）
+	// 河床高程 -35cm；实际 35cm 水深由 ApplyBowangEnvironmentSetup 注入 WSFEnvironmentSimulator。
 	for (int32 Cy = 0; Cy <= 43; ++Cy)
 	{
 		for (int32 Cx = 57; Cx <= 62; ++Cx)
 		{
 			FWSFBattleCell& RiverCell = OutField.GetCellMutable(Cx, Cy);
 			RiverCell.BaseHeight = -35.0f;
-			RiverCell.WaterDepth = 35.0f;
 			RiverCell.CliffLevel = 0;
 			RiverCell.bIsRamp = 0;
 			RiverCell.TerrainPaletteIndex = PaletteIdx_RiverFord;
 		}
 	}
 
-	// 4. Northern Upstream Reservoir (Y > 1700 -> Cy 45..54, WaterDepth = 135.0f) enclosed by StaticBlock rock banks
-	// and held back at Y = 1600..1700 (Cy = 44) by a destructible WaterDam!
-	const uint8 StaticRockFlag = static_cast<uint8>(EWSFCellObstacleFlags::StaticBlock);
-	const uint8 WaterDamFlag = static_cast<uint8>(EWSFCellObstacleFlags::WaterDam);
-
+	// 4. 北部上游蓄水库（Y > 1700 -> Cy 45..54）的盆地与岩壁高程轮廓
+	// 水深（135cm）、堤岸围墙（bHydraulicWall）与可决堤木坝（bWaterDamBarrier）由 ApplyBowangEnvironmentSetup 注入环境仿真器。
 	for (int32 Cy = 45; Cy <= 54; ++Cy)
 	{
 		for (int32 Cx = 47; Cx <= 72; ++Cx)
 		{
 			FWSFBattleCell& ResCell = OutField.GetCellMutable(Cx, Cy);
 			ResCell.BaseHeight = 45.0f;
-			ResCell.WaterDepth = 135.0f;
 			ResCell.CliffLevel = 0;
 			ResCell.bIsRamp = 0;
-			ResCell.ObstacleFlags = 0;
 			ResCell.TerrainPaletteIndex = PaletteIdx_RiverFord;
 		}
 	}
 
-	// North, West, and East rock walls enclosing the reservoir
+	// 北/西/东蓄水库堤岸岩壁高程
 	for (int32 Cx = 46; Cx <= 73; ++Cx)
 	{
 		FWSFBattleCell& NorthWall = OutField.GetCellMutable(Cx, 55);
 		NorthWall.BaseHeight = 160.0f;
-		NorthWall.WaterDepth = 0.0f;
-		NorthWall.ObstacleFlags = StaticRockFlag;
 		NorthWall.TerrainPaletteIndex = PaletteIdx_HighPlateau;
 	}
 	for (int32 Cy = 44; Cy <= 55; ++Cy)
 	{
 		FWSFBattleCell& WestBank = OutField.GetCellMutable(46, Cy);
 		WestBank.BaseHeight = 160.0f;
-		WestBank.WaterDepth = 0.0f;
-		WestBank.ObstacleFlags = StaticRockFlag;
 		WestBank.TerrainPaletteIndex = PaletteIdx_HighPlateau;
 
 		FWSFBattleCell& EastBank = OutField.GetCellMutable(73, Cy);
 		EastBank.BaseHeight = 160.0f;
-		EastBank.WaterDepth = 0.0f;
-		EastBank.ObstacleFlags = StaticRockFlag;
 		EastBank.TerrainPaletteIndex = PaletteIdx_HighPlateau;
 	}
 
-	// South retaining wall wings & central timber WaterDam at Y = 1600..1700 (Cy = 44)
+	// 南侧挡水坝翼墙与中央决堤口高程（Cy = 44）
 	for (int32 Cx = 47; Cx <= 72; ++Cx)
 	{
 		FWSFBattleCell& DamRowCell = OutField.GetCellMutable(Cx, 44);
-		DamRowCell.WaterDepth = 0.0f;
 		DamRowCell.CliffLevel = 0;
 		DamRowCell.bIsRamp = 0;
 
 		if (Cx >= 55 && Cx <= 64)
 		{
 			DamRowCell.BaseHeight = -15.0f;
-			DamRowCell.ObstacleFlags = WaterDamFlag;
 			DamRowCell.TerrainPaletteIndex = PaletteIdx_RiverFord;
 		}
 		else
 		{
 			DamRowCell.BaseHeight = 150.0f;
-			DamRowCell.ObstacleFlags = StaticRockFlag;
 			DamRowCell.TerrainPaletteIndex = PaletteIdx_HighPlateau;
 		}
 	}
+}
 
-	// 5. Camp Torch Braziers (EWSFCellObstacleFlags::LightSource, non-blocking) near key ford crossings & ramp mouths
-	const uint8 BrazierLightFlag = static_cast<uint8>(EWSFCellObstacleFlags::LightSource);
-	const FIntPoint BrazierCells[] =
+void FWSFDemoBattleScenarioBuilder::ApplyBowangEnvironmentSetup(FWSFBattleSimulation& Sim)
+{
+	const FWSFBattleField25D& Field = Sim.GetBattleField();
+	FWSFEnvironmentSimulator& EnvSim = Sim.GetEnvironmentSimulator();
+	if (!Field.IsValidGrid() || EnvSim.GetElementCells().Num() != Field.GetNumCells())
 	{
-		FIntPoint(55, 20), FIntPoint(64, 20), // South-central river ford crossing
-		FIntPoint(55, 28), FIntPoint(64, 28), // Central river ford crossing
-		FIntPoint(55, 36), FIntPoint(64, 36), // North-central river ford crossing
-		FIntPoint(39, 10), FIntPoint(80, 10), // Southern plateau ramp approaches
-		FIntPoint(39, 43), FIntPoint(80, 43)  // Northern plateau ramp approaches
-	};
+		return;
+	}
 
-	for (const FIntPoint& Coord : BrazierCells)
+	// 1. 中央河谷浅滩（35cm 浅水，水面与平原 0cm 齐平）
+	for (int32 Cy = 0; Cy <= 43; ++Cy)
 	{
-		if (OutField.IsValidCell(Coord))
+		for (int32 Cx = 57; Cx <= 62; ++Cx)
 		{
-			FWSFBattleCell& BrazierCell = OutField.GetCellMutable(Coord);
-			if (!BrazierCell.IsBlocked())
-			{
-				BrazierCell.ObstacleFlags |= BrazierLightFlag;
-			}
+			EnvSim.SetWaterDepth(Field, Cx, Cy, 35.0f);
 		}
 	}
+
+	// 2. 北部上游蓄水库（135cm 深水蓄水）
+	for (int32 Cy = 45; Cy <= 54; ++Cy)
+	{
+		for (int32 Cx = 47; Cx <= 72; ++Cx)
+		{
+			EnvSim.SetWaterDepth(Field, Cx, Cy, 135.0f);
+		}
+	}
+
+	// 3. 蓄水库北/西/东挡水石堤与南翼石墙（bHydraulicWall = 1，同时阻断水流与陆军通行）
+	for (int32 Cx = 46; Cx <= 73; ++Cx)
+	{
+		if (Field.IsValidCell(Cx, 55))
+		{
+			EnvSim.GetCellElementMutable(Field.GetCellIndex(Cx, 55)).bHydraulicWall = 1;
+		}
+	}
+	for (int32 Cy = 44; Cy <= 55; ++Cy)
+	{
+		if (Field.IsValidCell(46, Cy))
+		{
+			EnvSim.GetCellElementMutable(Field.GetCellIndex(46, Cy)).bHydraulicWall = 1;
+		}
+		if (Field.IsValidCell(73, Cy))
+		{
+			EnvSim.GetCellElementMutable(Field.GetCellIndex(73, Cy)).bHydraulicWall = 1;
+		}
+	}
+
+	// 南侧 Cy = 44：中央 Cx 55..64 为可炸毁木坝（bWaterDamBarrier），两侧为永久石堤（bHydraulicWall）
+	for (int32 Cx = 47; Cx <= 72; ++Cx)
+	{
+		if (!Field.IsValidCell(Cx, 44))
+		{
+			continue;
+		}
+		FWSFCellElementState& Elem = EnvSim.GetCellElementMutable(Field.GetCellIndex(Cx, 44));
+		if (Cx >= 55 && Cx <= 64)
+		{
+			Elem.bWaterDamBarrier = 1;
+		}
+		else
+		{
+			Elem.bHydraulicWall = 1;
+		}
+	}
+
+	// 4. 关键渡口与高坡斜坡口的营地篝火静态光源（不阻挡通行）
+	const FIntPoint BrazierCells[] =
+	{
+		FIntPoint(55, 20), FIntPoint(64, 20), // 南中段渡口
+		FIntPoint(55, 28), FIntPoint(64, 28), // 中段主渡口
+		FIntPoint(55, 36), FIntPoint(64, 36), // 北中段渡口
+		FIntPoint(39, 10), FIntPoint(80, 10), // 南高台斜坡口
+		FIntPoint(39, 43), FIntPoint(80, 43)  // 北高台斜坡口
+	};
+	for (const FIntPoint& Coord : BrazierCells)
+	{
+		if (Field.IsValidCell(Coord) && !Sim.IsCellBlockedForGround(Coord.X, Coord.Y))
+		{
+			EnvSim.SetStaticLightSource(Field, Coord.X, Coord.Y, true);
+		}
+	}
+
+	// 5. 刷新环境通行代价值表，并标记流场与地形网格需重建
+	EnvSim.RefreshHazardCosts(Field);
+	(void)Sim.GetBattleFieldMutable();
 }
 
 void FWSFDemoBattleScenarioBuilder::PopulateTroopTable(TMap<FName, FWSFTroopTableRow>& OutTroopTable)

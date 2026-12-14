@@ -485,18 +485,14 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				}
 
 				const FIntPoint MidCellCoord = BattleField.WorldToCell((AttackerPos + TargetPos) * 0.5f);
-				const bool bSmokeOccluded = AttackerCell.HasObstacleFlag(EWSFCellObstacleFlags::VisionObscured)
-					|| TargetCell.HasObstacleFlag(EWSFCellObstacleFlags::VisionObscured)
-					|| (BattleField.IsValidCell(MidCellCoord) && BattleField.GetCell(MidCellCoord).HasObstacleFlag(EWSFCellObstacleFlags::VisionObscured));
+				const bool bSmokeOccluded = (BattleField.IsValidCell(AttackerCellCoord) && GetCellElement(AttackerCellCoord).bObscuredBySmoke != 0)
+					|| (BattleField.IsValidCell(TargetCellCoord) && GetCellElement(TargetCellCoord).bObscuredBySmoke != 0)
+					|| (BattleField.IsValidCell(MidCellCoord) && GetCellElement(MidCellCoord).bObscuredBySmoke != 0);
 				if (bSmokeOccluded)
 				{
 					AccuracyPenalty += 0.35f;
 				}
 
-				if (TargetCell.HasObstacleFlag(EWSFCellObstacleFlags::PartialCover))
-				{
-					AccuracyPenalty += 0.18f;
-				}
 				if (TerrainPalette.IsValidIndex(TargetCell.TerrainPaletteIndex) && TerrainPalette[TargetCell.TerrainPaletteIndex] != nullptr)
 				{
 					AccuracyPenalty += TerrainPalette[TargetCell.TerrainPaletteIndex]->RangedEvasionBonus;
@@ -521,8 +517,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				Units.AnimState[UnitIdx] = EWSFUnitAnimState::Attack;
 				Units.AttackCooldown[UnitIdx] = Units.AttackInterval[UnitIdx];
 
-				const float StartZ = BattleField.SampleSurfaceHeight(AttackerPos) + 95.0f;
-				const float TargetZ = BattleField.SampleSurfaceHeight(AimedXY) + ((Trajectory == EWSFProjectileTrajectory::DirectFlat) ? 68.0f : 15.0f);
+				const float StartZ = SampleSurfaceHeight(AttackerPos) + 95.0f;
+				const float TargetZ = SampleSurfaceHeight(AimedXY) + ((Trajectory == EWSFProjectileTrajectory::DirectFlat) ? 68.0f : 15.0f);
 
 				float ProjDamage = Units.AttackDamage[UnitIdx] * ElevDmgBonus;
 				const int32 ChosenSq = Units.SquadIndex[ChosenTarget];
@@ -618,18 +614,15 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				continue;
 			}
 
-			constexpr uint8 DirectObstacleBlockMask = static_cast<uint8>(EWSFCellObstacleFlags::StaticBlock)
-				| static_cast<uint8>(EWSFCellObstacleFlags::DynamicBlock);
-
-			float BlockedFraction = 1.0f;
-			FIntPoint BlockedCell(INDEX_NONE, INDEX_NONE);
-			bool bBlockedByTerrainOrObstacle = BattleField.RaycastHeightField25D(
+			FWSFSpatialRayHit3D RayHit;
+			bool bBlockedByTerrainOrObstacle = ObstacleField.RaycastBattleFieldAndShapes3D(
+				BattleField,
 				Proj.PrevPos3D,
 				Proj.Pos3D,
 				20.0f,
-				DirectObstacleBlockMask,
-				BlockedFraction,
-				BlockedCell);
+				WSFDefaultProjectileObstacleMask,
+				RayHit);
+			float BlockedFraction = RayHit.HitFraction;
 
 			// Also check TerrainPalette bBlocksDirectProjectiles along the ray up to BlockedFraction
 			if (BattleField.IsValidGrid() && !TerrainPalette.IsEmpty())
@@ -686,7 +679,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				}
 
 				// Verify vertical height alignment with soldier body
-				const float UnitBaseZ = BattleField.SampleSurfaceHeight(UnitPos);
+				const float UnitBaseZ = SampleSurfaceHeight(UnitPos);
 				const float ProjMidZ = (Proj.PrevPos3D.Z + Proj.Pos3D.Z) * 0.5f;
 				if (ProjMidZ < (UnitBaseZ - 15.0f) || ProjMidZ > (UnitBaseZ + 165.0f))
 				{
@@ -748,7 +741,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				continue;
 			}
 
-			const float SurfaceZ = BattleField.SampleSurfaceHeight(CurXY);
+			const float SurfaceZ = SampleSurfaceHeight(CurXY);
 			bool bImpacted = (Proj.Pos3D.Z <= SurfaceZ);
 			int32 DirectHitUnit = INDEX_NONE;
 
@@ -798,6 +791,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					EnvironmentSimulator.EnsureSized(BattleField.GetNumCells());
 					if (EnvironmentSimulator.HydrologySolver.ShatterFrozenIceCircle(
 						BattleField,
+						EnvironmentSimulator.GetWaterDepthCells(),
 						EnvironmentSimulator.GetElementCellsMutable(),
 						ImpactXY,
 						ShatterRadius,
@@ -806,7 +800,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					{
 						for (const FIntPoint& CellCoord : ShatteredIceCellsScratch)
 						{
-							const FWSFBattleCell& Cell = BattleField.GetCell(CellCoord);
+							const float ShatteredDepth = EnvironmentSimulator.GetWaterDepth(BattleField, CellCoord.X, CellCoord.Y);
 							const FVector2f ShatteredCenter = BattleField.CellToWorldCenter(CellCoord);
 
 							QueryNeighborScratch.Reset();
@@ -815,7 +809,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 							{
 								if (Units.bAlive[PlungedUnit] && BattleField.WorldToCell(Units.Pos2D[PlungedUnit]) == CellCoord)
 								{
-									const float DrownDmg = (Cell.WaterDepth >= WSFBattleSimInternal::DeepWaterImpassableDepth)
+									const float DrownDmg = (ShatteredDepth >= WSFBattleSimInternal::DeepWaterImpassableDepth)
 										? (Units.MaxHealth[PlungedUnit] * 2.0f)
 										: 95.0f;
 									ApplyCombatDamageToUnit(ValidAttacker, Proj.SourceFactionId, ImpactXY, PlungedUnit, DrownDmg, true);
@@ -823,6 +817,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 							}
 						}
 
+						EnvironmentSimulator.RefreshHazardCosts(BattleField, WSFBattleSimInternal::DeepWaterImpassableDepth, 1.0f, false);
 						++TerrainRenderRevision;
 						bFlowFieldsDirty = true;
 					}

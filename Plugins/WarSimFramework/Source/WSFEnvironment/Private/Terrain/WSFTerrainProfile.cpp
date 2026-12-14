@@ -31,23 +31,4 @@ bool FWSFTerrainDeformSolver::ApplyCraterOrMound(
 	return Field.DeformHeightCircle(WorldCenter, WorldRadius, HeightDelta, CliffStepHeight);
 }
 
-bool FWSFTerrainDeformSolver::ApplyDynamicObstacleRect(
-	FWSFBattleField25D& Field,
-	FVector2f WorldMin,
-	FVector2f WorldMax,
-	uint8 FlagsToSet,
-	uint8 FlagsToClear)
-{
-	// 直接复用 WSFSpatial::FWSFBattleField25D 底层统一矩形阻挡改写原语
-	return Field.SetDynamicObstacleRect(WorldMin, WorldMax, FlagsToSet, FlagsToClear);
-}
-
-bool FWSFTerrainDeformSolver::BreachObstacleOrDamRect(
-	FWSFBattleField25D& Field,
-	FVector2f WorldMin,
-	FVector2f WorldMax)
-{
-	return Field.SetDynamicObstacleRect(WorldMin, WorldMax, 0, FWSFBattleCell::DefaultBlockingMask);
-}
-
 WSF_PRAGMA_END_DETERMINISTIC_FLOAT

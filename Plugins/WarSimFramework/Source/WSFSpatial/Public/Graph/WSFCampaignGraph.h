@@ -51,9 +51,9 @@ struct WSFSPATIAL_API FWSFGraphNode
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|CampaignGraph")
 	int32 OwnerGroupId = INDEX_NONE;
 
-	/** 若为 true，非同组（OwnerGroupId 不同）的移动单位无法将该节点作为【途经中转点】穿行（但仍可将其作为最终进攻终点 GoalNode）。 */
+	/** 若为 true，非同组（OwnerGroupId 不同）的移动主体无法将该节点作为【途经中转点】穿行（但仍可将其作为最终目标终点 GoalNode）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|CampaignGraph")
-	bool bBlocksEnemyTransit = true;
+	bool bBlocksForeignGroupTransit = true;
 };
 
 /**
@@ -121,11 +121,11 @@ struct WSFSPATIAL_API FWSFGraphTerrainCostEntry
  */
 struct WSFSPATIAL_API FWSFGraphPathParams
 {
-	/** 行军方所属分组编号（用于判定敌方关隘 bBlocksEnemyTransit 中转阻断；INDEX_NONE 表示不触发敌我阻断）。 */
+	/** 行军方所属分组编号（用于判定异组控制节点 bBlocksForeignGroupTransit 中转阻断；INDEX_NONE 表示不触发分组阻断）。 */
 	int32 MovingGroupId = INDEX_NONE;
 
-	/** 是否启用敌方关隘/据点的途经中转阻断（特殊奇袭斥候或飞鸽传书可设为 false）。 */
-	bool bRespectEnemyTransitBlock = true;
+	/** 是否启用异组控制节点的途经中转阻断（特殊无视封锁通行可设为 false）。 */
+	bool bRespectForeignGroupTransitBlock = true;
 
 	/** 未在 TerrainCostMultipliers 中命中的道路地形默认代价倍率（<= 0 视为默认禁行）。 */
 	float DefaultTerrainCostMultiplier = 1.0f;
@@ -217,10 +217,10 @@ public:
 		TArray<int32>& OutEdgePath) const;
 
 	/**
-	 * 同一条边上两支队伍的一维道路遭遇截击检测：
+	 * 同一条边上两个一维位置标量的接触检测（纯空间区间重叠判定）：
 	 * ProgressA_FromNodeA 与 ProgressB_FromNodeA 均以距离 NodeA 的标量行程计量，与 ContactRadius 单位一致。
 	 */
-	FORCEINLINE bool AreArmiesCollidingOnEdge(
+	FORCEINLINE bool AreEdgePositionsWithinContact(
 		float ProgressA_FromNodeA,
 		float ProgressB_FromNodeA,
 		float ContactRadius) const
@@ -228,25 +228,29 @@ public:
 		return FMath::Abs(ProgressA_FromNodeA - ProgressB_FromNodeA) <= FMath::Max(0.0f, ContactRadius);
 	}
 
-	/** 归一化进度 [0.0 .. 1.0] 下的道路遭遇截击便捷检测（WorldContactRadius 以边的几何长度单位计量）。 */
-	bool AreArmiesCollidingOnEdgeNormalized(
+	/** 归一化进度 [0.0 .. 1.0] 下的同边接触便捷检测（WorldContactRadius 以边的几何长度单位计量）。 */
+	bool AreNormalizedEdgePositionsWithinContact(
 		int32 EdgeId,
 		float NormalizedProgressA_FromNodeA,
 		float NormalizedProgressB_FromNodeA,
 		float WorldContactRadius) const;
 
+	/** 检查内部邻接加速索引是否已与 Nodes / Edges 同步（通过 AddOrUpdate* 或 RebuildAdjacency 维护；只读并发查询前须保持已同步）。 */
+	FORCEINLINE bool IsAdjacencySynced() const
+	{
+		return bAdjacencyValid && CachedNodeCount == Nodes.Num() && CachedEdgeCount == Edges.Num();
+	}
+
 	/** 将拓扑图全部节点与边状态写入确定性校验指纹。 */
 	void AppendChecksum(FWSFChecksum& Checksum) const;
 
 private:
-	void EnsureAdjacencyValid() const;
-
-private:
-	mutable TMap<FWSFGraphNodeId, int32> NodeIdToIndex;
-	mutable TMap<int32, int32> EdgeIdToIndex;
-	mutable TArray<TArray<int32>> NodeIncidentEdgeIndices;
-	mutable float HeuristicDistanceScale = 1.0f;
-	mutable int32 CachedNodeCount = 0;
-	mutable int32 CachedEdgeCount = 0;
-	mutable bool bAdjacencyValid = false;
+	/** 严格非 mutable 缓存成员：仅在写期（AddOrUpdate* / Reset / RebuildAdjacency）更新，保证全部 const 查询 100% 多线程 ParallelFor 安全。 */
+	TMap<FWSFGraphNodeId, int32> NodeIdToIndex;
+	TMap<int32, int32> EdgeIdToIndex;
+	TArray<TArray<int32>> NodeIncidentEdgeIndices;
+	float HeuristicDistanceScale = 1.0f;
+	int32 CachedNodeCount = 0;
+	int32 CachedEdgeCount = 0;
+	bool bAdjacencyValid = false;
 };

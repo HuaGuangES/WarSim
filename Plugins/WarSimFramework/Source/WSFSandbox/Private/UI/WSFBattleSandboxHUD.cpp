@@ -155,7 +155,7 @@ void AWSFBattleSandboxHUD::DrawTerrainCircle3D(
 		const FVector2f Pt2D(
 			Center2D.X + FMath::Cos(AngleRad) * Radius,
 			Center2D.Y + FMath::Sin(AngleRad) * Radius);
-		const float SurfaceZ = (Field.IsValidGrid() ? Field.SampleSurfaceHeight(Pt2D) : 0.0f) + 18.0f;
+		const float SurfaceZ = (Field.IsValidGrid() ? Simulation.SampleSurfaceHeight(Pt2D) : 0.0f) + 18.0f;
 
 		FVector2D CurrScreen = FVector2D::ZeroVector;
 		const bool bCurrValid = ProjectWorldToHud(FVector(Pt2D.X, Pt2D.Y, SurfaceZ), CurrScreen);
@@ -255,8 +255,8 @@ void AWSFBattleSandboxHUD::DrawPreBattleAndSelectionRings(
 			}
 			const float Y0 = FMath::Lerp(MinY, MaxY, static_cast<float>(StepIdx) / static_cast<float>(NumSteps));
 			const float Y1 = FMath::Lerp(MinY, MaxY, static_cast<float>(StepIdx + 1) / static_cast<float>(NumSteps));
-			const float Z0 = Field.SampleSurfaceHeight(FVector2f(DeployBoundaryX, Y0)) + 22.0f;
-			const float Z1 = Field.SampleSurfaceHeight(FVector2f(DeployBoundaryX, Y1)) + 22.0f;
+			const float Z0 = Simulation.SampleSurfaceHeight(FVector2f(DeployBoundaryX, Y0)) + 22.0f;
+			const float Z1 = Simulation.SampleSurfaceHeight(FVector2f(DeployBoundaryX, Y1)) + 22.0f;
 
 			FVector2D S0, S1;
 			if (ProjectWorldToHud(FVector(DeployBoundaryX, Y0, Z0), S0)
@@ -374,7 +374,7 @@ void AWSFBattleSandboxHUD::DrawSkillAimingGroundReticle(
 		const float HalfAngleRad = FMath::DegreesToRadians(FMath::Clamp(ShapeParamY, 10.0f, 160.0f));
 		const float CenterAngle = FMath::Atan2(AimDir2D.Y, AimDir2D.X);
 
-		const float CasterZ = (Field.IsValidGrid() ? Field.SampleSurfaceHeight(CasterPos2D) : 0.0f) + 22.0f;
+		const float CasterZ = (Field.IsValidGrid() ? Simulation.SampleSurfaceHeight(CasterPos2D) : 0.0f) + 22.0f;
 		FVector2D CasterScreen;
 		const bool bCasterVis = ProjectWorldToHud(FVector(CasterPos2D.X, CasterPos2D.Y, CasterZ), CasterScreen);
 
@@ -387,7 +387,7 @@ void AWSFBattleSandboxHUD::DrawSkillAimingGroundReticle(
 			const float Alpha = static_cast<float>(Seg) / static_cast<float>(ArcSegments);
 			const float Ang = CenterAngle + FMath::Lerp(-HalfAngleRad, HalfAngleRad, Alpha);
 			const FVector2f ArcPt2D = CasterPos2D + FVector2f(FMath::Cos(Ang), FMath::Sin(Ang)) * ConeRadius;
-			const float ArcZ = (Field.IsValidGrid() ? Field.SampleSurfaceHeight(ArcPt2D) : 0.0f) + 22.0f;
+			const float ArcZ = (Field.IsValidGrid() ? Simulation.SampleSurfaceHeight(ArcPt2D) : 0.0f) + 22.0f;
 
 			FVector2D CurrArcScreen;
 			const bool bCurrVis = ProjectWorldToHud(FVector(ArcPt2D.X, ArcPt2D.Y, ArcZ), CurrArcScreen);
@@ -419,7 +419,7 @@ void AWSFBattleSandboxHUD::DrawSkillAimingGroundReticle(
 		bool bValidCorners[4];
 		for (int32 Idx = 0; Idx < 4; ++Idx)
 		{
-			const float Z = (Field.IsValidGrid() ? Field.SampleSurfaceHeight(Corners[Idx]) : 0.0f) + 22.0f;
+			const float Z = (Field.IsValidGrid() ? Simulation.SampleSurfaceHeight(Corners[Idx]) : 0.0f) + 22.0f;
 			bValidCorners[Idx] = ProjectWorldToHud(FVector(Corners[Idx].X, Corners[Idx].Y, Z), ScreenCorners[Idx]);
 		}
 		for (int32 Idx = 0; Idx < 4; ++Idx)
@@ -451,8 +451,8 @@ void AWSFBattleSandboxHUD::DrawSkillAimingGroundReticle(
 		const FVector2f WingL2D = Tip2D - WindDir * 85.0f + PerpDir * 58.0f;
 		const FVector2f WingR2D = Tip2D - WindDir * 85.0f - PerpDir * 58.0f;
 
-		const float StartZ = (Field.IsValidGrid() ? Field.SampleSurfaceHeight(Start2D) : 0.0f) + 32.0f;
-		const float TipZ = (Field.IsValidGrid() ? Field.SampleSurfaceHeight(Tip2D) : 0.0f) + 32.0f;
+		const float StartZ = (Field.IsValidGrid() ? Simulation.SampleSurfaceHeight(Start2D) : 0.0f) + 32.0f;
+		const float TipZ = (Field.IsValidGrid() ? Simulation.SampleSurfaceHeight(Tip2D) : 0.0f) + 32.0f;
 
 		FVector2D SStart, STip, SWingL, SWingR;
 		if (ProjectWorldToHud(FVector(Start2D.X, Start2D.Y, StartZ), SStart)

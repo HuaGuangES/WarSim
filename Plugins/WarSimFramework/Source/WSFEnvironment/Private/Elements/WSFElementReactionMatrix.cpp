@@ -142,7 +142,8 @@ FGameplayTag FWSFElementalSurfaceSolver::ResolveBuiltinElementToTag(EWSFBuiltinE
 }
 
 bool FWSFElementalSurfaceSolver::ApplySurfaceElementCircle(
-	FWSFBattleField25D& Field,
+	const FWSFBattleField25D& Field,
+	TConstArrayView<float> WaterDepthCells,
 	TArrayView<FWSFCellElementState> ElementCells,
 	FVector2f Center2D,
 	float Radius,
@@ -185,12 +186,9 @@ bool FWSFElementalSurfaceSolver::ApplySurfaceElementCircle(
 			}
 
 			const int32 CellIdx = Field.GetCellIndex(CellX, CellY);
-			FWSFBattleCell& Cell = Field.Cells[CellIdx];
+			const FWSFBattleCell& Cell = Field.Cells[CellIdx];
 			FWSFCellElementState& Elem = ElementCells[CellIdx];
-			ON_SCOPE_EXIT
-			{
-				WSFEnvironmentSpatialSync::SyncElementToBattleCellFlags(Cell, Elem);
-			};
+			const float CellWaterDepth = (CellIdx < WaterDepthCells.Num()) ? WaterDepthCells[CellIdx] : 0.0f;
 
 			if (Element == EWSFBuiltinElementType::None)
 			{
@@ -204,7 +202,7 @@ bool FWSFElementalSurfaceSolver::ApplySurfaceElementCircle(
 			}
 
 			// Enforce historical-tactical scorched earth restraint against endless Fire re-ignition
-			if (Element == EWSFBuiltinElementType::Fire && (Elem.bScorchedInert || Cell.IsBlocked()))
+			if (Element == EWSFBuiltinElementType::Fire && (Elem.bScorchedInert || Elem.HasHydraulicStructure()))
 			{
 				continue;
 			}
@@ -237,12 +235,12 @@ bool FWSFElementalSurfaceSolver::ApplySurfaceElementCircle(
 				if (MatchedRule != nullptr)
 				{
 					const uint8 ResultElemIdx = ResolveElementTagToIndex(MatchedRule->ResultingElementTag);
-					if (ResultElemIdx == static_cast<uint8>(EWSFBuiltinElementType::Fire) && (Elem.bScorchedInert || Cell.IsBlocked()))
+					if (ResultElemIdx == static_cast<uint8>(EWSFBuiltinElementType::Fire) && (Elem.bScorchedInert || Elem.HasHydraulicStructure()))
 					{
 						continue;
 					}
 
-					if (MatchedRule->bFreezesWater && Cell.WaterDepth > 5.0f)
+					if (MatchedRule->bFreezesWater && CellWaterDepth > 5.0f)
 					{
 						Elem.bFrozenSurface = 1;
 					}
@@ -291,7 +289,7 @@ bool FWSFElementalSurfaceSolver::ApplySurfaceElementCircle(
 					bModified = true;
 					continue;
 				}
-				if (Cell.WaterDepth > 25.0f)
+				if (CellWaterDepth > 25.0f)
 				{
 					Elem.ElementIndex = static_cast<uint8>(EWSFBuiltinElementType::DenseSmoke);
 					Elem.Intensity = 200;
@@ -321,7 +319,7 @@ bool FWSFElementalSurfaceSolver::ApplySurfaceElementCircle(
 			}
 			else if (Element == EWSFBuiltinElementType::FlammableOil)
 			{
-				if (Cell.IsBlocked())
+				if (Elem.HasHydraulicStructure())
 				{
 					continue;
 				}
@@ -351,7 +349,7 @@ bool FWSFElementalSurfaceSolver::ApplySurfaceElementCircle(
 			}
 			else if (Element == EWSFBuiltinElementType::MudBog)
 			{
-				if (Cell.IsBlocked())
+				if (Elem.HasHydraulicStructure())
 				{
 					continue;
 				}
@@ -369,7 +367,8 @@ bool FWSFElementalSurfaceSolver::ApplySurfaceElementCircle(
 }
 
 void FWSFElementalSurfaceSolver::StepElementalAutomata(
-	FWSFBattleField25D& Field,
+	const FWSFBattleField25D& Field,
+	TConstArrayView<float> WaterDepthCells,
 	TArrayView<FWSFCellElementState> ElementCells,
 	const FWSFBattleEnvironmentState& EnvState,
 	TConstArrayView<TObjectPtr<UWSFTerrainProfile>> TerrainPalette,
@@ -415,12 +414,9 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 		for (int32 CellX = 0; CellX < Field.GridWidth; ++CellX)
 		{
 			const int32 CellIdx = RowOffset + CellX;
-			FWSFBattleCell& Cell = Field.Cells[CellIdx];
+			const FWSFBattleCell& Cell = Field.Cells[CellIdx];
 			FWSFCellElementState& Elem = ElementCells[CellIdx];
-			ON_SCOPE_EXIT
-			{
-				WSFEnvironmentSpatialSync::SyncElementToBattleCellFlags(Cell, Elem);
-			};
+			const float CellWaterDepth = (CellIdx < WaterDepthCells.Num()) ? WaterDepthCells[CellIdx] : 0.0f;
 
 			if (Elem.ReactionCooldownTicks > 0)
 			{
@@ -428,7 +424,7 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 			}
 
 			// Floodwater > FireQuenchWaterDepth extinguishes active Fire into DenseSmoke steam
-			if (Cell.WaterDepth > Params.FireQuenchWaterDepth
+			if (CellWaterDepth > Params.FireQuenchWaterDepth
 				&& Elem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire))
 			{
 				Elem.ElementIndex = static_cast<uint8>(EWSFBuiltinElementType::DenseSmoke);
@@ -441,11 +437,11 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 				continue;
 			}
 
-			// Heavy rain / wetness softens dry low-ground (CliffLevel == 0 && !HasWater()) into MudBog
+			// Heavy rain / wetness softens dry low-ground (CliffLevel == 0 && no water) into MudBog
 			if (bHeavyRainWetness
 				&& Cell.CliffLevel == 0
-				&& !Cell.HasWater()
-				&& !Cell.IsBlocked()
+				&& CellWaterDepth <= KINDA_SMALL_NUMBER
+				&& !Elem.HasHydraulicStructure()
 				&& Elem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::None)
 				&& !Elem.bScorchedInert)
 			{
@@ -483,7 +479,8 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 					const int32 NeighborIdx = NY * Field.GridWidth + NX;
 					const FWSFBattleCell& Neighbor = Field.Cells[NeighborIdx];
 					const FWSFCellElementState& NeighborElem = ElementCells[NeighborIdx];
-					if (Neighbor.IsBlocked()
+					const float NeighborWaterDepth = (NeighborIdx < WaterDepthCells.Num()) ? WaterDepthCells[NeighborIdx] : 0.0f;
+					if (NeighborElem.HasHydraulicStructure()
 						|| NeighborElem.bScorchedInert
 						|| NeighborElem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire))
 					{
@@ -491,7 +488,7 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 					}
 
 					// Liquid water blocks fire propagation
-					if (Neighbor.HasWater() && !NeighborElem.bFrozenSurface)
+					if (NeighborWaterDepth > KINDA_SMALL_NUMBER && !NeighborElem.bFrozenSurface)
 					{
 						continue;
 					}
@@ -500,7 +497,7 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 						&& (NeighborElem.RemainingTicks > 0);
 
 					bool bFlammableTerrain = false;
-					if (!Neighbor.HasWater()
+					if (NeighborWaterDepth <= KINDA_SMALL_NUMBER
 						&& TerrainPalette.IsValidIndex(Neighbor.TerrainPaletteIndex)
 						&& TerrainPalette[Neighbor.TerrainPaletteIndex] != nullptr)
 					{
@@ -613,7 +610,7 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 			continue;
 		}
 
-		FWSFBattleCell& Cell = Field.Cells[CellIdx];
+		const FWSFBattleCell& Cell = Field.Cells[CellIdx];
 		int32 FuelTicks = (QueuedIgnition == 2) ? 65 : 75;
 		if (TerrainPalette.IsValidIndex(Cell.TerrainPaletteIndex) && TerrainPalette[Cell.TerrainPaletteIndex] != nullptr)
 		{
@@ -633,7 +630,6 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 		TargetElem.bEmitsLight = 1;
 		TargetElem.bObscuredBySmoke = 1;
 		TargetElem.bFrozenSurface = 0;
-		WSFEnvironmentSpatialSync::SyncElementToBattleCellFlags(Cell, TargetElem);
 
 		bOutVisualChanged = true;
 		bOutTopologyChanged = true;

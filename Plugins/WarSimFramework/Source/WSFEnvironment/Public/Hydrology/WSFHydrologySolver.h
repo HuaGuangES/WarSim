@@ -54,10 +54,11 @@ public:
 
 	/**
 	 * Executes one mass-conserving Jacobi hydrostatic floodwater redistribution step across liquid water-passable 4-neighbors.
-	 * Respects StaticBlock, WaterDam, SolidSurfaceBridge, and optional ElementCells bFrozenSurface flags.
+	 * Operates purely over const FWSFBattleField25D ground heights + SoA WaterDepthCells & ElementCells.
 	 */
 	static void StepWaterFloodAutomata(
-		FWSFBattleField25D& Field,
+		const FWSFBattleField25D& Field,
+		TArrayView<float> WaterDepthCells,
 		TConstArrayView<FWSFCellElementState> ElementCells,
 		TArray<float>& ScratchWaterDeltaBuffer,
 		float FlowRate = 0.25f);
@@ -66,7 +67,8 @@ public:
 	 * Advances floodwater redistribution, sub-zero shallow-water freezing, and warm/fire-adjacent ice melting.
 	 */
 	void StepHydrology(
-		FWSFBattleField25D& Field,
+		const FWSFBattleField25D& Field,
+		TArrayView<float> WaterDepthCells,
 		TArrayView<FWSFCellElementState> ElementCells,
 		const FWSFBattleEnvironmentState& EnvState,
 		const FWSFHydrologyStepConfig& Config,
@@ -76,10 +78,10 @@ public:
 	/**
 	 * Shatters bFrozenSurface = 0 on frozen water cells within Radius of Center2D whose WaterDepth >= MinWaterDepth,
 	 * outputting shattered cell coordinates so the combat layer can apply plunging/drowning damage.
-	 * Returns true if at least one frozen cell was shattered.
 	 */
 	static bool ShatterFrozenIceCircle(
-		FWSFBattleField25D& Field,
+		const FWSFBattleField25D& Field,
+		TConstArrayView<float> WaterDepthCells,
 		TArrayView<FWSFCellElementState> ElementCells,
 		FVector2f Center2D,
 		float Radius,

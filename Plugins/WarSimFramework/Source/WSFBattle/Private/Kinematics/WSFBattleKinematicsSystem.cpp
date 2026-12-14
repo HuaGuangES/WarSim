@@ -34,15 +34,15 @@ void FWSFBattleSimulation::RebuildSideFlowFields()
 		}
 	}
 
-	EnvironmentSimulator.SyncSpatialFlagsAndHazardCosts(BattleField);
+	EnvironmentSimulator.RefreshHazardCosts(BattleField, WSFBattleSimInternal::DeepWaterImpassableDepth, 1.0f, false);
 
 	FWSFFlowFieldCostParams CostParams;
-	CostParams.PaletteTraversalCosts = PaletteCosts;
-	CostParams.UphillSlopePenaltyScale = 2.0f;
-	CostParams.ExternalCellCostPenalties = EnvironmentSimulator.GetCellHazardCosts();
-	CostParams.DeepWaterThreshold = WSFBattleSimInternal::DeepWaterImpassableDepth;
-	CostParams.bAllowDeepWater = false;
+	CostParams.TerrainCosts.PaletteTraversalCosts = PaletteCosts;
+	CostParams.TerrainCosts.UphillSlopePenaltyScale = 2.0f;
+	CostParams.TerrainCosts.ExternalCellCostPenalties = EnvironmentSimulator.GetCellHazardCosts();
 	CostParams.MaxClimbHeightDelta = WSFBattleSimInternal::DefaultMaxClimbDelta;
+	CostParams.ObstacleField = &ObstacleField;
+	CostParams.UnitBodyHeight = 180.0f;
 
 	TArray<FIntPoint, TInlineAllocator<128>> RightSideGoals;
 	TArray<FIntPoint, TInlineAllocator<128>> LeftSideGoals;
@@ -60,7 +60,7 @@ void FWSFBattleSimulation::RebuildSideFlowFields()
 			: LeftSideGoals;
 
 		const FIntPoint AnchorCell = BattleField.WorldToCell(Squad.AnchorPos2D);
-		if (BattleField.IsValidCell(AnchorCell) && !BattleField.GetCell(AnchorCell).IsBlocked())
+		if (BattleField.IsValidCell(AnchorCell) && !IsCellBlockedForGround(AnchorCell.X, AnchorCell.Y))
 		{
 			TargetGoals.AddUnique(AnchorCell);
 		}
@@ -72,7 +72,7 @@ void FWSFBattleSimulation::RebuildSideFlowFields()
 			if (Units.bAlive[UnitIdx])
 			{
 				const FIntPoint UnitCell = BattleField.WorldToCell(Units.Pos2D[UnitIdx]);
-				if (BattleField.IsValidCell(UnitCell) && !BattleField.GetCell(UnitCell).IsBlocked())
+				if (BattleField.IsValidCell(UnitCell) && !IsCellBlockedForGround(UnitCell.X, UnitCell.Y))
 				{
 					TargetGoals.AddUnique(UnitCell);
 				}
@@ -87,7 +87,7 @@ void FWSFBattleSimulation::RebuildSideFlowFields()
 			continue;
 		}
 		const FIntPoint HeroCell = BattleField.WorldToCell(Units.Pos2D[Hero.UnitSoAIndex]);
-		if (BattleField.IsValidCell(HeroCell) && !BattleField.GetCell(HeroCell).IsBlocked())
+		if (BattleField.IsValidCell(HeroCell) && !IsCellBlockedForGround(HeroCell.X, HeroCell.Y))
 		{
 			if (Hero.FactionId == RightFactionId)
 			{
@@ -790,7 +790,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 				EnvironmentSpeedMult *= bIsCavalry ? 0.40f : 0.68f;
 			}
 
-			if (Cell.HasLiquidWater())
+			if (EnvironmentSimulator.HasLiquidWater(BattleField.GetCellIndex(CurCellCoord)))
 			{
 				EnvironmentSpeedMult *= bIsCavalry ? 0.48f : 0.65f;
 			}
@@ -900,7 +900,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 					}
 					const FWSFCellElementState& CellElem = GetCellElement(CellCoord);
 					if (CellElem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::MudBog)
-						|| Cell.HasLiquidWater())
+						|| EnvironmentSimulator.HasLiquidWater(BattleField.GetCellIndex(CellCoord)))
 					{
 						OutEffectiveChargeMult *= 0.45f;
 					}
@@ -1265,11 +1265,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 		}
 
 		const FWSFBattleCell& DestCell = BattleField.GetCell(NextCell);
-		if (DestCell.IsBlocked())
-		{
-			return false;
-		}
-		if (DestCell.WaterDepth >= WSFBattleSimInternal::DeepWaterImpassableDepth && DestCell.HasLiquidWater())
+		if (IsCellBlockedForGround(NextCell.X, NextCell.Y))
 		{
 			return false;
 		}
@@ -1312,7 +1308,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 		const FIntPoint PrevCell = BattleField.WorldToCell(PrevPos);
 
 		// Allow escape if previous cell itself became blocked; otherwise strictly enforce SC2 cliff/obstacle passability
-		const bool bPrevCellValidAndBlocked = BattleField.IsValidCell(PrevCell) && BattleField.GetCell(PrevCell).IsBlocked();
+		const bool bPrevCellValidAndBlocked = BattleField.IsValidCell(PrevCell) && IsCellBlockedForGround(PrevCell.X, PrevCell.Y);
 		if (!bPrevCellValidAndBlocked && !IsWorldPosPassableFromCell(PrevCell, Candidate))
 		{
 			const FVector2f SlideX(Candidate.X, PrevPos.Y);

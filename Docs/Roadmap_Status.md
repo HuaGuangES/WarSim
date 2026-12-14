@@ -1,7 +1,7 @@
 # WarSim & WarSimFramework — 研发进度与跨端交接看板
 
-> 最后更新：2026-12-13
-> 当前状态：**第 1 站 `WSFCore` 已封板，`WSFSpatial` 已完成亚格三维形状/连续屏障几何层（`WSFObstacleField25D`）与连续半径战术 A*/逃逸搜索器（`WSFTacticalPathfinder25D`）合流升级（12/12 自动化测试全绿），待制作人到公司后继续 `WSFSpatial` Review 收尾并进入第 2 站 `WSFEnvironment`。**
+> 最后更新：2026-12-15
+> 当前状态：**第 1 站 `WSFCore` 已封板，`WSFSpatial` 已完成全模块 5 项架构残留一次性净化（移除 `EWSFCellObstacleFlags` 与 `WaterDepth`、归位水文与光源/水坝语义至 `WSFEnvironment`、抽出共享 `FWSFNavTerrainCostProfile`、净化 `WSFCityGrid2D` 枚举、消除 `WSFCampaignGraph` 军事命名与 `const` 懒更新竞态；12/12 自动化测试全绿），待制作人继续 `WSFSpatial` Review 收尾或封板进入第 2 站 `WSFEnvironment`。**
 
 ---
 
@@ -36,6 +36,7 @@
   - **多地形加权/水陆禁行/顺逆流拓扑图 A*（`FWSFCampaignGraph`）**：支持 `FWSFGraphPathParams` 按道路地形标签定制通行代价或禁行（`<= 0`），支持有向边动态代价回调（如顺逆流/大雪封山）与自动可采纳启发缩放。
   - **亚格三维形状与连续屏障几何约束层（`FWSFObstacleField25D`）**：吸收 `RTSMovement` 连续几何约束思想并扩展三维高度区间 `[BottomZ, TopZ]`，支持亚格圆柱（`Circle`）与任意偏航角有向箱体（`OrientedBox`）障碍（`FWSFObstacleId` 下沉归位至 `WSFSpatial`），提取地图边界/星际 2 悬崖断层/阻挡格边为扁平 CSR 屏障桶，提供 100% 多线程只读安全的 `IsFree`（相切合法）、`IsCorridorClear`、`ClipMotion`（轴向/弧面斜墙切向滑移 + 16 步精确二分硬裁剪）、`CanInteractLocally`（二维前缀和 $O(1)$ 隔墙/隔断崖推挤隔离）以及统一 3D 弹道射线求交 `RaycastBattleFieldAndShapes3D`，并与 `FWSFFlowField25D` 实现跨格缝薄障碍及兵种身高包络联动（矮拒马挡骑兵不挡箭、悬空门楣放过步兵与平射箭但拦截高大井阑与高抛投石）。
   - **微观连续半径战术 A* 与动态障碍逃逸搜索器（`FWSFTacticalPathfinder25D`）**：补齐单骑武将/独行攻城车/AI 探路点对点寻路（开阔最优走廊 `DirectClear` 0 节点展开、定容 LRU 体型净空缓存、全序防切角 A*、防切回泥沼火海的代价感知折线拉直 String-Pulling），以及动态关城门/落石/筑土墙时的单向退出 Dijkstra 逃逸搜索（`PlanEscapeFromShape` / `PlanEscapeToTargetField`，严格区分 `AlreadyClear` / `EscapeRouteFound` / `AllExitsOccupied` / `TrappedByTerrain`）。
+  - **全模块 5 项架构残留净化与边界提纯**：彻底删除 `EWSFCellObstacleFlags`、`FWSFBattleCell::ObstacleFlags`、`SetDynamicObstacleRect` 与 `WaterDepth`（`FWSFBattleCell` 瘦身至纯 8 字节）；水深（`WaterDepthCells`）与静态光源/水坝/石堤/冰面/烟雾语义全面归位至 `WSFEnvironmentSimulator`；抽出共享 `FWSFNavTerrainCostProfile` 消除流场与战术 A* 重复参数；`WSFCityGrid2D` 切换为题材无关 `EWSFGridTerrainMask`；`WSFCampaignGraph` 净化军事命名并消除 `mutable` 懒更新缓存，实现 100% `ParallelFor` 只读线程安全。
 
 ---
 

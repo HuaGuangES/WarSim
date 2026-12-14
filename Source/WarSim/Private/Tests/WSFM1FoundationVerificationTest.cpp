@@ -176,12 +176,12 @@ namespace WSFM1Tests
 		return DeterministicPosition;
 	}
 
-	static double ComputeTotalWaterVolume(const FWSFBattleField25D& Field)
+	static double ComputeTotalWaterVolume(TConstArrayView<float> WaterDepths)
 	{
 		double TotalWater = 0.0;
-		for (const FWSFBattleCell& Cell : Field.Cells)
+		for (float Depth : WaterDepths)
 		{
-			TotalWater += static_cast<double>(Cell.WaterDepth);
+			TotalWater += static_cast<double>(Depth);
 		}
 		return TotalWater;
 	}
@@ -1152,32 +1152,47 @@ bool FWSFM1BattleField25DAndFlowFieldTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Mound center CliffLevel updated to 1"), static_cast<int32>(DeformField.GetCell(11, 11).CliffLevel), 1);
 	}
 
-	// 3. Water dam breach flooding via StepWaterFloodAutomata & total water volume conservation
+	// 3. Water dam breach flooding via StepWaterFloodAutomata (WSFEnvironment-owned SoA water depth + hydraulic structures) & volume conservation
 	{
 		FWSFBattleField25D FloodField;
 		FloodField.Initialize(16, 8, 100.0f, FVector2f::ZeroVector);
 
-		// Build enclosed reservoir on X in [1..5], Y in [1..6] with StaticBlock walls
-		const uint8 StaticFlag = static_cast<uint8>(EWSFCellObstacleFlags::StaticBlock);
-		const uint8 DamFlag = static_cast<uint8>(EWSFCellObstacleFlags::WaterDam);
+		TArray<float> WaterDepths;
+		WaterDepths.SetNumZeroed(FloodField.GetNumCells());
 
-		FloodField.SetDynamicObstacleRect(FVector2f(0.0f, 0.0f), FVector2f(99.0f, 799.0f), StaticFlag, 0);     // X=0
-		FloodField.SetDynamicObstacleRect(FVector2f(0.0f, 0.0f), FVector2f(699.0f, 99.0f), StaticFlag, 0);     // Y=0
-		FloodField.SetDynamicObstacleRect(FVector2f(0.0f, 700.0f), FVector2f(699.0f, 799.0f), StaticFlag, 0);  // Y=7
-		FloodField.SetDynamicObstacleRect(FVector2f(600.0f, 100.0f), FVector2f(699.0f, 299.0f), StaticFlag, 0); // X=6, Y=1..2
-		FloodField.SetDynamicObstacleRect(FVector2f(600.0f, 500.0f), FVector2f(699.0f, 699.0f), StaticFlag, 0); // X=6, Y=5..6
-		// WaterDam across X=6, Y=3..4
-		FloodField.SetDynamicObstacleRect(FVector2f(600.0f, 300.0f), FVector2f(699.0f, 499.0f), DamFlag, 0);
+		TArray<FWSFCellElementState> FloodElements;
+		FloodElements.SetNum(FloodField.GetNumCells());
+
+		auto MarkHydraulicWallRect = [&](int32 MinX, int32 MaxX, int32 MinY, int32 MaxY)
+		{
+			for (int32 Y = MinY; Y <= MaxY; ++Y)
+			{
+				for (int32 X = MinX; X <= MaxX; ++X)
+				{
+					FloodElements[FloodField.GetCellIndex(X, Y)].bHydraulicWall = 1;
+				}
+			}
+		};
+
+		// Build enclosed reservoir on X in [1..5], Y in [1..6] with bHydraulicWall walls
+		MarkHydraulicWallRect(0, 0, 0, 7); // X=0
+		MarkHydraulicWallRect(0, 6, 0, 0); // Y=0
+		MarkHydraulicWallRect(0, 6, 7, 7); // Y=7
+		MarkHydraulicWallRect(6, 6, 1, 2); // X=6, Y=1..2
+		MarkHydraulicWallRect(6, 6, 5, 6); // X=6, Y=5..6
+		// Destructible WaterDam across X=6, Y=3..4
+		FloodElements[FloodField.GetCellIndex(6, 3)].bWaterDamBarrier = 1;
+		FloodElements[FloodField.GetCellIndex(6, 4)].bWaterDamBarrier = 1;
 
 		for (int32 Y = 1; Y <= 6; ++Y)
 		{
 			for (int32 X = 1; X <= 5; ++X)
 			{
-				FloodField.GetCellMutable(X, Y).WaterDepth = 100.0f;
+				WaterDepths[FloodField.GetCellIndex(X, Y)] = 100.0f;
 			}
 		}
 
-		const double InitialVolume = ComputeTotalWaterVolume(FloodField);
+		const double InitialVolume = ComputeTotalWaterVolume(WaterDepths);
 		TestEqual(TEXT("Initial reservoir volume is 3000.0"), InitialVolume, 3000.0, 1e-3);
 
 		TArray<float> ScratchWaterDelta;
@@ -1186,26 +1201,27 @@ bool FWSFM1BattleField25DAndFlowFieldTest::RunTest(const FString& Parameters)
 		// Intact dam prevents downstream flooding
 		for (int32 Step = 0; Step < 5; ++Step)
 		{
-			FWSFHydrologySolver::StepWaterFloodAutomata(FloodField, {}, ScratchWaterDelta, 0.25f);
+			FWSFHydrologySolver::StepWaterFloodAutomata(FloodField, WaterDepths, FloodElements, ScratchWaterDelta, 0.25f);
 		}
 		TestEqual(TEXT("Intact dam blocks water from reaching downstream cell (8,3)"),
-			FloodField.GetCell(8, 3).WaterDepth, 0.0f, KINDA_SMALL_NUMBER);
+			WaterDepths[FloodField.GetCellIndex(8, 3)], 0.0f, KINDA_SMALL_NUMBER);
 		TestEqual(TEXT("Water volume conserved while dam intact"),
-			ComputeTotalWaterVolume(FloodField), InitialVolume, 0.05);
+			ComputeTotalWaterVolume(WaterDepths), InitialVolume, 0.05);
 
 		// Breach the dam
-		FloodField.SetDynamicObstacleRect(FVector2f(600.0f, 300.0f), FVector2f(699.0f, 499.0f), 0, DamFlag);
+		FloodElements[FloodField.GetCellIndex(6, 3)].bWaterDamBarrier = 0;
+		FloodElements[FloodField.GetCellIndex(6, 4)].bWaterDamBarrier = 0;
 		for (int32 Step = 0; Step < 25; ++Step)
 		{
-			FWSFHydrologySolver::StepWaterFloodAutomata(FloodField, {}, ScratchWaterDelta, 0.25f);
+			FWSFHydrologySolver::StepWaterFloodAutomata(FloodField, WaterDepths, FloodElements, ScratchWaterDelta, 0.25f);
 		}
 
-		TestTrue(TEXT("Breached dam floods downstream cell (8,3)"), FloodField.GetCell(8, 3).WaterDepth > 0.1f);
+		TestTrue(TEXT("Breached dam floods downstream cell (8,3)"), WaterDepths[FloodField.GetCellIndex(8, 3)] > 0.1f);
 		TestEqual(TEXT("Total water volume is conserved after dam breach flooding"),
-			ComputeTotalWaterVolume(FloodField), InitialVolume, 0.05);
+			ComputeTotalWaterVolume(WaterDepths), InitialVolume, 0.05);
 	}
 
-	// 4. Night battle FWSFWeatherSystem::IsWorldPosIlluminated (dark vs LightSource vs active burning SoA element)
+	// 4. Night battle FWSFWeatherSystem::IsWorldPosIlluminated (dark vs bStaticLightSource vs active burning SoA element)
 	{
 		FWSFBattleField25D NightField;
 		NightField.Initialize(20, 20, 100.0f, FVector2f::ZeroVector);
@@ -1220,16 +1236,16 @@ bool FWSFM1BattleField25DAndFlowFieldTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("Unlit night battle position is dark"),
 			FWSFWeatherSystem::IsWorldPosIlluminated(NightField, NightElements, TargetPos, true, 6.0f));
 
-		// Place a torch / LightSource flag within radius (3 cells away)
-		NightField.GetCellMutable(13, 10).ObstacleFlags |= static_cast<uint8>(EWSFCellObstacleFlags::LightSource);
-		TestTrue(TEXT("Night battle position near LightSource cell is illuminated"),
+		// Place a torch / bStaticLightSource flag within radius (3 cells away)
+		NightElements[NightField.GetCellIndex(13, 10)].bStaticLightSource = 1;
+		TestTrue(TEXT("Night battle position near bStaticLightSource cell is illuminated"),
 			FWSFWeatherSystem::IsWorldPosIlluminated(NightField, NightElements, TargetPos, true, 6.0f));
 		TestFalse(TEXT("Distant night battle position beyond LightSourceRadiusCells stays dark"),
 			FWSFWeatherSystem::IsWorldPosIlluminated(NightField, NightElements, FarPos, true, 6.0f));
 
-		// Clear LightSource and test active burning SoA element illumination
-		NightField.GetCellMutable(13, 10).ObstacleFlags &= ~static_cast<uint8>(EWSFCellObstacleFlags::LightSource);
-		TestFalse(TEXT("Clearing LightSource returns target to darkness"),
+		// Clear bStaticLightSource and test active burning SoA element illumination
+		NightElements[NightField.GetCellIndex(13, 10)].bStaticLightSource = 0;
+		TestFalse(TEXT("Clearing bStaticLightSource returns target to darkness"),
 			FWSFWeatherSystem::IsWorldPosIlluminated(NightField, NightElements, TargetPos, true, 6.0f));
 
 		FWSFCellElementState& FireState = NightElements[NightField.GetCellIndex(10, 13)];
@@ -1247,53 +1263,49 @@ bool FWSFM1BattleField25DAndFlowFieldTest::RunTest(const FString& Parameters)
 			FWSFWeatherSystem::IsWorldPosIlluminated(NightField, NightElements, TargetPos, true, 6.0f));
 	}
 
-	// 5. Exact 2D Grid DDA RaycastHeightField25D: zero tunneling across 320-cell (320m) 1-cell-thin wall & diagonal corner seam
+	// 5. Exact 2D Grid DDA RaycastHeightField25D: zero tunneling across 320-cell (320m) 1-cell-thin ridge & diagonal corner seam
 	{
 		FWSFBattleField25D LongField;
 		LongField.Initialize(320, 12, 100.0f, FVector2f::ZeroVector);
-		const uint8 StaticMask = static_cast<uint8>(EWSFCellObstacleFlags::StaticBlock);
 
-		// Place a single 1-cell-thin (100cm) wall column at X = 183 (a fixed 128-sample ray over 31,000cm would step 242cm and tunnel straight through!)
+		// Raise a single 1-cell-thin (100cm) terrain ridge column at X = 183 (a fixed 128-sample ray over 31,000cm would step 242cm and tunnel straight through!)
 		for (int32 Y = 0; Y < 12; ++Y)
 		{
-			LongField.GetCellMutable(183, Y).ObstacleFlags |= StaticMask;
+			LongField.GetCellMutable(183, Y).BaseHeight = 250.0f;
 		}
 
 		float HitFraction = 1.0f;
 		FIntPoint BlockedCell(INDEX_NONE, INDEX_NONE);
-		const bool bHitThinWall = LongField.RaycastHeightField25D(
+		const bool bHitThinRidge = LongField.RaycastHeightField25D(
 			FVector3f(50.0f, 550.0f, 120.0f),
 			FVector3f(31550.0f, 550.0f, 120.0f),
 			20.0f,
-			StaticMask,
 			HitFraction,
 			BlockedCell);
-		TestTrue(TEXT("315m DDA raycast reliably hits 1-cell-thin wall at X=183 without tunneling"), bHitThinWall);
+		TestTrue(TEXT("315m DDA raycast reliably hits 1-cell-thin terrain ridge at X=183 without tunneling"), bHitThinRidge);
 		TestEqual(TEXT("Blocked cell X is exact 183"), BlockedCell.X, 183);
 
-		// Diagonal corner-touching wall seam at (5,5) and (4,6) must block diagonal ray from (2.5, 3.5) -> (7.5, 8.5)
+		// Diagonal corner-touching ridge seam at (5,4) and (4,5) must block diagonal ray from (250, 250) -> (750, 750)
 		FWSFBattleField25D CornerField;
 		CornerField.Initialize(12, 12, 100.0f, FVector2f::ZeroVector);
-		CornerField.GetCellMutable(5, 4).ObstacleFlags |= StaticMask;
-		CornerField.GetCellMutable(4, 5).ObstacleFlags |= StaticMask;
+		CornerField.GetCellMutable(5, 4).BaseHeight = 250.0f;
+		CornerField.GetCellMutable(4, 5).BaseHeight = 250.0f;
 
 		const bool bHitDiagonalSeam = CornerField.RaycastHeightField25D(
 			FVector3f(250.0f, 250.0f, 100.0f),
 			FVector3f(750.0f, 750.0f, 100.0f),
 			10.0f,
-			StaticMask,
 			HitFraction,
 			BlockedCell);
-		TestTrue(TEXT("Exact 45-degree diagonal ray is blocked by corner-touching dual wall seam"), bHitDiagonalSeam);
+		TestTrue(TEXT("Exact 45-degree diagonal ray is blocked by corner-touching dual ridge seam"), bHitDiagonalSeam);
 	}
 
 	// 6. KxK Multi-Cell Clearance (1x1 vs 2x2 vs 3x3) & Multi-Terrain Cost Routing in FWSFFlowField25D
 	{
 		FWSFBattleField25D GateField;
 		GateField.Initialize(20, 20, 100.0f, FVector2f::ZeroVector);
-		const uint8 WallFlag = static_cast<uint8>(EWSFCellObstacleFlags::StaticBlock);
 
-		// Build a north-south wall along X = 10 with three distinct openings:
+		// Build a north-south static impassable terrain wall along X = 10 (TerrainPaletteIndex = 1, cost = 0.0f) with three distinct openings:
 		// - Y = 2:       1-cell narrow gap (100cm, only K=1 infantry fits)
 		// - Y = 7..8:    2-cell bridge (200cm, K=1 and K=2 cart fit; K=3 siege tower blocked)
 		// - Y = 14..16:  3-cell main gate (300cm, K=1, K=2, and K=3 siege tower all fit)
@@ -1304,11 +1316,14 @@ bool FWSFM1BattleField25DAndFlowFieldTest::RunTest(const FString& Parameters)
 			const bool bIn3CellMainGate = (Y >= 14 && Y <= 16);
 			if (!bIn1CellGap && !bIn2CellBridge && !bIn3CellMainGate)
 			{
-				GateField.GetCellMutable(10, Y).ObstacleFlags |= WallFlag;
+				GateField.GetCellMutable(10, Y).TerrainPaletteIndex = 1;
 			}
 		}
 
+		const float GatePaletteCosts[2] = { 1.0f, 0.0f };
 		FWSFFlowFieldCostParams Params;
+		Params.TerrainCosts.PaletteTraversalCosts = TConstArrayView<float>(GatePaletteCosts, 2);
+
 		TArray<uint8> ClearanceMap;
 		FWSFFlowField25D::ComputeTrueClearanceMap(GateField, Params, 4, ClearanceMap);
 		TestEqual(TEXT("1-cell gap (10,2) has TrueClearance == 1"), static_cast<int32>(ClearanceMap[GateField.GetCellIndex(10, 2)]), 1);
@@ -1355,7 +1370,7 @@ bool FWSFM1BattleField25DAndFlowFieldTest::RunTest(const FString& Parameters)
 
 		const float PaletteCosts[4] = { 1.0f, 4.0f, 0.5f, 0.0f };
 		FWSFFlowFieldCostParams TerrainCostParams;
-		TerrainCostParams.PaletteTraversalCosts = TConstArrayView<float>(PaletteCosts, 4);
+		TerrainCostParams.TerrainCosts.PaletteTraversalCosts = TConstArrayView<float>(PaletteCosts, 4);
 
 		const FIntPoint TerrainGoal(14, 5);
 		FWSFFlowField25D TerrainFlow;
@@ -1548,7 +1563,7 @@ bool FWSFM1CityGridAndCampaignGraphTest::RunTest(const FString& Parameters)
 	// 1. FWSFCityGrid2D: 2x3 rotated 90 deg -> 3x2, collision rejection, adjacency queries
 	{
 		FWSFCityGrid2D CityGrid;
-		CityGrid.Initialize(10, 10, static_cast<uint8>(EWSFCityTerrainFlags::LandBuildable));
+		CityGrid.Initialize(10, 10, static_cast<uint8>(EWSFGridTerrainMask::Buildable));
 		TestTrue(TEXT("CityGrid is valid 10x10"), CityGrid.IsValidGrid());
 
 		TestTrue(TEXT("2x3 rotated 90 degrees -> 3x2"),
@@ -1575,11 +1590,11 @@ bool FWSFM1CityGridAndCampaignGraphTest::RunTest(const FString& Parameters)
 			CityGrid.PlaceBuilding(102, FIntPoint(4, 3), FIntPoint(1, 2), 0));
 		TestEqual(TEXT("Failed placement preserves 101 at (4,3)"), CityGrid.GetBuildingAtCell(4, 3), 101);
 
-		// Out-of-bounds & Unbuildable terrain rejection
+		// Out-of-bounds & Blocked terrain rejection
 		TestFalse(TEXT("PlaceBuilding rejects out-of-bounds footprint"),
 			CityGrid.PlaceBuilding(102, FIntPoint(9, 9), FIntPoint(2, 2), 0));
-		CityGrid.SetCellTerrainMask(0, 0, static_cast<uint8>(EWSFCityTerrainFlags::Unbuildable));
-		TestFalse(TEXT("PlaceBuilding rejects Unbuildable terrain"),
+		CityGrid.SetCellTerrainMask(0, 0, static_cast<uint8>(EWSFGridTerrainMask::Blocked));
+		TestFalse(TEXT("PlaceBuilding rejects Blocked terrain"),
 			CityGrid.PlaceBuilding(102, FIntPoint(0, 0), FIntPoint(1, 1), 0));
 
 		// Place orthogonal neighbor 102 (2x2 at (5,2)), diagonal neighbor 103 (1x1 at (1,1)), and Chebyshev distance-2 neighbor 104 (1x1 at (6,5): dx=6-4=2, dy=5-3=2)
@@ -1674,15 +1689,18 @@ bool FWSFM1CityGridAndCampaignGraphTest::RunTest(const FString& Parameters)
 			TestTrue(TEXT("Captured pass NodePath[1] == NodeEnemyPass"), NodePath[1] == NodeEnemyPass);
 		}
 
-		// Road interception checks
-		TestTrue(TEXT("Armies within ContactRadius collide on edge"),
-			Graph.AreArmiesCollidingOnEdge(48.0f, 52.0f, 5.0f));
-		TestFalse(TEXT("Armies outside ContactRadius do not collide on edge"),
-			Graph.AreArmiesCollidingOnEdge(40.0f, 52.0f, 5.0f));
-		TestTrue(TEXT("Normalized edge progress collision within world radius"),
-			Graph.AreArmiesCollidingOnEdgeNormalized(1, 0.48f, 0.52f, 5.0f));
-		TestFalse(TEXT("Normalized edge progress outside world radius"),
-			Graph.AreArmiesCollidingOnEdgeNormalized(1, 0.40f, 0.52f, 5.0f));
+		// Eager adjacency synchronization check (zero const mutable mutation -> ParallelFor thread-safe)
+		TestTrue(TEXT("CampaignGraph adjacency is eagerly synced after AddOrUpdate"), Graph.IsAdjacencySynced());
+
+		// Road interception checks (genre-agnostic edge contact queries)
+		TestTrue(TEXT("Edge positions within ContactRadius are in contact"),
+			Graph.AreEdgePositionsWithinContact(48.0f, 52.0f, 5.0f));
+		TestFalse(TEXT("Edge positions outside ContactRadius are not in contact"),
+			Graph.AreEdgePositionsWithinContact(40.0f, 52.0f, 5.0f));
+		TestTrue(TEXT("Normalized edge positions within world radius are in contact"),
+			Graph.AreNormalizedEdgePositionsWithinContact(1, 0.48f, 0.52f, 5.0f));
+		TestFalse(TEXT("Normalized edge positions outside world radius are not in contact"),
+			Graph.AreNormalizedEdgePositionsWithinContact(1, 0.40f, 0.52f, 5.0f));
 
 		// 3. Multi-Terrain Weighted & Water-Restricted Strategic A* + CityGrid Order-Independent Checksum
 		{
@@ -1877,8 +1895,7 @@ bool FWSFM1ObstacleShapesAndTacticalPathfinderTest::RunTest(const FString& Param
 				FVector3f(200.0f, 300.0f, 60.0f),
 				FVector3f(600.0f, 300.0f, 60.0f),
 				5.0f,
-				FWSFBattleCell::DefaultBlockingMask,
-				FWSFBattleCell::DefaultBlockingMask,
+				WSFDefaultProjectileObstacleMask,
 				RayHit));
 		TestTrue(TEXT("Low shot reports exact BarricadeId"), RayHit.HitObstacleId == BarricadeId);
 
@@ -1888,8 +1905,7 @@ bool FWSFM1ObstacleShapesAndTacticalPathfinderTest::RunTest(const FString& Param
 				FVector3f(200.0f, 300.0f, 150.0f),
 				FVector3f(600.0f, 300.0f, 150.0f),
 				5.0f,
-				FWSFBattleCell::DefaultBlockingMask,
-				FWSFBattleCell::DefaultBlockingMask,
+				WSFDefaultProjectileObstacleMask,
 				RayHit));
 
 		// Overhead gate lintel [240~450cm]: infantry (180cm) walks freely underneath, tall siege tower (360cm) is blocked!
@@ -1900,9 +1916,9 @@ bool FWSFM1ObstacleShapesAndTacticalPathfinderTest::RunTest(const FString& Param
 
 		// High projectile at Z=320cm hits the overhead lintel, while flat arrow at Z=150cm shoots right through the open gate!
 		TestFalse(TEXT("Flat arrow (Z=150cm) passes underneath gate lintel [240~450cm]"),
-			ObstacleField.RaycastShapes3D(FVector3f(200.0f, 1150.0f, 150.0f), FVector3f(600.0f, 1150.0f, 150.0f), FWSFBattleCell::DefaultBlockingMask, RayHit));
+			ObstacleField.RaycastShapes3D(FVector3f(200.0f, 1150.0f, 150.0f), FVector3f(600.0f, 1150.0f, 150.0f), WSFDefaultProjectileObstacleMask, RayHit));
 		TestTrue(TEXT("High catapult stone (Z=320cm) collides with gate lintel [240~450cm]"),
-			ObstacleField.RaycastShapes3D(FVector3f(200.0f, 1150.0f, 320.0f), FVector3f(600.0f, 1150.0f, 320.0f), FWSFBattleCell::DefaultBlockingMask, RayHit));
+			ObstacleField.RaycastShapes3D(FVector3f(200.0f, 1150.0f, 320.0f), FVector3f(600.0f, 1150.0f, 320.0f), WSFDefaultProjectileObstacleMask, RayHit));
 		TestTrue(TEXT("High projectile reports exact LintelId"), RayHit.HitObstacleId == LintelId);
 
 		// Verify FlowField integration with 3D height-ranged shapes (even when thin lintel sits right on grid line X=400 between cell 3 and cell 4!):
@@ -2016,7 +2032,7 @@ bool FWSFM1ObstacleShapesAndTacticalPathfinderTest::RunTest(const FString& Param
 		}
 
 		const float PaletteCosts[3] = { 1.0f, 5.0f, 0.5f };
-		HeroParams.PaletteTraversalCosts = PaletteCosts;
+		HeroParams.TerrainCosts.PaletteTraversalCosts = PaletteCosts;
 
 		FWSFTacticalRoute25D SwampAvoidRoute;
 		TestTrue(TEXT("Hero plans route bypassing 5.0x mud swamp via 0.5x highway"),
@@ -2069,12 +2085,27 @@ bool FWSFM1ObstacleShapesAndTacticalPathfinderTest::RunTest(const FString& Param
 		TestTrue(TEXT("Escape route endpoint is legally Free after gate closes"),
 			EscapePlan.bHasTerrainExit && ObstacleField.IsFree(Field, EscapePlan.Route.Goal2D, SoldierSpec, &ClosingGate));
 
-		// (c) Narrow 1-cell corridor at Y=5 bounded by static walls at Y=4 and Y=6, X ∈ [2..7], plus wall at X=7:
-		// Only terrain exit out of ClosingGate [400..600, 450..550] is leftward to cell (3, 5) = (350, 550)!
-		Field.SetDynamicObstacleRect(FVector2f(200.0f, 400.0f), FVector2f(800.0f, 500.0f), EWSFCellObstacleFlags::StaticBlock);
-		Field.SetDynamicObstacleRect(FVector2f(200.0f, 600.0f), FVector2f(800.0f, 700.0f), EWSFCellObstacleFlags::StaticBlock);
-		Field.SetDynamicObstacleRect(FVector2f(600.0f, 500.0f), FVector2f(800.0f, 600.0f), EWSFCellObstacleFlags::StaticBlock);
-		ObstacleField.RebuildFromField(Field);
+		// (c) Narrow 1-cell corridor at Y=5 bounded by static 3D obstacle walls at Y=4 and Y=6, X ∈ [2..7], plus wall at X=6..7:
+		// Only terrain exit out of TunnelCollapse [400..600, 505..595] is leftward to cell (3, 5) = (350, 550)!
+		auto AddStaticWallBox = [&](FVector2f Min2D, FVector2f Max2D)
+		{
+			const FVector2f Center = (Min2D + Max2D) * 0.5f;
+			const FVector2f HalfExtents = (Max2D - Min2D) * 0.5f;
+			ObstacleField.AddObstacle(
+				Field,
+				FWSFObstacleShape25D::MakeGroundRelativeBox(
+					Field,
+					Center,
+					HalfExtents,
+					0.0f,
+					0.0f,
+					300.0f,
+					static_cast<uint8>(EWSFObstacleCollisionLayer::StaticStructure)));
+		};
+
+		AddStaticWallBox(FVector2f(200.0f, 400.0f), FVector2f(800.0f, 500.0f));
+		AddStaticWallBox(FVector2f(200.0f, 600.0f), FVector2f(800.0f, 700.0f));
+		AddStaticWallBox(FVector2f(600.0f, 500.0f), FVector2f(800.0f, 600.0f));
 
 		const FWSFObstacleShape25D TunnelCollapse = FWSFObstacleShape25D::MakeGroundRelativeBox(
 			Field,
@@ -2098,9 +2129,8 @@ bool FWSFM1ObstacleShapesAndTacticalPathfinderTest::RunTest(const FString& Param
 			{ FVector2f(50.0f,  550.0f), 45.0f }
 		};
 		// Seal X=0..1 side walls too so the tunnel doesn't flare out before X=0
-		Field.SetDynamicObstacleRect(FVector2f(0.0f, 400.0f), FVector2f(200.0f, 500.0f), EWSFCellObstacleFlags::StaticBlock);
-		Field.SetDynamicObstacleRect(FVector2f(0.0f, 600.0f), FVector2f(200.0f, 700.0f), EWSFCellObstacleFlags::StaticBlock);
-		ObstacleField.RebuildFromField(Field);
+		AddStaticWallBox(FVector2f(0.0f, 400.0f), FVector2f(200.0f, 500.0f));
+		AddStaticWallBox(FVector2f(0.0f, 600.0f), FVector2f(200.0f, 700.0f));
 
 		TestTrue(TEXT("Crowded tunnel reports AllExitsOccupied while distinguishing bHasTerrainExit == true"),
 			Pathfinder.PlanEscapeFromShape(Field, ObstacleField, TunnelCollapse, FVector2f(450.0f, 550.0f), SoldierSpec, BlockingPeers, EscapePlan)
@@ -2108,8 +2138,7 @@ bool FWSFM1ObstacleShapesAndTacticalPathfinderTest::RunTest(const FString& Param
 		TestTrue(TEXT("AllExitsOccupied preserves bHasTerrainExit == true"), EscapePlan.bHasTerrainExit);
 
 		// Finally seal X=3 with a permanent rock wall so zero terrain exit exists -> TrappedByTerrain (bHasTerrainExit == false!)
-		Field.SetDynamicObstacleRect(FVector2f(300.0f, 500.0f), FVector2f(400.0f, 600.0f), EWSFCellObstacleFlags::StaticBlock);
-		ObstacleField.RebuildFromField(Field);
+		AddStaticWallBox(FVector2f(300.0f, 500.0f), FVector2f(400.0f, 600.0f));
 
 		TestTrue(TEXT("Completely walled-in soldier reports TrappedByTerrain"),
 			Pathfinder.PlanEscapeFromShape(Field, ObstacleField, TunnelCollapse, FVector2f(450.0f, 550.0f), SoldierSpec, {}, EscapePlan)

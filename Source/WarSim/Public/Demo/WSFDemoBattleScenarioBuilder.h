@@ -13,6 +13,7 @@
 
 class UObject;
 class UWSFSkillDataAsset;
+class FWSFBattleSimulation;
 
 /**
  * Self-contained output bundle produced by FWSFDemoBattleScenarioBuilder for launching
@@ -87,7 +88,13 @@ public:
 		FWSFDemoScenarioPackage& OutScenario,
 		int32 RandomSeed = 20809);
 
-	/** Constructs the 120x56 2.5D Bowang River Valley grid (cliffs, SC2 ramps, ford, upstream dammed reservoir, pine forest, braziers) and 5-entry terrain palette. */
+	/**
+	 * 在战斗仿真器初始化完毕后，向 WSFEnvironmentSimulator 注入博望河谷的初始水文/水坝/堤岸墙体与营地篝火光源状态。
+	 * （空间高度场 WSFSpatial 不再持有水深与环境语义标志，二者彻底解耦。）
+	 */
+	static void ApplyBowangEnvironmentSetup(FWSFBattleSimulation& Sim);
+
+	/** Constructs the 120x56 2.5D Bowang River Valley grid (cliffs, SC2 ramps, ford basin, reservoir basin, pine forest) and 5-entry terrain palette. */
 	static void BuildBowangFieldAndTerrainPalette(
 		UObject* AssetOuter,
 		FWSFBattleField25D& OutField,

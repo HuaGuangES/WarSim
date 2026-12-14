@@ -178,7 +178,7 @@ namespace WSFVisualDebugInternal
 
 	static void DrawTerrainCircle3D(
 		UCanvas* Canvas,
-		const FWSFBattleField25D& Field,
+		const FWSFBattleSimulation& Sim,
 		FVector2f Center2D,
 		float Radius,
 		float HeightOffsetZ,
@@ -187,7 +187,7 @@ namespace WSFVisualDebugInternal
 		const FVector2f* UnitCirclePts,
 		int32 NumSegs)
 	{
-		const bool bValidGrid = Field.IsValidGrid();
+		const bool bValidGrid = Sim.GetBattleField().IsValidGrid();
 		FVector2D PrevScreen = FVector2D::ZeroVector;
 		bool bPrevValid = false;
 
@@ -196,7 +196,7 @@ namespace WSFVisualDebugInternal
 			const FVector2f Pt2D(
 				Center2D.X + UnitCirclePts[Seg].X * Radius,
 				Center2D.Y + UnitCirclePts[Seg].Y * Radius);
-			const float Z = (bValidGrid ? Field.SampleSurfaceHeight(Pt2D) : 0.0f) + HeightOffsetZ;
+			const float Z = (bValidGrid ? Sim.SampleSurfaceHeight(Pt2D) : 0.0f) + HeightOffsetZ;
 			FVector2D CurrScreen;
 			const bool bCurrValid = ProjectToCanvas(Canvas, FVector(Pt2D.X, Pt2D.Y, Z), CurrScreen);
 			if (bPrevValid && bCurrValid)
@@ -282,7 +282,7 @@ namespace WSFVisualDebugInternal
 			}
 
 			const FVector2f Pos2D = Units.GetInterpolatedPos2D(UnitIdx, InterpAlpha);
-			const float GroundZ = (bValidGrid ? Field.SampleSurfaceHeight(Pos2D) : 0.0f) + 12.0f;
+			const float GroundZ = (bValidGrid ? Sim.SampleSurfaceHeight(Pos2D) : 0.0f) + 12.0f;
 
 			FVector2D CenterScreen;
 			if (!ProjectToCanvas(Canvas, FVector(Pos2D.X, Pos2D.Y, GroundZ), CenterScreen)
@@ -456,8 +456,8 @@ namespace WSFVisualDebugInternal
 			FMath::SinCos(&SinF, &CosF, Squad.FacingRad);
 
 			// 1. AnchorPos2D -> TargetAnchorPos2D command vector
-			const float AnchorZ = (bValidGrid ? Field.SampleSurfaceHeight(Squad.AnchorPos2D) : 0.0f) + 26.0f;
-			const float TargetZ = (bValidGrid ? Field.SampleSurfaceHeight(Squad.TargetAnchorPos2D) : 0.0f) + 26.0f;
+			const float AnchorZ = (bValidGrid ? Sim.SampleSurfaceHeight(Squad.AnchorPos2D) : 0.0f) + 26.0f;
+			const float TargetZ = (bValidGrid ? Sim.SampleSurfaceHeight(Squad.TargetAnchorPos2D) : 0.0f) + 26.0f;
 			const FVector Anchor3D(Squad.AnchorPos2D.X, Squad.AnchorPos2D.Y, AnchorZ);
 			const FVector TargetAnchor3D(Squad.TargetAnchorPos2D.X, Squad.TargetAnchorPos2D.Y, TargetZ);
 
@@ -492,7 +492,7 @@ namespace WSFVisualDebugInternal
 			for (int32 SlotIdx = 0; SlotIdx < NumSlots; SlotIdx += SlotStride)
 			{
 				const FVector2f WorldSlot2D = Squad.TargetAnchorPos2D + RotateLocal2D(Squad.LocalSlotOffsets[SlotIdx], CosF, SinF);
-				const float SlotZ = (bValidGrid ? Field.SampleSurfaceHeight(WorldSlot2D) : 0.0f) + 15.0f;
+				const float SlotZ = (bValidGrid ? Sim.SampleSurfaceHeight(WorldSlot2D) : 0.0f) + 15.0f;
 
 				FVector2D SlotScreen;
 				if (!ProjectToCanvas(Canvas, FVector(WorldSlot2D.X, WorldSlot2D.Y, SlotZ), SlotScreen)
@@ -543,8 +543,8 @@ namespace WSFVisualDebugInternal
 					continue;
 				}
 
-				const float UnitZ = (bValidGrid ? Field.SampleSurfaceHeight(UnitPos2D) : 0.0f) + 20.0f;
-				const float SlotZ = (bValidGrid ? Field.SampleSurfaceHeight(WorldSlot2D) : 0.0f) + 15.0f;
+				const float UnitZ = (bValidGrid ? Sim.SampleSurfaceHeight(UnitPos2D) : 0.0f) + 20.0f;
+				const float SlotZ = (bValidGrid ? Sim.SampleSurfaceHeight(WorldSlot2D) : 0.0f) + 15.0f;
 
 				const float StretchAlpha = FMath::Clamp(StretchDist / 450.0f, 0.0f, 1.0f);
 				FLinearColor TetherColor = FMath::Lerp(
@@ -616,7 +616,9 @@ namespace WSFVisualDebugInternal
 			for (int32 Cx = 0; Cx < Field.GridWidth; ++Cx)
 			{
 				const FWSFBattleCell& Cell = Field.GetCell(Cx, Cy);
-				const bool bDrawCellOutline = Cell.bIsRamp || Cell.IsBlocked();
+				const FWSFCellElementState& CellElem = Sim.GetCellElement(Cx, Cy);
+				const bool bCellBlocked = Sim.IsCellBlockedForGround(Cx, Cy);
+				const bool bDrawCellOutline = Cell.bIsRamp || bCellBlocked;
 				const bool bSampleFlowArrow = bFlowValid && ((Cx & 1) == 0) && ((Cy & 1) == 0);
 
 				if (!bDrawCellOutline && !bSampleFlowArrow)
@@ -625,7 +627,7 @@ namespace WSFVisualDebugInternal
 				}
 
 				const FVector2f Center2D = Field.CellToWorldCenter(Cx, Cy);
-				const float SurfaceZ = Cell.GetSurfaceHeight() + 18.0f;
+				const float SurfaceZ = Cell.BaseHeight + Sim.GetEnvironmentSimulator().GetWaterDepth(Field, Cx, Cy) + 18.0f;
 
 				FVector2D CenterScreen;
 				if (!ProjectToCanvas(Canvas, FVector(Center2D.X, Center2D.Y, SurfaceZ), CenterScreen)
@@ -641,22 +643,22 @@ namespace WSFVisualDebugInternal
 					float OutlineThickness = 1.7f;
 					float OutlineZ = SurfaceZ;
 
-					if (Cell.bIsRamp && !Cell.IsBlocked())
+					if (Cell.bIsRamp && !bCellBlocked)
 					{
 						OutlineColor = FLinearColor(0.16f, 0.96f, 0.38f, 0.86f);
 						OutlineThickness = 1.9f;
 					}
-					else if (Cell.HasObstacleFlag(EWSFCellObstacleFlags::WaterDam))
+					else if (CellElem.bWaterDamBarrier != 0)
 					{
 						OutlineColor = FLinearColor(1.00f, 0.28f, 0.08f, 0.94f);
 						OutlineThickness = 2.3f;
 						OutlineZ = Cell.BaseHeight + 175.0f;
 					}
-					else if (Cell.HasObstacleFlag(EWSFCellObstacleFlags::StaticBlock))
+					else if (CellElem.bHydraulicWall != 0)
 					{
 						OutlineZ = Cell.BaseHeight + 190.0f;
 					}
-					else if (Cell.HasObstacleFlag(EWSFCellObstacleFlags::DynamicBlock))
+					else if (bCellBlocked)
 					{
 						OutlineZ = Cell.BaseHeight + 120.0f;
 					}
@@ -683,8 +685,8 @@ namespace WSFVisualDebugInternal
 
 						const FVector2f Tail2D = Center2D - FlowVec * (ArrowHalfLen * 0.45f);
 						const FVector2f Tip2D = Center2D + FlowVec * (ArrowHalfLen * 0.85f);
-						const float TailZ = Field.SampleSurfaceHeight(Tail2D) + 20.0f;
-						const float TipZ = Field.SampleSurfaceHeight(Tip2D) + 20.0f;
+						const float TailZ = Sim.SampleSurfaceHeight(Tail2D) + 20.0f;
+						const float TipZ = Sim.SampleSurfaceHeight(Tip2D) + 20.0f;
 
 						DrawArrow3D(
 							Canvas,
@@ -740,7 +742,7 @@ namespace WSFVisualDebugInternal
 
 			if (Proj.SplashRadius >= 60.0f && bValidGrid)
 			{
-				const float GroundZ = Field.SampleSurfaceHeight(FVector2f(Interp3f.X, Interp3f.Y)) + 10.0f;
+				const float GroundZ = Sim.SampleSurfaceHeight(FVector2f(Interp3f.X, Interp3f.Y)) + 10.0f;
 				DrawLine3D(
 					Canvas,
 					Curr3D,
@@ -783,8 +785,8 @@ namespace WSFVisualDebugInternal
 				continue;
 			}
 
-			const float FromZ = (bValidGrid ? Field.SampleSurfaceHeight(From2D) : 0.0f) + (bIsHero ? 160.0f : 96.0f);
-			const float ToZ = (bValidGrid ? Field.SampleSurfaceHeight(To2D) : 0.0f) + 96.0f;
+			const float FromZ = (bValidGrid ? Sim.SampleSurfaceHeight(From2D) : 0.0f) + (bIsHero ? 160.0f : 96.0f);
+			const float ToZ = (bValidGrid ? Sim.SampleSurfaceHeight(To2D) : 0.0f) + 96.0f;
 
 			const bool bIsLeft = (Units.FactionId[UnitIdx] == LeftFaction);
 			const FLinearColor SightColor = (bIsHero || bInSelectedSquad)
@@ -849,7 +851,7 @@ namespace WSFVisualDebugInternal
 
 					DrawTerrainCircle3D(
 						Canvas,
-						Field,
+						Sim,
 						Squad.AnchorPos2D,
 						EffectiveRange3D,
 						24.0f,
@@ -862,7 +864,7 @@ namespace WSFVisualDebugInternal
 					{
 						DrawTerrainCircle3D(
 							Canvas,
-							Field,
+							Sim,
 							Squad.AnchorPos2D,
 							BaseRange,
 							20.0f,
@@ -909,12 +911,13 @@ namespace WSFVisualDebugInternal
 				for (int32 Cx = 0; Cx < Field.GridWidth; ++Cx)
 				{
 					const FWSFBattleCell& Cell = Field.GetCell(Cx, Cy);
-					if (Cell.HasObstacleFlag(EWSFCellObstacleFlags::LightSource))
+					const FWSFCellElementState& CellElem = Sim.GetCellElement(Cx, Cy);
+					if (CellElem.bStaticLightSource != 0)
 					{
 						const FVector2f BrazierPos = Field.CellToWorldCenter(Cx, Cy);
 						DrawTerrainCircle3D(
 							Canvas,
-							Field,
+							Sim,
 							BrazierPos,
 							IlluminationRadius,
 							24.0f,
@@ -925,7 +928,7 @@ namespace WSFVisualDebugInternal
 						DrawFlatCircle3D(
 							Canvas,
 							BrazierPos,
-							Cell.GetSurfaceHeight() + 26.0f,
+							Cell.BaseHeight + Sim.GetEnvironmentSimulator().GetWaterDepth(Field, Cx, Cy) + 26.0f,
 							45.0f,
 							BrazierAmber,
 							2.2f,
@@ -951,11 +954,10 @@ namespace WSFVisualDebugInternal
 					{
 						for (int32 Cx = BlockX; Cx < EndX; ++Cx)
 						{
-							const FWSFBattleCell& Cell = Field.GetCell(Cx, Cy);
 							const FWSFCellElementState& CellElem = Sim.GetCellElement(Cx, Cy);
 							const bool bFire = CellElem.HasActiveElement()
 								&& CellElem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire);
-							if (!Cell.HasObstacleFlag(EWSFCellObstacleFlags::LightSource)
+							if (CellElem.bStaticLightSource == 0
 								&& (CellElem.bEmitsLight || bFire))
 							{
 								EmittingCentroid += Field.CellToWorldCenter(Cx, Cy);
@@ -969,7 +971,7 @@ namespace WSFVisualDebugInternal
 						EmittingCentroid /= static_cast<float>(EmittingCount);
 						DrawTerrainCircle3D(
 							Canvas,
-							Field,
+							Sim,
 							EmittingCentroid,
 							IlluminationRadius,
 							20.0f,
@@ -991,7 +993,7 @@ namespace WSFVisualDebugInternal
 				const FVector2f HeroPos = Units.GetInterpolatedPos2D(UnitIdx, InterpAlpha);
 				DrawTerrainCircle3D(
 					Canvas,
-					Field,
+					Sim,
 					HeroPos,
 					IlluminationRadius,
 					22.0f,
@@ -1029,7 +1031,7 @@ namespace WSFVisualDebugInternal
 				const FVector2f TorchCenter = TorchSum / static_cast<float>(TorchBearerCount);
 				DrawTerrainCircle3D(
 					Canvas,
-					Field,
+					Sim,
 					TorchCenter,
 					IlluminationRadius,
 					20.0f,
@@ -1046,7 +1048,7 @@ namespace WSFVisualDebugInternal
 				const bool bIsSelected = (Squad.SquadId == SelectedSquadId);
 				DrawTerrainCircle3D(
 					Canvas,
-					Field,
+					Sim,
 					Squad.AnchorPos2D,
 					EffectiveVisionRadius,
 					26.0f,

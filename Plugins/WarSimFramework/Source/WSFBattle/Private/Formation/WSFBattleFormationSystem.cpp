@@ -215,14 +215,9 @@ bool FWSFBattleSimulation::SetSquadDeploymentPosition(FWSFSquadId SquadId, FVect
 	if (BattleField.IsValidGrid())
 	{
 		const FIntPoint TargetCellCoord = BattleField.WorldToCell(ClampedAnchor);
-		if (BattleField.IsValidCell(TargetCellCoord))
+		if (BattleField.IsValidCell(TargetCellCoord) && IsCellBlockedForGround(TargetCellCoord.X, TargetCellCoord.Y))
 		{
-			const FWSFBattleCell& TargetCell = BattleField.GetCell(TargetCellCoord);
-			if (TargetCell.IsBlocked()
-				|| (TargetCell.WaterDepth >= WSFBattleSimInternal::DeepWaterImpassableDepth && TargetCell.HasLiquidWater()))
-			{
-				return false;
-			}
+			return false;
 		}
 	}
 

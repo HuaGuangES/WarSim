@@ -489,6 +489,7 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 			{
 				bModified = EnvironmentSimulator.ElementalSolver.ApplySurfaceElementCircle(
 					BattleField,
+					EnvironmentSimulator.GetWaterDepthCells(),
 					EnvironmentSimulator.GetElementCellsMutable(),
 					Center,
 					EffectiveRadius,
@@ -509,6 +510,7 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 						{
 							bModified |= EnvironmentSimulator.ElementalSolver.ApplySurfaceElementCircle(
 								BattleField,
+								EnvironmentSimulator.GetWaterDepthCells(),
 								EnvironmentSimulator.GetElementCellsMutable(),
 								CellPos,
 								BattleField.CellSize * 0.6f,
@@ -523,7 +525,7 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 
 			if (bModified)
 			{
-				EnvironmentSimulator.SyncSpatialFlagsAndHazardCosts(BattleField);
+				EnvironmentSimulator.RefreshHazardCosts(BattleField, WSFBattleSimInternal::DeepWaterImpassableDepth, 1.0f, false);
 				++TerrainRenderRevision;
 				bFlowFieldsDirty = true;
 			}
@@ -578,7 +580,8 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 						bModifiedAnyCell = true;
 
 						const uint8 ResultElemIdx = FWSFElementalSurfaceSolver::ResolveElementTagToIndex(MatchedRule->ResultingElementTag);
-						if (MatchedRule->bFreezesWater && Cell.WaterDepth > 5.0f)
+						const float CellWaterDepth = EnvironmentSimulator.GetWaterDepth(BattleField, CellX, CellY);
+						if (MatchedRule->bFreezesWater && CellWaterDepth > 5.0f)
 						{
 							Elem.bFrozenSurface = 1;
 						}
@@ -604,7 +607,7 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 					}
 				}
 
-				if (!bHandledByMatrix && bFreezeTag && Cell.WaterDepth > 5.0f)
+				if (!bHandledByMatrix && bFreezeTag && EnvironmentSimulator.GetWaterDepth(BattleField, CellX, CellY) > 5.0f)
 				{
 					Elem.bFrozenSurface = 1;
 					if (Elem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire))
@@ -619,7 +622,7 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 
 		if (bModifiedAnyCell)
 		{
-			EnvironmentSimulator.SyncSpatialFlagsAndHazardCosts(BattleField);
+			EnvironmentSimulator.RefreshHazardCosts(BattleField, WSFBattleSimInternal::DeepWaterImpassableDepth, 1.0f, false);
 			++TerrainRenderRevision;
 			bFlowFieldsDirty = true;
 		}
@@ -640,26 +643,37 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 		}
 
 		const FVector2f HalfExt(EffectiveRadius, EffectiveRadius);
-		const uint8 FlagsToSet = static_cast<uint8>(EWSFCellObstacleFlags::DynamicBlock)
-			| static_cast<uint8>(EWSFCellObstacleFlags::PartialCover)
-			| WSFBattleSimInternal::ResolveDynamicObstacleExtraFlags(Key.TargetElementOrWeatherTag);
-
-		const bool bChanged = EnvironmentSimulator.TerrainDeformSolver.ApplyDynamicObstacleRect(
+		const FWSFObstacleShape25D DynamicShape = FWSFObstacleShape25D::MakeGroundRelativeBox(
 			BattleField,
-			Center - HalfExt,
-			Center + HalfExt,
-			FlagsToSet,
-			0);
+			Center,
+			HalfExt,
+			0.0f,
+			0.0f,
+			220.0f,
+			static_cast<uint8>(EWSFObstacleCollisionLayer::DynamicStructure));
+		ObstacleField.AddObstacle(BattleField, DynamicShape);
 
-		// Nudge any alive unit overlapping newly blocked cells outside the obstacle perimeter
+		if (WSFBattleSimInternal::IsWaterDamSemanticTag(Key.TargetElementOrWeatherTag))
+		{
+			EnvironmentSimulator.SetWaterDamRect(BattleField, Center - HalfExt, Center + HalfExt, true);
+		}
+		if (WSFBattleSimInternal::IsLightSourceSemanticTag(Key.TargetElementOrWeatherTag))
+		{
+			const FIntPoint CenterCell = BattleField.WorldToCell(Center);
+			EnvironmentSimulator.SetStaticLightSource(BattleField, CenterCell.X, CenterCell.Y, true);
+		}
+
+		// Nudge any alive unit overlapping the newly spawned 3D obstacle outside its perimeter
+		FWSFMovementBodySpec PushCheckSpec;
+		PushCheckSpec.BodyHeight = 180.0f;
 		for (int32 UnitIdx = 0; UnitIdx < Units.NumUnits; ++UnitIdx)
 		{
 			if (!Units.bAlive[UnitIdx])
 			{
 				continue;
 			}
-			const FIntPoint UnitCell = BattleField.WorldToCell(Units.Pos2D[UnitIdx]);
-			if (BattleField.IsValidCell(UnitCell) && BattleField.GetCell(UnitCell).IsBlocked())
+			PushCheckSpec.Radius = Units.Radius[UnitIdx];
+			if (!ObstacleField.IsFree(BattleField, Units.Pos2D[UnitIdx], PushCheckSpec))
 			{
 				FVector2f PushOut = Units.Pos2D[UnitIdx] - Center;
 				if (PushOut.SizeSquared() <= KINDA_SMALL_NUMBER)
@@ -674,11 +688,8 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 			}
 		}
 
-		if (bChanged)
-		{
-			++TerrainRenderRevision;
-			bFlowFieldsDirty = true;
-		}
+		++TerrainRenderRevision;
+		bFlowFieldsDirty = true;
 		break;
 	}
 

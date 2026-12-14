@@ -1546,7 +1546,7 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxWeatherPreset(int32 PresetIndex)
 				Elem.bObscuredBySmoke = 1;
 			}
 		}
-		Sim.GetEnvironmentSimulator().SyncSpatialFlagsAndHazardCosts(MutableField);
+		Sim.GetEnvironmentSimulator().RefreshHazardCosts(MutableField);
 		Sim.SandboxApplySurfaceElementCircle(FieldCenter, 650.0f, EWSFBuiltinElementType::MudBog, 140);
 		Sim.AnnounceBanner(FText::FromString(TEXT("暴雨倾盆 · 烈火熄灭、低地化泥！")), 2.5f);
 		break;
@@ -1561,12 +1561,12 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxWeatherPreset(int32 PresetIndex)
 		Sim.GetEnvironmentSimulator().EnsureSized(MutableField.GetNumCells());
 		for (int32 CellIdx = 0; CellIdx < MutableField.Cells.Num(); ++CellIdx)
 		{
-			if (MutableField.Cells[CellIdx].HasWater())
+			if (Sim.GetEnvironmentSimulator().HasWater(CellIdx))
 			{
 				Sim.GetEnvironmentSimulator().GetElementCellsMutable()[CellIdx].bFrozenSurface = 1;
 			}
 		}
-		Sim.GetEnvironmentSimulator().SyncSpatialFlagsAndHazardCosts(MutableField);
+		Sim.GetEnvironmentSimulator().RefreshHazardCosts(MutableField);
 		Sim.AnnounceBanner(FText::FromString(TEXT("朔风凛冽 · 河道冰封可渡铁骑！")), 2.5f);
 		break;
 
@@ -1600,8 +1600,7 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxBreachDamFlood()
 	{
 		for (int32 Cx = 0; Cx < MutableField.GridWidth; ++Cx)
 		{
-			const FWSFBattleCell& Cell = MutableField.GetCell(Cx, Cy);
-			if (Cell.HasObstacleFlag(EWSFCellObstacleFlags::WaterDam))
+			if (Sim.GetCellElement(Cx, Cy).bWaterDamBarrier != 0)
 			{
 				const FVector2f Center = MutableField.CellToWorldCenter(Cx, Cy);
 				DamMin.X = FMath::Min(DamMin.X, Center.X - MutableField.CellSize);
@@ -1624,12 +1623,12 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxBreachDamFlood()
 		{
 			for (int32 Cx = FMath::Max(0, MinCell.X - 3); Cx <= FMath::Min(MutableField.GridWidth - 1, MaxCell.X + 3); ++Cx)
 			{
-				FWSFBattleCell& Cell = MutableField.GetCellMutable(Cx, Cy);
 				Sim.GetCellElementMutable(Cx, Cy).bFrozenSurface = 0;
-				Cell.WaterDepth = FMath::Max(Cell.WaterDepth, 210.0f);
+				const float CurDepth = Sim.GetEnvironmentSimulator().GetWaterDepth(MutableField, Cx, Cy);
+				Sim.GetEnvironmentSimulator().SetWaterDepth(MutableField, Cx, Cy, FMath::Max(CurDepth, 210.0f));
 			}
 		}
-		Sim.GetEnvironmentSimulator().SyncSpatialFlagsAndHazardCosts(MutableField);
+		Sim.GetEnvironmentSimulator().RefreshHazardCosts(MutableField);
 	}
 	else
 	{
@@ -1639,13 +1638,14 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxBreachDamFlood()
 		{
 			for (int32 Cx = FMath::Max(0, MidX - 6); Cx <= FMath::Min(MutableField.GridWidth - 1, MidX + 6); ++Cx)
 			{
-				FWSFBattleCell& Cell = MutableField.GetCellMutable(Cx, Cy);
-				Cell.ObstacleFlags &= ~static_cast<uint8>(EWSFCellObstacleFlags::WaterDam);
-				Sim.GetCellElementMutable(Cx, Cy).bFrozenSurface = 0;
-				Cell.WaterDepth += 240.0f;
+				FWSFCellElementState& Elem = Sim.GetCellElementMutable(Cx, Cy);
+				Elem.bWaterDamBarrier = 0;
+				Elem.bFrozenSurface = 0;
+				const float CurDepth = Sim.GetEnvironmentSimulator().GetWaterDepth(MutableField, Cx, Cy);
+				Sim.GetEnvironmentSimulator().SetWaterDepth(MutableField, Cx, Cy, CurDepth + 240.0f);
 			}
 		}
-		Sim.GetEnvironmentSimulator().SyncSpatialFlagsAndHazardCosts(MutableField);
+		Sim.GetEnvironmentSimulator().RefreshHazardCosts(MutableField);
 	}
 
 	Sim.AnnounceBanner(FText::FromString(TEXT("决堤放水 · 浊浪排空淹没低地！")), 2.8f);

@@ -19,17 +19,16 @@ namespace WSFWeatherInternal
 	}
 
 	FORCEINLINE float GetStaticCellEmitterPeak(
-		const FWSFBattleCell& Cell,
 		int32 CellIdx,
 		TConstArrayView<FWSFCellElementState> ElementCells)
 	{
-		if (Cell.HasObstacleFlag(EWSFCellObstacleFlags::LightSource))
-		{
-			return 1.0f;
-		}
 		if (CellIdx >= 0 && CellIdx < ElementCells.Num())
 		{
 			const FWSFCellElementState& Elem = ElementCells[CellIdx];
+			if (Elem.bStaticLightSource != 0)
+			{
+				return 1.0f;
+			}
 			if (Elem.HasActiveElement() && Elem.bEmitsLight != 0)
 			{
 				const float NormIntensity = static_cast<float>(Elem.Intensity) / 255.0f;
@@ -256,18 +255,16 @@ void FWSFWeatherSystem::BuildIlluminationGrid(
 	FMemory::Memzero(LightData, sizeof(float) * static_cast<SIZE_T>(NumCells));
 
 	const float StaticLightRadiusCm = FMath::Max(0.0f, BrazierRadiusCells) * Field.CellSize;
-	const FWSFBattleCell* RESTRICT CellData = Field.Cells.GetData();
 	const int32 Width = Field.GridWidth;
 	const int32 Height = Field.GridHeight;
 
-	// 1. O(Cells) scan for static brazier & active burning surface emitters (skipping interior full-intensity fire cells whose discs are strictly dominated by perimeter emitters)
 	for (int32 Y = 0; Y < Height; ++Y)
 	{
 		const int32 RowOffset = Y * Width;
 		for (int32 X = 0; X < Width; ++X)
 		{
 			const int32 CellIdx = RowOffset + X;
-			const float Peak = WSFWeatherInternal::GetStaticCellEmitterPeak(CellData[CellIdx], CellIdx, ElementCells);
+			const float Peak = WSFWeatherInternal::GetStaticCellEmitterPeak(CellIdx, ElementCells);
 			if (Peak <= KINDA_SMALL_NUMBER)
 			{
 				continue;
@@ -279,10 +276,10 @@ void FWSFWeatherSystem::BuildIlluminationGrid(
 			}
 
 			const bool bInteriorFullEmitter = (X > 0 && X + 1 < Width && Y > 0 && Y + 1 < Height)
-				&& (WSFWeatherInternal::GetStaticCellEmitterPeak(CellData[CellIdx - 1], CellIdx - 1, ElementCells) >= Peak)
-				&& (WSFWeatherInternal::GetStaticCellEmitterPeak(CellData[CellIdx + 1], CellIdx + 1, ElementCells) >= Peak)
-				&& (WSFWeatherInternal::GetStaticCellEmitterPeak(CellData[CellIdx - Width], CellIdx - Width, ElementCells) >= Peak)
-				&& (WSFWeatherInternal::GetStaticCellEmitterPeak(CellData[CellIdx + Width], CellIdx + Width, ElementCells) >= Peak);
+				&& (WSFWeatherInternal::GetStaticCellEmitterPeak(CellIdx - 1, ElementCells) >= Peak)
+				&& (WSFWeatherInternal::GetStaticCellEmitterPeak(CellIdx + 1, ElementCells) >= Peak)
+				&& (WSFWeatherInternal::GetStaticCellEmitterPeak(CellIdx - Width, ElementCells) >= Peak)
+				&& (WSFWeatherInternal::GetStaticCellEmitterPeak(CellIdx + Width, ElementCells) >= Peak);
 
 			if (!bInteriorFullEmitter && StaticLightRadiusCm > KINDA_SMALL_NUMBER)
 			{
@@ -345,12 +342,9 @@ bool FWSFWeatherSystem::IsWorldPosIlluminated(
 		for (int32 X = MinX; X <= MaxX; ++X)
 		{
 			const int32 CellIdx = RowOffset + X;
-			const FWSFBattleCell& Cell = Field.Cells[CellIdx];
-			const bool bElemLuminous = (CellIdx < ElementCells.Num())
-				&& ElementCells[CellIdx].HasActiveElement()
-				&& (ElementCells[CellIdx].bEmitsLight != 0);
+			const bool bLuminous = (CellIdx < ElementCells.Num()) && ElementCells[CellIdx].IsLuminous();
 
-			if (!Cell.HasObstacleFlag(EWSFCellObstacleFlags::LightSource) && !bElemLuminous)
+			if (!bLuminous)
 			{
 				continue;
 			}
