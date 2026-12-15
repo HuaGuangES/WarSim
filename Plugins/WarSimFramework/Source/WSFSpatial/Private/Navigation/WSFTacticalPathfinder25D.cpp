@@ -10,11 +10,6 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 namespace WSFTacticalPathInternal
 {
 	static constexpr float UnreachableCost = FWSFNavTerrainCostProfile::UnreachableCost;
-
-	FORCEINLINE int32 QuantizeToTenthsMm(float ValueCm)
-	{
-		return FMath::RoundToInt32(ValueCm * 100.0f);
-	}
 }
 
 FWSFTacticalPathParams FWSFTacticalPathParams::FromFlowFieldParams(
@@ -65,11 +60,13 @@ const TArray<uint8>& FWSFTacticalPathfinder25D::GetOrBuildClearanceMap(
 	FClearanceCacheKey TargetKey;
 	TargetKey.GridWidth = Field.GridWidth;
 	TargetKey.GridHeight = Field.GridHeight;
-	TargetKey.GeometryRevision = ObstacleField.GetGeometryRevision();
-	TargetKey.RadiusTenthsMm = WSFTacticalPathInternal::QuantizeToTenthsMm(GeometryOnlySpec.Radius);
-	TargetKey.BottomClearanceTenthsMm = WSFTacticalPathInternal::QuantizeToTenthsMm(GeometryOnlySpec.BottomClearance);
-	TargetKey.BodyHeightTenthsMm = WSFTacticalPathInternal::QuantizeToTenthsMm(GeometryOnlySpec.BodyHeight);
-	TargetKey.MaxClimbHeightTenthsMm = WSFTacticalPathInternal::QuantizeToTenthsMm(GeometryOnlySpec.MaxClimbHeightDelta);
+	TargetKey.CellSize = Field.CellSize;
+	TargetKey.Origin2D = Field.Origin2D;
+	TargetKey.GeometryHash = ObstacleField.GetClearanceGeometryHash();
+	TargetKey.Radius = GeometryOnlySpec.Radius;
+	TargetKey.BottomClearance = GeometryOnlySpec.BottomClearance;
+	TargetKey.BodyHeight = GeometryOnlySpec.BodyHeight;
+	TargetKey.MaxClimbHeightDelta = GeometryOnlySpec.MaxClimbHeightDelta;
 	TargetKey.BlockingLayerMask = GeometryOnlySpec.BlockingLayerMask;
 
 	if (GeometryOnlySpec.TerrainCostProfile && !GeometryOnlySpec.TerrainCostProfile->PaletteMaxClimbScales.IsEmpty())

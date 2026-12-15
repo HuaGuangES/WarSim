@@ -322,6 +322,8 @@ void FWSFObstacleField25D::Reset()
 	CellSize = 100.0f;
 	Origin2D = FVector2f::ZeroVector;
 	GeometryRevision = 0;
+	ClearanceTerrainHash = 0;
+	ClearanceGeometryHash = 0;
 	Obstacles.Reset();
 	AliveObstacleHandles.Reset();
 	Barriers.Reset();
@@ -353,6 +355,8 @@ void FWSFObstacleField25D::RebuildFromField(
 	{
 		GridWidth = 0;
 		GridHeight = 0;
+		ClearanceTerrainHash = 0;
+		ClearanceGeometryHash = 0;
 		Barriers.Reset();
 		BarrierCellOffsets.Reset();
 		BarrierCellIndices.Reset();
@@ -367,6 +371,14 @@ void FWSFObstacleField25D::RebuildFromField(
 	GridHeight = Field.GridHeight;
 	CellSize = Field.CellSize;
 	Origin2D = Field.Origin2D;
+
+	// 场实例独立计数，复制后分别修改或 Reset 后重建都可能产生相同版本号。
+	// 净空还取决于脚下高程与静态禁行边界，在重建屏障时一次性记录这些输入。
+	FWSFChecksum TerrainHash;
+	Field.AppendChecksum(TerrainHash);
+	TerrainHash.AddFloat(MinSlopeBarrierHeightStep);
+	TerrainHash.AddBytes(OptionalImpassablePaletteFlags.GetData(), OptionalImpassablePaletteFlags.Num());
+	ClearanceTerrainHash = TerrainHash.Finalize();
 
 	BuildBarriersFromField(Field, MinSlopeBarrierHeightStep, OptionalImpassablePaletteFlags);
 	RebuildShapeSpatialIndexAndPrefixSum();
@@ -665,12 +677,15 @@ void FWSFObstacleField25D::RebuildShapeSpatialIndexAndPrefixSum()
 		return true;
 	};
 
+	FWSFChecksum GeometryHash;
+	GeometryHash.AddUInt64(ClearanceTerrainHash);
 	ForEachObstacle([&](FWSFObstacleId /*Handle*/, const FWSFObstacleShape25D& Shape)
 	{
 		if (!Shape.bEnabled)
 		{
 			return;
 		}
+		Shape.AppendChecksum(GeometryHash);
 		int32 X0 = 0, X1 = 0, Y0 = 0, Y1 = 0;
 		if (!ComputeShapeCellBounds(Shape, X0, X1, Y0, Y1))
 		{
@@ -686,6 +701,7 @@ void FWSFObstacleField25D::RebuildShapeSpatialIndexAndPrefixSum()
 		}
 	});
 
+	ClearanceGeometryHash = GeometryHash.Finalize();
 	for (int32 CellIdx = 0; CellIdx < NumCells; ++CellIdx)
 	{
 		ShapeCellOffsets[CellIdx + 1] += ShapeCellOffsets[CellIdx];
@@ -729,22 +745,10 @@ void FWSFObstacleField25D::RebuildShapeSpatialIndexAndPrefixSum()
 			const int32 CellIdx = CellRowOff + X;
 			const bool bHasBarrier = (BarrierCellOffsets[CellIdx + 1] > BarrierCellOffsets[CellIdx]);
 
-			constexpr uint8 NonMovementOnlyMask =
-				static_cast<uint8>(EWSFObstacleCollisionLayer::Projectile)
-				| static_cast<uint8>(EWSFObstacleCollisionLayer::Vision);
-
-			bool bHasMovementShape = false;
-			for (int32 Cursor = ShapeCellOffsets[CellIdx]; Cursor < ShapeCellOffsets[CellIdx + 1]; ++Cursor)
-			{
-				const FWSFObstacleShape25D* ShapePtr = Obstacles.TryGet(ShapeCellHandles[Cursor]);
-				if (ShapePtr && ShapePtr->bEnabled && ((ShapePtr->CollisionLayerMask & ~NonMovementOnlyMask) != 0))
-				{
-					bHasMovementShape = true;
-					break;
-				}
-			}
-
-			RowRunningSum += (bHasBarrier || bHasMovementShape) ? 1 : 0;
+			// 所有通道共用前缀和，空矩形必须对任意查询掩码都安全。
+			// 形状桶只登记已启用的障碍，具体通道与高度交给精确走廊检测过滤。
+			const bool bHasShape = ShapeCellOffsets[CellIdx + 1] > ShapeCellOffsets[CellIdx];
+			RowRunningSum += (bHasBarrier || bHasShape) ? 1 : 0;
 			InteractionPrefixSum[(Y + 1) * Stride + (X + 1)] = InteractionPrefixSum[Y * Stride + (X + 1)] + RowRunningSum;
 		}
 	}
@@ -1472,7 +1476,10 @@ bool FWSFObstacleField25D::CanInteractLocally(
 		return false;
 	}
 
-	if (IsSynchronizedWithField(Field) && HasUnobstructedInteractionRect(PosA, PosB))
+	// 未入桶的缓坡仍可能超过查询方的高差上限。对角步进最多跨两条正交边。
+	const bool bAllBlockingSlopesIndexed = MaxInteractClimbHeightDelta < 0.0f
+		|| (CachedMinSlopeBarrierHeightStep >= 0.0f && MaxInteractClimbHeightDelta >= 2.0f * CachedMinSlopeBarrierHeightStep);
+	if (bAllBlockingSlopesIndexed && IsSynchronizedWithField(Field) && HasUnobstructedInteractionRect(PosA, PosB))
 	{
 		return true;
 	}

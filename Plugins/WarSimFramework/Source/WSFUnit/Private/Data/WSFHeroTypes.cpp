@@ -1,8 +1,12 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Data/WSFHeroTypes.h"
+#include "Determinism/WSFFloatDeterminism.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFHeroTypes)
+
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
+
 
 float FWSFHeroInstance::EvaluateHeroAttribute(const FGameplayTag& AttrTag, const FWSFHeroTableRow& BaseRow) const
 {
@@ -23,3 +27,5 @@ float FWSFHeroInstance::EvaluateHeroAttribute(const FGameplayTag& AttrTag, const
 
 	return FWSFAttributeSetData::EvaluateModifierStack(LevelScaledBase, AttrTag, ActiveModifiers, 0.0f);
 }
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT

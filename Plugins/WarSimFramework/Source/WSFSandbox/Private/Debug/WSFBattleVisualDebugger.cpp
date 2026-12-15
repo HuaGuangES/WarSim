@@ -576,22 +576,8 @@ namespace WSFVisualDebugInternal
 			return;
 		}
 
-		// Select active side flow field (defaults to LeftToRight, switches to RightToLeft if inspecting a Right-side squad)
-		bool bUseRightToLeft = false;
-		const FWSFSquadId SelectedSquadId = BattlePC->GetSelectedSquadId();
-		if (SelectedSquadId.IsValid())
-		{
-			for (const FWSFSquadRuntime& Squad : Sim.GetSquads())
-			{
-				if (Squad.SquadId == SelectedSquadId && Squad.FactionId == Sim.GetRightFactionId())
-				{
-					bUseRightToLeft = true;
-					break;
-				}
-			}
-		}
-
-		const FWSFFlowField25D& FlowField = bUseRightToLeft ? Sim.GetRightToLeftFlowField() : Sim.GetLeftToRightFlowField();
+		// 按所选军团的移动标签和爬坡能力绘制，避免把默认通行图误读为该兵种的路径。
+		const FWSFFlowField25D& FlowField = Sim.GetSquadFlowField(BattlePC->GetSelectedSquadId());
 		const bool bFlowValid = FlowField.IsValidForField(Field);
 
 		float MaxReachableCost = 1.0f;
@@ -879,182 +865,64 @@ namespace WSFVisualDebugInternal
 	}
 
 	// ========================================================================
-	// Layer F5: Night Illumination Radius Rings & Player Night-Vision Boundaries
+	// F5：金色边界为所有光源合成后的真实照明范围，蓝圈为己方独立夜视。
 	// ========================================================================
 	static void DrawLayerF5_NightIllumination(
 		UCanvas* Canvas,
 		const AWSFBattlePlayerController* BattlePC,
-		const FWSFBattleSimulation& Sim,
-		float InterpAlpha)
+		const FWSFBattleSimulation& Sim)
 	{
 		const FWSFBattleField25D& Field = Sim.GetBattleField();
-		const FWSFBattleEnvironmentState& Env = Sim.GetEnvironment();
-		const FWSFUnitSoA& Units = Sim.GetUnits();
-		const TArray<FWSFSquadRuntime>& Squads = Sim.GetSquads();
+		if (!Field.IsValidGrid() || !Sim.GetEnvironment().IsNightBattle())
+		{
+			return;
+		}
+		const FLinearColor Amber(1.0f, 0.68f, 0.15f, 0.95f);
+		const FLinearColor Blue(0.24f, 0.74f, 1.0f, 0.90f);
+		auto IsLit = [&](int32 X, int32 Y)
+		{
+			return Field.IsValidCell(X, Y) && Sim.GetCellLight(Field.GetCellIndex(X, Y)) > 0.0f;
+		};
+		auto Vertex = [&](int32 X, int32 Y)
+		{
+			const FVector2f P = Field.Origin2D + FVector2f(static_cast<float>(X), static_cast<float>(Y)) * Field.CellSize;
+			return FVector(P.X, P.Y, Sim.SampleSurfaceHeight(P) + 26.0f);
+		};
+
+		// 只画明暗交界，避免在密集军团内重复叠画每名士兵的光圈。
+		for (int32 Y = 0; Y < Field.GridHeight; ++Y)
+		{
+			for (int32 X = 0; X < Field.GridWidth; ++X)
+			{
+				if (!IsLit(X, Y))
+				{
+					continue;
+				}
+				if (!IsLit(X - 1, Y)) { DrawLine3D(Canvas, Vertex(X, Y), Vertex(X, Y + 1), Amber, 2.0f); }
+				if (!IsLit(X + 1, Y)) { DrawLine3D(Canvas, Vertex(X + 1, Y), Vertex(X + 1, Y + 1), Amber, 2.0f); }
+				if (!IsLit(X, Y - 1)) { DrawLine3D(Canvas, Vertex(X, Y), Vertex(X + 1, Y), Amber, 2.0f); }
+				if (!IsLit(X, Y + 1)) { DrawLine3D(Canvas, Vertex(X, Y + 1), Vertex(X + 1, Y + 1), Amber, 2.0f); }
+			}
+		}
+
 		const FWSFFactionId LeftFaction = Sim.GetLeftFactionId();
-		const FWSFSquadId SelectedSquadId = BattlePC->GetSelectedSquadId();
-
-		const float CellSize = Field.IsValidGrid() ? Field.CellSize : 100.0f;
-		const float IlluminationRadius = 6.0f * CellSize;
-
-		const FLinearColor BrazierAmber(1.00f, 0.62f, 0.12f, 0.92f);
-		const FLinearColor FireGlowAmber(1.00f, 0.48f, 0.10f, 0.72f);
-		const FLinearColor TorchSquadAmber(1.00f, 0.76f, 0.26f, 0.84f);
-		const FLinearColor NightVisionBlue(0.24f, 0.74f, 1.00f, 0.90f);
-
-		// 1. Static LightSource Braziers + Clustered Active bEmitsLight Burning Cells
-		if (Field.IsValidGrid())
+		const FWSFUnitSoA& Units = Sim.GetUnits();
+		for (const FWSFHeroBattleRuntime& Hero : Sim.GetHeroes())
 		{
-			for (int32 Cy = 0; Cy < Field.GridHeight; ++Cy)
+			if (Hero.FactionId == LeftFaction && Units.bAlive.IsValidIndex(Hero.UnitSoAIndex) && Units.bAlive[Hero.UnitSoAIndex])
 			{
-				for (int32 Cx = 0; Cx < Field.GridWidth; ++Cx)
-				{
-					const FWSFBattleCell& Cell = Field.GetCell(Cx, Cy);
-					const FWSFCellElementState& CellElem = Sim.GetCellElement(Cx, Cy);
-					if (CellElem.bStaticLightSource != 0)
-					{
-						const FVector2f BrazierPos = Field.CellToWorldCenter(Cx, Cy);
-						DrawTerrainCircle3D(
-							Canvas,
-							Sim,
-							BrazierPos,
-							IlluminationRadius,
-							24.0f,
-							BrazierAmber,
-							2.4f,
-							GCircleLUT.Ring36,
-							FPrecomputedUnitCircle::LargeRingSegs);
-						DrawFlatCircle3D(
-							Canvas,
-							BrazierPos,
-							Cell.BaseHeight + Sim.GetEnvironmentSimulator().GetWaterDepth(Field, Cx, Cy) + 26.0f,
-							45.0f,
-							BrazierAmber,
-							2.2f,
-							GCircleLUT.Unit12,
-							FPrecomputedUnitCircle::FastUnitSegs);
-					}
-				}
-			}
-
-			// Cluster burning light-emitting cells on 3x3 blocks so large wildfires stay crisp & >90 FPS
-			constexpr int32 ClusterSize = 3;
-			int32 DrawnFireClusters = 0;
-			for (int32 BlockY = 0; BlockY < Field.GridHeight && DrawnFireClusters < 56; BlockY += ClusterSize)
-			{
-				for (int32 BlockX = 0; BlockX < Field.GridWidth && DrawnFireClusters < 56; BlockX += ClusterSize)
-				{
-					FVector2f EmittingCentroid = FVector2f::ZeroVector;
-					int32 EmittingCount = 0;
-
-					const int32 EndY = FMath::Min(Field.GridHeight, BlockY + ClusterSize);
-					const int32 EndX = FMath::Min(Field.GridWidth, BlockX + ClusterSize);
-					for (int32 Cy = BlockY; Cy < EndY; ++Cy)
-					{
-						for (int32 Cx = BlockX; Cx < EndX; ++Cx)
-						{
-							const FWSFCellElementState& CellElem = Sim.GetCellElement(Cx, Cy);
-							const bool bFire = CellElem.HasActiveElement()
-								&& CellElem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire);
-							if (CellElem.bStaticLightSource == 0
-								&& (CellElem.bEmitsLight || bFire))
-							{
-								EmittingCentroid += Field.CellToWorldCenter(Cx, Cy);
-								++EmittingCount;
-							}
-						}
-					}
-
-					if (EmittingCount > 0)
-					{
-						EmittingCentroid /= static_cast<float>(EmittingCount);
-						DrawTerrainCircle3D(
-							Canvas,
-							Sim,
-							EmittingCentroid,
-							IlluminationRadius,
-							20.0f,
-							FireGlowAmber,
-							1.7f,
-							GCircleLUT.Ring24,
-							FPrecomputedUnitCircle::MedRingSegs);
-						++DrawnFireClusters;
-					}
-				}
+				DrawTerrainCircle3D(Canvas, Sim, Units.Pos2D[Hero.UnitSoAIndex], Sim.GetHeroNightVisionRadius(),
+					24.0f, Blue, 1.8f, GCircleLUT.Ring24, FPrecomputedUnitCircle::MedRingSegs);
 			}
 		}
-
-		// 2. Hero Torchlight Pools
-		for (int32 UnitIdx = 0; UnitIdx < Units.NumUnits; ++UnitIdx)
+		for (const FWSFSquadRuntime& Squad : Sim.GetSquads())
 		{
-			if (Units.bAlive[UnitIdx] != 0 && Units.bIsHero[UnitIdx] != 0)
+			if (Squad.AliveCount > 0 && Squad.FactionId == LeftFaction)
 			{
-				const FVector2f HeroPos = Units.GetInterpolatedPos2D(UnitIdx, InterpAlpha);
-				DrawTerrainCircle3D(
-					Canvas,
-					Sim,
-					HeroPos,
-					IlluminationRadius,
-					22.0f,
-					TorchSquadAmber,
-					2.0f,
-					GCircleLUT.Ring24,
-					FPrecomputedUnitCircle::MedRingSegs);
-			}
-		}
-
-		// 3. Torch-Bearing Squad Centers & Cool Blue Player Night-Vision Rings
-		for (const FWSFSquadRuntime& Squad : Squads)
-		{
-			if (Squad.AliveCount <= 0)
-			{
-				continue;
-			}
-
-			FVector2f TorchSum = FVector2f::ZeroVector;
-			int32 TorchBearerCount = 0;
-			for (int32 MemberIdx : Squad.MemberUnitIndices)
-			{
-				if (MemberIdx >= 0
-					&& MemberIdx < Units.NumUnits
-					&& Units.bAlive[MemberIdx] != 0
-					&& Units.bCarriesTorch[MemberIdx] != 0)
-				{
-					TorchSum += Units.GetInterpolatedPos2D(MemberIdx, InterpAlpha);
-					++TorchBearerCount;
-				}
-			}
-
-			if (TorchBearerCount > 0)
-			{
-				const FVector2f TorchCenter = TorchSum / static_cast<float>(TorchBearerCount);
-				DrawTerrainCircle3D(
-					Canvas,
-					Sim,
-					TorchCenter,
-					IlluminationRadius,
-					20.0f,
-					TorchSquadAmber,
-					1.8f,
-					GCircleLUT.Ring24,
-					FPrecomputedUnitCircle::MedRingSegs);
-			}
-
-			// Cool blue NightVisionRadius * GlobalVisionMultiplier ring around player squads
-			if (Squad.FactionId == LeftFaction)
-			{
-				const float EffectiveVisionRadius = FMath::Max(120.0f, Squad.NightVisionRadius * Env.GlobalVisionMultiplier);
-				const bool bIsSelected = (Squad.SquadId == SelectedSquadId);
-				DrawTerrainCircle3D(
-					Canvas,
-					Sim,
-					Squad.AnchorPos2D,
-					EffectiveVisionRadius,
-					26.0f,
-					bIsSelected ? FLinearColor(0.38f, 0.86f, 1.0f, 0.96f) : NightVisionBlue,
-					bIsSelected ? 2.6f : 1.8f,
-					GCircleLUT.Ring36,
-					FPrecomputedUnitCircle::LargeRingSegs);
+				const bool bIsSelected = Squad.SquadId == BattlePC->GetSelectedSquadId();
+				DrawTerrainCircle3D(Canvas, Sim, Squad.AnchorPos2D, Sim.GetNightVisionRadius(Squad),
+					26.0f, bIsSelected ? FLinearColor(0.38f, 0.86f, 1.0f, 0.96f) : Blue,
+					bIsSelected ? 2.6f : 1.8f, GCircleLUT.Ring36, FPrecomputedUnitCircle::LargeRingSegs);
 			}
 		}
 	}
@@ -1107,7 +975,7 @@ void FWSFBattleVisualDebugger::DrawActiveLayers(
 	}
 	if (BattlePC->IsDebugLayerEnabled(EWSFBattleDebugLayerFlags::F5_NightIllumination))
 	{
-		DrawLayerF5_NightIllumination(Canvas, BattlePC, Sim, ClampedAlpha);
+		DrawLayerF5_NightIllumination(Canvas, BattlePC, Sim);
 	}
 	if (BattlePC->IsDebugLayerEnabled(EWSFBattleDebugLayerFlags::F2_FormationAndSlots))
 	{

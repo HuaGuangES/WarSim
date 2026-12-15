@@ -1547,7 +1547,7 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxWeatherPreset(int32 PresetIndex)
 			}
 		}
 		Sim.GetEnvironmentSimulator().RefreshHazardCosts(MutableField);
-		Sim.SandboxApplySurfaceElementCircle(FieldCenter, 650.0f, EWSFBuiltinElementType::MudBog, 140);
+		Sim.ApplySurfaceElementCircle(FieldCenter, 650.0f, EWSFBuiltinElementType::MudBog, 140);
 		Sim.AnnounceBanner(FText::FromString(TEXT("暴雨倾盆 · 烈火熄灭、低地化泥！")), 2.5f);
 		break;
 
@@ -1614,7 +1614,7 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxBreachDamFlood()
 
 	if (bFoundDamCells)
 	{
-		Sim.SandboxBreachObstacleRect(DamMin, DamMax);
+		Sim.BreachObstacleRect(DamMin, DamMax);
 
 		// Boost reservoir water surge around breached dam
 		const FIntPoint MinCell = MutableField.WorldToCell(DamMin);
@@ -1667,8 +1667,8 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxCenterFire()
 		: FVector2f::ZeroVector;
 
 	const FVector2f DownwindDir = Sim.GetEnvironment().WindDirection.GetSafeNormal();
-	Sim.SandboxApplySurfaceElementCircle(Center2D + DownwindDir * 500.0f, 620.0f, EWSFBuiltinElementType::FlammableOil, 160);
-	Sim.SandboxApplySurfaceElementCircle(Center2D, 520.0f, EWSFBuiltinElementType::Fire, 110);
+	Sim.ApplySurfaceElementCircle(Center2D + DownwindDir * 500.0f, 620.0f, EWSFBuiltinElementType::FlammableOil, 160);
+	Sim.ApplySurfaceElementCircle(Center2D, 520.0f, EWSFBuiltinElementType::Fire, 110);
 	Sim.AnnounceBanner(FText::FromString(TEXT("中路火起 · 烈焰借风席卷敌阵！")), 2.6f);
 	return FReply::Handled();
 }
@@ -1742,7 +1742,7 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxSpawnReinforcement(bool bHeavyCa
 		SpawnSnapshot.DeployOffset2D = FVector2f(FieldMin.X + 750.0f, FieldMin.Y + FieldSpan.Y * 0.72f);
 	}
 
-	Sim.SandboxSpawnSquad(SpawnSnapshot, ArchetypeRow);
+	Sim.SpawnSquad(SpawnSnapshot, ArchetypeRow);
 	Sim.AnnounceBanner(
 		bHeavyCavalry
 			? FText::FromString(TEXT("铁骑援军抵达侧翼！"))

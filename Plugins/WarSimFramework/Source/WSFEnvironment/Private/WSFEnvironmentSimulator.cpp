@@ -260,7 +260,7 @@ FWSFEnvironmentStepResult FWSFEnvironmentSimulator::Step5Hz(
 	const FWSFBattleField25D& Field,
 	const FWSFBattleEnvironmentState& EnvState,
 	TConstArrayView<TObjectPtr<UWSFTerrainProfile>> TerrainPalette,
-	FRandomStream& RandomStream,
+	FWSFDeterministicRng& RandomStream,
 	float DownwindFireSpreadBoost)
 {
 	FWSFEnvironmentStepResult Result;

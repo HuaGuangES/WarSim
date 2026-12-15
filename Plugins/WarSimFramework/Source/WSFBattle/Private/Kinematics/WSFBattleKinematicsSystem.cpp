@@ -1,7 +1,84 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Simulation/WSFBattleSimulation.h"
+#include "Determinism/WSFFloatDeterminism.h"
 #include "Simulation/WSFBattleSimulationInternal.h"
+
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
+
+
+int32 FWSFBattleSimulation::RegisterNavigationGroup(const FWSFTroopTableRow& TroopRow)
+{
+	const float MaxClimb = TroopRow.MaxWalkableSlopeDegrees < 0.0f
+		? WSFBattleSimInternal::DefaultMaxClimbDelta
+		: FWSFNavTerrainCostProfile::SlopeDegreesToMaxClimbHeight(TroopRow.MaxWalkableSlopeDegrees, BattleField.CellSize);
+	for (int32 Idx = 0; Idx < NavigationGroups.Num(); ++Idx)
+	{
+		const FNavigationGroup& Group = NavigationGroups[Idx];
+		if (Group.MoveType == TroopRow.MovementTypeTag && Group.MaxClimb == MaxClimb)
+		{
+			return Idx;
+		}
+	}
+	const int32 Index = NavigationGroups.AddDefaulted();
+	NavigationGroups[Index].MoveType = TroopRow.MovementTypeTag;
+	NavigationGroups[Index].MaxClimb = MaxClimb;
+	RefreshNavigationCosts();
+	return Index;
+}
+
+void FWSFBattleSimulation::RefreshNavigationCosts()
+{
+	PaletteClimbScales.Reset(TerrainPalette.Num());
+	for (const UWSFTerrainProfile* Profile : TerrainPalette)
+	{
+		PaletteClimbScales.Add(Profile ? FMath::Max(0.0f, Profile->MaxClimbScale) : 1.0f);
+	}
+	for (FNavigationGroup& Group : NavigationGroups)
+	{
+		Group.ToRight.ReserveForGrid(BattleField.GridWidth, BattleField.GridHeight);
+		Group.ToLeft.ReserveForGrid(BattleField.GridWidth, BattleField.GridHeight);
+		Group.PaletteCosts.Reset(TerrainPalette.Num());
+		for (const UWSFTerrainProfile* Profile : TerrainPalette)
+		{
+			// 保留非正代价的禁行语义，不能用其他兵种的正代价平均覆盖。
+			Group.PaletteCosts.Add(Profile ? Profile->GetTraversalCostForMoveType(Group.MoveType) : 1.0f);
+		}
+	}
+}
+
+FWSFNavTerrainCostProfile FWSFBattleSimulation::GetNavigationCosts(int32 GroupIndex) const
+{
+	FWSFNavTerrainCostProfile Costs;
+	Costs.PaletteTraversalCosts = NavigationGroups[GroupIndex].PaletteCosts;
+	Costs.PaletteMaxClimbScales = PaletteClimbScales;
+	Costs.ExternalCellCostPenalties = EnvironmentSimulator.GetCellHazardCosts();
+	return Costs;
+}
+
+FWSFMovementBodySpec FWSFBattleSimulation::GetMovementBody(int32 UnitIdx, FWSFNavTerrainCostProfile& Costs) const
+{
+	const int32 SquadIdx = Units.SquadIndex[UnitIdx];
+	const int32 GroupIdx = Squads.IsValidIndex(SquadIdx) ? Squads[SquadIdx].NavigationGroup : 0;
+	Costs = GetNavigationCosts(GroupIdx);
+	FWSFMovementBodySpec Body;
+	Body.Radius = Units.Radius[UnitIdx];
+	Body.MaxClimbHeightDelta = NavigationGroups[GroupIdx].MaxClimb;
+	Body.TerrainCostProfile = &Costs;
+	return Body;
+}
+
+const FWSFFlowField25D& FWSFBattleSimulation::GetSquadFlowField(FWSFSquadId Id) const
+{
+	for (const FWSFSquadRuntime& Squad : Squads)
+	{
+		if (Squad.SquadId == Id)
+		{
+			return NavigationGroups[Squad.NavigationGroup].Flow(Squad.FactionId == LeftFactionId);
+		}
+	}
+	return GetLeftToRightFlowField();
+}
 
 void FWSFBattleSimulation::RebuildSideFlowFields()
 {
@@ -10,39 +87,8 @@ void FWSFBattleSimulation::RebuildSideFlowFields()
 		return;
 	}
 
-	TArray<float, TInlineAllocator<32>> PaletteCosts;
-	PaletteCosts.Reserve(TerrainPalette.Num());
-	for (const TObjectPtr<UWSFTerrainProfile>& Profile : TerrainPalette)
-	{
-		if (Profile == nullptr || Profile->TraversalCostByMoveType.IsEmpty())
-		{
-			PaletteCosts.Add(1.0f);
-		}
-		else
-		{
-			float SumCost = 0.0f;
-			int32 ValidCount = 0;
-			for (const TPair<FGameplayTag, float>& Entry : Profile->TraversalCostByMoveType)
-			{
-				if (Entry.Value > 0.0f)
-				{
-					SumCost += Entry.Value;
-					++ValidCount;
-				}
-			}
-			PaletteCosts.Add((ValidCount > 0) ? (SumCost / static_cast<float>(ValidCount)) : 0.0f);
-		}
-	}
-
+	RefreshNavigationCosts();
 	EnvironmentSimulator.RefreshHazardCosts(BattleField, WSFBattleSimInternal::DeepWaterImpassableDepth, 1.0f, false);
-
-	FWSFFlowFieldCostParams CostParams;
-	CostParams.TerrainCosts.PaletteTraversalCosts = PaletteCosts;
-	CostParams.TerrainCosts.UphillSlopePenaltyScale = 2.0f;
-	CostParams.TerrainCosts.ExternalCellCostPenalties = EnvironmentSimulator.GetCellHazardCosts();
-	CostParams.MaxClimbHeightDelta = WSFBattleSimInternal::DefaultMaxClimbDelta;
-	CostParams.ObstacleField = &ObstacleField;
-	CostParams.UnitBodyHeight = 180.0f;
 
 	TArray<FIntPoint, TInlineAllocator<128>> RightSideGoals;
 	TArray<FIntPoint, TInlineAllocator<128>> LeftSideGoals;
@@ -100,13 +146,16 @@ void FWSFBattleSimulation::RebuildSideFlowFields()
 		}
 	}
 
-	if (!RightSideGoals.IsEmpty())
+	// 两军目标共享，通行代价按能力分组。目标清空时也刷新，防止继承上一帧的方向。
+	for (int32 Idx = 0; Idx < NavigationGroups.Num(); ++Idx)
 	{
-		LeftToRightFlowField.GenerateFlowField(BattleField, RightSideGoals, CostParams);
-	}
-	if (!LeftSideGoals.IsEmpty())
-	{
-		RightToLeftFlowField.GenerateFlowField(BattleField, LeftSideGoals, CostParams);
+		FNavigationGroup& Group = NavigationGroups[Idx];
+		FWSFFlowFieldCostParams Params;
+		Params.TerrainCosts = GetNavigationCosts(Idx);
+		Params.MaxClimbHeightDelta = Group.MaxClimb;
+		Params.ObstacleField = &ObstacleField;
+		Group.ToRight.GenerateFlowField(BattleField, RightSideGoals, Params);
+		Group.ToLeft.GenerateFlowField(BattleField, LeftSideGoals, Params);
 	}
 }
 
@@ -216,44 +265,6 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 			continue;
 		}
 
-		// Evaluate Midnight "Light = Vision" squad visibility
-		if (!Environment.IsNightBattle())
-		{
-			Squad.bVisibleToEnemy = true;
-		}
-		else
-		{
-			bool bIlluminatedOrTorch = IsWorldPosIlluminated(Squad.AnchorPos2D, 6.0f);
-			if (!bIlluminatedOrTorch)
-			{
-				for (int32 MemberIdx : Squad.MemberUnitIndices)
-				{
-					if (Units.bAlive[MemberIdx] && Units.bCarriesTorch[MemberIdx] != 0)
-					{
-						bIlluminatedOrTorch = true;
-						break;
-					}
-				}
-			}
-
-			if (!bIlluminatedOrTorch)
-			{
-				for (const FWSFSquadRuntime& EnemySquad : Squads)
-				{
-					if (EnemySquad.FactionId != Squad.FactionId && EnemySquad.AliveCount > 0)
-					{
-						const float EnemyVision = EnemySquad.NightVisionRadius * FMath::Max(0.1f, Environment.GlobalVisionMultiplier);
-						if (FVector2f::DistSquared(Squad.AnchorPos2D, EnemySquad.AnchorPos2D) <= (EnemyVision * EnemyVision))
-						{
-							bIlluminatedOrTorch = true;
-							break;
-						}
-					}
-				}
-			}
-			Squad.bVisibleToEnemy = bIlluminatedOrTorch;
-		}
-
 		const bool bIsLeft = (Squad.FactionId == LeftFactionId);
 		const float FriendlyRetreatX = bIsLeft ? (FieldMin.X + 160.0f) : (FieldMax.X - 160.0f);
 
@@ -267,7 +278,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 			if (!FleeDir.IsNearlyZero())
 			{
 				Squad.TargetAnchorPos2D = Squad.AnchorPos2D + FleeDir * 240.0f;
-				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, FMath::Atan2(FleeDir.Y, FleeDir.X), FixedDt, 5.0f);
+				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, WSFFloatMath::Atan2Rad(FleeDir.Y, FleeDir.X), FixedDt, 5.0f);
 			}
 			continue;
 		}
@@ -289,7 +300,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 			const float DistSq = FVector2f::DistSquared(Squad.AnchorPos2D, Other.AnchorPos2D);
 			if (Environment.IsNightBattle() && Squad.TrajectoryType != EWSFProjectileTrajectory::None && !Other.bVisibleToEnemy)
 			{
-				const float EffectiveVision = Squad.NightVisionRadius * FMath::Max(0.1f, Environment.GlobalVisionMultiplier);
+				const float EffectiveVision = GetNightVisionRadius(Squad);
 				if (DistSq > EffectiveVision * EffectiveVision)
 				{
 					continue;
@@ -313,6 +324,11 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 					&& Units.bAlive[EnemyHero.UnitSoAIndex])
 				{
 					const FVector2f HeroPos = Units.Pos2D[EnemyHero.UnitSoAIndex];
+					if (Squad.TrajectoryType != EWSFProjectileTrajectory::None
+						&& !IsPositionVisibleToFaction(HeroPos, Squad.FactionId))
+					{
+						continue;
+					}
 					const float DistSq = FVector2f::DistSquared(Squad.AnchorPos2D, HeroPos);
 					if (DistSq < BestDistSq)
 					{
@@ -333,7 +349,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 			ActiveCmd = EWSFMacroCommandType::AllOutCharge;
 		}
 
-		const FWSFFlowField25D& ActiveFlowField = bIsLeft ? LeftToRightFlowField : RightToLeftFlowField;
+		const FWSFFlowField25D& ActiveFlowField = NavigationGroups[Squad.NavigationGroup].Flow(bIsLeft);
 		FVector2f FlowSteer = ActiveFlowField.IsValidForField(BattleField)
 			? ActiveFlowField.SampleFlowVector(BattleField, Squad.AnchorPos2D)
 			: FVector2f::ZeroVector;
@@ -368,7 +384,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 			// Keep Squad.TargetAnchorPos2D locked so braced phalanxes hold ground without centroid drift
 			if (!DirectToEnemy.IsNearlyZero())
 			{
-				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, FMath::Atan2(DirectToEnemy.Y, DirectToEnemy.X), FixedDt, 3.0f);
+				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, WSFFloatMath::Atan2Rad(DirectToEnemy.Y, DirectToEnemy.X), FixedDt, 3.0f);
 			}
 			break;
 		}
@@ -382,13 +398,13 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 				// Hold current firing line anchor rather than drifting forward when pushed from behind
 				if (!DirectToEnemy.IsNearlyZero())
 				{
-					Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, FMath::Atan2(DirectToEnemy.Y, DirectToEnemy.X), FixedDt, 4.5f);
+					Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, WSFFloatMath::Atan2Rad(DirectToEnemy.Y, DirectToEnemy.X), FixedDt, 4.5f);
 				}
 			}
 			else if (!FlowSteer.IsNearlyZero())
 			{
 				Squad.TargetAnchorPos2D += FlowSteer * (RepresentativeSpeed * FixedDt);
-				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, FMath::Atan2(FlowSteer.Y, FlowSteer.X), FixedDt, 4.0f);
+				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, WSFFloatMath::Atan2Rad(FlowSteer.Y, FlowSteer.X), FixedDt, 4.0f);
 			}
 			break;
 		}
@@ -404,7 +420,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 			else if (!FlowSteer.IsNearlyZero())
 			{
 				Squad.TargetAnchorPos2D += FlowSteer * (RepresentativeSpeed * 1.15f * FixedDt);
-				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, FMath::Atan2(FlowSteer.Y, FlowSteer.X), FixedDt, 5.5f);
+				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, WSFFloatMath::Atan2Rad(FlowSteer.Y, FlowSteer.X), FixedDt, 5.5f);
 			}
 			break;
 		}
@@ -433,7 +449,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 			else if (!ManeuverDir.IsNearlyZero())
 			{
 				Squad.TargetAnchorPos2D += ManeuverDir * (RepresentativeSpeed * 1.08f * FixedDt);
-				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, FMath::Atan2(ManeuverDir.Y, ManeuverDir.X), FixedDt, 4.5f);
+				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, WSFFloatMath::Atan2Rad(ManeuverDir.Y, ManeuverDir.X), FixedDt, 4.5f);
 			}
 			break;
 		}
@@ -445,7 +461,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 			Squad.TargetAnchorPos2D = Squad.AnchorPos2D;
 			if (!DirectToEnemy.IsNearlyZero())
 			{
-				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, FMath::Atan2(DirectToEnemy.Y, DirectToEnemy.X), FixedDt, 3.5f);
+				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, WSFFloatMath::Atan2Rad(DirectToEnemy.Y, DirectToEnemy.X), FixedDt, 3.5f);
 			}
 			break;
 		}
@@ -459,7 +475,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 			{
 				const FVector2f RetreatDir = RetreatVec.GetSafeNormal();
 				Squad.TargetAnchorPos2D += RetreatDir * (RepresentativeSpeed * 0.95f * FixedDt);
-				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, FMath::Atan2(RetreatDir.Y, RetreatDir.X), FixedDt, 4.5f);
+				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, WSFFloatMath::Atan2Rad(RetreatDir.Y, RetreatDir.X), FixedDt, 4.5f);
 			}
 			break;
 		}
@@ -528,7 +544,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 	{
 		float SinVal = 0.0f;
 		float CosVal = 1.0f;
-		FMath::SinCos(&SinVal, &CosVal, Squads[SqIdx].FacingRad);
+		WSFFloatMath::SinCosRad(Squads[SqIdx].FacingRad, SinVal, CosVal);
 		SquadCosSin[SqIdx] = FVector2f(CosVal, SinVal);
 	}
 
@@ -545,7 +561,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 		if (Units.StaggerTimer[UnitIdx] > 0.0f)
 		{
 			Units.StaggerTimer[UnitIdx] = FMath::Max(0.0f, Units.StaggerTimer[UnitIdx] - FixedDt);
-			Units.Vel2D[UnitIdx] *= FMath::Exp(-3.0f * FixedDt);
+			Units.Vel2D[UnitIdx] *= WSFFloatMath::ExpDecayFactor(3.0f, FixedDt);
 			Units.AnimState[UnitIdx] = EWSFUnitAnimState::Stagger;
 			continue;
 		}
@@ -652,7 +668,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 					const float StopDist = Units.AttackRange[UnitIdx] * 0.72f;
 					if (!bHoldWithVanguard && BestTargetDistSq > (StopDist * StopDist))
 					{
-						const FWSFFlowField25D& Flow = bIsLeft ? LeftToRightFlowField : RightToLeftFlowField;
+						const FWSFFlowField25D& Flow = NavigationGroups[0].Flow(bIsLeft);
 						const FVector2f FlowVec = Flow.IsValidForField(BattleField) ? Flow.SampleFlowVector(BattleField, CurPos) : FVector2f::ZeroVector;
 						const FVector2f DirectVec = (BestTargetPos - CurPos).GetSafeNormal();
 						DesiredDir = (!FlowVec.IsNearlyZero() && BestTargetDistSq > 160000.0f)
@@ -710,7 +726,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 						if (Units.bAlive[NeighborIdx] && Units.FactionId[NeighborIdx] != UnitFaction)
 						{
 							const float EDistSq = FVector2f::DistSquared(CurPos, Units.Pos2D[NeighborIdx]);
-							if (EDistSq < ClosestEnemyDistSq)
+							if (EDistSq < ClosestEnemyDistSq && ObstacleField.CanInteractLocally(BattleField, CurPos, Units.Pos2D[NeighborIdx]))
 							{
 								ClosestEnemyDistSq = EDistSq;
 								ClosestEnemy = NeighborIdx;
@@ -721,7 +737,12 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 					if (ClosestEnemy != INDEX_NONE)
 					{
 						bEngagingLocalEnemy = true;
-						const float DesiredContact = (Units.Radius[UnitIdx] + Units.Radius[ClosestEnemy] + Units.AttackRange[UnitIdx] * 0.55f);
+						// 已形成速度的全军冲锋要冲至接触面，若按普通近战距离刹车，
+						// 会在两个圆盘相碰前耗尽速度，无法触发冲击与驻定反制。
+						const bool bCharging = bIsCavalry && FactionCmd == EWSFMacroCommandType::AllOutCharge
+							&& Units.Vel2D[UnitIdx].SizeSquared() > FMath::Square(85.0f);
+						const float DesiredContact = Units.Radius[UnitIdx] + Units.Radius[ClosestEnemy]
+							+ (bCharging ? 0.0f : Units.AttackRange[UnitIdx] * 0.55f);
 						if (ClosestEnemyDistSq > (DesiredContact * DesiredContact))
 						{
 							DesiredDir = (Units.Pos2D[ClosestEnemy] - CurPos).GetSafeNormal();
@@ -729,7 +750,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 						else
 						{
 							DesiredDir = FVector2f::ZeroVector;
-							Units.FacingRad[UnitIdx] = FMath::Atan2(
+							Units.FacingRad[UnitIdx] = WSFFloatMath::Atan2Rad(
 								Units.Pos2D[ClosestEnemy].Y - CurPos.Y,
 								Units.Pos2D[ClosestEnemy].X - CurPos.X);
 						}
@@ -742,7 +763,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 					{
 						const float DistToSlot = FMath::Sqrt(DistToSlotSq);
 						const FVector2f SlotDir = ToSlot / DistToSlot;
-						const FWSFFlowField25D& Flow = bIsLeft ? LeftToRightFlowField : RightToLeftFlowField;
+						const FWSFFlowField25D& Flow = NavigationGroups[Squad.NavigationGroup].Flow(bIsLeft);
 
 						// Blend flow-field navigation when slot or squad anchor crosses terrain obstacles
 						if (DistToSlot > 260.0f && Flow.IsValidForField(BattleField) && FactionCmd != EWSFMacroCommandType::SoundRetreat)
@@ -781,7 +802,11 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 			if (TerrainPalette.IsValidIndex(Cell.TerrainPaletteIndex) && TerrainPalette[Cell.TerrainPaletteIndex] != nullptr)
 			{
 				const float TraversalCost = TerrainPalette[Cell.TerrainPaletteIndex]->GetTraversalCostForMoveType(MoveTypeTag, 1.0f);
-				EnvironmentSpeedMult *= (TraversalCost > 0.05f) ? (1.0f / TraversalCost) : 0.35f;
+				// 已被洪水或热更新地表包围的单位可自行退出，进入禁行区由最终几何裁剪拦截。
+				if (TraversalCost > 0.0f)
+				{
+					EnvironmentSpeedMult *= 1.0f / TraversalCost;
+				}
 			}
 
 			const FWSFCellElementState& CellElem = GetCellElement(CurCellCoord);
@@ -829,7 +854,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 		{
 			Units.FacingRad[UnitIdx] = WSFBattleSimInternal::InterpAngleRad(
 				Units.FacingRad[UnitIdx],
-				FMath::Atan2(Units.Vel2D[UnitIdx].Y, Units.Vel2D[UnitIdx].X),
+				WSFFloatMath::Atan2Rad(Units.Vel2D[UnitIdx].Y, Units.Vel2D[UnitIdx].X),
 				FixedDt,
 				9.0f);
 
@@ -861,7 +886,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 		}
 	}
 
-	SpatialHash.Rebuild(Units.Pos2D);
+	SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
 
 	// 4. Pairwise Circle Collision & StarCraft II Push Rules + Charge Momentum vs Bracing
 	const float HeroFallenShock = ActiveRuleConfig ? ActiveRuleConfig->HeroFallenArmyMoraleShock : 24.0f;
@@ -988,7 +1013,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 	{
 		if (Iter > 0)
 		{
-			SpatialHash.Rebuild(Units.Pos2D);
+			SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
 		}
 
 		for (int32 UnitI = 0; UnitI < Units.NumUnits; ++UnitI)
@@ -999,10 +1024,10 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 			}
 
 			const float RadiusI = Units.Radius[UnitI];
-			const float MaxSearchRadius = RadiusI + 80.0f;
+			// 按双方真实半径查询，不能假定后生成单位的半径不超过某个常量。
 
 			QueryNeighborScratch.Reset();
-			SpatialHash.QueryRadius(Units.Pos2D[UnitI], MaxSearchRadius, Units.Pos2D, QueryNeighborScratch, UnitI);
+			SpatialHash.QueryOverlappingDiscs(Units.Pos2D[UnitI], RadiusI, Units.Pos2D, Units.Radius, QueryNeighborScratch, UnitI);
 
 			for (int32 UnitJ : QueryNeighborScratch)
 			{
@@ -1017,7 +1042,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 				const float MinDist = RadiusI + Units.Radius[UnitJ];
 				const float DistSq = Delta.SizeSquared();
 
-				if (DistSq >= (MinDist * MinDist))
+				if (DistSq >= (MinDist * MinDist) || !ObstacleField.CanInteractLocally(BattleField, PosI, PosJ))
 				{
 					continue;
 				}
@@ -1032,7 +1057,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 				else
 				{
 					const float FallbackAngle = static_cast<float>((UnitI * 73 + UnitJ * 37) % 360) * (UE_PI / 180.0f);
-					Normal = FVector2f(FMath::Cos(FallbackAngle), FMath::Sin(FallbackAngle));
+					Normal = FVector2f(WSFFloatMath::CosRad(FallbackAngle), WSFFloatMath::SinRad(FallbackAngle));
 				}
 
 				const float Overlap = MinDist - Dist;
@@ -1251,85 +1276,39 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 		}
 	}
 
-	// 5. Enforce Battlefield World Bounds, SC2 Cliffs/Ramps, Dynamic Obstacles, and Deep Unfrozen Water
-	auto IsWorldPosPassableFromCell = [this](FIntPoint PrevCell, FVector2f CandidatePos) -> bool
-	{
-		if (!BattleField.IsValidGrid())
-		{
-			return true;
-		}
-		const FIntPoint NextCell = BattleField.WorldToCell(CandidatePos);
-		if (!BattleField.IsValidCell(NextCell))
-		{
-			return false;
-		}
-
-		const FWSFBattleCell& DestCell = BattleField.GetCell(NextCell);
-		if (IsCellBlockedForGround(NextCell.X, NextCell.Y))
-		{
-			return false;
-		}
-
-		if (NextCell == PrevCell || !BattleField.IsValidCell(PrevCell))
-		{
-			return true;
-		}
-
-		const int32 DX = FMath::Abs(NextCell.X - PrevCell.X);
-		const int32 DY = FMath::Abs(NextCell.Y - PrevCell.Y);
-		if (DX <= 1 && DY <= 1)
-		{
-			return BattleField.CanTraverseBetweenAdjacentCells(
-				PrevCell.X,
-				PrevCell.Y,
-				NextCell.X,
-				NextCell.Y,
-				WSFBattleSimInternal::DefaultMaxClimbDelta);
-		}
-
-		const FWSFBattleCell& SrcCell = BattleField.GetCell(PrevCell);
-		return FMath::Abs(DestCell.BaseHeight - SrcCell.BaseHeight) <= WSFBattleSimInternal::DefaultMaxClimbDelta;
-	};
-
+	// 5. 将主动移动、击退与双向推挤的总位移一次性扫掠，禁止跳过薄墙或禁行格。
 	for (int32 UnitIdx = 0; UnitIdx < Units.NumUnits; ++UnitIdx)
 	{
 		if (!Units.bAlive[UnitIdx])
 		{
 			continue;
 		}
-
-		const float R = Units.Radius[UnitIdx];
-		FVector2f Candidate = Units.Pos2D[UnitIdx];
-		Candidate.X = FMath::Clamp(Candidate.X, FieldMin.X + R, FMath::Max(FieldMin.X + R, FieldMax.X - R));
-		Candidate.Y = FMath::Clamp(Candidate.Y, FieldMin.Y + R, FMath::Max(FieldMin.Y + R, FieldMax.Y - R));
-
-		const FVector2f PrevPos = Units.PrevPos2D[UnitIdx];
-		const FIntPoint PrevCell = BattleField.WorldToCell(PrevPos);
-
-		// Allow escape if previous cell itself became blocked; otherwise strictly enforce SC2 cliff/obstacle passability
-		const bool bPrevCellValidAndBlocked = BattleField.IsValidCell(PrevCell) && IsCellBlockedForGround(PrevCell.X, PrevCell.Y);
-		if (!bPrevCellValidAndBlocked && !IsWorldPosPassableFromCell(PrevCell, Candidate))
+		FWSFNavTerrainCostProfile Costs;
+		FWSFMovementBodySpec Body = GetMovementBody(UnitIdx, Costs);
+		const FVector2f Start = Units.PrevPos2D[UnitIdx];
+		const FVector2f Delta = Units.Pos2D[UnitIdx] - Start;
+		if (!ObstacleField.IsFree(BattleField, Start, Body))
 		{
-			const FVector2f SlideX(Candidate.X, PrevPos.Y);
-			const FVector2f SlideY(PrevPos.X, Candidate.Y);
-
-			if (IsWorldPosPassableFromCell(PrevCell, SlideX))
+			// 洪水、破冰或热改配表可能令原地失效。退出时仍保留边界、形状和坡度约束。
+			Costs.ExternalCellCostPenalties = {};
+			if (!ObstacleField.IsFree(BattleField, Start, Body))
 			{
-				Candidate = SlideX;
-				Units.Vel2D[UnitIdx].Y = 0.0f;
-			}
-			else if (IsWorldPosPassableFromCell(PrevCell, SlideY))
-			{
-				Candidate = SlideY;
-				Units.Vel2D[UnitIdx].X = 0.0f;
-			}
-			else
-			{
-				Candidate = PrevPos;
-				Units.Vel2D[UnitIdx] = FVector2f::ZeroVector;
+				Costs.PaletteTraversalCosts = {};
 			}
 		}
-
-		Units.Pos2D[UnitIdx] = Candidate;
+		const FVector2f Allowed = ObstacleField.ClipMotion(BattleField, Start, Delta, Body);
+		Units.Pos2D[UnitIdx] = Start + Allowed;
+		if (Allowed != Delta)
+		{
+			// 只消除指向障碍的速度分量，保留沿墙运动和下一帧的主动转向。
+			const FVector2f Blocked = Delta - Allowed;
+			const float LenSq = Blocked.SizeSquared();
+			if (LenSq > SMALL_NUMBER)
+			{
+				Units.Vel2D[UnitIdx] -= Blocked * (FMath::Max(0.0f, FVector2f::DotProduct(Units.Vel2D[UnitIdx], Blocked)) / LenSq);
+			}
+		}
 	}
 }
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT

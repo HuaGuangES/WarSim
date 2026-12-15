@@ -68,7 +68,6 @@ private:
 		bool bRebuildGroundCollision,
 		bool bUpdateWaterGeometry);
 
-	void BuildNightIlluminationGrid(const FWSFBattleSimulation& Simulation);
 	float ComputeCellVisualGroundHeight(
 		const FWSFBattleSimulation& Simulation,
 		const FWSFBattleField25D& Field,
@@ -93,9 +92,6 @@ private:
 	float ShadingRefreshAccumulator = 0.0f;
 	float VisualPulseTimeSeconds = 0.0f;
 	bool bHasBuiltTopology = false;
-
-	/** Cached per-cell illumination [0..1] splatted during Midnight night battles. */
-	TArray<float> CachedCellLightBuffer;
 
 	/** Cached per-cell water height snapshot to detect active flood automata changes cleanly. */
 	TArray<float> CachedWaterDepthSnapshot;

@@ -144,11 +144,14 @@ private:
 	{
 		int32 GridWidth = 0;
 		int32 GridHeight = 0;
-		uint64 GeometryRevision = 0;
-		int32 RadiusTenthsMm = 0;
-		int32 BottomClearanceTenthsMm = 0;
-		int32 BodyHeightTenthsMm = 0;
-		int32 MaxClimbHeightTenthsMm = 0;
+		float CellSize = 0.0f;
+		FVector2f Origin2D = FVector2f::ZeroVector;
+		uint64 GeometryHash = 0;
+		// 净空取决于精确相切边界。不同体型即使只差不足 0.01cm，也不能复用同一份结果。
+		float Radius = 0.0f;
+		float BottomClearance = 0.0f;
+		float BodyHeight = 0.0f;
+		float MaxClimbHeightDelta = 0.0f;
 		uint64 PaletteClimbScalesHash = 0;
 		uint8 BlockingLayerMask = 0;
 
@@ -156,11 +159,13 @@ private:
 		{
 			return GridWidth == Other.GridWidth
 				&& GridHeight == Other.GridHeight
-				&& GeometryRevision == Other.GeometryRevision
-				&& RadiusTenthsMm == Other.RadiusTenthsMm
-				&& BottomClearanceTenthsMm == Other.BottomClearanceTenthsMm
-				&& BodyHeightTenthsMm == Other.BodyHeightTenthsMm
-				&& MaxClimbHeightTenthsMm == Other.MaxClimbHeightTenthsMm
+				&& CellSize == Other.CellSize
+				&& Origin2D == Other.Origin2D
+				&& GeometryHash == Other.GeometryHash
+				&& Radius == Other.Radius
+				&& BottomClearance == Other.BottomClearance
+				&& BodyHeight == Other.BodyHeight
+				&& MaxClimbHeightDelta == Other.MaxClimbHeightDelta
 				&& PaletteClimbScalesHash == Other.PaletteClimbScalesHash
 				&& BlockingLayerMask == Other.BlockingLayerMask;
 		}

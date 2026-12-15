@@ -1,7 +1,11 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Simulation/WSFBattleSimulation.h"
+#include "Determinism/WSFFloatDeterminism.h"
 #include "Simulation/WSFBattleSimulationInternal.h"
+
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
+
 
 namespace WSFBattleFormationInternal
 {
@@ -102,7 +106,7 @@ namespace WSFBattleFormationInternal
 
 		float SinFacing = 0.0f;
 		float CosFacing = 1.0f;
-		FMath::SinCos(&SinFacing, &CosFacing, Squad.FacingRad);
+		WSFFloatMath::SinCosRad(Squad.FacingRad, SinFacing, CosFacing);
 
 		const float SafeMaxX = FMath::Max(ClampMin.X, ClampMax.X);
 		const float SafeMaxY = FMath::Max(ClampMin.Y, ClampMax.Y);
@@ -117,8 +121,12 @@ namespace WSFBattleFormationInternal
 			const int32 SlotIdx = FMath::Clamp(Units.SlotIndexInSquad[UnitIdx], 0, Squad.LocalSlotOffsets.Num() - 1);
 			FVector2f MemberPos = AnchorPos
 				+ WSFBattleSimInternal::RotateVector2D(Squad.LocalSlotOffsets[SlotIdx], CosFacing, SinFacing);
-			MemberPos.X = FMath::Clamp(MemberPos.X, ClampMin.X, SafeMaxX);
-			MemberPos.Y = FMath::Clamp(MemberPos.Y, ClampMin.Y, SafeMaxY);
+			// 部署区已留出 80cm，超出部分再按单位实际半径内缩。
+			const float Extra = FMath::Max(0.0f, Units.Radius[UnitIdx] - 80.0f);
+			const float PadX = FMath::Min(Extra, (SafeMaxX - ClampMin.X) * 0.5f);
+			const float PadY = FMath::Min(Extra, (SafeMaxY - ClampMin.Y) * 0.5f);
+			MemberPos.X = FMath::Clamp(MemberPos.X, ClampMin.X + PadX, SafeMaxX - PadX);
+			MemberPos.Y = FMath::Clamp(MemberPos.Y, ClampMin.Y + PadY, SafeMaxY - PadY);
 
 			Units.Pos2D[UnitIdx] = MemberPos;
 			Units.PrevPos2D[UnitIdx] = MemberPos;
@@ -293,3 +301,5 @@ bool FWSFBattleSimulation::SetSquadFormation(FWSFSquadId SquadId, EWSFFormationT
 
 	return true;
 }
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT

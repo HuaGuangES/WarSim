@@ -1,9 +1,13 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "AI/WSFBattleAIDirector.h"
+#include "Determinism/WSFFloatDeterminism.h"
 
 #include "Simulation/WSFBattleSimulation.h"
 #include "Skills/WSFSkillDataAsset.h"
+
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
+
 
 namespace WSFBattleAIInternal
 {
@@ -78,8 +82,8 @@ namespace WSFBattleAIInternal
 		return CurrentCommand;
 	}
 
-	/** Finds the highest-value visible enemy squad cluster (or enemy hero duel target) within CastRangeSq of HeroPos. */
-	static int32 FindBestSkillTargetCluster(
+	/** 优先选择施法范围内人数最多的已暴露军团，无合格军团时才考虑敌方武将。 */
+	static bool FindSkillTarget(
 		const FWSFBattleSimulation& Simulation,
 		FWSFFactionId ControlledFaction,
 		FVector2f HeroPos,
@@ -93,7 +97,7 @@ namespace WSFBattleAIInternal
 		for (const FWSFSquadRuntime& EnemySquad : Simulation.GetSquads())
 		{
 			if (EnemySquad.FactionId == ControlledFaction
-				|| EnemySquad.AliveCount < 6
+				|| EnemySquad.AliveCount < 12
 				|| !EnemySquad.bVisibleToEnemy)
 			{
 				continue;
@@ -109,7 +113,7 @@ namespace WSFBattleAIInternal
 			}
 		}
 
-		// Fallback check for enemy hero duel engagement when no squad cluster was found
+		// 军团目标须达到人数门槛。残局武将独立判断，不将武将折算为虚构的士兵人数。
 		if (BestClusterWeight == 0)
 		{
 			const FWSFUnitSoA& Units = Simulation.GetUnits();
@@ -120,17 +124,17 @@ namespace WSFBattleAIInternal
 					&& Units.bAlive[EnemyHero.UnitSoAIndex])
 				{
 					const FVector2f EnemyHeroPos = Units.Pos2D[EnemyHero.UnitSoAIndex];
-					if (bInfiniteRange || FVector2f::DistSquared(HeroPos, EnemyHeroPos) <= CastRangeSq)
+					if ((bInfiniteRange || FVector2f::DistSquared(HeroPos, EnemyHeroPos) <= CastRangeSq)
+						&& Simulation.IsPositionVisibleToFaction(EnemyHeroPos, ControlledFaction))
 					{
-						BestClusterWeight = 10;
 						OutBestClusterPos = EnemyHeroPos;
-						break;
+						return true;
 					}
 				}
 			}
 		}
 
-		return BestClusterWeight;
+		return BestClusterWeight > 0;
 	}
 }
 
@@ -225,7 +229,7 @@ void FWSFDefaultBattleAIDirector::EvaluateAndIssueOrders(
 			const float CastRangeSq = EffectiveCastRange * EffectiveCastRange;
 
 			FVector2f BestClusterPos = HeroPos;
-			const int32 BestClusterWeight = WSFBattleAIInternal::FindBestSkillTargetCluster(
+			const bool bFoundTarget = WSFBattleAIInternal::FindSkillTarget(
 				Simulation,
 				ControlledFaction,
 				HeroPos,
@@ -233,7 +237,7 @@ void FWSFDefaultBattleAIDirector::EvaluateAndIssueOrders(
 				CastRangeSq,
 				BestClusterPos);
 
-			if (BestClusterWeight >= 12)
+			if (bFoundTarget)
 			{
 				if (Simulation.TryCastHeroSkill(Hero.HeroId, SlotIdx, BestClusterPos, nullptr))
 				{
@@ -244,3 +248,5 @@ void FWSFDefaultBattleAIDirector::EvaluateAndIssueOrders(
 		}
 	}
 }
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT

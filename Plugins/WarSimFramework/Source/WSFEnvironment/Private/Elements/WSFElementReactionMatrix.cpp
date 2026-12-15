@@ -1,12 +1,16 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Elements/WSFElementReactionMatrix.h"
+#include "Determinism/WSFFloatDeterminism.h"
 
 #include "HAL/UnrealMemory.h"
 #include "Misc/ScopeExit.h"
 #include "Tags/WSFEnvironmentTags.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFElementReactionMatrix)
+
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
+
 
 namespace WSFElementsInternal
 {
@@ -372,7 +376,7 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 	TArrayView<FWSFCellElementState> ElementCells,
 	const FWSFBattleEnvironmentState& EnvState,
 	TConstArrayView<TObjectPtr<UWSFTerrainProfile>> TerrainPalette,
-	FRandomStream& RandomStream,
+	FWSFDeterministicRng& RandomStream,
 	const FWSFElementalStepParams& Params,
 	bool& bOutVisualChanged,
 	bool& bOutTopologyChanged)
@@ -530,7 +534,7 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 					const float DiagonalMult = (NeighborDX[DirIdx] != 0 && NeighborDY[DirIdx] != 0) ? 0.7071f : 1.0f;
 					const float IgniteProb = BaseIgniteChance * DiagonalMult * WindSpreadMult * WetnessFireMult;
 
-					if (IgniteProb > 0.0f && RandomStream.FRand() < IgniteProb)
+					if (IgniteProb > 0.0f && RandomStream.NextFloat01() < IgniteProb)
 					{
 						const uint8 IgniteType = bHasOil ? 2 : 1;
 						ScratchNextElementBuffer[NeighborIdx] = FMath::Max(ScratchNextElementBuffer[NeighborIdx], IgniteType);
@@ -635,3 +639,5 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 		bOutTopologyChanged = true;
 	}
 }
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT

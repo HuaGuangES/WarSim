@@ -8,7 +8,7 @@
 #include "Containers/ArrayView.h"
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Hydrology/WSFHydrologySolver.h"
-#include "Math/RandomStream.h"
+#include "Determinism/WSFDeterministicRng.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "Weather/WSFWeatherSystem.h"
 #include "WSFBattleEnvironmentState.h"
@@ -198,6 +198,6 @@ public:
 		const FWSFBattleField25D& Field,
 		const FWSFBattleEnvironmentState& EnvState,
 		TConstArrayView<TObjectPtr<UWSFTerrainProfile>> TerrainPalette,
-		FRandomStream& RandomStream,
+		FWSFDeterministicRng& RandomStream,
 		float DownwindFireSpreadBoost = 2.5f);
 };

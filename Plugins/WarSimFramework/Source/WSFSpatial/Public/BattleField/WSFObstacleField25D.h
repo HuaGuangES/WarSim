@@ -22,6 +22,15 @@ USTRUCT(BlueprintType)
 struct WSFSPATIAL_API FWSFObstacleId
 {
 	GENERATED_BODY()
+
+	/** 对象池槽位或静态编号，INDEX_NONE 表示无效。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|ID")
+	int32 Value = INDEX_NONE;
+
+	/** 静态编号使用第 0 代，动态槽位从第 1 代起，每次回收后递增。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|ID")
+	int32 Generation = 0;
+
 	WSF_IMPLEMENT_ID_HANDLE_BODY(FWSFObstacleId)
 };
 
@@ -290,6 +299,8 @@ public:
 	}
 
 	FORCEINLINE uint64 GetGeometryRevision() const { return GeometryRevision; }
+	/** 净空缓存按几何内容区分同版本的不同场景。地形高程或调色板变化后须调用 RebuildFromField。 */
+	FORCEINLINE uint64 GetClearanceGeometryHash() const { return ClearanceGeometryHash; }
 	FORCEINLINE int32 GetNumObstacles() const { return Obstacles.NumAlive(); }
 	FORCEINLINE TConstArrayView<FWSFBarrierSegment25D> GetBarriers() const { return Barriers; }
 
@@ -413,6 +424,9 @@ private:
 	float CachedMinSlopeBarrierHeightStep = 25.0f;
 	FVector2f Origin2D = FVector2f::ZeroVector;
 	uint64 GeometryRevision = 0;
+	/** 全量重建时记录地形指纹。仅增删障碍时复用该值，无需再次扫描高度场。 */
+	uint64 ClearanceTerrainHash = 0;
+	uint64 ClearanceGeometryHash = 0;
 
 	TWSFGenerationalArena<FWSFObstacleShape25D, FWSFObstacleId> Obstacles;
 	TArray<FWSFObstacleId> AliveObstacleHandles;

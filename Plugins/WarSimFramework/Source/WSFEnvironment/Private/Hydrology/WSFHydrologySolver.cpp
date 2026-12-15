@@ -188,7 +188,9 @@ void FWSFHydrologySolver::StepHydrology(
 	}
 
 	const bool bFreezingCold = (EnvState.AmbientColdness >= Config.FreezingColdThreshold);
-	const bool bWarmAmbient = (EnvState.AmbientColdness < 0.15f);
+	// 回暖时无火源的水库也必须解冻，否则决堤只能拆掉坝体，冰封水体依然无法外流。
+	// 保留冻结与解冻之间的温差，避免临界温度附近反复切换通行状态。
+	const bool bWarmAmbient = !bFreezingCold && EnvState.AmbientColdness < 0.15f;
 
 	static constexpr int32 NeighborDX[8] = { 1, -1, 0, 0, 1, 1, -1, -1 };
 	static constexpr int32 NeighborDY[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
@@ -216,9 +218,10 @@ void FWSFHydrologySolver::StepHydrology(
 			}
 			else if (Elem.bFrozenSurface)
 			{
-				bool bShouldMelt = bCellHasActiveHeat || (Depth <= KINDA_SMALL_NUMBER);
+				bool bShouldMelt = bWarmAmbient || bCellHasActiveHeat || Depth <= KINDA_SMALL_NUMBER;
 
-				if (!bShouldMelt && bWarmAmbient)
+				// 温度介于两个阈值之间时，仍可借邻格火光局部化冰。
+				if (!bShouldMelt && !bFreezingCold)
 				{
 					for (int32 DirIdx = 0; DirIdx < 8; ++DirIdx)
 					{

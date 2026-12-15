@@ -7,6 +7,9 @@
 #include "Containers/StringConv.h"
 #include "Misc/StringBuilder.h"
 
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
+
+
 void FWSFChecksum::AddBytes(const void* Data, SIZE_T NumBytes)
 {
 	if (Data == nullptr || NumBytes == 0)
@@ -132,3 +135,5 @@ uint64 FWSFChecksum::Finalize() const
 {
 	return FWSFDeterministicRng::SplitMix64(HashState);
 }
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT

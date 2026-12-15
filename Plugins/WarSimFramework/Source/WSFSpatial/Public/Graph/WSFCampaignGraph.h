@@ -24,6 +24,15 @@ USTRUCT(BlueprintType)
 struct WSFSPATIAL_API FWSFGraphNodeId
 {
 	GENERATED_BODY()
+
+	/** 对象池槽位或静态编号，INDEX_NONE 表示无效。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|ID")
+	int32 Value = INDEX_NONE;
+
+	/** 静态编号使用第 0 代，动态槽位从第 1 代起，每次回收后递增。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|ID")
+	int32 Generation = 0;
+
 	WSF_IMPLEMENT_ID_HANDLE_BODY(FWSFGraphNodeId)
 };
 

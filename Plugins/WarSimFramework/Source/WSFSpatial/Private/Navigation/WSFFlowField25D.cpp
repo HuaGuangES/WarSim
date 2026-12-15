@@ -515,6 +515,40 @@ void FWSFFlowField25D::GenerateFlowField(
 	// 第五阶段：沿积分梯度下降方向生成防贴墙归一化 2D 导向矢量 FlowVectors
 	FVector2f* RESTRICT FlowData = FlowVectors.GetData();
 
+	// 正交方向和 45° 对角方向已由邻接检测覆盖。其余角度的梯度可能恰好扫过两条
+	// 合法连线之间的细障碍，按足迹逐格检查到主轴下一格中心线为止的实际扫掠。
+	auto IsSteeringCorridorClear = [&](int32 FX, int32 FY, FVector2f Steering) -> bool
+	{
+		const float AbsX = FMath::Abs(Steering.X);
+		const float AbsY = FMath::Abs(Steering.Y);
+		if (!CostParams.ObstacleField || CostParams.ObstacleField->GetNumObstacles() == 0
+			|| AbsX == 0.0f || AbsY == 0.0f || AbsX == AbsY)
+		{
+			return true;
+		}
+
+		FWSFMovementBodySpec Probe;
+		Probe.Radius = FMath::Max(0.0f, CostParams.ObstacleProbeRadius);
+		Probe.BottomClearance = CostParams.UnitBottomClearance;
+		Probe.BodyHeight = CostParams.UnitBodyHeight;
+		Probe.BlockingLayerMask = CostParams.ObstacleBlockingLayerMask;
+		Probe.MaxClimbHeightDelta = CostParams.MaxClimbHeightDelta;
+		Probe.TerrainCostProfile = &CostParams.TerrainCosts;
+		const FVector2f Step = Steering * (Field.CellSize / FMath::Max(AbsX, AbsY));
+		for (int32 SubY = 0; SubY < ClearanceK; ++SubY)
+		{
+			for (int32 SubX = 0; SubX < ClearanceK; ++SubX)
+			{
+				const FVector2f Start = Field.CellToWorldCenter(FX + SubX, FY + SubY);
+				if (!CostParams.ObstacleField->IsCorridorClear(Field, Start, Start + Step, Probe))
+				{
+					return false;
+				}
+			}
+		}
+		return true;
+	};
+
 	for (int32 Y = 0; Y <= MaxAnchorY; ++Y)
 	{
 		const int32 RowOffset = Y * GridWidth;
@@ -569,6 +603,9 @@ void FWSFFlowField25D::GenerateFlowField(
 			// 同步检索 8 邻域最速合法下降方向（处理仅对角出口或局部鞍点）
 			float BestDescentDelta = 0.0f;
 			FVector2f BestNeighborDir = FVector2f::ZeroVector;
+			// 两条正交边均可走，不代表其合成方向可走。复用下方通过侧翼和步进
+			// 校验的下降邻居，只有对应象限的对角边也合法时才接纳双轴梯度。
+			bool bSteeringAllowed = GradX == 0.0f || GradY == 0.0f;
 
 			for (int32 Dir = 0; Dir < 8; ++Dir)
 			{
@@ -605,6 +642,10 @@ void FWSFFlowField25D::GenerateFlowField(
 					{
 						continue;
 					}
+					if (GradX * DX > 0.0f && GradY * DY > 0.0f)
+					{
+						bSteeringAllowed = true;
+					}
 				}
 
 				const float InvDist = 1.0f / NeighborStepDist[Dir];
@@ -618,7 +659,9 @@ void FWSFFlowField25D::GenerateFlowField(
 
 			const FVector2f Steering(GradX, GradY);
 			const float SteeringLenSq = Steering.SizeSquared();
-			if (SteeringLenSq > KINDA_SMALL_NUMBER && (BestDescentDelta <= 0.0f || FVector2f::DotProduct(Steering, BestNeighborDir) > 0.0f))
+			if (bSteeringAllowed && SteeringLenSq > KINDA_SMALL_NUMBER
+				&& FVector2f::DotProduct(Steering, BestNeighborDir) > 0.0f
+				&& IsSteeringCorridorClear(X, Y, Steering))
 			{
 				FlowData[CenterIndex] = WSFFlowFieldInternal::NormalizeDeterministic2D(Steering);
 			}

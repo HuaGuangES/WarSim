@@ -1,11 +1,15 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "WSFBattleWorldSubsystem.h"
+#include "Determinism/WSFFloatDeterminism.h"
 
 #include "Engine/World.h"
 #include "Stats/Stats.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFBattleWorldSubsystem)
+
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
+
 
 void UWSFBattleWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
@@ -188,3 +192,5 @@ void UWSFBattleWorldSubsystem::Tick(float DeltaTime)
 		OnBattleFinished.Broadcast(Simulation.GetSettlementResult());
 	}
 }
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT

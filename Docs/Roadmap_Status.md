@@ -1,7 +1,7 @@
 # WarSim & WarSimFramework — 研发进度与跨端交接看板
 
-> 最后更新：2026-12-15
-> 当前状态：**第 1 站 `WSFCore` 已封板，`WSFSpatial` 已完成正交物理碰撞通道提纯、纯连续 2.5D 高度场重构（彻底解除 `CliffLevel`/`bIsRamp` 阶梯平面束缚）及“兵种坡角上限 × 地表抓地力一维缩放系数”三系统统一落地（12/12 自动化测试全绿），待制作人继续 `WSFSpatial` Review 收尾或封板进入第 2 站 `WSFEnvironment`。**
+> 最后更新：2026-12-16
+> 当前状态：`codex/review-fixes` 分支已完成 12 项审查问题修复。Win64 Development 编译通过，M1 + M2 共 25 项无头测试全部通过。待实机复核并确认 `WSFSpatial` 封板。
 
 ---
 
@@ -42,12 +42,14 @@
 
 ---
 
-## 2. 现有自动化测试回归基线（12 / 12 全绿）
+## 2. 现有自动化测试回归基线（25 / 25 全绿）
+
+2026-12-16 本地审查分支完成句柄反射、源码审计覆盖、跨场净空缓存、流场导向、正交通道、动态造障、异构推挤、兵种通行、冰封决堤、烟雾和火把视野、残局 AI 修复。战斗和环境分别使用确定性随机流，旧种子的具体战况可能变化。
 
 每次核心重构或模块打磨后，均须保持以下测试套件 100% `Result={Success}`（并随打磨继续扩充新用例）：
 1. `WarSim.M1.CoreClockAndAttributes`
 2. `WarSim.M1.CoreDeterminismHandlesAndTagModifiers`（`WSFCore` 确定性随机流、跨架构纯多项式三角函数、UTF-8 状态指纹、世代对象池、引用计数标签与限时/覆写修饰器测试）
-3. `WarSim.M1.PluginPurityAndDeterminismAudit`（插件 10 模块零 `/Game/` 硬编码污染 + 已封板仿真模块零 `libm` 超越函数与零 `FRandomStream` 源码静态合规看门狗门禁）
+3. `WarSim.M1.PluginPurityAndDeterminismAudit`（插件 10 模块零 `/Game/` 硬编码污染 + 六个仿真模块的禁用函数、浮点作用域及扫描覆盖校验）
 4. `WarSim.M1.BattleField25DAndFlowField`
 5. `WarSim.M1.ObstacleShapesAndTacticalPathfinder`（新增：三维 `[BottomZ, TopZ]` 矮拒马/悬空门楣地面与弹道过滤、悬崖相切净空、`ClipMotion` 斜墙/悬崖滑移裁剪、`CanInteractLocally` 隔崖隔离、流场骑缝门楣身高联动、连续半径 A* 窄缝/绕沼泽平滑及动态障碍三态逃逸搜索测试）
 6. `WarSim.M1.SpatialHash2000Units`
@@ -57,14 +59,30 @@
 10. `WarSim.M2.DualTrajectoryAndMidnightIllumination`
 11. `WarSim.M2.FullDemoScenario1600Units`
 12. `WarSim.M2.Environment4SubSolversToggleAndRay25D`
+13. `WarSim.M1.HandleReflectionAndSaveGame`
+14. `WarSim.M1.SpatialRegression.ClearanceCache`
+15. `WarSim.M1.SpatialRegression.FlowSteering`
+16. `WarSim.M1.SpatialRegression.InteractionPrefix`
+17. `WarSim.M2.DynamicObstaclePlacement`
+18. `WarSim.M2.HeterogeneousPushOrder`
+19. `WarSim.M2.PerTroopTraversal`
+20. `WarSim.M2.ThinWallAndLargeDeployment`
+21. `WarSim.M2.AIHeroFallback`
+22. `WarSim.M2.ThawAndBreach`
+23. `WarSim.M2.TorchAndSmokeVisibility`
+24. `WarSim.M2.SameSeedInputReplay`
+25. `WarSim.M2.FullDurationSettlementAndReferences`
+
+长局测试使用小型战场，验证 2700 帧超时结算和人数守恒。无头命令额外传入 `-NullRHI -WSFTestGC` 时在第 1800 帧执行全量垃圾回收并验证资产存活。本次已启用。1600 人 Demo 仍使用独立的短时回归。
 
 ---
 
 ## 3. 当前激活任务（无缝接力点）
 
-### 当前节点：继续 `WSFSpatial` Review 收尾 $\rightarrow$ 封板进入第 2 站 `WSFEnvironment`
-1. 继续审阅 `WSFSpatial` 剩余文件（`WSFObstacleField25D` 下半部分、`WSFFlowField25D`、`WSFTacticalPathfinder25D`、`WSFSpatialHash2D`、`WSFCityGrid2D`、`WSFCampaignGraph`）；
-2. 确认无误后将 `WSFSpatial` 正式封板，并进入 **`WSFEnvironment`**（`Terrain / Hydrology / Weather / Elements` 四子域确定性加固、中文注释汉化与封板审计），以及后续在 `WSFBattle::Kinematics / Combat` 打磨站将 `ClipMotion` / `CanInteractLocally` / `RaycastBattleFieldAndShapes3D` / `PlanEscape` 接入实战管线。
+### 当前节点
+
+1. 在 PIE 中核对 F3 分兵种流场、F5 动态火光、寒潮后决堤及全军冲锋接触表现，复核 1600 人场景帧耗时。
+2. 完成 `WSFSpatial` 最终审阅后，由制作人决定封板与进入 `WSFEnvironment` 的时间。跨架构重放尚待独立平台验证。
 
 ---
 

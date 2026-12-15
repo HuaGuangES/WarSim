@@ -65,12 +65,12 @@ flowchart TD
 
 ### 3.1 `WSFCore` & `WSFSpatial`（底座与三大空间模型）
 - **`WSFCore`（零业务概念纯核心）**：
-  - 强类型 64 位世代句柄代码生成宏（`WSF_IMPLEMENT_ID_HANDLE_BODY` / `WSF_IMPLEMENT_RAW_ID_HANDLE_BODY`，具体业务句柄全部按领域就近声明于上层模块）与防 ABA 悬垂引用的确定性保序对象池 `TWSFGenerationalArena`。
+  - 强类型 64 位世代句柄。各领域的反射句柄直接声明 `Value` 和 `Generation` 两个可存档的属性，`WSF_IMPLEMENT_ID_HANDLE_BODY` 只复用普通 C++ 方法。纯 C++ 句柄使用 `WSF_IMPLEMENT_RAW_ID_HANDLE_BODY`。对象池 `TWSFGenerationalArena` 按世代拒绝已回收槽位的旧引用。
   - 跨架构纯多项式 IEEE-754 浮点数学库 `WSFFloatMath`、双流确定性随机源 `FWSFDeterministicRng`（PCG32 + SplitMix64）、64-bit FNV-1a 规范化 UTF-8 状态指纹 `FWSFChecksum`，以及 30Hz 纯整数逻辑帧时钟 / 大地图日程时钟。
   - 确定性引用计数 Tag 账本（`FWSFTagCountLedger`）、按字典序（`LexicalLess`）有序存储的资源账本与六阶段七运算限时属性修饰器管线（`Base -> FlatAdd -> PercentAdd -> FinalMultiply -> FinalFlatAdd -> ClampMin/ClampMax -> Override`）。
 - **`WSFSpatial`（零业务耦合空间算法层）**：
-  - **战术战场与亚格三维障碍屏障场（`FWSFBattleField25D` & `FWSFObstacleField25D`）**：单层连续可形变高度场 + 星际 2 式离散悬崖层级（`CliffLevel`）与斜坡（`bIsRamp`）、精确 2D 网格 DDA（Amanatides & Woo）视线遮挡 `RaycastHeightField25D`；叠加带三维高度区间 `[BottomZ, TopZ]` 的亚格圆柱/有向箱体障碍（`FWSFObstacleId`）与扁平 CSR 悬崖屏障桶，提供 100% 多线程只读安全的 `IsFree` / `IsCorridorClear` / `ClipMotion`（防坠崖与切向滑墙）/ `CanInteractLocally`（二维前缀和 $O(1)$ 隔墙隔崖推挤隔离）与统一三维射线求交 `RaycastBattleFieldAndShapes3D`。
-  - **双轨战术导航与异构空间哈希（`FWSFFlowField25D`、`FWSFTacticalPathfinder25D` & `FWSFSpatialHash2D`）**：宏观大军团走支持 `KxK` 多格净空、多地形代价与三维形状身高过滤的 2.5D 流场；单骑武将/攻城器械/动态障碍挤出走连续半径 A*（含代价感知折线平滑）与单向退出 Dijkstra 逃逸搜索（`PlanEscape`）；邻域检索采用常规兵种与巨型攻城器械不相交双层分桶、100% `ParallelFor` 并行只读安全的零堆分配 2D 空间哈希。
+  - **战术战场与障碍场**。单层连续可形变高度场 `FWSFBattleField25D` 以相邻格高差、兵种坡度与地表抓地力判定通行。地表遮挡使用逐格 DDA。障碍场 `FWSFObstacleField25D` 支持带高度区间的圆柱、箱体（可带圆角）和胶囊体，独立配置移动、投射物、视线和自定义通道。局部交互前缀和保守覆盖所有通道。地形高程或调色板索引修改后须调用 `RebuildFromField` 更新屏障和净空指纹。
+  - **双轨战术导航与异构空间哈希（`FWSFFlowField25D`、`FWSFTacticalPathfinder25D` & `FWSFSpatialHash2D`）**：宏观大军团走支持 `KxK` 多格净空、多地形代价与三维形状身高过滤的 2.5D 流场；单骑武将/攻城器械/动态障碍挤出走连续半径 A*（含代价感知折线平滑）与单向退出 Dijkstra 逃逸搜索（`PlanEscapeFromShape` / `PlanEscapeToTargetField`）；邻域检索采用常规兵种与巨型攻城器械不相交双层分桶、`ParallelFor` 并行只读安全的零堆分配 2D 空间哈希。
   - **城池建设（`FWSFCityGrid2D`）**：单层 2D 离散网格，按 `BuildingInstanceId` 有序存储占地记录，支持 90° 旋转摆放检测与 Chebyshev 邻接加成扫描。
   - **点线拓扑图（`FWSFCampaignGraph`）**：采用纯空间节点句柄 `FWSFGraphNodeId` 与整型分组 `OwnerGroupId`，支持按道路地形标签定制行动代价/水陆禁行、有向边顺逆流回调与关隘阻断感知的可采纳确定性 A* 寻路。
 
@@ -78,7 +78,7 @@ flowchart TD
 对外通过 `FWSFEnvironmentSimulator` 暴露统一的 `Step5Hz` 与环境修改原语，内部含 `FWSFEnvironmentSolverToggles` 独立开关及 4 个解耦子域：
 1. **`Terrain/`（地形与高程形变）**：`UWSFTerrainProfile` 通行/防御/隐蔽/可燃配置，`FWSFTerrainDeformSolver` 弹坑/土垒形变与动态城门/水坝阻挡改写。
 2. **`Hydrology/`（水体漫灌与冰封破冰）**：`FWSFHydrologySolver` 多子步质量守恒洪水演进（默认 4 子步 `0.36` 扩散系数满足 `<= 0.40` Jacobi 稳定界）、严寒浅水结冰（`bFrozenSurface`）、巨石/烈火破冰坠河区域解算。
-3. **`Weather/`（天气风场与昼夜照明）**：`UWSFWeatherProfile`、`FWSFWeatherSystem` 标准天气状态迁移、二维风矢量、以及 `O(Cells + Torches)` 高速子夜动态照明场构建器（单局开战锁定 `FixedTimeOfDay`，子夜执行“火光即视野”）。
+3. **`Weather/`（天气风场与昼夜照明）**。开战时锁定 `FixedTimeOfDayNormalized`。仿真层统一生成夜间光照网格，固定光源半径 6 格，存活持炬单位半径 520cm。模型、地形、索敌和 F5 共用光照结果，近身夜视按观察方补充。远程索敌沿视线逐格检查浓烟。
 4. **`Elements/`（地表物理化学反应）**：`UWSFElementReactionMatrix`、`FWSFElementalSurfaceSolver` 双缓冲顺风火势蔓延、火油助燃、水火化浓烟遮蔽、暴雨软化泥沼与焦土不可复燃退化。
 
 ### 3.3 `WSFUnit`（“一重两轻”数据契约层）
@@ -89,7 +89,7 @@ flowchart TD
 ### 3.4 `WSFBattle`（从单文件巨石拆解为 6 个高内聚子系统）
 - **`Rules/`（`WSFBattleContracts.h`）**：`UWSFBattleRuleConfig` 可热调软规则资产与单局输入/输出契约。
 - **`Formation/`**：方阵/锋矢/疏阵几何槽位排布、战前部署区边界校验与原地变阵。
-- **`Kinematics/`**：2.5D 动态代价流场刷新、主将随军压阵纪律与受围检测、坡度/涉水移速修正、SC2 友军重骑穿阵侧滑分流与驻定长枪 95% 接地抗冲截停。
+- **`Kinematics/`**。按移动标签与最大爬坡高差分组复用双向流场。兵种坡角默认值 -1 沿用 150cm 高差，地表抓地力默认 1，非正通行代价禁止进入。推挤按双层空间哈希检索相交圆盘，隔障交互使用 `CanInteractLocally`，最终位移经 `ClipMotion` 裁剪。动态造障按单位顺序预留逃逸出口，任一单位无合法落点时取消本次放置。
 - **`Combat/`**：高低差双轨三维弹道（`RaycastHeightField25D` 平射棱线/盾墙遮挡 vs 抛物线越障）、子夜火光索敌、背面/侧翼受击倍率、以及按方阵初始编制人数 `1 / InitialCount` 归一化的士气拉锯与主将压阵稳军心光环。
 - **`Skills/`**：战前军师技与战中武将技统一多轨时间轴执行器（受击覆盖率封顶士气震慑、环境联动、原机位顿帧压暗）。
 - **`AI/`**：`IWSFBattleAIDirector` 可插拔战术 AI 接口与默认演义对手 AI 实现（含开场技能预热窗口与战术目标评估）。
@@ -99,9 +99,13 @@ flowchart TD
 - **`WSFSandbox`**：承载战术测试 HUD、实时改规则/变天/刷兵抽屉，以及 **`FWSFBattleVisualDebugger` 五层快捷键透视层**（支持键盘 `F1~F5` 或右上角 Sandbox 抽屉按钮开关）：
   - **`F1`**：单位 2.5D 碰撞体积圆、朝向箭头与驻定/冲锋/受围/硬直质量态染色；
   - **`F2`**：军团锚点、阵型目标槽位点与单兵归位弹簧牵引线；
-  - **`F3`**：2.5D 流场寻路方向箭头、SC2 斜坡通行格与悬崖/水坝阻挡框；
+  - **`F3`** 选中军团所在通行组的流场方向、坡度和阻挡格。
   - **`F4`**：三维平射/抛射实时弹道轨迹线、单兵索敌连线与有效射程圈；
   - **`F5`**：子夜篝火/火海/火把营动态照明热力网格与夜战视野边界。
+
+### 3.6 回归与确定性边界
+
+六个仿真模块的头文件和实现文件均接受禁用函数扫描，实现文件还检查确定性浮点作用域。开局种子派生两条独立的 `FWSFDeterministicRng` 流，分别用于战斗与环境。相同输入的逐帧回归覆盖同一平台的双实例，跨平台一致性仍需多架构实测。
 
 ---
 

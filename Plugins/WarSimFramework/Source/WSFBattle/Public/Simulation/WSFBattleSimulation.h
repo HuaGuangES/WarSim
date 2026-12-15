@@ -9,7 +9,7 @@
 #include "Data/WSFHeroTypes.h"
 #include "Data/WSFTroopTypes.h"
 #include "Elements/WSFElementReactionMatrix.h"
-#include "Math/RandomStream.h"
+#include "Determinism/WSFDeterministicRng.h"
 #include "Navigation/WSFFlowField25D.h"
 #include "Skills/WSFSkillDataAsset.h"
 #include "SpatialHash/WSFSpatialHash2D.h"
@@ -120,6 +120,9 @@ struct WSFBATTLE_API FWSFSquadRuntime
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	FGameplayTag MovementTypeTag;
+
+	/** 仿真内部索引，指向同移动类型、同坡度上限共享的导航数据。 */
+	int32 NavigationGroup = 0;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	EWSFFormationType Formation = EWSFFormationType::CloseLine;
@@ -351,17 +354,32 @@ public:
 	bool CanCastHeroSkill(FWSFHeroId HeroId, int32 SkillSlotIndex, FString* OutFailReason = nullptr) const;
 	bool TryCastHeroSkill(FWSFHeroId HeroId, int32 SkillSlotIndex, FVector2f TargetWorldPos2D, FString* OutFailReason = nullptr);
 
-	// --- Live Playtest Sandbox Mutators ---
+	/** 在旧场中为受影响单位预留合法退出点。任一单位无路可退时整次放置不生效。 */
+	bool TryPlaceObstacle(const FWSFObstacleShape25D& Candidate);
+
+	// 局内操作由技能、场景初始化和开发调试共用。
 	void SandboxSetTimeOfDayNormalized(float NewTimeOfDayNormalized);
 	void SandboxSetWeatherAndWind(FGameplayTag WeatherTag, FVector2f WindDir, float WindStrength, float Wetness, float Coldness);
-	FWSFSquadId SandboxSpawnSquad(const FWSFSquadSpawnSnapshot& Snapshot, const FWSFTroopTableRow& TroopRow);
-	void SandboxApplySurfaceElementCircle(FVector2f Center2D, float Radius, EWSFBuiltinElementType Element, int32 DurationTicks);
-	void SandboxDeformTerrainCircle(FVector2f Center2D, float Radius, float HeightDelta);
-	void SandboxBreachObstacleRect(FVector2f WorldMin, FVector2f WorldMax);
+	FWSFSquadId SpawnSquad(const FWSFSquadSpawnSnapshot& Snapshot, const FWSFTroopTableRow& TroopRow);
+	void ApplySurfaceElementCircle(FVector2f Center2D, float Radius, EWSFBuiltinElementType Element, int32 DurationTicks);
+	void DeformTerrainCircle(FVector2f Center2D, float Radius, float HeightDelta);
+	void BreachObstacleRect(FVector2f WorldMin, FVector2f WorldMax);
 
-	// --- Read-Only State Accessors for WSFBattleView, WSFSandbox Visual Debugger & Tests ---
+	// 兼容已有宿主的沙盒入口。正式仿真、技能与新版调试面板统一调用上方的领域接口。
+	FWSFSquadId SandboxSpawnSquad(const FWSFSquadSpawnSnapshot& Snapshot, const FWSFTroopTableRow& Row)
+	{
+		return SpawnSquad(Snapshot, Row);
+	}
+	void SandboxApplySurfaceElementCircle(FVector2f Center, float Radius, EWSFBuiltinElementType Element, int32 Ticks)
+	{
+		ApplySurfaceElementCircle(Center, Radius, Element, Ticks);
+	}
+	void SandboxDeformTerrainCircle(FVector2f Center, float Radius, float Delta) { DeformTerrainCircle(Center, Radius, Delta); }
+	void SandboxBreachObstacleRect(FVector2f Min, FVector2f Max) { BreachObstacleRect(Min, Max); }
+
+	// 供表现、调试工具与自动化测试读取的战场状态。
 	EWSFBattlePhase GetPhase() const { return CurrentPhase; }
-	float GetElapsedCombatSeconds() const { return ElapsedCombatSeconds; }
+	float GetElapsedCombatSeconds() const { return static_cast<float>(ElapsedCombatSeconds); }
 	float GetRemainingCombatSeconds() const;
 	const FWSFBattleField25D& GetBattleField() const { return BattleField; }
 	FWSFBattleField25D& GetBattleFieldMutable() { ++TerrainRenderRevision; bFlowFieldsDirty = true; return BattleField; }
@@ -388,14 +406,21 @@ public:
 	{
 		return EnvironmentSimulator.GetCellElementMutable(BattleField.GetCellIndex(CellX, CellY));
 	}
-	FORCEINLINE bool IsWorldPosIlluminated(FVector2f WorldPos2D, float LightSourceRadiusCells = 6.0f) const
+	/** 夜战固定光源按格计算，移动火把按世界厘米计算。战斗、地表和调试层读取同一份光照。 */
+	static constexpr float StaticLightRadiusCells = 6.0f;
+	static constexpr float TorchRadiusCm = 520.0f;
+	float GetCellLight(int32 CellIndex) const
 	{
-		return FWSFWeatherSystem::IsWorldPosIlluminated(
-			BattleField,
-			EnvironmentSimulator.GetElementCells(),
-			WorldPos2D,
-			Environment.IsNightBattle(),
-			LightSourceRadiusCells);
+		return CellLight.IsValidIndex(CellIndex) ? CellLight[CellIndex] : 0.0f;
+	}
+	bool IsWorldPosIlluminated(FVector2f WorldPos2D, float LightSourceRadiusCells = StaticLightRadiusCells) const;
+	/** 阵营共享视野供军团决策、模型和铭牌使用。单兵发射时还要检查自身的视距与烟雾。 */
+	bool IsPositionVisibleToFaction(FVector2f Position, FWSFFactionId Observer) const;
+	/** 无军团编制的主将保留独立近身夜视，但不向周围发光。 */
+	float GetHeroNightVisionRadius() const { return 900.0f * FMath::Max(0.1f, Environment.GlobalVisionMultiplier); }
+	float GetNightVisionRadius(const FWSFSquadRuntime& Squad) const
+	{
+		return Squad.NightVisionRadius * FMath::Max(0.1f, Environment.GlobalVisionMultiplier);
 	}
 	const TArray<TObjectPtr<UWSFTerrainProfile>>& GetTerrainPalette() const { return TerrainPalette; }
 	const UWSFBattleRuleConfig* GetRuleConfig() const { return ActiveRuleConfig; }
@@ -406,8 +431,10 @@ public:
 	const TArray<FWSFHeroBattleRuntime>& GetHeroes() const { return Heroes; }
 	const TArray<FWSFProjectileInstance>& GetProjectiles() const { return Projectiles; }
 	const TArray<FWSFActiveSkillExecution>& GetActiveSkills() const { return ActiveSkills; }
-	const FWSFFlowField25D& GetLeftToRightFlowField() const { return LeftToRightFlowField; }
-	const FWSFFlowField25D& GetRightToLeftFlowField() const { return RightToLeftFlowField; }
+	/** 调试层按所选军团读取实际通行组，未选中时展示左侧默认流场。 */
+	const FWSFFlowField25D& GetSquadFlowField(FWSFSquadId Id) const;
+	const FWSFFlowField25D& GetLeftToRightFlowField() const { return NavigationGroups[0].ToRight; }
+	const FWSFFlowField25D& GetRightToLeftFlowField() const { return NavigationGroups[0].ToLeft; }
 	const FWSFBattleFeelFeedback& GetFeelFeedback() const { return FeelFeedback; }
 	const FWSFBattleResult& GetSettlementResult() const { return FinalResult; }
 
@@ -422,6 +449,7 @@ public:
 private:
 	// --- Sub-Pipeline 1: Environment Bridge (Simulation/WSFBattleSimulation.cpp) ---
 	void StepEnvironmentAutomata(float EnvDt);
+	void RefreshVisibility(bool bForce = false);
 
 	// --- Sub-Pipeline 2: Skill Timelines (Skills/WSFBattleSkillExecutor.cpp) ---
 	void StepActiveSkillTimelines(float FixedDt);
@@ -445,11 +473,19 @@ private:
 	FWSFFactionId LeftFactionId;
 	FWSFFactionId RightFactionId;
 
-	FRandomStream RandomStream;
+	FWSFDeterministicRng RandomStream;
+	/** 火势蔓延单独取样，避免战斗索敌次数改变天气演进的随机序列。 */
+	FWSFDeterministicRng EnvironmentRandomStream;
 	FWSFBattleField25D BattleField;
 	FWSFObstacleField25D ObstacleField;
 	FWSFBattleEnvironmentState Environment;
 	FWSFEnvironmentSimulator EnvironmentSimulator;
+	// 光照快照仅在地表光源或存活持炬者位置变化时重绘。两个数组在逻辑帧间复用。
+	TArray<float> CellLight;
+	TArray<FVector2f> TorchPositions;
+	uint32 LightTerrainRevision = 0;
+	bool bLightGridAtNight = false;
+	bool bInFixedTick = false;
 	TUniquePtr<IWSFBattleAIDirector> OpponentAIDirector;
 
 	TObjectPtr<UWSFBattleRuleConfig> ActiveRuleConfig = nullptr;
@@ -463,8 +499,22 @@ private:
 	TArray<FWSFActiveSkillExecution> ActiveSkills;
 
 	FWSFSpatialHash2D SpatialHash;
-	FWSFFlowField25D LeftToRightFlowField;
-	FWSFFlowField25D RightToLeftFlowField;
+	/** 按首次出现顺序分组。只持有数组，查询时才构造视图，避免重建后留下悬垂引用。 */
+	struct FNavigationGroup
+	{
+		FGameplayTag MoveType;
+		float MaxClimb = 150.0f;
+		TArray<float> PaletteCosts;
+		FWSFFlowField25D ToRight;
+		FWSFFlowField25D ToLeft;
+		const FWSFFlowField25D& Flow(bool bLeft) const { return bLeft ? ToRight : ToLeft; }
+	};
+	TArray<FNavigationGroup> NavigationGroups;
+	TArray<float> PaletteClimbScales;
+	int32 RegisterNavigationGroup(const FWSFTroopTableRow& TroopRow);
+	void RefreshNavigationCosts();
+	FWSFNavTerrainCostProfile GetNavigationCosts(int32 GroupIndex) const;
+	FWSFMovementBodySpec GetMovementBody(int32 UnitIdx, FWSFNavTerrainCostProfile& Costs) const;
 	TArray<int32> QueryNeighborScratch;
 
 	EWSFMacroCommandType LeftMacroCommand = EWSFMacroCommandType::AdvanceAndEngage;
@@ -472,8 +522,9 @@ private:
 	float LeftCommandCooldown = 0.0f;
 	float RightCommandCooldown = 0.0f;
 
-	float ElapsedCombatSeconds = 0.0f;
-	float PursuitElapsedSeconds = 0.0f;
+	// 双精度累积以避免 30Hz 单精度步长在 2700 帧时仍未达到 90 秒。
+	double ElapsedCombatSeconds = 0.0;
+	double PursuitElapsedSeconds = 0.0;
 	float EnvironmentStepAccumulator = 0.0f;
 	float FlowFieldRefreshAccumulator = 0.0f;
 	bool bFlowFieldsDirty = true;

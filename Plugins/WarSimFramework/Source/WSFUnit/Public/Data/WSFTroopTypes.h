@@ -63,6 +63,10 @@ struct WSFUNIT_API FWSFTroopTableRow : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Movement")
 	FGameplayTag MovementTypeTag;
 
+	/** 最大可通行坡角。负数沿用旧战场的 150cm 高差上限，保证已有配表行为兼容。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Movement", meta = (ClampMin = "-1", ClampMax = "85"))
+	float MaxWalkableSlopeDegrees = -1.0f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Combat", meta = (ClampMin = "1.0"))
 	float MaxHealth = 100.0f;
 

@@ -1,8 +1,12 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Skills/WSFSkillDataAsset.h"
+#include "Determinism/WSFFloatDeterminism.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFSkillDataAsset)
+
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
+
 
 bool UWSFSkillDataAsset::IsAllowedInPhase(const FGameplayTag& PhaseTag) const
 {
@@ -25,3 +29,5 @@ void UWSFSkillDataAsset::SortTracksByTime()
 	EnvironmentTrack.Sort(SortByTime);
 	FeelTrack.Sort(SortByTime);
 }
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT

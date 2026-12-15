@@ -1,6 +1,10 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Tags/WSFEnvironmentTags.h"
+#include "Determinism/WSFFloatDeterminism.h"
+
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
+
 
 namespace WSFTags::Terrain
 {
@@ -30,3 +34,5 @@ namespace WSFTags::Weather
 	UE_DEFINE_GAMEPLAY_TAG_COMMENT(FreezingSnow, "WSF.Weather.FreezingSnow", "严寒暴雪：环境温度降至冰点以下，触发浅水河道结冰");
 	UE_DEFINE_GAMEPLAY_TAG_COMMENT(DenseFog,     "WSF.Weather.DenseFog",     "迷雾锁江：全局大幅压缩双方基础索敌视野半径");
 }
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT

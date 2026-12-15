@@ -7,7 +7,7 @@
 #include "Containers/ArrayView.h"
 #include "Engine/DataAsset.h"
 #include "GameplayTagContainer.h"
-#include "Math/RandomStream.h"
+#include "Determinism/WSFDeterministicRng.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "WSFBattleEnvironmentState.h"
 #include "WSFEnvironmentTypes.h"
@@ -165,7 +165,7 @@ public:
 		TArrayView<FWSFCellElementState> ElementCells,
 		const FWSFBattleEnvironmentState& EnvState,
 		TConstArrayView<TObjectPtr<UWSFTerrainProfile>> TerrainPalette,
-		FRandomStream& RandomStream,
+		FWSFDeterministicRng& RandomStream,
 		const FWSFElementalStepParams& Params,
 		bool& bOutVisualChanged,
 		bool& bOutTopologyChanged);

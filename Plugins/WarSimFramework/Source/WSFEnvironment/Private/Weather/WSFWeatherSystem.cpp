@@ -1,11 +1,16 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Weather/WSFWeatherSystem.h"
+#include "Determinism/WSFFloatDeterminism.h"
 
+#include "Elements/WSFElementReactionMatrix.h"
 #include "HAL/UnrealMemory.h"
 #include "Tags/WSFEnvironmentTags.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFWeatherSystem)
+
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
+
 
 namespace WSFWeatherInternal
 {
@@ -293,7 +298,7 @@ void FWSFWeatherSystem::BuildIlluminationGrid(
 		}
 	}
 
-	// 2. O(Torches) splat for mobile torch-bearing units
+	// 每个存活持炬者贡献一片光照。超大格子内火把可能离格心超过半径，所在格始终可见。
 	if (DynamicTorchRadiusCm > KINDA_SMALL_NUMBER)
 	{
 		for (const FVector2f& TorchPos : DynamicTorchPositions)
@@ -304,6 +309,11 @@ void FWSFWeatherSystem::BuildIlluminationGrid(
 				DynamicTorchRadiusCm,
 				1.0f,
 				LightData);
+			const FIntPoint TorchCell = Field.WorldToCell(TorchPos);
+			if (Field.IsValidCell(TorchCell))
+			{
+				LightData[Field.GetCellIndex(TorchCell)] = 1.0f;
+			}
 		}
 	}
 }
@@ -359,3 +369,71 @@ bool FWSFWeatherSystem::IsWorldPosIlluminated(
 
 	return false;
 }
+
+bool FWSFWeatherSystem::IsSightBlockedBySmoke(
+	const FWSFBattleField25D& Field,
+	TConstArrayView<FWSFCellElementState> ElementCells,
+	FVector2f Start,
+	FVector2f End)
+{
+	FIntPoint Cell = Field.WorldToCell(Start);
+	const FIntPoint Target = Field.WorldToCell(End);
+	if (!Field.IsValidCell(Cell) || !Field.IsValidCell(Target) || ElementCells.Num() < Field.GetNumCells())
+	{
+		return false;
+	}
+
+	auto BlocksSight = [&](int32 X, int32 Y)
+	{
+		const FWSFCellElementState& Elem = ElementCells[Field.GetCellIndex(X, Y)];
+		return Elem.bObscuredBySmoke && Elem.ElementIndex != static_cast<uint8>(EWSFBuiltinElementType::Fire);
+	};
+
+	// 用两轴距下一条格线的距离交叉相乘比较进入时刻，避免零方向除法。
+	// 只在尚未抵达目标的轴上前进，起终点和单格宽的烟带均参与判定。
+	const int32 StepX = Target.X > Cell.X ? 1 : -1;
+	const int32 StepY = Target.Y > Cell.Y ? 1 : -1;
+	const double DX = FMath::Abs(static_cast<double>(End.X) - Start.X);
+	const double DY = FMath::Abs(static_cast<double>(End.Y) - Start.Y);
+	for (;;)
+	{
+		if (BlocksSight(Cell.X, Cell.Y))
+		{
+			return true;
+		}
+		if (Cell == Target)
+		{
+			return false;
+		}
+		if (Cell.X == Target.X)
+		{
+			Cell.Y += StepY;
+			continue;
+		}
+		if (Cell.Y == Target.Y)
+		{
+			Cell.X += StepX;
+			continue;
+		}
+
+		const double EdgeX = Field.Origin2D.X + static_cast<double>(Cell.X + (StepX > 0)) * Field.CellSize;
+		const double EdgeY = Field.Origin2D.Y + static_cast<double>(Cell.Y + (StepY > 0)) * Field.CellSize;
+		const double CrossX = FMath::Abs(EdgeX - Start.X) * DY;
+		const double CrossY = FMath::Abs(EdgeY - Start.Y) * DX;
+		// 射线恰穿格角时，两侧同时有烟才算封住对角缝隙。
+		if (CrossX == CrossY && BlocksSight(Cell.X + StepX, Cell.Y) && BlocksSight(Cell.X, Cell.Y + StepY))
+		{
+			return true;
+		}
+		if (CrossX <= CrossY)
+		{
+			Cell.X += StepX;
+		}
+		if (CrossY <= CrossX)
+		{
+			Cell.Y += StepY;
+		}
+	}
+}
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT

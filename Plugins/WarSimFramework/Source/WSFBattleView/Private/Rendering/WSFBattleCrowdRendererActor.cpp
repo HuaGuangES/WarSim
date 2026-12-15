@@ -476,14 +476,10 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 		const int32 SquadIdx = Units.SquadIndex[UnitIdx];
 		const FWSFSquadRuntime* ParentSquad = Squads.IsValidIndex(SquadIdx) ? &Squads[SquadIdx] : nullptr;
 
-		// Midnight "Light = Vision": hide distant unilluminated enemy units outside night vision & torchlight
-		if (bIsNight && !bIsLeftSide)
+		// 以当前逻辑位置查询夜间视野，插值只用于渲染，防止目标经过光照边缘时闪烁。
+		if (bIsNight && !bIsLeftSide && !Simulation.IsPositionVisibleToFaction(Units.Pos2D[UnitIdx], LeftFaction))
 		{
-			const bool bSquadRevealed = ParentSquad ? ParentSquad->bVisibleToEnemy : false;
-			if (!bSquadRevealed && !Simulation.IsWorldPosIlluminated(InterpPos2D, 6.5f))
-			{
-				continue;
-			}
+			continue;
 		}
 
 		const float GroundZ = Field.IsValidGrid() ? Field.SampleGroundHeight(InterpPos2D) : 0.0f;
@@ -801,7 +797,7 @@ void AWSFBattleCrowdRendererActor::RenderSquadBanners(const FWSFBattleSimulation
 		}
 
 		const bool bIsLeftSide = (Squad.FactionId == LeftFaction);
-		if (bIsNight && !bIsLeftSide && !Squad.bVisibleToEnemy && !Simulation.IsWorldPosIlluminated(Squad.AnchorPos2D, 6.5f))
+		if (bIsNight && !bIsLeftSide && !Squad.bVisibleToEnemy)
 		{
 			continue;
 		}

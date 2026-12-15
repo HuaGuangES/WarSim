@@ -1,7 +1,11 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Simulation/WSFBattleSimulation.h"
+#include "Determinism/WSFFloatDeterminism.h"
 #include "Simulation/WSFBattleSimulationInternal.h"
+
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
+
 
 void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 {
@@ -69,7 +73,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		{
 			const int32 TargetSq = Units.SquadIndex[TargetIdx];
 			const float RefFacing = Squads.IsValidIndex(TargetSq) ? Squads[TargetSq].FacingRad : Units.FacingRad[TargetIdx];
-			const FVector2f TargetFacingVec(FMath::Cos(RefFacing), FMath::Sin(RefFacing));
+			const FVector2f TargetFacingVec(WSFFloatMath::CosRad(RefFacing), WSFFloatMath::SinRad(RefFacing));
 			const float DirDot = FVector2f::DotProduct(AttackDir, TargetFacingVec);
 			if (DirDot > 0.65f)
 			{
@@ -97,7 +101,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					1.0f);
 				const float VulnMult = FMath::Lerp(1.1f, SurroundStaggerMax, EncircleAlpha);
 				DirectionalDmgMult *= FMath::Lerp(1.0f, VulnMult, 0.45f);
-				if (!bIsRangedHit && Units.StaggerTimer[TargetIdx] <= 0.0f && RandomStream.FRand() < (0.14f * VulnMult))
+				if (!bIsRangedHit && Units.StaggerTimer[TargetIdx] <= 0.0f && RandomStream.NextFloat01() < (0.14f * VulnMult))
 				{
 					Units.StaggerTimer[TargetIdx] = 0.22f;
 				}
@@ -165,29 +169,20 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		}
 	};
 
-	auto CanRangedTargetUnitAtNight = [this, bNightBattle](int32 AttackerIdx, int32 TargetIdx, float DistSq) -> bool
+	// 夜间先检查视距和照明。即使目标已被照亮，昼夜均不能隔着浓烟锁定或维持锁定。
+	auto CanSeeRangedTarget = [this, bNightBattle](int32 AttackerIdx, int32 TargetIdx, float DistSq)
 	{
-		if (!bNightBattle)
+		const FVector2f Target = Units.Pos2D[TargetIdx];
+		if (bNightBattle && !IsWorldPosIlluminated(Target))
 		{
-			return true;
+			const float Vision = GetNightVisionRadius(Squads[Units.SquadIndex[AttackerIdx]]);
+			if (DistSq > FMath::Square(Vision))
+			{
+				return false;
+			}
 		}
-
-		const int32 AttackerSq = Units.SquadIndex[AttackerIdx];
-		const float BaseNightVision = Squads.IsValidIndex(AttackerSq) ? Squads[AttackerSq].NightVisionRadius : 900.0f;
-		const float EffectiveNightVision = BaseNightVision * FMath::Max(0.1f, Environment.GlobalVisionMultiplier);
-
-		if (DistSq <= (EffectiveNightVision * EffectiveNightVision))
-		{
-			return true;
-		}
-
-		// Midnight "Light = Vision" Rule: distant enemies beyond night vision radius are ONLY targetable
-		// if carrying a torch OR standing within an illuminated light/fire zone!
-		if (Units.bCarriesTorch[TargetIdx] != 0)
-		{
-			return true;
-		}
-		return IsWorldPosIlluminated(Units.Pos2D[TargetIdx], 6.0f);
+		return !FWSFWeatherSystem::IsSightBlockedBySmoke(
+			BattleField, EnvironmentSimulator.GetElementCells(), Units.Pos2D[AttackerIdx], Target);
 	};
 
 	// 1. Melee strikes, Ranged projectile launches & F4 live target tracking
@@ -232,7 +227,9 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					const float MaxKeepRange = (Trajectory == EWSFProjectileTrajectory::None)
 						? (Units.AttackRange[UnitIdx] + Units.Radius[UnitIdx] + Units.Radius[TrackedTarget] + 40.0f)
 						: (Units.AttackRange[UnitIdx] * (1.0f + MaxPotentialElevTiers * HighGroundRangePerCliff) * (1.0f + Environment.WindStrength * DownwindArcBonus) + 40.0f);
-					if (FVector2f::DistSquared(AttackerPos, Units.Pos2D[TrackedTarget]) > (MaxKeepRange * MaxKeepRange))
+					const float TrackedDistSq = FVector2f::DistSquared(AttackerPos, Units.Pos2D[TrackedTarget]);
+					if (TrackedDistSq > FMath::Square(MaxKeepRange)
+						|| (Trajectory != EWSFProjectileTrajectory::None && !CanSeeRangedTarget(UnitIdx, TrackedTarget, TrackedDistSq)))
 					{
 						Units.LastTargetUnitIndex[UnitIdx] = INDEX_NONE;
 					}
@@ -247,10 +244,10 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		{
 			// --- Melee Combat ---
 			const float BaseReach = Units.AttackRange[UnitIdx];
-			const float QueryReach = BaseReach + Units.Radius[UnitIdx] + 75.0f;
+			const float QueryReach = BaseReach + Units.Radius[UnitIdx];
 
 			QueryNeighborScratch.Reset();
-			SpatialHash.QueryRadius(AttackerPos, QueryReach, Units.Pos2D, QueryNeighborScratch, UnitIdx);
+			SpatialHash.QueryOverlappingDiscs(AttackerPos, QueryReach, Units.Pos2D, Units.Radius, QueryNeighborScratch, UnitIdx);
 
 			int32 PrimaryTarget = INDEX_NONE;
 			float PrimaryDistSq = MAX_FLT;
@@ -264,7 +261,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 
 				const float MaxStrikeDist = BaseReach + Units.Radius[UnitIdx] + Units.Radius[CandidateIdx];
 				const float DistSq = FVector2f::DistSquared(AttackerPos, Units.Pos2D[CandidateIdx]);
-				if (DistSq > (MaxStrikeDist * MaxStrikeDist))
+				if (DistSq > (MaxStrikeDist * MaxStrikeDist)
+					|| !ObstacleField.CanInteractLocally(BattleField, AttackerPos, Units.Pos2D[CandidateIdx]))
 				{
 					continue;
 				}
@@ -293,7 +291,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				const FVector2f ToPrimary = (Units.Pos2D[PrimaryTarget] - AttackerPos).GetSafeNormal();
 				if (!ToPrimary.IsNearlyZero())
 				{
-					Units.FacingRad[UnitIdx] = FMath::Atan2(ToPrimary.Y, ToPrimary.X);
+					Units.FacingRad[UnitIdx] = WSFFloatMath::Atan2Rad(ToPrimary.Y, ToPrimary.X);
 				}
 				Units.AnimState[UnitIdx] = EWSFUnitAnimState::Attack;
 				Units.AttackCooldown[UnitIdx] = Units.AttackInterval[UnitIdx];
@@ -347,7 +345,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 						if (FVector2f::DistSquared(AttackerPos, Units.Pos2D[CandidateIdx]) <= (MaxStrikeDist * MaxStrikeDist))
 						{
 							const FVector2f ToExtra = (Units.Pos2D[CandidateIdx] - AttackerPos).GetSafeNormal();
-							if (FVector2f::DotProduct(ToPrimary, ToExtra) >= 0.45f)
+							if (FVector2f::DotProduct(ToPrimary, ToExtra) >= 0.45f
+							&& ObstacleField.CanInteractLocally(BattleField, AttackerPos, Units.Pos2D[CandidateIdx]))
 							{
 								ApplyCombatDamageToUnit(UnitIdx, AttackerFaction, AttackerPos, CandidateIdx, ComputeMeleeDamageAgainst(CandidateIdx, 0.72f), false);
 								if (++ExtraCleaved >= 2)
@@ -391,11 +390,6 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					return;
 				}
 
-				if (!CanRangedTargetUnitAtNight(UnitIdx, CandidateIdx, DistSq))
-				{
-					return;
-				}
-
 				const FIntPoint TargetCellCoord = BattleField.WorldToCell(CandidatePos);
 				const float TargetBaseHeight = BattleField.IsValidCell(TargetCellCoord)
 					? BattleField.GetCell(TargetCellCoord).BaseHeight
@@ -413,7 +407,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					EffectiveRange *= (1.0f + WindAlign * Environment.WindStrength * DownwindArcBonus);
 				}
 
-				if (DistSq <= (EffectiveRange * EffectiveRange) && DistSq < ChosenTargetDistSq)
+				if (DistSq <= (EffectiveRange * EffectiveRange) && DistSq < ChosenTargetDistSq
+					&& CanSeeRangedTarget(UnitIdx, CandidateIdx, DistSq))
 				{
 					ChosenTargetDistSq = DistSq;
 					ChosenTarget = CandidateIdx;
@@ -428,7 +423,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					return;
 				}
 				const int32 NumMembers = EnemySquad.MemberUnitIndices.Num();
-				const int32 StartOffset = RandomStream.RandHelper(NumMembers);
+				const int32 StartOffset = RandomStream.RandRangeInt32(0, NumMembers - 1);
 				const int32 MaxChecks = FMath::Min(8, NumMembers);
 				for (int32 Check = 0; Check < MaxChecks; ++Check)
 				{
@@ -490,7 +485,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					3.0f);
 				const float ElevDmgBonus = 1.0f + FMath::Max(0.0f, ElevDeltaTiers) * HighGroundDmgPerCliff;
 
-				// Compute accuracy penalty from Low->High shooting, DenseSmoke occlusion, and terrain cover
+				// 浓烟已在索敌阶段拦截，仍可见的燃烧格保留原有散射惩罚。
 				float AccuracyPenalty = 0.0f;
 				if (ElevDeltaTiers < 0.0f)
 				{
@@ -515,17 +510,17 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 
 				// Lead moving target slightly & apply scatter proportional to AccuracyPenalty
 				FVector2f AimedXY = TargetPos + Units.Vel2D[ChosenTarget] * 0.25f;
-				if (AccuracyPenalty > 0.01f && RandomStream.FRand() < AccuracyPenalty)
+				if (AccuracyPenalty > 0.01f && RandomStream.NextFloat01() < AccuracyPenalty)
 				{
-					const float ScatterAngle = RandomStream.FRandRange(0.0f, UE_TWO_PI);
-					const float ScatterRadius = RandomStream.FRandRange(95.0f, 160.0f + 220.0f * AccuracyPenalty);
-					AimedXY += FVector2f(FMath::Cos(ScatterAngle), FMath::Sin(ScatterAngle)) * ScatterRadius;
+					const float ScatterAngle = RandomStream.RandRangeFloat(0.0f, UE_TWO_PI);
+					const float ScatterRadius = RandomStream.RandRangeFloat(95.0f, 160.0f + 220.0f * AccuracyPenalty);
+					AimedXY += FVector2f(WSFFloatMath::CosRad(ScatterAngle), WSFFloatMath::SinRad(ScatterAngle)) * ScatterRadius;
 				}
 
 				const FVector2f AimDir2D = (AimedXY - AttackerPos).GetSafeNormal();
 				if (!AimDir2D.IsNearlyZero())
 				{
-					Units.FacingRad[UnitIdx] = FMath::Atan2(AimDir2D.Y, AimDir2D.X);
+					Units.FacingRad[UnitIdx] = WSFFloatMath::Atan2Rad(AimDir2D.Y, AimDir2D.X);
 				}
 				Units.AnimState[UnitIdx] = EWSFUnitAnimState::Attack;
 				Units.AttackCooldown[UnitIdx] = Units.AttackInterval[UnitIdx];
@@ -725,7 +720,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 
 				if (Proj.ApplyElementIndex != 0)
 				{
-					SandboxApplySurfaceElementCircle(
+					ApplySurfaceElementCircle(
 						Units.Pos2D[HitEnemyIdx],
 						BattleField.CellSize * 0.7f,
 						static_cast<EWSFBuiltinElementType>(Proj.ApplyElementIndex),
@@ -839,7 +834,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				// 2. Apply surface element payload on impact
 				if (Proj.ApplyElementIndex != 0)
 				{
-					SandboxApplySurfaceElementCircle(
+					ApplySurfaceElementCircle(
 						ImpactXY,
 						FMath::Max(BattleField.CellSize * 0.8f, Proj.SplashRadius),
 						static_cast<EWSFBuiltinElementType>(Proj.ApplyElementIndex),
@@ -911,3 +906,5 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		return !Item.bActive;
 	}, EAllowShrinking::No);
 }
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT

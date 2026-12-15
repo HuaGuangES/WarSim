@@ -1,13 +1,18 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Simulation/WSFBattleSimulation.h"
+#include "Determinism/WSFFloatDeterminism.h"
 #include "Simulation/WSFBattleSimulationInternal.h"
 
 #include "HAL/UnrealMemory.h"
 #include "Internationalization/Internationalization.h"
+#include "Templates/UnrealTemplate.h"
 #include "UObject/Package.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFBattleSimulation)
+
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
+
 
 // ============================================================================
 // FWSFUnitSoA
@@ -95,6 +100,7 @@ int32 FWSFUnitSoA::AllocateUnit()
 FWSFBattleSimulation::FWSFBattleSimulation()
 	: OpponentAIDirector(MakeUnique<FWSFDefaultBattleAIDirector>())
 {
+	NavigationGroups.AddDefaulted();
 }
 
 void FWSFBattleSimulation::AddReferencedObjects(FReferenceCollector& Collector)
@@ -125,7 +131,8 @@ void FWSFBattleSimulation::InitializeBattle(
 	const UWSFElementReactionMatrix* InReactionMatrix)
 {
 	CurrentPhase = EWSFBattlePhase::EnvironmentSetup;
-	RandomStream.Initialize(InContext.RandomSeed);
+	RandomStream.Initialize(InContext.RandomSeed, 1);
+	EnvironmentRandomStream.Initialize(InContext.RandomSeed, 2);
 
 	LeftFactionId = InContext.LeftSideFactionId;
 	RightFactionId = InContext.RightSideFactionId;
@@ -152,7 +159,7 @@ void FWSFBattleSimulation::InitializeBattle(
 	}
 
 	ObstacleField.Reset();
-	ObstacleField.RebuildFromField(BattleField);
+	ObstacleField.RebuildFromField(BattleField, /*MinSlopeBarrierHeightStep=*/0.0f);
 
 	int32 ExpectedTotalUnits = InContext.ParticipatingHeroes.Num() + 64;
 	for (const FWSFSquadSpawnSnapshot& Snap : InContext.ParticipatingSquads)
@@ -191,8 +198,10 @@ void FWSFBattleSimulation::InitializeBattle(
 	SpatialHash.Initialize(BattleField.Origin2D, HashCellSize, HashCols, HashRows);
 	SpatialHash.ReserveAgents(FMath::Max(2048, ExpectedTotalUnits + 256));
 
-	LeftToRightFlowField.ReserveForGrid(BattleField.GridWidth, BattleField.GridHeight);
-	RightToLeftFlowField.ReserveForGrid(BattleField.GridWidth, BattleField.GridHeight);
+	// 第零组供无兵种的武将和默认调试图使用。重开时必须清除旧场景的流场与代价。
+	NavigationGroups.Reset();
+	NavigationGroups.AddDefaulted();
+	RefreshNavigationCosts();
 	EnvironmentSimulator.ReserveBuffers(BattleField.GetNumCells());
 	EnvironmentSimulator.RefreshHazardCosts(BattleField);
 	QueryNeighborScratch.Reserve(128);
@@ -204,7 +213,7 @@ void FWSFBattleSimulation::InitializeBattle(
 	for (const FWSFSquadSpawnSnapshot& Snapshot : InContext.ParticipatingSquads)
 	{
 		const FWSFTroopTableRow* FoundTroop = InTroopTable.Find(Snapshot.TroopRowName);
-		SandboxSpawnSquad(Snapshot, FoundTroop ? *FoundTroop : FallbackTroopRow);
+		SpawnSquad(Snapshot, FoundTroop ? *FoundTroop : FallbackTroopRow);
 	}
 
 	// 2. Spawn all participating Hero commanders as high-mass hero units (bIsHero = 1)
@@ -424,25 +433,121 @@ void FWSFBattleSimulation::InitializeBattle(
 	SpatialHash.Rebuild(Units.Pos2D);
 	CurrentPhase = EWSFBattlePhase::PreBattleDeployment;
 
-	// Update initial visibility flags for Midnight night battles
+	TorchPositions.Reserve(ExpectedTotalUnits);
+	RefreshVisibility(true);
+}
+
+bool FWSFBattleSimulation::IsWorldPosIlluminated(FVector2f WorldPos2D, float LightSourceRadiusCells) const
+{
+	if (!Environment.IsNightBattle())
+	{
+		return true;
+	}
+	const FIntPoint Cell = BattleField.WorldToCell(WorldPos2D);
+	if (!BattleField.IsValidCell(Cell) || LightSourceRadiusCells < 0.0f)
+	{
+		return false;
+	}
+	if (LightSourceRadiusCells == StaticLightRadiusCells)
+	{
+		return GetCellLight(BattleField.GetCellIndex(Cell)) > 0.0f;
+	}
+
+	// 保留外部调用者自定义固定光源半径的点查询；火把仍以相同格心和世界半径计算。
+	const FVector2f Center = BattleField.CellToWorldCenter(Cell);
+	for (const FVector2f& Torch : TorchPositions)
+	{
+		if (BattleField.WorldToCell(Torch) == Cell || FVector2f::DistSquared(Center, Torch) <= FMath::Square(TorchRadiusCm))
+		{
+			return true;
+		}
+	}
+	return FWSFWeatherSystem::IsWorldPosIlluminated(
+		BattleField, EnvironmentSimulator.GetElementCells(), WorldPos2D, true, LightSourceRadiusCells);
+}
+
+bool FWSFBattleSimulation::IsPositionVisibleToFaction(FVector2f Position, FWSFFactionId Observer) const
+{
+	if (IsWorldPosIlluminated(Position))
+	{
+		return true;
+	}
+	for (const FWSFSquadRuntime& Squad : Squads)
+	{
+		if (Squad.FactionId == Observer && Squad.AliveCount > 0
+			&& FVector2f::DistSquared(Position, Squad.AnchorPos2D) <= FMath::Square(GetNightVisionRadius(Squad)))
+		{
+			return true;
+		}
+	}
+	for (const FWSFHeroBattleRuntime& Hero : Heroes)
+	{
+		if (Hero.FactionId == Observer && Units.bAlive.IsValidIndex(Hero.UnitSoAIndex) && Units.bAlive[Hero.UnitSoAIndex]
+			&& FVector2f::DistSquared(Position, Units.Pos2D[Hero.UnitSoAIndex]) <= FMath::Square(GetHeroNightVisionRadius()))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void FWSFBattleSimulation::RefreshVisibility(bool bForce)
+{
+	const bool bNight = Environment.IsNightBattle();
+	bool bRebuild = bForce || bNight != bLightGridAtNight || CellLight.Num() != BattleField.GetNumCells()
+		|| (bNight && LightTerrainRevision != TerrainRenderRevision);
+
+	// 按单位顺序比对光源快照。未移动的军团、同一帧的多次查询均不重复铺光。
+	int32 TorchCount = 0;
+	if (bNight)
+	{
+		for (int32 Index = 0; Index < Units.NumUnits; ++Index)
+		{
+			if (!Units.bAlive[Index] || !Units.bCarriesTorch[Index])
+			{
+				continue;
+			}
+			if (!TorchPositions.IsValidIndex(TorchCount))
+			{
+				TorchPositions.Add(Units.Pos2D[Index]);
+				bRebuild = true;
+			}
+			else if (TorchPositions[TorchCount] != Units.Pos2D[Index])
+			{
+				TorchPositions[TorchCount] = Units.Pos2D[Index];
+				bRebuild = true;
+			}
+			++TorchCount;
+		}
+	}
+	if (TorchCount != TorchPositions.Num())
+	{
+		TorchPositions.SetNum(TorchCount, EAllowShrinking::No);
+		bRebuild = true;
+	}
+	if (bRebuild)
+	{
+		FWSFWeatherSystem::BuildIlluminationGrid(BattleField, EnvironmentSimulator.GetElementCells(), Environment,
+			TorchPositions, StaticLightRadiusCells, TorchRadiusCm, CellLight);
+		LightTerrainRevision = TerrainRenderRevision;
+		bLightGridAtNight = bNight;
+	}
+
+	// 批量完成可见性更新后再做索敌，避免前面的方阵读到后面方阵上一帧的标志。
 	for (FWSFSquadRuntime& Squad : Squads)
 	{
-		if (!Environment.IsNightBattle())
+		const FWSFFactionId Observer = Squad.FactionId == LeftFactionId ? RightFactionId : LeftFactionId;
+		Squad.bVisibleToEnemy = Squad.AliveCount > 0 && IsPositionVisibleToFaction(Squad.AnchorPos2D, Observer);
+		if (Squad.AliveCount > 0 && !Squad.bVisibleToEnemy)
 		{
-			Squad.bVisibleToEnemy = true;
-		}
-		else
-		{
-			bool bAnyTorch = false;
-			for (int32 MemberIdx : Squad.MemberUnitIndices)
+			for (int32 Index : Squad.MemberUnitIndices)
 			{
-				if (Units.bAlive[MemberIdx] && Units.bCarriesTorch[MemberIdx] != 0)
+				if (Units.bAlive[Index] && IsPositionVisibleToFaction(Units.Pos2D[Index], Observer))
 				{
-					bAnyTorch = true;
+					Squad.bVisibleToEnemy = true;
 					break;
 				}
 			}
-			Squad.bVisibleToEnemy = bAnyTorch || IsWorldPosIlluminated(Squad.AnchorPos2D, 6.0f);
 		}
 	}
 }
@@ -455,6 +560,7 @@ bool FWSFBattleSimulation::StartCombat()
 		return false;
 	}
 
+	RefreshVisibility(true);
 	CurrentPhase = EWSFBattlePhase::CombatActive;
 	ElapsedCombatSeconds = 0.0f;
 	PursuitElapsedSeconds = 0.0f;
@@ -470,6 +576,9 @@ void FWSFBattleSimulation::StepFixedTick(float FixedDt)
 	{
 		return;
 	}
+
+	// 同一帧中多个命中可能逐格点火，统一在索敌前和结算后更新光照，避免按命中次数重铺整张图。
+	TGuardValue<bool> TickGuard(bInFixedTick, true);
 
 	// 1. Snapshot PrevPos2D & PrevPos3D for smooth render interpolation at arbitrary display FPS
 	if (Units.NumUnits > 0)
@@ -500,6 +609,7 @@ void FWSFBattleSimulation::StepFixedTick(float FixedDt)
 			const bool bBracing = Squads.IsValidIndex(SqIdx) && Squads[SqIdx].bIsBracing;
 			Units.AnimState[UnitIdx] = bBracing ? EWSFUnitAnimState::Brace : EWSFUnitAnimState::Idle;
 		}
+		RefreshVisibility();
 		return;
 	}
 
@@ -539,6 +649,8 @@ void FWSFBattleSimulation::StepFixedTick(float FixedDt)
 		StepEnvironmentAutomata(WSFBattleSimInternal::EnvAutomataIntervalSeconds);
 	}
 
+	RefreshVisibility();
+
 	// 6. Opponent Tactical AI Director during CombatActive
 	if (CurrentPhase == EWSFBattlePhase::CombatActive
 		&& OpponentAIDirector.IsValid()
@@ -563,10 +675,16 @@ void FWSFBattleSimulation::StepFixedTick(float FixedDt)
 	StepUnitMovementAndSC2Collision(FixedDt);
 
 	// 10. Refresh spatial hash after final resolved unit positions before combat & projectile raycasts
-	SpatialHash.Rebuild(Units.Pos2D);
+	SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
 
 	// 11. Elevation, Midnight Light=Vision targeting, melee strikes, and dual-track 3D projectiles
+	// 先按移动后的坐标索敌，战斗结算后立即剔除死亡持炬者，使表现和下一帧 AI 看到相同的光照。
+	RefreshVisibility();
 	StepUnitCombatAndProjectiles(FixedDt);
+	if (Environment.IsNightBattle())
+	{
+		RefreshVisibility();
+	}
 
 	// 12. Evaluate victory, pursuit, or 90s timeout settlement
 	EvaluatePhaseTransitions(FixedDt);
@@ -584,7 +702,7 @@ void FWSFBattleSimulation::StepEnvironmentAutomata(float EnvDt)
 		BattleField,
 		Environment,
 		TerrainPalette,
-		RandomStream,
+		EnvironmentRandomStream,
 		DownwindBoost);
 
 	if (StepResult.bVisualChanged)
@@ -746,6 +864,7 @@ void FWSFBattleSimulation::SandboxSetTimeOfDayNormalized(float NewTimeOfDayNorma
 	{
 		Environment.GlobalVisionMultiplier = 1.0f;
 	}
+	RefreshVisibility();
 }
 
 void FWSFBattleSimulation::SandboxSetWeatherAndWind(
@@ -762,7 +881,7 @@ void FWSFBattleSimulation::SandboxSetWeatherAndWind(
 	Environment.AmbientColdness = FMath::Clamp(Coldness, 0.0f, 1.0f);
 }
 
-FWSFSquadId FWSFBattleSimulation::SandboxSpawnSquad(const FWSFSquadSpawnSnapshot& Snapshot, const FWSFTroopTableRow& TroopRow)
+FWSFSquadId FWSFBattleSimulation::SpawnSquad(const FWSFSquadSpawnSnapshot& Snapshot, const FWSFTroopTableRow& TroopRow)
 {
 	FWSFSquadId AssignedId = Snapshot.SquadId;
 	bool bIdCollision = !AssignedId.IsValid();
@@ -792,6 +911,7 @@ FWSFSquadId FWSFBattleSimulation::SandboxSpawnSquad(const FWSFSquadSpawnSnapshot
 		: TroopRow.DisplayName;
 	Squad.TroopCategoryTag = TroopRow.TroopCategoryTag;
 	Squad.MovementTypeTag = TroopRow.MovementTypeTag;
+	Squad.NavigationGroup = RegisterNavigationGroup(TroopRow);
 	Squad.Formation = EWSFFormationType::CloseLine;
 	Squad.TrajectoryType = TroopRow.TrajectoryType;
 	Squad.ProjectileSpeed = FMath::Max(200.0f, TroopRow.ProjectileSpeed);
@@ -822,16 +942,18 @@ FWSFSquadId FWSFBattleSimulation::SandboxSpawnSquad(const FWSFSquadSpawnSnapshot
 	Squad.MemberUnitIndices.Reserve(Squad.InitialCount);
 	Squad.RebuildFormationSlots();
 
-	const FVector2f FieldMin = BattleField.Origin2D + FVector2f(45.0f, 45.0f);
+	// 首帧即满足边界净空，避免大体积单位以非法起点进入连续运动裁剪而卡死。
+	const float UnitRadius = FMath::Max(12.0f, TroopRow.CollisionRadius);
+	const float Margin = FMath::Max(45.0f, UnitRadius);
+	const FVector2f FieldMin = BattleField.Origin2D + FVector2f(Margin, Margin);
 	const FVector2f FieldMax = BattleField.Origin2D + FVector2f(
-		FMath::Max(90.0f, static_cast<float>(BattleField.GridWidth) * BattleField.CellSize - 45.0f),
-		FMath::Max(90.0f, static_cast<float>(BattleField.GridHeight) * BattleField.CellSize - 45.0f));
+		FMath::Max(Margin, BattleField.GridWidth * BattleField.CellSize - Margin),
+		FMath::Max(Margin, BattleField.GridHeight * BattleField.CellSize - Margin));
 
 	float SinFacing = 0.0f;
 	float CosFacing = 1.0f;
-	FMath::SinCos(&SinFacing, &CosFacing, Squad.FacingRad);
+	WSFFloatMath::SinCosRad(Squad.FacingRad, SinFacing, CosFacing);
 
-	const float UnitRadius = FMath::Max(12.0f, TroopRow.CollisionRadius);
 	const float UnitMaxHP = FMath::Max(1.0f, TroopRow.MaxHealth);
 	const float UnitAttackInterval = FMath::Max(0.15f, TroopRow.AttackInterval);
 
@@ -860,7 +982,7 @@ FWSFSquadId FWSFBattleSimulation::SandboxSpawnSquad(const FWSFSquadSpawnSnapshot
 		Units.Armor[UnitIdx] = FMath::Max(0.0f, TroopRow.Armor);
 		Units.AttackRange[UnitIdx] = FMath::Max(40.0f, TroopRow.AttackRange);
 		Units.AttackInterval[UnitIdx] = UnitAttackInterval;
-		Units.AttackCooldown[UnitIdx] = RandomStream.FRandRange(0.0f, UnitAttackInterval * 0.35f);
+		Units.AttackCooldown[UnitIdx] = RandomStream.RandRangeFloat(0.0f, UnitAttackInterval * 0.35f);
 
 		Units.SquadIndex[UnitIdx] = NewSquadIndex;
 		Units.SlotIndexInSquad[UnitIdx] = SlotIdx;
@@ -880,10 +1002,14 @@ FWSFSquadId FWSFBattleSimulation::SandboxSpawnSquad(const FWSFSquadSpawnSnapshot
 	}
 	bFlowFieldsDirty = true;
 
+	if (CurrentPhase != EWSFBattlePhase::EnvironmentSetup)
+	{
+		RefreshVisibility();
+	}
 	return AssignedId;
 }
 
-void FWSFBattleSimulation::SandboxApplySurfaceElementCircle(
+void FWSFBattleSimulation::ApplySurfaceElementCircle(
 	FVector2f Center2D,
 	float Radius,
 	EWSFBuiltinElementType Element,
@@ -909,10 +1035,14 @@ void FWSFBattleSimulation::SandboxApplySurfaceElementCircle(
 		EnvironmentSimulator.RefreshHazardCosts(BattleField, WSFBattleSimInternal::DeepWaterImpassableDepth, 1.0f, false);
 		++TerrainRenderRevision;
 		bFlowFieldsDirty = true;
+		if (!bInFixedTick)
+		{
+			RefreshVisibility();
+		}
 	}
 }
 
-void FWSFBattleSimulation::SandboxDeformTerrainCircle(FVector2f Center2D, float Radius, float HeightDelta)
+void FWSFBattleSimulation::DeformTerrainCircle(FVector2f Center2D, float Radius, float HeightDelta)
 {
 	if (!EnvironmentSimulator.Toggles.bEnableTerrainDeform)
 	{
@@ -921,13 +1051,13 @@ void FWSFBattleSimulation::SandboxDeformTerrainCircle(FVector2f Center2D, float 
 
 	if (EnvironmentSimulator.TerrainDeformSolver.ApplyCraterOrMound(BattleField, Center2D, Radius, HeightDelta))
 	{
-		ObstacleField.RebuildFromField(BattleField);
+		ObstacleField.RebuildFromField(BattleField, /*MinSlopeBarrierHeightStep=*/0.0f);
 		++TerrainRenderRevision;
 		bFlowFieldsDirty = true;
 	}
 }
 
-void FWSFBattleSimulation::SandboxBreachObstacleRect(FVector2f WorldMin, FVector2f WorldMax)
+void FWSFBattleSimulation::BreachObstacleRect(FVector2f WorldMin, FVector2f WorldMax)
 {
 	if (!EnvironmentSimulator.Toggles.bEnableTerrainDeform)
 	{
@@ -1118,7 +1248,7 @@ void FWSFBattleSimulation::BuildSettlementResult(FWSFFactionId WinnerId, bool bT
 	FinalResult = FWSFBattleResult();
 	FinalResult.WinnerFactionId = bTimeoutDraw ? FWSFFactionId::Invalid() : WinnerId;
 	FinalResult.bIsDrawTimeout = bTimeoutDraw;
-	FinalResult.ElapsedBattleSeconds = ElapsedCombatSeconds;
+	FinalResult.ElapsedBattleSeconds = GetElapsedCombatSeconds();
 	FinalResult.SquadOutcomes.Reserve(Squads.Num());
 
 	for (const FWSFSquadRuntime& Squad : Squads)
@@ -1185,10 +1315,10 @@ float FWSFBattleSimulation::GetRemainingCombatSeconds() const
 	if (CurrentPhase == EWSFBattlePhase::Pursuit)
 	{
 		const float PursuitCap = ActiveRuleConfig ? ActiveRuleConfig->PursuitPhaseDurationSeconds : 10.0f;
-		return FMath::Max(0.0f, PursuitCap - PursuitElapsedSeconds);
+		return FMath::Max(0.0f, PursuitCap - static_cast<float>(PursuitElapsedSeconds));
 	}
 	const float MaxDuration = ActiveRuleConfig ? ActiveRuleConfig->MaxBattleDurationSeconds : 90.0f;
-	return FMath::Max(0.0f, MaxDuration - ElapsedCombatSeconds);
+	return FMath::Max(0.0f, MaxDuration - GetElapsedCombatSeconds());
 }
 
 EWSFMacroCommandType FWSFBattleSimulation::GetFactionMacroCommand(FWSFFactionId FactionId) const
@@ -1227,3 +1357,5 @@ void FWSFBattleSimulation::AnnounceBanner(const FText& Message, float DurationSe
 	FeelFeedback.LastBannerAnnouncement = Message;
 	FeelFeedback.BannerAnnouncementRemainingSeconds = FMath::Max(0.1f, DurationSeconds);
 }
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT

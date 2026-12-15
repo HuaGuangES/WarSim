@@ -1,12 +1,17 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Simulation/WSFBattleSimulation.h"
+#include "Determinism/WSFFloatDeterminism.h"
 #include "Simulation/WSFBattleSimulationInternal.h"
 
 #include "Elements/WSFElementReactionMatrix.h"
+#include "Navigation/WSFTacticalPathfinder25D.h"
 #include "Internationalization/Internationalization.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "Weather/WSFWeatherSystem.h"
+
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
+
 
 bool FWSFBattleSimulation::CanCastHeroSkill(FWSFHeroId HeroId, int32 SkillSlotIndex, FString* OutFailReason) const
 {
@@ -194,13 +199,13 @@ bool FWSFBattleSimulation::TryCastHeroSkill(
 	if (AimDir.SizeSquared() > KINDA_SMALL_NUMBER)
 	{
 		AimDir.Normalize();
-		Units.FacingRad[CasterUnitIdx] = FMath::Atan2(AimDir.Y, AimDir.X);
+		Units.FacingRad[CasterUnitIdx] = WSFFloatMath::Atan2Rad(AimDir.Y, AimDir.X);
 	}
 	else
 	{
 		float SinFace = 0.0f;
 		float CosFace = 1.0f;
-		FMath::SinCos(&SinFace, &CosFace, Units.FacingRad[CasterUnitIdx]);
+		WSFFloatMath::SinCosRad(Units.FacingRad[CasterUnitIdx], SinFace, CosFace);
 		AimDir = FVector2f(CosFace, SinFace);
 	}
 	Units.AnimState[CasterUnitIdx] = EWSFUnitAnimState::Attack;
@@ -406,7 +411,7 @@ void FWSFBattleSimulation::ExecuteSkillHitboxKey(const FWSFActiveSkillExecution&
 			const FIntPoint HitCell = BattleField.WorldToCell(UnitPos);
 			if (BattleField.IsValidCell(HitCell))
 			{
-				SandboxApplySurfaceElementCircle(
+				ApplySurfaceElementCircle(
 					BattleField.CellToWorldCenter(HitCell),
 					BattleField.CellSize * 0.75f,
 					static_cast<EWSFBuiltinElementType>(ElementIdx),
@@ -458,6 +463,70 @@ void FWSFBattleSimulation::ExecuteSkillHitboxKey(const FWSFActiveSkillExecution&
 			}
 		}
 	}
+}
+
+bool FWSFBattleSimulation::TryPlaceObstacle(const FWSFObstacleShape25D& Candidate)
+{
+	// 先在旧场上规划，全部成功后一次提交。只检查与本次形状真实相交的单位，
+	// 防止地图另一端的既有嵌入或边界净空不足被误当作本次造墙造成的问题。
+	FWSFObstacleShape25D Shape = Candidate;
+	Shape.RefreshDerivedGeometry();
+	TArray<int32> Affected;
+	TArray<FWSFOccupiedDisc2D> Occupied;
+	Occupied.Reserve(Units.NumUnits);
+	for (int32 Idx = 0; Idx < Units.NumUnits; ++Idx)
+	{
+		if (!Units.bAlive[Idx])
+		{
+			continue;
+		}
+		const FVector2f Pos = Units.Pos2D[Idx];
+		const float Ground = BattleField.SampleGroundHeight(Pos);
+		FWSFNavTerrainCostProfile Costs;
+		const FWSFMovementBodySpec Body = GetMovementBody(Idx, Costs);
+		if (FWSFObstacleField25D::DoesShapeBlockDisc25D(Shape, Pos, Body.Radius, Ground,
+			Ground + Body.BodyHeight, false, Body.BlockingLayerMask))
+		{
+			Affected.Add(Idx);
+		}
+		else
+		{
+			Occupied.Add(FWSFOccupiedDisc2D{Pos, Body.Radius});
+		}
+	}
+
+	// 原地合法的单位先占位，受影响单位按稳定下标依次预留出口，避免叠在同一格。
+	const int32 FirstExit = Occupied.Num();
+	FWSFTacticalPathfinder25D Pathfinder;
+	for (const int32 Idx : Affected)
+	{
+		FWSFNavTerrainCostProfile Costs;
+		const FWSFMovementBodySpec Body = GetMovementBody(Idx, Costs);
+		FWSFEscapePlan25D Plan;
+		if (Pathfinder.PlanEscapeFromShape(BattleField, ObstacleField, Shape, Units.Pos2D[Idx], Body,
+			Occupied, Plan) != EWSFEscapeOutcome::EscapeRouteFound
+			|| !ObstacleField.IsFree(BattleField, Plan.Route.Goal2D, Body, &Shape))
+		{
+			return false;
+		}
+		Occupied.Add(FWSFOccupiedDisc2D{Plan.Route.Goal2D, Body.Radius});
+	}
+
+	ObstacleField.AddObstacle(BattleField, Shape);
+	for (int32 Offset = 0; Offset < Affected.Num(); ++Offset)
+	{
+		const int32 Idx = Affected[Offset];
+		// 同步上一帧，避免后续运动裁剪以已被封堵的旧坐标为起点。
+		Units.Pos2D[Idx] = Units.PrevPos2D[Idx] = Occupied[FirstExit + Offset].Position2D;
+		Units.Vel2D[Idx] = FVector2f::ZeroVector;
+	}
+	if (!Affected.IsEmpty())
+	{
+		SpatialHash.Rebuild(Units.Pos2D);
+	}
+	++TerrainRenderRevision;
+	bFlowFieldsDirty = true;
+	return true;
 }
 
 void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecution& Exec, const FWSFSkillEnvironmentTrackKey& Key)
@@ -631,7 +700,7 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 
 	case EWSFEnvironmentMutationOp::DeformTerrainHeight:
 	{
-		SandboxDeformTerrainCircle(Center, EffectiveRadius, Key.HeightDelta);
+		DeformTerrainCircle(Center, EffectiveRadius, Key.HeightDelta);
 		break;
 	}
 
@@ -651,7 +720,11 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 			0.0f,
 			220.0f,
 			WSFDefaultFullObstacleLayers | WSFBattleSimInternal::DestructibleObstacleLayerBit);
-		ObstacleField.AddObstacle(BattleField, DynamicShape);
+		if (!TryPlaceObstacle(DynamicShape))
+		{
+			// 无合法出口时取消这次地形变更，也不写入水坝和光源等附属状态。
+			break;
+		}
 
 		if (WSFBattleSimInternal::IsWaterDamSemanticTag(Key.TargetElementOrWeatherTag))
 		{
@@ -663,40 +736,13 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 			EnvironmentSimulator.SetStaticLightSource(BattleField, CenterCell.X, CenterCell.Y, true);
 		}
 
-		// Nudge any alive unit overlapping the newly spawned 3D obstacle outside its perimeter
-		FWSFMovementBodySpec PushCheckSpec;
-		PushCheckSpec.BodyHeight = 180.0f;
-		for (int32 UnitIdx = 0; UnitIdx < Units.NumUnits; ++UnitIdx)
-		{
-			if (!Units.bAlive[UnitIdx])
-			{
-				continue;
-			}
-			PushCheckSpec.Radius = Units.Radius[UnitIdx];
-			if (!ObstacleField.IsFree(BattleField, Units.Pos2D[UnitIdx], PushCheckSpec))
-			{
-				FVector2f PushOut = Units.Pos2D[UnitIdx] - Center;
-				if (PushOut.SizeSquared() <= KINDA_SMALL_NUMBER)
-				{
-					PushOut = Forward;
-				}
-				else
-				{
-					PushOut.Normalize();
-				}
-				Units.Pos2D[UnitIdx] = Center + PushOut * (EffectiveRadius + Units.Radius[UnitIdx] + 20.0f);
-			}
-		}
-
-		++TerrainRenderRevision;
-		bFlowFieldsDirty = true;
 		break;
 	}
 
 	case EWSFEnvironmentMutationOp::BreachObstacleOrDam:
 	{
 		const FVector2f HalfExt(EffectiveRadius, EffectiveRadius);
-		SandboxBreachObstacleRect(Center - HalfExt, Center + HalfExt);
+		BreachObstacleRect(Center - HalfExt, Center + HalfExt);
 		break;
 	}
 
@@ -718,3 +764,5 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 	}
 	}
 }
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT

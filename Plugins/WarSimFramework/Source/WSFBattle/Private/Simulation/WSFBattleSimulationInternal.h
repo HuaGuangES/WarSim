@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Determinism/WSFFloatDeterminism.h"
 #include "BattleField/WSFBattleField25D.h"
 #include "GameplayTagContainer.h"
 #include "Simulation/WSFBattleSimulation.h"
@@ -42,21 +43,13 @@ namespace WSFBattleSimInternal
 	{
 		float SinAngle = 0.0f;
 		float CosAngle = 1.0f;
-		FMath::SinCos(&SinAngle, &CosAngle, AngleRad);
+		WSFFloatMath::SinCosRad(AngleRad, SinAngle, CosAngle);
 		return RotateVector2D(LocalVec, CosAngle, SinAngle);
 	}
 
 	FORCEINLINE float WrapAngleRad(float AngleRad)
 	{
-		while (AngleRad > UE_PI)
-		{
-			AngleRad -= UE_TWO_PI;
-		}
-		while (AngleRad < -UE_PI)
-		{
-			AngleRad += UE_TWO_PI;
-		}
-		return AngleRad;
+		return WSFFloatMath::WrapAnglePi(AngleRad);
 	}
 
 	FORCEINLINE float InterpAngleRad(float CurrentRad, float TargetRad, float DeltaTime, float InterpSpeed)
@@ -111,7 +104,7 @@ namespace WSFBattleSimInternal
 				return true;
 			}
 			const float HalfAngleRad = FMath::DegreesToRadians(FMath::Clamp(ExtentsOrRadiusAngle.Y, 1.0f, 180.0f));
-			const float CosThreshold = FMath::Cos(HalfAngleRad);
+			const float CosThreshold = WSFFloatMath::CosRad(HalfAngleRad);
 			const FVector2f DirToPoint = Delta / FMath::Sqrt(DistSq);
 			return FVector2f::DotProduct(DirToPoint, ForwardDir) >= CosThreshold;
 		}

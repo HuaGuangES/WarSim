@@ -34,6 +34,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Terrain")
 	TMap<FGameplayTag, float> TraversalCostByMoveType;
 
+	/** 地表抓地力对可攀爬高差的倍率。跨格时取两侧较小值，1 表示无修正。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Terrain", meta = (ClampMin = "0"))
+	float MaxClimbScale = 1.0f;
+
 	/** Multiplier applied to melee defense while standing on this terrain. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Terrain")
 	float MeleeDefenseMultiplier = 1.0f;

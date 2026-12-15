@@ -1,6 +1,10 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Tags/WSFUnitTags.h"
+#include "Determinism/WSFFloatDeterminism.h"
+
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
+
 
 namespace WSFTags::MoveType
 {
@@ -43,3 +47,5 @@ namespace WSFTags::Attr::Hero
 	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Armor,        "WSF.Attr.Hero.Armor",        "护甲减伤属性");
 	UE_DEFINE_GAMEPLAY_TAG_COMMENT(MoveSpeed,    "WSF.Attr.Hero.MoveSpeed",    "基础移动速度（cm/s）");
 }
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT

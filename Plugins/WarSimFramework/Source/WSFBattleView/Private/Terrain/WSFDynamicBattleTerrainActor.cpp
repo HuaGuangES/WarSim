@@ -198,8 +198,6 @@ void AWSFDynamicBattleTerrainActor::RebuildMeshTopology(const FWSFBattleField25D
 	const int32 NumVertsY = CachedGridHeight + 1;
 	const int32 TotalVertices = NumVertsX * NumVertsY;
 	const int32 NumCells = CachedGridWidth * CachedGridHeight;
-
-	CachedCellLightBuffer.SetNumZeroed(NumCells);
 	CachedWaterDepthSnapshot.SetNumZeroed(NumCells);
 
 	auto BuildGridTopology = [&](FDynamicMesh3& EditMesh)
@@ -290,90 +288,6 @@ void AWSFDynamicBattleTerrainActor::RebuildMeshTopology(const FWSFBattleField25D
 	}
 
 	bHasBuiltTopology = true;
-}
-
-void AWSFDynamicBattleTerrainActor::BuildNightIlluminationGrid(const FWSFBattleSimulation& Simulation)
-{
-	const FWSFBattleField25D& Field = Simulation.GetBattleField();
-	const int32 NumCells = Field.GetNumCells();
-	if (CachedCellLightBuffer.Num() != NumCells)
-	{
-		CachedCellLightBuffer.SetNumZeroed(NumCells);
-	}
-	else if (NumCells > 0)
-	{
-		FMemory::Memzero(CachedCellLightBuffer.GetData(), sizeof(float) * NumCells);
-	}
-
-	if (!Simulation.GetEnvironment().IsNightBattle() || NumCells == 0)
-	{
-		return;
-	}
-
-	auto SplatLightDisk = [&](FVector2f CenterPos2D, float RadiusWorld, float PeakIntensity)
-	{
-		const FIntPoint CenterCell = Field.WorldToCell(CenterPos2D);
-		const int32 RadiusCells = FMath::CeilToInt(RadiusWorld / FMath::Max(1.0f, Field.CellSize));
-		const float RadiusSq = FMath::Max(1.0f, RadiusWorld * RadiusWorld);
-
-		const int32 MinY = FMath::Max(0, CenterCell.Y - RadiusCells);
-		const int32 MaxY = FMath::Min(Field.GridHeight - 1, CenterCell.Y + RadiusCells);
-		const int32 MinX = FMath::Max(0, CenterCell.X - RadiusCells);
-		const int32 MaxX = FMath::Min(Field.GridWidth - 1, CenterCell.X + RadiusCells);
-
-		for (int32 Cy = MinY; Cy <= MaxY; ++Cy)
-		{
-			for (int32 Cx = MinX; Cx <= MaxX; ++Cx)
-			{
-				const FVector2f CellCenter = Field.CellToWorldCenter(Cx, Cy);
-				const float DistSq = FVector2f::DistSquared(CenterPos2D, CellCenter);
-				if (DistSq < RadiusSq)
-				{
-					const float NormalizedDist = FMath::Sqrt(DistSq / RadiusSq);
-					const float Falloff = FMath::SmoothStep(0.0f, 1.0f, 1.0f - NormalizedDist);
-					float& LightEntry = CachedCellLightBuffer[Field.GetCellIndex(Cx, Cy)];
-					LightEntry = FMath::Min(1.25f, LightEntry + Falloff * PeakIntensity);
-				}
-			}
-		}
-	};
-
-	const float BrazierRadius = 6.5f * Field.CellSize;
-	for (int32 Cy = 0; Cy < Field.GridHeight; ++Cy)
-	{
-		for (int32 Cx = 0; Cx < Field.GridWidth; ++Cx)
-		{
-			const FWSFCellElementState& CellElem = Simulation.GetCellElement(Cx, Cy);
-			const bool bIsFire = CellElem.HasActiveElement()
-				&& CellElem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire);
-			if (CellElem.IsLuminous() || bIsFire)
-			{
-				SplatLightDisk(Field.CellToWorldCenter(Cx, Cy), BrazierRadius, 1.05f);
-			}
-		}
-	}
-
-	// Dynamic unit torches & Hero commanders cast warm pools of light across the midnight battlefield
-	const FWSFUnitSoA& Units = Simulation.GetUnits();
-	for (int32 UnitIdx = 0; UnitIdx < Units.NumUnits; ++UnitIdx)
-	{
-		if (Units.bAlive[UnitIdx] == 0)
-		{
-			continue;
-		}
-		if (Units.bIsHero[UnitIdx] != 0)
-		{
-			SplatLightDisk(Units.Pos2D[UnitIdx], 720.0f, 1.0f);
-		}
-		else if (Units.bCarriesTorch[UnitIdx] != 0)
-		{
-			// Subsample dense squad torches slightly for crisp performance at 2,000+ units while preserving squad glow
-			if ((UnitIdx & 1) == 0)
-			{
-				SplatLightDisk(Units.Pos2D[UnitIdx], 520.0f, 0.65f);
-			}
-		}
-	}
 }
 
 float AWSFDynamicBattleTerrainActor::ComputeCellVisualGroundHeight(
@@ -555,9 +469,7 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 		if (Environment.IsNightBattle())
 		{
 			const int32 FlatIdx = Field.GetCellIndex(CellX, CellY);
-			const float LightFactor = CachedCellLightBuffer.IsValidIndex(FlatIdx)
-				? FMath::Clamp(CachedCellLightBuffer[FlatIdx], 0.0f, 1.0f)
-				: (Simulation.IsWorldPosIlluminated(Field.CellToWorldCenter(CellX, CellY), 6.0f) ? 1.0f : 0.0f);
+			const float LightFactor = Simulation.GetCellLight(FlatIdx);
 
 			const FLinearColor DarkMidnightColor(
 				BaseColor.R * 0.21f,
@@ -606,7 +518,6 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 		return;
 	}
 
-	BuildNightIlluminationGrid(Simulation);
 
 	const int32 NumCells = Field.GetNumCells();
 	if (CachedWaterDepthSnapshot.Num() != NumCells)
@@ -766,10 +677,7 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 								if (Environment.IsNightBattle())
 								{
 									const int32 FlatIdx = Field.GetCellIndex(Cx, Cy);
-									if (CachedCellLightBuffer.IsValidIndex(FlatIdx))
-									{
-										MaxLight = FMath::Max(MaxLight, CachedCellLightBuffer[FlatIdx]);
-									}
+									MaxLight = FMath::Max(MaxLight, Simulation.GetCellLight(FlatIdx));
 								}
 
 								const bool bTouchFrozen = Simulation.GetCellElement(Cx, Cy).bFrozenSurface != 0;

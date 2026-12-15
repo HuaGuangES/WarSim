@@ -24,12 +24,15 @@
 #include "Navigation/WSFTacticalPathfinder25D.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "Serialization/NameAsStringProxyArchive.h"
 #include "SpatialHash/WSFSpatialHash2D.h"
 #include "Tags/WSFEnvironmentTags.h"
 #include "Tags/WSFUnitTags.h"
 #include "Time/WSFFixedTickClock.h"
 #include "Types/WSFHandleTypes.h"
 #include "Types/WSFTagValueMap.h"
+#include "UObject/StructOnScope.h"
+#include "UObject/UnrealType.h"
 #include "Weather/WSFWeatherSystem.h"
 #include "WSFBattleContracts.h"
 #include "WSFEnvironmentTypes.h"
@@ -722,6 +725,75 @@ bool FWSFM1CoreDeterminismHandlesAndTagModifiersTest::RunTest(const FString& Par
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWSFM1HandleReflectionTest,
+	"WarSim.M1.HandleReflectionAndSaveGame",
+	WSFM1Tests::M1TestFlags)
+
+bool FWSFM1HandleReflectionTest::RunTest(const FString& Parameters)
+{
+	// 经由脚本包全名查找实际注册的类型，既验证 UHT 产物，也避免宿主为测试引入战略模块的编译依赖。
+	static constexpr const TCHAR* HandlePaths[] =
+	{
+		TEXT("/Script/WSFUnit.WSFFactionId"),
+		TEXT("/Script/WSFUnit.WSFHeroId"),
+		TEXT("/Script/WSFUnit.WSFSquadId"),
+		TEXT("/Script/WSFSpatial.WSFGraphNodeId"),
+		TEXT("/Script/WSFSpatial.WSFObstacleId"),
+		TEXT("/Script/WSFCampaign.WSFArmyId"),
+		TEXT("/Script/WSFCampaign.WSFSettlementId")
+	};
+
+	for (const TCHAR* Path : HandlePaths)
+	{
+		UScriptStruct* HandleType = FindObject<UScriptStruct>(nullptr, Path);
+		if (!TestNotNull(Path, HandleType))
+		{
+			continue;
+		}
+
+		const FIntProperty* Index = FindFProperty<FIntProperty>(HandleType, TEXT("Value"));
+		const FIntProperty* Generation = FindFProperty<FIntProperty>(HandleType, TEXT("Generation"));
+		const bool bHasIndex = TestNotNull(FString::Printf(TEXT("%s.Value"), Path), Index);
+		const bool bHasGeneration = TestNotNull(FString::Printf(TEXT("%s.Generation"), Path), Generation);
+		if (!bHasIndex || !bHasGeneration)
+		{
+			continue;
+		}
+		for (const FIntProperty* Field : { Index, Generation })
+		{
+			TestTrue(FString::Printf(TEXT("%s.%s 可编辑、蓝图可读写且参与存档"), Path, *Field->GetName()),
+				Field->HasAllPropertyFlags(CPF_Edit | CPF_BlueprintVisible | CPF_SaveGame)
+				&& !Field->HasAnyPropertyFlags(CPF_BlueprintReadOnly));
+		}
+
+		// 两个独立实例通过 UE 属性序列化往返，不能用原生内存复制或对象池的自定义存档路径代替。
+		FStructOnScope Original(HandleType);
+		FStructOnScope Loaded(HandleType);
+		Index->SetPropertyValue_InContainer(Original.GetStructMemory(), 7);
+		Generation->SetPropertyValue_InContainer(Original.GetStructMemory(), 2);
+		TArray<uint8> Bytes;
+		{
+			FMemoryWriter Writer(Bytes);
+			FNameAsStringProxyArchive Archive(Writer);
+			Archive.ArIsSaveGame = true;
+			HandleType->SerializeItem(Archive, Original.GetStructMemory(), nullptr);
+			if (!TestTrue(FString::Printf(TEXT("%s 写档成功"), Path), !Archive.IsError() && !Bytes.IsEmpty()))
+			{
+				continue;
+			}
+		}
+		FMemoryReader Reader(Bytes);
+		FNameAsStringProxyArchive Archive(Reader);
+		Archive.ArIsSaveGame = true;
+		HandleType->SerializeItem(Archive, Loaded.GetStructMemory(), nullptr);
+		TestFalse(FString::Printf(TEXT("%s 读档无错误"), Path), Archive.IsError());
+		TestEqual(FString::Printf(TEXT("%s 恢复槽位"), Path), Index->GetPropertyValue_InContainer(Loaded.GetStructMemory()), 7);
+		TestEqual(FString::Printf(TEXT("%s 恢复世代"), Path), Generation->GetPropertyValue_InContainer(Loaded.GetStructMemory()), 2);
+	}
+	return true;
+}
+
 namespace WSFPurityAuditInternal
 {
 	struct FForbiddenDeterminismRule
@@ -763,8 +835,17 @@ namespace WSFPurityAuditInternal
 		{ TEXT("FRandomStream"),     TEXT("FWSFDeterministicRng") },
 		{ TEXT("std::sin"),          TEXT("WSFFloatMath::SinRad") },
 		{ TEXT("std::cos"),          TEXT("WSFFloatMath::CosRad") },
+		{ TEXT("std::tan"),          TEXT("WSFFloatMath SinRad/CosRad") },
+		{ TEXT("std::asin"),         TEXT("WSFFloatMath polynomial approximation") },
+		{ TEXT("std::acos"),         TEXT("WSFFloatMath polynomial approximation") },
+		{ TEXT("std::atan"),         TEXT("WSFFloatMath::Atan2Rad") },
 		{ TEXT("std::atan2"),        TEXT("WSFFloatMath::Atan2Rad") },
 		{ TEXT("std::exp"),          TEXT("WSFFloatMath::ExpDecayFactor") },
+		{ TEXT("std::exp2"),         TEXT("WSFFloatMath rational/polynomial approximation") },
+		{ TEXT("std::log"),          TEXT("WSFFloatMath deterministic log") },
+		{ TEXT("std::log2"),         TEXT("WSFFloatMath deterministic log") },
+		{ TEXT("std::log10"),        TEXT("WSFFloatMath deterministic log") },
+		{ TEXT("std::fmod"),         TEXT("WSFFloatMath::WrapAnglePi or integer tick modulo") },
 		{ TEXT("std::pow"),          TEXT("explicit integer/multiplication power") },
 		{ TEXT("std::rand"),         TEXT("FWSFDeterministicRng") }
 	};
@@ -775,10 +856,8 @@ namespace WSFPurityAuditInternal
 	}
 
 	/**
-	 * Strips C++ // line comments and block comments while preserving exact '\n' line numbering.
-	 * When bStripStringLiterals is true, string & char literal interiors are blanked out with spaces
-	 * so diagnostic text never causes false-positive token hits; when false, string literals remain intact
-	 * so hardcoded "/Game/" asset paths inside TEXT("/Game/...") are reliably caught.
+	 * 去掉行注释与块注释，并保留换行，便于报告准确行号。
+	 * 确定性审计时抹去字面量内容，避免诊断字符串产生误报。资产路径审计时保留字符串。
 	 */
 	static FString SanitizeCppSourcePreservingLines(const FString& RawSource, bool bStripStringLiterals)
 	{
@@ -901,6 +980,45 @@ namespace WSFPurityAuditInternal
 		return Out;
 	}
 
+	/** 预处理指令与注释允许位于作用域外。其余代码必须处于成对的确定性浮点宏之间。 */
+	static bool HasDeterministicFloatScope(const FString& StrippedCode)
+	{
+		TArray<FString> Lines;
+		StrippedCode.ParseIntoArrayLines(Lines);
+		bool bInside = false;
+		bool bSawScope = false;
+		for (FString& Line : Lines)
+		{
+			Line.TrimStartAndEndInline();
+			if (Line.IsEmpty() || Line.StartsWith(TEXT("#")))
+			{
+				continue;
+			}
+			if (Line == TEXT("WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT"))
+			{
+				if (bInside)
+				{
+					return false;
+				}
+				bInside = true;
+				bSawScope = true;
+			}
+			else if (Line == TEXT("WSF_PRAGMA_END_DETERMINISTIC_FLOAT"))
+			{
+				if (!bInside)
+				{
+					return false;
+				}
+				bInside = false;
+			}
+			else if (!bInside)
+			{
+				return false;
+			}
+		}
+		return bSawScope && !bInside;
+	}
+
 	static void ScanCodeForForbiddenTokens(
 		const FString& StrippedCode,
 		const FString& DisplayFilePath,
@@ -960,7 +1078,7 @@ bool FWSFM1PluginPurityAndDeterminismAuditTest::RunTest(const FString& Parameter
 {
 	using namespace WSFPurityAuditInternal;
 
-	// 1. Self-test the static scanner so it can never silently go blind
+	// 自测词法过滤和浮点作用域。实际源文件的路径分组与覆盖率另行验证。
 	{
 		const FString SyntheticClean = SanitizeCppSourcePreservingLines(
 			TEXT("// FMath::Atan2(y, x) and FRandomStream inside comment must be ignored\n")
@@ -978,29 +1096,38 @@ bool FWSFM1PluginPurityAndDeterminismAuditTest::RunTest(const FString& Parameter
 		TArray<FString> BadViolations;
 		ScanCodeForForbiddenTokens(SyntheticBad, TEXT("SyntheticBad.cpp"), BadViolations);
 		TestEqual(TEXT("Audit self-test catches both FMath::Atan2 and FRandomStream"), BadViolations.Num(), 2);
+
+		const FString Wrapped = TEXT("WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT\nfloat X;\nWSF_PRAGMA_END_DETERMINISTIC_FLOAT\n");
+		TestTrue(TEXT("成对浮点宏应覆盖实现"), HasDeterministicFloatScope(Wrapped));
+		TestFalse(TEXT("缺少结束宏应失败"), HasDeterministicFloatScope(TEXT("WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT\n")));
+		TestFalse(TEXT("作用域外的代码应失败"), HasDeterministicFloatScope(Wrapped + TEXT("float Y;")));
+		TestFalse(TEXT("注释中的宏不能替代实际宏"), HasDeterministicFloatScope(
+			SanitizeCppSourcePreservingLines(TEXT("/*") + Wrapped + TEXT("*/"), true)));
 	}
 
-	// 2. Locate Plugins/WarSimFramework/Source and audit all plugin files
+	// MakePathRelativeTo 会取第二个参数的父目录。保留尾部斜杠，确保相对路径以模块名开头。
 	const FString PluginSourceRoot = FPaths::ConvertRelativePathToFull(
-		FPaths::Combine(FPaths::ProjectDir(), TEXT("Plugins/WarSimFramework/Source")));
+		FPaths::Combine(FPaths::ProjectDir(), TEXT("Plugins/WarSimFramework/Source"))) + TEXT("/");
 	TestTrue(FString::Printf(TEXT("WarSimFramework Source directory exists (%s)"), *PluginSourceRoot),
 		IFileManager::Get().DirectoryExists(*PluginSourceRoot));
 
 	TArray<FString> SourceFiles;
 	IFileManager::Get().FindFilesRecursive(SourceFiles, *PluginSourceRoot, TEXT("*.h"), /*Files=*/true, /*Directories=*/false);
-	IFileManager::Get().FindFilesRecursive(SourceFiles, *PluginSourceRoot, TEXT("*.cpp"), /*Files=*/true, /*Directories=*/false);
-	TestTrue(TEXT("Discovered WarSimFramework C++ source files to audit"), SourceFiles.Num() >= 20);
+	// 第二次枚举必须追加，否则默认清空已有结果会漏掉全部头文件。
+	IFileManager::Get().FindFilesRecursive(SourceFiles, *PluginSourceRoot, TEXT("*.cpp"), true, false, /*bClearFileNames=*/false);
 
-	// Modules sealed for strict cross-architecture floating-point & RNG determinism.
-	// Append "WSFEnvironment" and "WSFBattle" as each module completes its dedicated polish pass!
-	const TSet<FString> SealedDeterministicModules =
+	const TSet<FString> SimulationModules =
 	{
 		TEXT("WSFCore"),
 		TEXT("WSFSpatial"),
+		TEXT("WSFEnvironment"),
 		TEXT("WSFUnit"),
+		TEXT("WSFBattle"),
 		TEXT("WSFCampaign")
 	};
 
+	TSet<FString> ScannedHeaders;
+	TSet<FString> ScannedImplementations;
 	TArray<FString> PurityViolations;
 	TArray<FString> DeterminismViolations;
 
@@ -1009,31 +1136,51 @@ bool FWSFM1PluginPurityAndDeterminismAuditTest::RunTest(const FString& Parameter
 		FString RawContent;
 		if (!FFileHelper::LoadFileToString(RawContent, *FullPath))
 		{
+			AddError(FString::Printf(TEXT("审计无法读取 %s"), *FullPath));
 			continue;
 		}
 
 		FString RelPath = FullPath;
-		FPaths::MakePathRelativeTo(RelPath, *PluginSourceRoot);
+		if (!FPaths::MakePathRelativeTo(RelPath, *PluginSourceRoot))
+		{
+			AddError(FString::Printf(TEXT("无法解析插件源码路径 %s"), *FullPath));
+			continue;
+		}
 		RelPath.ReplaceInline(TEXT("\\"), TEXT("/"));
 
 		int32 SlashIdx = INDEX_NONE;
 		const FString ModuleName = RelPath.FindChar(TEXT('/'), SlashIdx) ? RelPath.Left(SlashIdx) : RelPath;
 
-		// Gate A (All 10 plugin modules): ZERO "/Game/" hardcoded host project asset references!
+		// 全部模块均禁止硬编码宿主资产路径，包括带类型前缀的资源引用。
 		const FString CommentStrippedWithStrings = SanitizeCppSourcePreservingLines(RawContent, /*bStripStringLiterals=*/false);
-		if (CommentStrippedWithStrings.Contains(TEXT("\"/Game/"), ESearchCase::IgnoreCase))
+		if (CommentStrippedWithStrings.Contains(TEXT("/Game/"), ESearchCase::IgnoreCase))
 		{
 			PurityViolations.Add(FString::Printf(
 				TEXT("[Plugin Purity Gate] %s contains prohibited hardcoded '/Game/' host asset path!"),
 				*RelPath));
 		}
 
-		// Gate B (Sealed deterministic simulation modules): ZERO libm transcendentals, Est intrinsics, or FRandomStream!
-		if (SealedDeterministicModules.Contains(ModuleName))
+		// 六个仿真模块同时检查头文件和实现文件。浮点作用域约束只应用于编译单元。
+		const bool bImplementation = RelPath.EndsWith(TEXT(".cpp"));
+		if (SimulationModules.Contains(ModuleName))
 		{
 			const FString CodeOnly = SanitizeCppSourcePreservingLines(RawContent, /*bStripStringLiterals=*/true);
 			ScanCodeForForbiddenTokens(CodeOnly, RelPath, DeterminismViolations);
+			if (bImplementation && !HasDeterministicFloatScope(CodeOnly))
+			{
+				DeterminismViolations.Add(FString::Printf(TEXT("%s 缺少成对的确定性浮点宏或有实现位于作用域外"), *RelPath));
+			}
 		}
+		(bImplementation ? ScannedImplementations : ScannedHeaders).Add(ModuleName);
+	}
+
+	// 按模块和文件类型验证实际覆盖，避免相对路径错位、枚举丢失仍然显示零违规。
+	TSet<FString> ExpectedModules = SimulationModules;
+	ExpectedModules.Append({ TEXT("WSFBattleView"), TEXT("WSFCampaignView"), TEXT("WSFSandbox"), TEXT("WSFEditor") });
+	for (const FString& Module : ExpectedModules)
+	{
+		TestTrue(FString::Printf(TEXT("%s 已扫描头文件"), *Module), ScannedHeaders.Contains(Module));
+		TestTrue(FString::Printf(TEXT("%s 已扫描实现文件"), *Module), ScannedImplementations.Contains(Module));
 	}
 
 	for (const FString& Err : PurityViolations)
@@ -1046,7 +1193,7 @@ bool FWSFM1PluginPurityAndDeterminismAuditTest::RunTest(const FString& Parameter
 	}
 
 	TestEqual(TEXT("All 10 plugin modules have 0 '/Game/' asset path violations"), PurityViolations.Num(), 0);
-	TestEqual(TEXT("All sealed simulation modules have 0 non-deterministic FMath/RNG violations"), DeterminismViolations.Num(), 0);
+	TestEqual(TEXT("六个仿真模块的确定性审计通过"), DeterminismViolations.Num(), 0);
 
 	return true;
 }

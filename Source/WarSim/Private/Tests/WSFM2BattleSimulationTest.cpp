@@ -375,7 +375,7 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 
 	const FIntPoint FireOriginCell(22, 8);
 	const FVector2f FireOriginWorld = Sim.GetBattleField().CellToWorldCenter(FireOriginCell);
-	Sim.SandboxApplySurfaceElementCircle(FireOriginWorld, 145.0f, EWSFBuiltinElementType::Fire, /*DurationTicks=*/15);
+	Sim.ApplySurfaceElementCircle(FireOriginWorld, 145.0f, EWSFBuiltinElementType::Fire, /*DurationTicks=*/15);
 
 	TestEqual(
 		TEXT("Origin cell (22,8) ignited to Fire"),
@@ -430,7 +430,7 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 	TestFalse(TEXT("Burned-out origin cell has no active fire remaining"), BurnedOutOrigin.HasActiveElement());
 
 	// Attempt to re-ignite scorched origin cell -> must refuse re-ignition!
-	Sim.SandboxApplySurfaceElementCircle(FireOriginWorld, 120.0f, EWSFBuiltinElementType::Fire, 45);
+	Sim.ApplySurfaceElementCircle(FireOriginWorld, 120.0f, EWSFBuiltinElementType::Fire, 45);
 	TestNotEqual(
 		TEXT("Scorched inert cell refuses re-ignition"),
 		Sim.GetCellElement(FireOriginCell).ElementIndex,
@@ -438,7 +438,7 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 
 	// 2. Ignite active fire downstream of the WaterDam, breach the dam, and verify floodwater quenches Fire into DenseSmoke!
 	const FVector2f DownstreamFireCenter = Sim.GetBattleField().CellToWorldCenter(15, 21);
-	Sim.SandboxApplySurfaceElementCircle(DownstreamFireCenter, 260.0f, EWSFBuiltinElementType::Fire, /*DurationTicks=*/140);
+	Sim.ApplySurfaceElementCircle(DownstreamFireCenter, 260.0f, EWSFBuiltinElementType::Fire, /*DurationTicks=*/140);
 	TestEqual(
 		TEXT("Downstream cell (15,21) is actively burning before dam breach"),
 		Sim.GetCellElement(15, 21).ElementIndex,
@@ -446,7 +446,7 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 
 	const FVector2f DamMin = Sim.GetBattleField().CellToWorldCenter(12, 18) - FVector2f(80.0f, 80.0f);
 	const FVector2f DamMax = Sim.GetBattleField().CellToWorldCenter(12, 24) + FVector2f(80.0f, 80.0f);
-	Sim.SandboxBreachObstacleRect(DamMin, DamMax);
+	Sim.BreachObstacleRect(DamMin, DamMax);
 
 	// Step 90 fixed ticks (3.0s = 15 flood & quench steps @ 5Hz)
 	int32 ObservedQuenchedSmokeCells = 0;
@@ -603,7 +603,7 @@ bool FWSFM2DualTrajectoryAndMidnightIlluminationTest::RunTest(const FString& Par
 		TestEqual(TEXT("Subtest B: Unlit Midnight target squad takes 0 damage"), InitialTargetHP - ComputeSquadTotalHealth(Sim, 1), 0.0f, KINDA_SMALL_NUMBER);
 
 		// Ignite a burning fire beacon 320cm beside the enemy squad (within 6-cell illumination radius, outside soldier footprint so 0 burn DoT)
-		Sim.SandboxApplySurfaceElementCircle(FVector2f(750.0f, 340.0f), 110.0f, EWSFBuiltinElementType::Fire, 180);
+		Sim.ApplySurfaceElementCircle(FVector2f(750.0f, 340.0f), 110.0f, EWSFBuiltinElementType::Fire, 180);
 
 		int32 MaxProjectilesInFlightWhenLit = 0;
 		for (int32 Tick = 0; Tick < 90; ++Tick)
@@ -885,7 +885,7 @@ bool FWSFM2Environment4SubSolversToggleAndRay25DTest::RunTest(const FString& Par
 		FWSFWeatherSystem::ApplyWeatherTagTransition(EnvState, WSFTags::Weather::FreezingSnow);
 		TestTrue(TEXT("Canonical WSFTags::Weather::FreezingSnow raises AmbientColdness >= 0.6"), EnvState.AmbientColdness >= 0.6f);
 
-		FRandomStream Rng(998877);
+		FWSFDeterministicRng Rng(998877);
 		FWSFEnvironmentSimulator EnvSim;
 		EnvSim.ReserveBuffers(Field.GetNumCells());
 		EnvSim.SetWaterDepth(Field, 3, 4, 120.0f);
