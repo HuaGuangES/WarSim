@@ -1,0 +1,285 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#include "Examples/WSFExampleBuilder.h"
+
+#include "Animation/AnimBlueprint.h"
+#include "Data/WSFHeroTypes.h"
+#include "Data/WSFTroopTypes.h"
+#include "Elements/WSFElementReactionMatrix.h"
+#include "Engine/DataTable.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInterface.h"
+#include "Skills/WSFSkillDataAsset.h"
+#include "Tags/WSFBattleTags.h"
+#include "Tags/WSFEnvironmentTags.h"
+#include "Tags/WSFUnitTags.h"
+#include "Terrain/WSFTerrainProfile.h"
+#include "Validation/WSFAssetValidation.h"
+#include "WSFBattleContracts.h"
+#include "WSFEditorModule.h"
+
+/**
+ * @file WSFExampleData.cpp
+ * @brief 从已导入的模型和材质构建范例配表。先写入被引用的叶资产，再用正式校验器检查跨表关系。
+ */
+
+#define LOCTEXT_NAMESPACE "WSFExampleData"
+
+namespace WSFExamples
+{
+	/** 地形的地表类型与通行代价独立配置，坡度、远程遮蔽与可燃性由同一套调色板提供。 */
+	static bool BuildTerrain()
+	{
+		using namespace WSFTags;
+		auto* Plain = Create<UWSFTerrainProfile>(TEXT("Environment/Terrain/DA_Plain"));
+		auto* Forest = Create<UWSFTerrainProfile>(TEXT("Environment/Terrain/DA_Forest"));
+		auto* Water = Create<UWSFTerrainProfile>(TEXT("Environment/Terrain/DA_ShallowWater"));
+		auto* Plateau = Create<UWSFTerrainProfile>(TEXT("Environment/Terrain/DA_HighPlateau"));
+		auto* Scorched = Create<UWSFTerrainProfile>(TEXT("Environment/Terrain/DA_ScorchedEarth"));
+		auto* Matrix = Create<UWSFElementReactionMatrix>(TEXT("Environment/DA_Reactions"));
+		if (!Plain || !Forest || !Water || !Plateau || !Scorched || !Matrix)
+		{
+			return false;
+		}
+
+		auto SetTerrain = [](UWSFTerrainProfile& Profile, FGameplayTag Tag, FText Name, float FootCost, float MountedCost)
+		{
+			Profile.TerrainTag = Tag;
+			Profile.DisplayName = MoveTemp(Name);
+			Profile.TraversalCostByMoveType.Add(MoveType::Infantry, FootCost);
+			Profile.TraversalCostByMoveType.Add(MoveType::Cavalry, MountedCost);
+		};
+		SetTerrain(*Plain, Terrain::Plain, LOCTEXT("Plain", "草原"), 1.0f, 1.0f);
+		Plain->bFlammable = true;
+		Plain->DefaultFuelTicks = 45;
+		SetTerrain(*Forest, Terrain::Forest, LOCTEXT("Forest", "林地"), 1.3f, 2.1f);
+		Forest->bFlammable = true;
+		Forest->DefaultFuelTicks = 90;
+		Forest->bBlocksDirectProjectiles = true;
+		Forest->RangedEvasionBonus = 0.2f;
+		Forest->CavalryChargeMomentumMultiplier = 0.6f;
+		SetTerrain(*Water, Terrain::ShallowWater, LOCTEXT("ShallowWater", "浅滩"), 1.6f, 1.9f);
+		Water->MaxClimbScale = 0.7f;
+		Water->CavalryChargeMomentumMultiplier = 0.5f;
+		SetTerrain(*Plateau, Terrain::HighPlateau, LOCTEXT("HighPlateau", "高地"), 1.1f, 1.2f);
+		Plateau->MeleeDefenseMultiplier = 1.1f;
+		SetTerrain(*Scorched, Terrain::ScorchedEarth, LOCTEXT("ScorchedEarth", "焦土"), 1.0f, 1.0f);
+
+		// 已附着的火油优先响应。林地规则延长燃烧，水深灭火和蒸汽仍交给环境求解器。
+		auto& Oil = Matrix->ReactionRules.AddDefaulted_GetRef();
+		Oil.IncomingElementTag = Element::Fire;
+		Oil.TargetSurfaceOrTerrainTag = Element::FlammableOil;
+		Oil.ResultingElementTag = Element::Fire;
+		Oil.ResultDurationTicks = 100;
+		Oil.InstantDamage = 18.0f;
+		Oil.MoraleShock = 5.0f;
+		Oil.bScorchesTerrainOnBurnout = true;
+
+		auto& Wood = Matrix->ReactionRules.AddDefaulted_GetRef();
+		Wood.IncomingElementTag = Element::Fire;
+		Wood.TargetSurfaceOrTerrainTag = Terrain::Forest;
+		Wood.ResultingElementTag = Element::Fire;
+		Wood.ResultDurationTicks = Forest->DefaultFuelTicks;
+		Wood.bScorchesTerrainOnBurnout = true;
+
+		return Save(Plain) && Save(Forest) && Save(Water) && Save(Plateau) && Save(Scorched) && Save(Matrix);
+	}
+
+	/** 同一军团的战斗参数与表现资产通过行名配对，缺少任一侧都不能生成有效范例。 */
+	static bool BuildTroops(UDataTable& Troops)
+	{
+		using namespace WSFTags;
+		Troops.RowStruct = FWSFTroopTableRow::StaticStruct();
+		auto AddTroop = [&Troops](const TCHAR* Name, FWSFTroopTableRow& Row)
+		{
+			auto* Mesh = Load<UStaticMesh>(FString(TEXT("Units/SM_")) + Name);
+			auto* Material = Load<UMaterialInterface>(FString(TEXT("Units/MI_")) + Name);
+			auto* Visual = Create<UWSFTroopVisualAsset>(FString(TEXT("Units/DA_")) + Name);
+			if (!Mesh || !Material || !Visual)
+			{
+				return false;
+			}
+			Visual->VATStaticMesh = Mesh;
+			Visual->VATMaterial = Material;
+			Row.VisualAsset = Visual;
+			Row.MovementTypeTag = Row.bIsMountedCavalry ? MoveType::Cavalry.GetTag() : MoveType::Infantry.GetTag();
+			Troops.AddRow(FName(Name), Row);
+			return Save(Visual);
+		};
+
+		FWSFTroopTableRow Infantry;
+		Infantry.DisplayName = LOCTEXT("Infantry", "步兵");
+		Infantry.TroopCategoryTag = Troop::Infantry;
+		Infantry.MaxWalkableSlopeDegrees = 40.0f;
+		Infantry.bCarriesTorchAtNight = true;
+
+		FWSFTroopTableRow Guard;
+		Guard.DisplayName = LOCTEXT("Guard", "卫队");
+		Guard.TroopCategoryTag = Troop::Spear;
+		Guard.MaxHealth = 135.0f;
+		Guard.Armor = 8.0f;
+		Guard.MoveSpeed = 280.0f;
+		Guard.MaxWalkableSlopeDegrees = 35.0f;
+		Guard.BracingMassMultiplier = 4.0f;
+		Guard.CounterBonusTargets.AddTag(Troop::Cavalry);
+
+		FWSFTroopTableRow Archer;
+		Archer.DisplayName = LOCTEXT("Archer", "弓手");
+		Archer.TroopCategoryTag = Troop::Ranged;
+		Archer.MaxHealth = 75.0f;
+		Archer.Armor = 2.0f;
+		Archer.AttackRange = 1800.0f;
+		Archer.AttackInterval = 2.2f;
+		Archer.TrajectoryType = EWSFProjectileTrajectory::ParabolicArc;
+		Archer.MaxWalkableSlopeDegrees = 40.0f;
+
+		FWSFTroopTableRow Cavalry;
+		Cavalry.DisplayName = LOCTEXT("Cavalry", "骑兵");
+		Cavalry.TroopCategoryTag = Troop::Cavalry;
+		Cavalry.bIsMountedCavalry = true;
+		Cavalry.UnitMass = 390.0f;
+		Cavalry.MaxHealth = 155.0f;
+		Cavalry.MoveSpeed = 580.0f;
+		Cavalry.MaxWalkableSlopeDegrees = 28.0f;
+		Cavalry.ChargeBonusMultiplier = 1.8f;
+		Cavalry.AttackRange = 180.0f;
+		Cavalry.CollisionRadius = 72.0f;
+		Cavalry.FormationSlotSpacing = 210.0f;
+		Cavalry.DefaultSquadSize = 30;
+
+		return AddTroop(TEXT("Infantry"), Infantry) && AddTroop(TEXT("Guard"), Guard)
+			&& AddTroop(TEXT("Archer"), Archer) && AddTroop(TEXT("Cavalry"), Cavalry);
+	}
+
+	/** 初始技能顺序即仿真槽位顺序。技能标识沿用主资产名，不在编辑器模块注册运行时标签。 */
+	static bool BuildHeroTable(UDataTable& Heroes)
+	{
+		using namespace WSFTags;
+		auto* Mesh = Load<USkeletalMesh>(TEXT("Units/SK_Hero"));
+		auto* Visual = Create<UWSFHeroVisualAsset>(TEXT("Units/DA_Hero"));
+		auto* Sweep = Create<UWSFSkillDataAsset>(TEXT("Battle/Skills/DA_Sweep"));
+		auto* Ignite = Create<UWSFSkillDataAsset>(TEXT("Battle/Skills/DA_Ignite"));
+		auto* Wind = Create<UWSFSkillDataAsset>(TEXT("Battle/Skills/DA_Wind"));
+		auto* Rain = Create<UWSFSkillDataAsset>(TEXT("Battle/Skills/DA_Rain"));
+		if (!Mesh || !Visual || !Sweep || !Ignite || !Wind || !Rain)
+		{
+			return false;
+		}
+		auto* Anim = Load<UAnimBlueprint>(TEXT("Units/Animations/ABP_Hero"));
+		if (!Anim || !Anim->GeneratedClass)
+		{
+			return false;
+		}
+		Visual->AnimBlueprintClass = Anim->GeneratedClass;
+		Visual->HeroSkeletalMesh = Mesh;
+		Visual->ActorScale = 1.0f;
+
+		for (auto* SkillAsset : { Sweep, Ignite })
+		{
+			SkillAsset->SkillCategoryTag = Skill::Category::HeroActive;
+			SkillAsset->AllowedPhaseTags.AddTag(Phase::CombatActive);
+			SkillAsset->ManaCost = 20.0f;
+			SkillAsset->TotalDuration = 1.0f;
+			SkillAsset->AnimTrack.AddDefaulted_GetRef().SectionOrSlotName = TEXT("Attack");
+		}
+		Sweep->DisplayName = LOCTEXT("Sweep", "震慑");
+		Sweep->Description = LOCTEXT("SweepHelp", "对落点周围的敌军造成范围伤害和士气冲击。");
+		Sweep->CastRange = 750.0f;
+		Sweep->CooldownSeconds = 6.0f;
+		auto& Hit = Sweep->HitboxTrack.AddDefaulted_GetRef();
+		Hit.TimeSeconds = 0.3f;
+		Hit.BoxExtentsOrRadiusAngle = FVector2f(320.0f, 0.0f);
+		Hit.BaseDamage = 20.0f;
+		Hit.ScalingAttributeTag = Attr::Hero::Martial;
+		Hit.ScalingCoefficient = 0.25f;
+		Hit.MoraleDamage = 8.0f;
+		Hit.KnockbackImpulse = 240.0f;
+		auto& Feel = Sweep->FeelTrack.AddDefaulted_GetRef();
+		Feel.TimeSeconds = Hit.TimeSeconds;
+		Feel.HitStopDuration = 0.06f;
+		Feel.CameraZoomDelta = -80.0f;
+		Feel.ShakeIntensity = 0.25f;
+
+		Ignite->DisplayName = LOCTEXT("Ignite", "引燃");
+		Ignite->Description = LOCTEXT("IgniteHelp", "点燃落点地表，蔓延方向受风向影响。");
+		Ignite->CastRange = 1800.0f;
+		auto& FireKey = Ignite->EnvironmentTrack.AddDefaulted_GetRef();
+		FireKey.TimeSeconds = 0.4f;
+		FireKey.Operation = EWSFEnvironmentMutationOp::ApplyElementSurface;
+		FireKey.TargetElementOrWeatherTag = Element::Fire;
+		FireKey.Radius = 260.0f;
+		FireKey.DurationTicks = 45;
+
+		// 战前军师技由仿真一次性执行整条时间轴，每种每场限一次。
+		for (auto* SkillAsset : { Wind, Rain })
+		{
+			SkillAsset->SkillCategoryTag = Skill::Category::AdvisorStratagem;
+			SkillAsset->AllowedPhaseTags.AddTag(Phase::PreBattle);
+			SkillAsset->MaxUsesPerBattle = 1;
+			SkillAsset->ManaCost = 15.0f;
+			SkillAsset->bInfiniteCastRange = true;
+		}
+		Wind->DisplayName = LOCTEXT("Wind", "起风");
+		Wind->Description = LOCTEXT("WindHelp", "使全场风向沿战场正 X 轴，风力提升至八成。");
+		auto& WindKey = Wind->EnvironmentTrack.AddDefaulted_GetRef();
+		WindKey.Operation = EWSFEnvironmentMutationOp::ChangeWindVector;
+		WindKey.NewWindVector = FVector2f(0.8f, 0.0f);
+
+		Rain->DisplayName = LOCTEXT("Rain", "骤雨");
+		Rain->Description = LOCTEXT("RainHelp", "将天气切换为暴雨，提高湿度并压缩视距。");
+		auto& RainKey = Rain->EnvironmentTrack.AddDefaulted_GetRef();
+		RainKey.Operation = EWSFEnvironmentMutationOp::ChangeWeather;
+		RainKey.TargetElementOrWeatherTag = Weather::HeavyRain;
+
+		FWSFHeroTableRow Row;
+		Row.DisplayName = LOCTEXT("Commander", "统领");
+		Row.VisualAsset = Visual;
+		Row.BaseAttributes.SetBaseValue(Attr::Hero::Command, 85.0f);
+		Row.BaseAttributes.SetBaseValue(Attr::Hero::Martial, 80.0f);
+		Row.BaseAttributes.SetBaseValue(Attr::Hero::Intellect, 80.0f);
+		Row.BaseAttributes.SetBaseValue(Attr::Hero::MaxHealth, 1800.0f);
+		Row.BaseAttributes.SetBaseValue(Attr::Hero::AttackDamage, 65.0f);
+		Row.BaseAttributes.SetBaseValue(Attr::Hero::Armor, 24.0f);
+		Row.BaseAttributes.SetBaseValue(Attr::Hero::MoveSpeed, 415.0f);
+		Row.AttributeGrowthPerLevel.Add(Attr::Hero::Martial, 2.0f);
+		Row.AttributeGrowthPerLevel.Add(Attr::Hero::MaxHealth, 80.0f);
+		for (auto* SkillAsset : { Sweep, Ignite, Wind, Rain })
+		{
+			if (!Save(SkillAsset))
+			{
+				return false;
+			}
+			Row.InitialSkills.Emplace(SkillAsset);
+		}
+		Heroes.RowStruct = FWSFHeroTableRow::StaticStruct();
+		Heroes.AddRow(TEXT("Commander"), Row);
+		return Save(Visual);
+	}
+
+	bool BuildData()
+	{
+		auto* Rules = Create<UWSFBattleRuleConfig>(TEXT("Battle/DA_BattleRules"));
+		auto* Troops = Create<UDataTable>(TEXT("Examples/Data/DT_Troops"));
+		auto* Heroes = Create<UDataTable>(TEXT("Examples/Data/DT_Heroes"));
+		if (!Rules || !Troops || !Heroes || !BuildTerrain() || !BuildTroops(*Troops) || !BuildHeroTable(*Heroes))
+		{
+			return false;
+		}
+
+		Rules->PreBattleAllowedSkillCategories.AddTag(WSFTags::Skill::Category::AdvisorStratagem);
+		Rules->CombatAllowedSkillCategories.AddTag(WSFTags::Skill::Category::HeroActive);
+
+		// 两张表负责追踪所有软引用。范例不接受警告，以免初始技能在默认规则下不可用。
+		TArray<UObject*> Roots = { Rules, Troops, Heroes };
+		const auto Report = WSFAssetValidation::Check(Roots);
+		for (const auto& Issue : Report.Issues)
+		{
+			UE_LOG(LogWSFEditor, Error, TEXT("%s"), *Issue.Format().ToString());
+		}
+		return Report.NumChecked == Roots.Num() && Report.Issues.IsEmpty()
+			&& Save(Rules) && Save(Troops) && Save(Heroes);
+	}
+}
+
+#undef LOCTEXT_NAMESPACE
