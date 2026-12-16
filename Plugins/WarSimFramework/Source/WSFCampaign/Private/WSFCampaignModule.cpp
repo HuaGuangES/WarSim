@@ -6,7 +6,6 @@
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
-
 DEFINE_LOG_CATEGORY(LogWSFCampaign);
 
 void FWSFCampaignModule::StartupModule()

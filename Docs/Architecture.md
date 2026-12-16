@@ -29,7 +29,7 @@ flowchart TD
 
     subgraph SimLayer["玩法纯数据模拟层"]
         WSFBattle["5. WSFBattle (6大子系统: Formation / Kinematics / Combat / Skills / AI / Rules)"]
-        WSFCampaign["6. WSFCampaign (点线图大地图行军劫营 / 2D城建队列产出 / 宏观势力AI)"]
+        WSFCampaign["6. WSFCampaign (战略据点与集团军句柄 / 空间节点映射)"]
     end
 
     subgraph DomainLayer["领域数据与自然物理层"]
@@ -54,8 +54,8 @@ flowchart TD
     WSFCampaignView --> WSFCampaign
     WSFBattle --> WSFEnvironment
     WSFBattle --> WSFUnit
-    WSFCampaign --> WSFEnvironment
-    WSFCampaign --> WSFUnit
+    WSFCampaign --> WSFCore
+    WSFCampaign --> WSFSpatial
     WSFEnvironment --> WSFSpatial
     WSFUnit --> WSFCore
     WSFSpatial --> WSFCore
@@ -150,7 +150,11 @@ flowchart TD
   - **`F4`** 显示三维弹道、当前目标连线和军团平均基础射程圈。紫线表示单兵面向当前目标时的额外射程。
   - **`F5`**：子夜篝火/火海/火把营动态照明热力网格与夜战视野边界。
 
-### 3.6 回归与确定性边界
+### 3.6 战略层当前边界
+
+`WSFCampaign` 声明集团军和据点的强类型句柄。只有据点提供与空间节点的显式双向映射，完整保留 32 位槽位和 32 位世代。业务代码不得只用槽位复建动态据点。空间图与城建网格由 `WSFSpatial` 提供，行军、产出和势力决策属于阶段 F。
+
+### 3.7 回归与确定性边界
 
 六个仿真模块的头文件和实现文件均接受禁用函数扫描，实现文件还检查确定性浮点作用域。开局种子派生两条独立的 `FWSFDeterministicRng` 流，分别用于战斗与环境。相同输入的逐帧回归覆盖同一平台的双实例，跨平台一致性仍需多架构实测。
 

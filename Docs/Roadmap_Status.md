@@ -1,7 +1,7 @@
 # WarSim & WarSimFramework — 研发进度与跨端交接看板
 
 > 最后更新：2026-12-16
-> 当前状态：`WSFCore`、`WSFSpatial`、`WSFEnvironment`、`WSFUnit` 和 `WSFBattle` 已正式封板。`WSFSandbox` 已完成封板前回归，`WSFBattleView` 已通过封板前综合验收，待制作人确认。`WSFEditor` 已完成 E1 资产注册与配表校验。验收基线为 `codex/review-fixes-20261215` 工作区，UE 5.9 Win64 Development 独立副本项目模块编译通过，M1 共 20 项、M2 共 123 项无头测试全部通过，其中 BattleView 专项 20 项、Editor 专项 10 项。
+> 当前状态：`WSFCore`、`WSFSpatial`、`WSFEnvironment`、`WSFUnit` 和 `WSFBattle` 已正式封板。`WSFSandbox` 已完成封板前回归，`WSFBattleView` 已通过封板前综合验收，待制作人确认。`WSFEditor` 已完成 E1 资产注册与配表校验。`WSFCampaign` 已完成现有句柄与模块依赖审查。验收基线为 `codex/review-fixes-20261215` 工作区，UE 5.9 Win64 Development 独立副本项目模块编译通过，M1 共 21 项、M2 共 123 项无头测试全部通过，其中 BattleView 专项 20 项、Editor 专项 10 项。
 
 ---
 
@@ -42,7 +42,7 @@
 
 ---
 
-## 2. 现有自动化测试回归基线（143 / 143 全绿）
+## 2. 现有自动化测试回归基线（144 / 144 全绿）
 
 2026-12-16 本地审查分支完成句柄反射、源码审计覆盖、跨场净空缓存、流场导向、正交通道、动态造障、异构推挤、兵种通行、冰封决堤、烟雾和火把视野、残局 AI 修复。战斗和环境分别使用确定性随机流，旧种子的具体战况可能变化。
 
@@ -190,6 +190,7 @@
 141. `WarSim.M2.Editor.BrokenReferences`（技能与表现软引用断链）
 142. `WarSim.M2.Editor.PhaseCompatibility`（规则白名单、间接技能和不可用阶段）
 143. `WarSim.M2.Editor.Panel`（校验台诊断路径与空选择刷新）
+144. `WarSim.M1.Campaign.HandleIdentity`（据点与图节点映射、旧世代隔离、集团军目标与校验指纹）
 
 长局测试使用小型战场，验证 2700 帧超时结算和人数守恒。无头命令额外传入 `-NullRHI -WSFTestGC` 时在第 1800 帧执行全量垃圾回收并验证资产存活。本次已启用。1600 人 Demo 仍使用独立的短时回归。
 
@@ -206,6 +207,12 @@
 5. 2026-12-16，`WSFEnvironment` 正式封板，遵循 [架构总蓝图 §3.2](Architecture.md)。
 6. 2026-12-16，`WSFUnit` 正式封板，遵循 [架构总蓝图 §3.3](Architecture.md)。
 7. 2026-12-16，`WSFBattle` 正式封板，遵循 [架构总蓝图 §3.4](Architecture.md)。三轮修复和封板前 6 组问题均已完成回归验收。
+
+### Campaign 现有代码审查（2026-12-16）
+
+- 移除未使用的 Engine、GameplayTags、Environment 和 Unit 直接依赖。战略层只公开 Core、CoreUObject、WSFCore 与 WSFSpatial。
+- 编译期检查句柄宽度与显式类型隔离。新增测试覆盖旧据点无法命中新世代、极值往返与集团军帧指纹。反射存档仍由 M1 句柄测试覆盖。
+- 当前实现限于类型和模块入口，行军、城建队列与势力 AI 按阶段 F 开发。
 
 ### Editor E1 资产注册与配表校验（2026-12-16）
 
