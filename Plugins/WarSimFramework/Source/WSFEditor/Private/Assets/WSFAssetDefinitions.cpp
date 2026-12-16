@@ -1,0 +1,87 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#include "Assets/WSFAssetDefinitions.h"
+#include "Skills/WSFSkillDataAsset.h"
+#include "WSFBattleContracts.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(WSFAssetDefinitions)
+
+#define LOCTEXT_NAMESPACE "WSFAssetDefinitions"
+
+namespace
+{
+	/** 所有入口使用同一个分类，避免在内容浏览器中重复创建菜单。 */
+	TConstArrayView<FAssetCategoryPath> GetWSFCategories()
+	{
+		static const FAssetCategoryPath Categories[] = { FAssetCategoryPath(LOCTEXT("Category", "WSF 战场配置")) };
+		return Categories;
+	}
+}
+
+FText UAssetDefinition_WSFSkill::GetAssetDisplayName() const
+{
+	return LOCTEXT("Skill", "战场技能");
+}
+
+TSoftClassPtr<UObject> UAssetDefinition_WSFSkill::GetAssetClass() const
+{
+	return UWSFSkillDataAsset::StaticClass();
+}
+
+FLinearColor UAssetDefinition_WSFSkill::GetAssetColor() const
+{
+	return FLinearColor::FromSRGBColor(FColor(52, 159, 194));
+}
+
+TConstArrayView<FAssetCategoryPath> UAssetDefinition_WSFSkill::GetAssetCategories() const
+{
+	return GetWSFCategories();
+}
+
+UWSFSkillFactory::UWSFSkillFactory()
+{
+	SupportedClass = UWSFSkillDataAsset::StaticClass();
+	bCreateNew = true;
+	bEditAfterNew = true;
+}
+
+UObject* UWSFSkillFactory::FactoryCreateNew(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags,
+	UObject* Context, FFeedbackContext* Warn)
+{
+	return NewObject<UWSFSkillDataAsset>(InParent, InClass, InName, Flags | RF_Transactional);
+}
+
+FText UAssetDefinition_WSFBattleRule::GetAssetDisplayName() const
+{
+	return LOCTEXT("BattleRule", "战斗规则");
+}
+
+TSoftClassPtr<UObject> UAssetDefinition_WSFBattleRule::GetAssetClass() const
+{
+	return UWSFBattleRuleConfig::StaticClass();
+}
+
+FLinearColor UAssetDefinition_WSFBattleRule::GetAssetColor() const
+{
+	return FLinearColor::FromSRGBColor(FColor(210, 147, 67));
+}
+
+TConstArrayView<FAssetCategoryPath> UAssetDefinition_WSFBattleRule::GetAssetCategories() const
+{
+	return GetWSFCategories();
+}
+
+UWSFBattleRuleFactory::UWSFBattleRuleFactory()
+{
+	SupportedClass = UWSFBattleRuleConfig::StaticClass();
+	bCreateNew = true;
+	bEditAfterNew = true;
+}
+
+UObject* UWSFBattleRuleFactory::FactoryCreateNew(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags,
+	UObject* Context, FFeedbackContext* Warn)
+{
+	return NewObject<UWSFBattleRuleConfig>(InParent, InClass, InName, Flags | RF_Transactional);
+}
+
+#undef LOCTEXT_NAMESPACE

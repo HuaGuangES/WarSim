@@ -1,0 +1,340 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#include "Validation/WSFAssetValidation.h"
+
+#include "Animation/AnimInstance.h"
+#include "Data/WSFHeroTypes.h"
+#include "Data/WSFTroopTypes.h"
+#include "Engine/DataTable.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInterface.h"
+#include "Misc/DataValidation.h"
+#include "Misc/PackageName.h"
+#include "Simulation/WSFBattleSimulation.h"
+#include "Skills/WSFSkillDataAsset.h"
+#include "Tags/WSFBattleTags.h"
+#include "UObject/StrongObjectPtr.h"
+#include "UObject/UnrealType.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(WSFAssetValidation)
+
+/**
+ * @file WSFAssetValidation.cpp
+ * @brief 校验技能时间窗、战斗规则、导表边界及软引用，保留原始行和同刻关键帧顺序。
+ */
+
+FText FWSFAssetIssue::Format() const
+{
+	return FText::FromString(FString::Printf(TEXT("%s  %s  %s"), *Source.ToString(), *Location, *Message));
+}
+
+void FWSFAssetReport::Add(const UObject& Source, const FString& Location, const FString& Message, bool bError)
+{
+	Issues.Add({ FSoftObjectPath(&Source), Location, Message, bError });
+	NumErrors += bError ? 1 : 0;
+}
+
+namespace WSFAssetValidation
+{
+	bool Supports(const UObject* Asset)
+	{
+		if (!Asset)
+		{
+			return false;
+		}
+		if (const UDataTable* Table = Cast<UDataTable>(Asset))
+		{
+			const UScriptStruct* Type = Table->GetRowStruct();
+			return Type && (Type->IsChildOf(FWSFTroopTableRow::StaticStruct()) || Type->IsChildOf(FWSFHeroTableRow::StaticStruct()));
+		}
+		return Asset->IsA<UWSFSkillDataAsset>() || Asset->IsA<UWSFBattleRuleConfig>()
+			|| Asset->IsA<UWSFTroopVisualAsset>() || Asset->IsA<UWSFHeroVisualAsset>();
+	}
+
+	/** 按字段声明检查浮点与整型边界。轨道时间由执行窗口单独处理，负时间只警告。 */
+	static void CheckNumbers(const UObject& Asset, FWSFAssetReport& Report, const UStruct* Type,
+		const void* Data, const FString& Prefix = FString())
+	{
+		for (TFieldIterator<FNumericProperty> It(Type); It; ++It)
+		{
+			const FNumericProperty& Property = **It;
+			if (!Property.HasAnyPropertyFlags(CPF_Edit) || (!Prefix.IsEmpty() && Property.GetFName() == TEXT("TimeSeconds")))
+			{
+				continue;
+			}
+
+			double Value;
+			if (const auto* Float = CastField<FFloatProperty>(&Property))
+			{
+				Value = Float->GetPropertyValue_InContainer(Data);
+			}
+			else if (const auto* Integer = CastField<FIntProperty>(&Property))
+			{
+				Value = Integer->GetPropertyValue_InContainer(Data);
+			}
+			else
+			{
+				continue;
+			}
+
+			const FString Min = Property.GetMetaData(TEXT("ClampMin"));
+			const FString Max = Property.GetMetaData(TEXT("ClampMax"));
+			if (!FMath::IsFinite(Value))
+			{
+				Report.Add(Asset, Prefix + Property.GetName(), TEXT("需要有限数值"));
+			}
+			else if (!Min.IsEmpty() && Value < FCString::Atof(*Min))
+			{
+				Report.Add(Asset, Prefix + Property.GetName(), FString::Printf(TEXT("不能小于 %s"), *Min));
+			}
+			else if (!Max.IsEmpty() && Value > FCString::Atof(*Max))
+			{
+				Report.Add(Asset, Prefix + Property.GetName(), FString::Printf(TEXT("不能大于 %s"), *Max));
+			}
+		}
+	}
+
+	/** 空槽按运行时约定保留。只加载显式填写的引用，缺包时直接报告原路径。 */
+	template<typename TReference>
+	static auto Resolve(const TReference& Reference, const UObject& Source, const FString& Location, FWSFAssetReport& Report)
+	{
+		auto* Target = Reference.Get();
+		if (!Target && !Reference.IsNull())
+		{
+			const FSoftObjectPath Path = Reference.ToSoftObjectPath();
+			if (FPackageName::DoesPackageExist(Path.GetLongPackageName()))
+			{
+				Target = Reference.LoadSynchronous();
+			}
+			if (!Target)
+			{
+				Report.Add(Source, Location, FString::Printf(TEXT("引用不存在或类型不匹配  %s"), *Path.ToString()));
+			}
+		}
+		return Target;
+	}
+
+	/** 一批只检查一次共享技能和表现资产，行内仍标记每个引用到无效资产的位置。 */
+	struct FBatch
+	{
+		FWSFAssetReport Report;
+		TMap<const UObject*, bool> Checked;
+		// 间接技能可能仅由武将行软引用。跨表加载期间保活，批次结束后报告仅保留路径。
+		TArray<TStrongObjectPtr<const UWSFSkillDataAsset>> Skills;
+
+		void CheckSkill(const UWSFSkillDataAsset& Skill)
+		{
+			Skills.Emplace(&Skill);
+			const int32 Before = Report.NumErrors;
+			CheckNumbers(Skill, Report, Skill.GetClass(), &Skill);
+			auto CheckTrack = [&](const auto& Keys, const TCHAR* Track)
+			{
+				for (int32 Index = 0; Index < Keys.Num(); ++Index)
+				{
+					const float Time = Keys[Index].TimeSeconds;
+					const FString Prefix = FString::Printf(TEXT("%s[%d]."), Track, Index);
+					CheckNumbers(Skill, Report, Keys[Index].StaticStruct(), &Keys[Index], Prefix);
+					const FString Location = Prefix + TEXT("TimeSeconds");
+					if (!FMath::IsFinite(Time))
+					{
+						Report.Add(Skill, Location, TEXT("关键帧时间必须为有限值"));
+					}
+					else if (Time < 0.0f || Time > Skill.TotalDuration)
+					{
+						Report.Add(Skill, Location, FString::Printf(
+							TEXT("%g 秒超出执行窗口 [0, %g]，战斗中将跳过该关键帧"), Time, Skill.TotalDuration), false);
+					}
+				}
+			};
+			CheckTrack(Skill.AnimTrack, TEXT("AnimTrack"));
+			CheckTrack(Skill.FeelTrack, TEXT("FeelTrack"));
+			CheckTrack(Skill.EnvironmentTrack, TEXT("EnvironmentTrack"));
+			CheckTrack(Skill.HitboxTrack, TEXT("HitboxTrack"));
+
+			if (!Skill.HasValidCastParameters() && Report.NumErrors == Before)
+			{
+				Report.Add(Skill, TEXT("技能参数"), TEXT("未通过运行时施法参数检查，请检查使用次数和各轨数值"));
+			}
+			if (!Skill.IsAllowedInPhase(WSFTags::Phase::PreBattle) && !Skill.IsAllowedInPhase(WSFTags::Phase::CombatActive))
+			{
+				Report.Add(Skill, TEXT("AllowedPhaseTags"), TEXT("没有可施放阶段，当前战斗仅支持布阵与交战"));
+			}
+		}
+
+		bool CheckLeaf(const UObject& Asset)
+		{
+			if (const bool* Valid = Checked.Find(&Asset))
+			{
+				return *Valid;
+			}
+			const int32 Before = Report.NumErrors;
+			if (const auto* Skill = Cast<UWSFSkillDataAsset>(&Asset))
+			{
+				CheckSkill(*Skill);
+			}
+			else
+			{
+				CheckNumbers(Asset, Report, Asset.GetClass(), &Asset);
+				if (const auto* Hero = Cast<UWSFHeroVisualAsset>(&Asset))
+				{
+					Resolve(Hero->HeroSkeletalMesh, Asset, TEXT("HeroSkeletalMesh"), Report);
+					Resolve(Hero->AnimBlueprintClass, Asset, TEXT("AnimBlueprintClass"), Report);
+				}
+				else if (const auto* Troop = Cast<UWSFTroopVisualAsset>(&Asset))
+				{
+					Resolve(Troop->VATStaticMesh, Asset, TEXT("VATStaticMesh"), Report);
+					Resolve(Troop->VATMaterial, Asset, TEXT("VATMaterial"), Report);
+				}
+			}
+			const bool bValid = Report.NumErrors == Before;
+			Checked.Add(&Asset, bValid);
+			return bValid;
+		}
+
+		template<typename T>
+		void CheckLink(const TSoftObjectPtr<T>& Ref, const UDataTable& Table, const FString& Location)
+		{
+			const T* Target = Resolve(Ref, Table, Location, Report);
+			if (Target && !CheckLeaf(*Target))
+			{
+				Report.Add(Table, Location, FString::Printf(TEXT("引用的配置未通过校验  %s"), *Target->GetPathName()));
+			}
+		}
+
+		void CheckTable(const UDataTable& Table)
+		{
+			TArray<FName> Names = Table.GetRowNames();
+			Names.Sort(FNameLexicalLess());
+			for (const FName Name : Names)
+			{
+				const FString Row = Name.ToString();
+				TArray<FString> Problems;
+				// NormalizeParameters 会修正输入，因此只允许在临时副本上调用。
+				if (Table.GetRowStruct()->IsChildOf(FWSFTroopTableRow::StaticStruct()))
+				{
+					const auto* Data = Table.FindRow<FWSFTroopTableRow>(Name, TEXT("WSFEditor"), false);
+					if (!Data)
+					{
+						Report.Add(Table, Row, TEXT("无法读取数据行"));
+						continue;
+					}
+					auto Copy = *Data;
+					Copy.NormalizeParameters(&Problems);
+					for (const FString& Field : Problems)
+					{
+						Report.Add(Table, Row + TEXT(".") + Field, TEXT("兵种参数超出导表边界"));
+					}
+					CheckLink(Copy.VisualAsset, Table, Row + TEXT(".VisualAsset"));
+				}
+				else
+				{
+					const auto* Data = Table.FindRow<FWSFHeroTableRow>(Name, TEXT("WSFEditor"), false);
+					if (!Data)
+					{
+						Report.Add(Table, Row, TEXT("无法读取数据行"));
+						continue;
+					}
+					auto Copy = *Data;
+					Copy.NormalizeParameters(&Problems);
+					for (const FString& Problem : Problems)
+					{
+						Report.Add(Table, Row, TEXT("副本规范化结果：") + Problem);
+					}
+					CheckLink(Copy.VisualAsset, Table, Row + TEXT(".VisualAsset"));
+					for (int32 Slot = 0; Slot < Copy.InitialSkills.Num(); ++Slot)
+					{
+						CheckLink(Copy.InitialSkills[Slot], Table, FString::Printf(TEXT("%s.InitialSkills[%d]"), *Row, Slot));
+					}
+				}
+			}
+		}
+
+		/** 使用空战场调用正式阶段判定。每套规则只初始化一次，不生成单位、不推进战斗。 */
+		void CheckCompatibility(UWSFBattleRuleConfig& Rules)
+		{
+			if (Skills.IsEmpty() || !Checked.FindRef(&Rules))
+			{
+				return;
+			}
+			FWSFBattleInitContext Context;
+			Context.RuleConfigOverride = &Rules;
+			FWSFBattleField25D Field;
+			Field.Initialize(2, 2, 100.0f, FVector2f::ZeroVector);
+			FWSFBattleSimulation Simulation;
+			if (!Simulation.InitializeBattle(Context, Field, {}, {}))
+			{
+				Report.Add(Rules, TEXT("技能阶段"), TEXT("规则预览初始化失败"));
+				return;
+			}
+			for (const auto& Reference : Skills)
+			{
+				const UWSFSkillDataAsset* Skill = Reference.Get();
+				if (Checked.FindRef(Skill)
+					&& !Simulation.IsSkillAllowedInPhase(*Skill, EWSFBattlePhase::PreBattleDeployment)
+					&& !Simulation.IsSkillAllowedInPhase(*Skill, EWSFBattlePhase::CombatActive))
+				{
+					Report.Add(*Skill, TEXT("SkillCategoryTag"), FString::Printf(
+						TEXT("在所选规则下没有可施放阶段  %s"), *Rules.GetPathName()), false);
+				}
+			}
+		}
+	};
+
+	FWSFAssetReport Check(TConstArrayView<UObject*> Assets)
+	{
+		FBatch Batch;
+		TSet<UObject*> Seen;
+		TArray<UWSFBattleRuleConfig*> Rules;
+		for (UObject* Asset : Assets)
+		{
+			if (!Supports(Asset) || Seen.Contains(Asset))
+			{
+				continue;
+			}
+			Seen.Add(Asset);
+			++Batch.Report.NumChecked;
+			if (const auto* Table = Cast<UDataTable>(Asset))
+			{
+				Batch.CheckTable(*Table);
+			}
+			else
+			{
+				Batch.CheckLeaf(*Asset);
+				if (auto* Rule = Cast<UWSFBattleRuleConfig>(Asset))
+				{
+					Rules.Add(Rule);
+				}
+			}
+		}
+		for (UWSFBattleRuleConfig* Rule : Rules)
+		{
+			Batch.CheckCompatibility(*Rule);
+		}
+		return MoveTemp(Batch.Report);
+	}
+}
+
+bool UWSFAssetValidator::CanValidateAsset_Implementation(const FAssetData& AssetData, UObject* Asset,
+	FDataValidationContext& Context) const
+{
+	return WSFAssetValidation::Supports(Asset);
+}
+
+EDataValidationResult UWSFAssetValidator::ValidateLoadedAsset_Implementation(const FAssetData& AssetData, UObject* Asset,
+	FDataValidationContext& Context)
+{
+	const FWSFAssetReport Report = WSFAssetValidation::Check(MakeArrayView(&Asset, 1));
+	for (const FWSFAssetIssue& Issue : Report.Issues)
+	{
+		if (Issue.bError)
+		{
+			Context.AddError(Issue.Format());
+		}
+		else
+		{
+			Context.AddWarning(Issue.Format());
+		}
+	}
+	return Report.NumErrors > 0 ? EDataValidationResult::Invalid : EDataValidationResult::Valid;
+}

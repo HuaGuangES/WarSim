@@ -68,6 +68,16 @@
 	],
 	"Plugins": [
 		{
+			"Name": "DataValidation",
+			"Enabled": true,
+			"TargetAllowList": [ "Editor" ]
+		},
+		{
+			"Name": "EngineAssetDefinitions",
+			"Enabled": true,
+			"TargetAllowList": [ "Editor" ]
+		},
+		{
 			"Name": "EnhancedInput",
 			"Enabled": true
 		},

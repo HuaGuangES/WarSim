@@ -1,0 +1,65 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "AssetDefinition_DataAsset.h"
+#include "Factories/Factory.h"
+#include "WSFAssetDefinitions.generated.h"
+
+/**
+ * @file WSFAssetDefinitions.h
+ * @brief 通过 UE 原生资产定义注册技能和战斗规则，沿用数据资产的详情编辑、比较与合并流程。
+ */
+
+/** 战场技能的资产类型、名称与筛选分类。 */
+UCLASS()
+class UAssetDefinition_WSFSkill final : public UAssetDefinition_DataAsset
+{
+	GENERATED_BODY()
+
+public:
+	virtual FText GetAssetDisplayName() const override;
+	virtual FText GetAssetDisplayName(const FAssetData& AssetData) const override { return GetAssetDisplayName(); }
+	virtual TSoftClassPtr<UObject> GetAssetClass() const override;
+	virtual FLinearColor GetAssetColor() const override;
+	virtual TConstArrayView<FAssetCategoryPath> GetAssetCategories() const override;
+};
+
+/** 从内容浏览器直接创建战场技能，无需手动查找数据资产子类。 */
+UCLASS()
+class UWSFSkillFactory final : public UFactory
+{
+	GENERATED_BODY()
+
+public:
+	UWSFSkillFactory();
+	virtual UObject* FactoryCreateNew(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags,
+		UObject* Context, FFeedbackContext* Warn) override;
+};
+
+/** 战斗规则的资产类型、名称与筛选分类。 */
+UCLASS()
+class UAssetDefinition_WSFBattleRule final : public UAssetDefinition_DataAsset
+{
+	GENERATED_BODY()
+
+public:
+	virtual FText GetAssetDisplayName() const override;
+	virtual FText GetAssetDisplayName(const FAssetData& AssetData) const override { return GetAssetDisplayName(); }
+	virtual TSoftClassPtr<UObject> GetAssetClass() const override;
+	virtual FLinearColor GetAssetColor() const override;
+	virtual TConstArrayView<FAssetCategoryPath> GetAssetCategories() const override;
+};
+
+/** 从内容浏览器直接创建战斗规则，无需手动查找数据资产子类。 */
+UCLASS()
+class UWSFBattleRuleFactory final : public UFactory
+{
+	GENERATED_BODY()
+
+public:
+	UWSFBattleRuleFactory();
+	virtual UObject* FactoryCreateNew(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags,
+		UObject* Context, FFeedbackContext* Warn) override;
+};

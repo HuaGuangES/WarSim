@@ -18,7 +18,7 @@ flowchart TD
     WarSim["宿主验证工程 WarSim (演示场景 / 配表资产 / 自动化测试套件)"]
 
     subgraph DevAndEditor["开发调优与离线工具层"]
-        WSFEditor["10. WSFEditor (Editor: 技能3D时间轴编辑器 / 配表校验台)"]
+        WSFEditor["10. WSFEditor (Editor: 资产注册与配表校验台 / 规划中技能时间轴)"]
         WSFSandbox["9. WSFSandbox (局内调参刷兵沙盒 HUD + F1~F5 五层可视化透视调试器)"]
     end
 
@@ -45,8 +45,10 @@ flowchart TD
     WarSim --> WSFSandbox
     WarSim --> WSFBattleView
     WarSim --> WSFBattle
-    WSFEditor --> WSFSandbox
-    WSFEditor --> WSFCampaignView
+    WSFEditor --> WSFCore
+    WSFEditor --> WSFSpatial
+    WSFEditor --> WSFUnit
+    WSFEditor --> WSFBattle
     WSFSandbox --> WSFBattleView
     WSFBattleView --> WSFBattle
     WSFCampaignView --> WSFCampaign
@@ -109,7 +111,8 @@ flowchart TD
 
 - **兵种（轻配表 `FWSFTroopTableRow`）**：走 `DataTable`（CSV/JSON 导表），显式建模物理半径、质量、移速、结阵抗冲倍率、平射/抛射弹道参数、涉水/攀坡能力与 `bIsMountedCavalry` / `bIsHeavySiege` 等物理标签。
 - **武将（轻配表 `FWSFHeroTableRow` + 运行时成长实例）**：统率/武力/智力/体魄、麾下军团增益修饰器、随军护卫纪律与携带的军师技/武将技列表。
-- **技能（重资产 `UWSFSkillDataAsset`）**：战前军师技与战中武将技共用一套多轨时间轴数据结构（投射物生成轨、3D 判定盒冲击轨、地形形变轨、天气/地表元素注入轨、镜头顿帧压暗演出轨），供后续 `WSFEditor` 独立 3D 时间轴编辑器可视化编排。
+- **技能（重资产 `UWSFSkillDataAsset`）**：战前军师技与战中武将技共用一套多轨时间轴数据结构，包含动画、判定、环境和演出四条原生轨道，预留自定义载荷。独立时间轴编排与 3D 预览将在后续阶段实现。
+- **编辑器工具（`WSFEditor` E1）** 在内容浏览器注册战场技能和战斗规则，沿用 UE 数据资产详情编辑。原生数据校验和“工具 → WSF 配表校验台”共享只读检查。校验台对数据行副本执行导表规范化，按引用追踪技能与表现资产。仅在显式选择战斗规则时，才用空战场调用 `IsSkillAllowedInPhase` 检查所选技能和武将初始技能。结果保留来源路径和字段位置，不持有资产。
 
 **入战数据边界**。宿主将战略累计时段传入 `CampaignTick`，独立战斗默认取 0。先预留显式武将句柄，再为缺省项分配编号。重复显式句柄使整次初始化失败，原战局保留。武将属性按 Core 字典序重建，重复标签取最后一个有效值。显式零值与未配置分开处理，生命下限为 1。
 

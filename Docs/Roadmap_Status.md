@@ -1,7 +1,7 @@
 # WarSim & WarSimFramework — 研发进度与跨端交接看板
 
 > 最后更新：2026-12-16
-> 当前状态：`WSFCore`、`WSFSpatial`、`WSFEnvironment`、`WSFUnit` 和 `WSFBattle` 已正式封板。`WSFSandbox` 已完成封板前回归，`WSFBattleView` 已通过封板前综合验收，待制作人确认。验收基线为 `codex/review-fixes-20261215` 工作区，UE 5.9 Win64 Development 独立副本项目模块编译通过，M1 共 20 项、M2 共 113 项无头测试全部通过，其中 BattleView 专项 20 项。
+> 当前状态：`WSFCore`、`WSFSpatial`、`WSFEnvironment`、`WSFUnit` 和 `WSFBattle` 已正式封板。`WSFSandbox` 已完成封板前回归，`WSFBattleView` 已通过封板前综合验收，待制作人确认。`WSFEditor` 已完成 E1 资产注册与配表校验。验收基线为 `codex/review-fixes-20261215` 工作区，UE 5.9 Win64 Development 独立副本项目模块编译通过，M1 共 20 项、M2 共 123 项无头测试全部通过，其中 BattleView 专项 20 项、Editor 专项 10 项。
 
 ---
 
@@ -42,7 +42,7 @@
 
 ---
 
-## 2. 现有自动化测试回归基线（133 / 133 全绿）
+## 2. 现有自动化测试回归基线（143 / 143 全绿）
 
 2026-12-16 本地审查分支完成句柄反射、源码审计覆盖、跨场净空缓存、流场导向、正交通道、动态造障、异构推挤、兵种通行、冰封决堤、烟雾和火把视野、残局 AI 修复。战斗和环境分别使用确定性随机流，旧种子的具体战况可能变化。
 
@@ -180,6 +180,16 @@
 131. `WarSim.M2.BattleView.AimFaction`（拒绝敌方主将，保留己方有效瞄准）
 132. `WarSim.M2.BattleView.RestartPicking`（重开立即停用旧碰撞，首次刷新恢复新地面拾取）
 133. `WarSim.M2.BattleView.AdaptiveGround`（局部细分、跨档形变、接缝和格间射线高度）
+134. `WarSim.M2.Editor.AssetRegistration`（技能与规则资产注册、创建和默认值）
+135. `WarSim.M2.Editor.NativeValidation`（UE 原生校验器发现与诊断分级）
+136. `WarSim.M2.Editor.TrackWindow`（四轨执行窗口、端点和原始顺序）
+137. `WarSim.M2.Editor.TrackFields`（次数、持续帧数和压暗权重边界）
+138. `WarSim.M2.Editor.RuleBounds`（规则上下限和非有限值）
+139. `WarSim.M2.Editor.TableReadOnly`（武将表、兵种表副本校验与无关表过滤）
+140. `WarSim.M2.Editor.SharedReferences`（共享技能去重、空槽与逐行定位）
+141. `WarSim.M2.Editor.BrokenReferences`（技能与表现软引用断链）
+142. `WarSim.M2.Editor.PhaseCompatibility`（规则白名单、间接技能和不可用阶段）
+143. `WarSim.M2.Editor.Panel`（校验台诊断路径与空选择刷新）
 
 长局测试使用小型战场，验证 2700 帧超时结算和人数守恒。无头命令额外传入 `-NullRHI -WSFTestGC` 时在第 1800 帧执行全量垃圾回收并验证资产存活。本次已启用。1600 人 Demo 仍使用独立的短时回归。
 
@@ -196,6 +206,15 @@
 5. 2026-12-16，`WSFEnvironment` 正式封板，遵循 [架构总蓝图 §3.2](Architecture.md)。
 6. 2026-12-16，`WSFUnit` 正式封板，遵循 [架构总蓝图 §3.3](Architecture.md)。
 7. 2026-12-16，`WSFBattle` 正式封板，遵循 [架构总蓝图 §3.4](Architecture.md)。三轮修复和封板前 6 组问题均已完成回归验收。
+
+### Editor E1 资产注册与配表校验（2026-12-16）
+
+- 内容浏览器的“WSF 战场配置”分类提供战场技能和战斗规则创建入口。两者沿用数据资产详情面板。
+- 在内容浏览器中选择技能、战斗规则、武将表、兵种表或对应表现资产，打开“工具 → WSF 配表校验台”，点击“校验选中资产”。双击问题打开来源资产，按行名、字段或轨道下标定位。校验不会写回或排序。
+- 原生数据校验与校验台共享单资产检查。空技能槽和未配置的可选表现允许保留，已填引用断链报错。时间窗包含首尾帧，普通越界键提示运行时跳过，非有限时间报错。
+- 同选规则与技能或武将表时，逐套检查阶段兼容性。某套规则不兼容只警告，技能自身没有可施放阶段则报错。
+- UE 5.9 独立副本编译和 143 项无头回归通过，含 10 项 Editor 专项。批量加载时临时持有根资产和间接技能，面板只保留诊断路径。校验台测试覆盖菜单与页签注册、结果刷新和路径保留，双击跳转与实际布局尚未做有渲染的交互验收。
+- 后续 E2 开发独立时间轴编辑与撤销重做，3D 播放和仿真预览另行实施。
 
 ### BattleView 封板前综合验收（2026-12-16）
 
