@@ -1131,49 +1131,49 @@ void FWSFDemoBattleScenarioBuilder::BuildBowangRiverValleyScenario(
 		OutScenario.InitContext.ParticipatingSquads.Add(Snap);
 	};
 
-	// --- Left Army (Player, 12 Squads = 800 Soldiers, Facing +X = 0 deg) ---
-	// Frontline torch-bearing Shield Infantry across valley ford approaches (3 x 75 = 225)
-	AddSquad(LeftFaction, Row_ShieldInfantry, 75, FVector2f(-1050.0f, -680.0f), 0.0f);
+	// 双方镜像部署，每侧十二队共八百人。各排按实际纵深和碰撞半径留出净空。
+	// 前排持炬盾兵守住渡口。
+	AddSquad(LeftFaction, Row_ShieldInfantry, 75, FVector2f(-1050.0f, -1250.0f), 0.0f);
 	AddSquad(LeftFaction, Row_ShieldInfantry, 75, FVector2f(-1050.0f,    0.0f), 0.0f);
-	AddSquad(LeftFaction, Row_ShieldInfantry, 75, FVector2f(-1050.0f,  680.0f), 0.0f);
+	AddSquad(LeftFaction, Row_ShieldInfantry, 75, FVector2f(-1050.0f,  1250.0f), 0.0f);
 
-	// Anti-cavalry Heavy Spearmen phalanx core & wings (3 x 70 = 210)
-	AddSquad(LeftFaction, Row_HeavySpear, 70, FVector2f(-1580.0f, -980.0f), 0.0f);
-	AddSquad(LeftFaction, Row_HeavySpear, 70, FVector2f(-1580.0f,    0.0f), 0.0f);
-	AddSquad(LeftFaction, Row_HeavySpear, 70, FVector2f(-1580.0f,  980.0f), 0.0f);
+	// 长枪队分守中央和两翼。
+	AddSquad(LeftFaction, Row_HeavySpear, 70, FVector2f(-1750.0f, -1320.0f), 0.0f);
+	AddSquad(LeftFaction, Row_HeavySpear, 70, FVector2f(-1750.0f,    0.0f), 0.0f);
+	AddSquad(LeftFaction, Row_HeavySpear, 70, FVector2f(-1750.0f,  1320.0f), 0.0f);
 
-	// Direct-fire Crossbowmen behind frontline (2 x 65 = 130)
-	AddSquad(LeftFaction, Row_Crossbowmen, 65, FVector2f(-2120.0f, -460.0f), 0.0f);
-	AddSquad(LeftFaction, Row_Crossbowmen, 65, FVector2f(-2120.0f,  460.0f), 0.0f);
+	// 弩兵居中，前方为两名武将保留空位。
+	AddSquad(LeftFaction, Row_Crossbowmen, 65, FVector2f(-2910.0f, -660.0f), 0.0f);
+	AddSquad(LeftFaction, Row_Crossbowmen, 65, FVector2f(-2910.0f,  660.0f), 0.0f);
 
-	// High-ground Plateau Parabolic Longbowmen on South & North CliffLevel=1 overlooks (2 x 65 = 130)
+	// 长弓兵分列南北高地。
 	AddSquad(LeftFaction, Row_Longbowmen, 65, FVector2f(-3150.0f, -2050.0f), 0.0f);
-	AddSquad(LeftFaction, Row_Longbowmen, 65, FVector2f(-3150.0f,  1900.0f), 0.0f);
+	AddSquad(LeftFaction, Row_Longbowmen, 65, FVector2f(-3150.0f,  2050.0f), 0.0f);
 
-	// Outer-wing Heavy Cavalry strike squadrons (53 + 52 = 105)
-	AddSquad(LeftFaction, Row_HeavyCavalry, 53, FVector2f(-2700.0f, -1120.0f), 0.0f);
-	AddSquad(LeftFaction, Row_HeavyCavalry, 52, FVector2f(-2700.0f,  1120.0f), 0.0f);
+	// 骑兵在后方两翼展开。
+	AddSquad(LeftFaction, Row_HeavyCavalry, 53, FVector2f(-4150.0f, -1170.0f), 0.0f);
+	AddSquad(LeftFaction, Row_HeavyCavalry, 52, FVector2f(-4150.0f,  1170.0f), 0.0f);
 
-	// --- Right Army (Opponent AI, 12 Squads = 800 Soldiers, Facing -X = 180 deg) ---
-	// Frontline Shield Infantry emerging through the Bowang Pine Forest (3 x 75 = 225)
-	AddSquad(RightFaction, Row_ShieldInfantry, 75, FVector2f(1050.0f, -680.0f), 180.0f);
+	// 右军面向负 X 方向。
+	// 林前盾兵。
+	AddSquad(RightFaction, Row_ShieldInfantry, 75, FVector2f(1050.0f, -1250.0f), 180.0f);
 	AddSquad(RightFaction, Row_ShieldInfantry, 75, FVector2f(1050.0f,    0.0f), 180.0f);
-	AddSquad(RightFaction, Row_ShieldInfantry, 75, FVector2f(1050.0f,  680.0f), 180.0f);
+	AddSquad(RightFaction, Row_ShieldInfantry, 75, FVector2f(1050.0f,  1250.0f), 180.0f);
 
-	// Heavy Spearmen holding the heart of the Pine Forest (3 x 70 = 210)
-	AddSquad(RightFaction, Row_HeavySpear, 70, FVector2f(1580.0f, -980.0f), 180.0f);
-	AddSquad(RightFaction, Row_HeavySpear, 70, FVector2f(1580.0f,    0.0f), 180.0f);
-	AddSquad(RightFaction, Row_HeavySpear, 70, FVector2f(1580.0f,  980.0f), 180.0f);
+	// 林中长枪队。
+	AddSquad(RightFaction, Row_HeavySpear, 70, FVector2f(1750.0f, -1320.0f), 180.0f);
+	AddSquad(RightFaction, Row_HeavySpear, 70, FVector2f(1750.0f,    0.0f), 180.0f);
+	AddSquad(RightFaction, Row_HeavySpear, 70, FVector2f(1750.0f,  1320.0f), 180.0f);
 
-	// Direct-fire Crossbowmen supporting from eastern forest edge (2 x 65 = 130)
-	AddSquad(RightFaction, Row_Crossbowmen, 65, FVector2f(2120.0f, -460.0f), 180.0f);
-	AddSquad(RightFaction, Row_Crossbowmen, 65, FVector2f(2120.0f,  460.0f), 180.0f);
+	// 林缘弩兵。
+	AddSquad(RightFaction, Row_Crossbowmen, 65, FVector2f(2910.0f, -660.0f), 180.0f);
+	AddSquad(RightFaction, Row_Crossbowmen, 65, FVector2f(2910.0f,  660.0f), 180.0f);
 
-	// High-ground Plateau Parabolic Longbowmen on Right South & North CliffLevel=1 overlooks (2 x 65 = 130)
+	// 两翼高地长弓兵。
 	AddSquad(RightFaction, Row_Longbowmen, 65, FVector2f(3150.0f, -2050.0f), 180.0f);
-	AddSquad(RightFaction, Row_Longbowmen, 65, FVector2f(3150.0f,  1900.0f), 180.0f);
+	AddSquad(RightFaction, Row_Longbowmen, 65, FVector2f(3150.0f,  2050.0f), 180.0f);
 
-	// Eastern Heavy Cavalry flankers (53 + 52 = 105)
-	AddSquad(RightFaction, Row_HeavyCavalry, 53, FVector2f(2700.0f, -1120.0f), 180.0f);
-	AddSquad(RightFaction, Row_HeavyCavalry, 52, FVector2f(2700.0f,  1120.0f), 180.0f);
+	// 后方骑兵。
+	AddSquad(RightFaction, Row_HeavyCavalry, 53, FVector2f(4150.0f, -1170.0f), 180.0f);
+	AddSquad(RightFaction, Row_HeavyCavalry, 52, FVector2f(4150.0f,  1170.0f), 180.0f);
 }

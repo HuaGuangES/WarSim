@@ -660,11 +660,37 @@ bool FWSFM2FullDemoScenario1600UnitsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("4 Hero commanders deployed"), Sim.GetHeroes().Num(), 4);
 	TestEqual(TEXT("Total SoA unit count is 1,604"), Sim.GetUnits().NumUnits, 1604);
 
-	// 2. Test Pre-Battle formation switching & Pre-Battle Advisor Stratagem (奇策·借东风)
+	// 所有预设单位在第一次推挤和玩家变阵前就应具有独立净空。
+	TestEqual(TEXT("初始场景无重叠单位对"), Sim.GetInitialOverlapCount(), 0);
+	// 独立枚举核对环境布置后的实际圆盘，不依赖被测空间哈希的候选筛选。
+	const auto& InitialUnits = Sim.GetUnits();
+	for (int32 I = 0; I < InitialUnits.NumUnits; ++I)
+	{
+		for (int32 J = I + 1; J < InitialUnits.NumUnits; ++J)
+		{
+			if (FVector2f::DistSquared(InitialUnits.Pos2D[I], InitialUnits.Pos2D[J])
+				< FMath::Square(InitialUnits.Radius[I] + InitialUnits.Radius[J]))
+			{
+				AddError(FString::Printf(TEXT("初始单位 %d 和 %d 重叠"), I, J));
+				return false;
+			}
+		}
+	}
+
+	// 2. 验证密集阵列的变阵限制、空地变阵和战前军师技。
 	const FWSFSquadId FirstLeftSquadId = Sim.GetSquads()[0].SquadId;
-	TestTrue(TEXT("Pre-Battle SetSquadFormation to ChargeWedge succeeds"),
+	// 首队原地展开会占用邻队槽位。拒绝后保留整队原位置，再移至后方空地。
+	const auto InitialFormation = Sim.GetSquads()[0].Formation;
+	const auto InitialPositions = Sim.GetUnits().Pos2D;
+	TestFalse(TEXT("密集阵列拒绝原地展开锋矢阵"),
 		Sim.SetSquadFormation(FirstLeftSquadId, EWSFFormationType::ChargeWedge));
-	TestTrue(TEXT("Squad formation updated to ChargeWedge"),
+	TestTrue(TEXT("变阵失败保留阵型和位置"),
+		Sim.GetSquads()[0].Formation == InitialFormation && Sim.GetUnits().Pos2D == InitialPositions);
+	TestTrue(TEXT("首队可整体部署到后方空地"),
+		Sim.SetSquadDeploymentPosition(FirstLeftSquadId, FVector2f(-5300.0f, -1100.0f)));
+	TestTrue(TEXT("空地可展开锋矢阵"),
+		Sim.SetSquadFormation(FirstLeftSquadId, EWSFFormationType::ChargeWedge));
+	TestTrue(TEXT("首队已切换为锋矢阵"),
 		Sim.GetSquads()[0].Formation == EWSFFormationType::ChargeWedge);
 
 	const FWSFHeroId StrategistId(FWSFDemoBattleScenarioBuilder::LeftStrategistHeroValue);

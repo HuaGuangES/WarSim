@@ -110,7 +110,9 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 
 		const float EffectiveArmor = FMath::Max(0.0f, Units.Armor[TargetIdx] * DefenseMult);
 		const float ArmorMitigation = 100.0f / (100.0f + EffectiveArmor * 2.0f);
-		const float FinalDamage = RawDamage * DirectionalDmgMult * ArmorMitigation;
+		// 怒气只按实际扣除的生命值计算，溢出伤害不参与折算。武将固定加成独立保留。
+		const float FinalDamage = FMath::Min(Units.Health[TargetIdx], RawDamage * DirectionalDmgMult * ArmorMitigation);
+		const bool bEnemyHit = AttackerFaction != Units.FactionId[TargetIdx];
 
 		Units.Health[TargetIdx] -= FinalDamage;
 		Units.HitFlashTimer[TargetIdx] = 0.15f;
@@ -122,7 +124,11 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			? (FinalDamage * 0.08f + 1.2f)
 			: (FinalDamage * 0.025f);
 
-		GrantCombatRage(AttackerFaction, AttackerRageGain);
+		// 破冰可能波及己方。落水照常扣血并产生受击怒气，但不能奖励己方进攻怒气或击杀。
+		if (bEnemyHit)
+		{
+			GrantCombatRage(AttackerFaction, AttackerRageGain);
+		}
 		GrantCombatRage(Units.FactionId[TargetIdx], VictimRageGain);
 
 		const int32 TargetSqIdx = Units.SquadIndex[TargetIdx];
@@ -140,7 +146,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			Units.AnimState[TargetIdx] = EWSFUnitAnimState::Dead;
 			Units.LastTargetUnitIndex[TargetIdx] = INDEX_NONE;
 
-			if (AttackerIdx != INDEX_NONE)
+			if (bEnemyHit && AttackerIdx != INDEX_NONE)
 			{
 				const int32 AttackerSqIdx = Units.SquadIndex[AttackerIdx];
 				if (Squads.IsValidIndex(AttackerSqIdx))

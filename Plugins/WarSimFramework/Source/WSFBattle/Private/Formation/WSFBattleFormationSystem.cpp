@@ -36,7 +36,6 @@ namespace WSFBattleFormationInternal
 		const float Spacing = 0.95f * BaseSpacing;
 		int32 Remaining = TotalSlotsNeeded;
 		int32 Row = 0;
-		float SumX = 0.0f;
 
 		while (Remaining > 0)
 		{
@@ -51,21 +50,10 @@ namespace WSFBattleFormationInternal
 				const float RawX = -static_cast<float>(Row) * Spacing - ChevronSweepBack;
 				const float LocalY = LateralIndex * Spacing;
 				OutOffsets.Add(FVector2f(RawX, LocalY));
-				SumX += RawX;
 			}
 
 			Remaining -= ColsInRow;
 			++Row;
-		}
-
-		if (!OutOffsets.IsEmpty())
-		{
-			// 令纵向偏移均值为零，确保变阵时军团锚点保持不动。
-			const float MeanX = SumX / static_cast<float>(OutOffsets.Num());
-			for (FVector2f& Offset : OutOffsets)
-			{
-				Offset.X -= MeanX;
-			}
 		}
 	}
 
@@ -99,8 +87,7 @@ namespace WSFBattleFormationInternal
 
 void FWSFSquadRuntime::RebuildFormationSlots()
 {
-	const int32 ActiveSlots = FMath::Max3(1, AliveCount, InitialCount);
-	const int32 TotalSlotsNeeded = FMath::Max(ActiveSlots, MemberUnitIndices.Num());
+	const int32 TotalSlotsNeeded = FMath::Max(0, AliveCount);
 	LocalSlotOffsets.Reset(TotalSlotsNeeded);
 
 	const float ClampedBaseSpacing = FMath::Max(10.0f, BaseSlotSpacing);
@@ -120,6 +107,21 @@ void FWSFSquadRuntime::RebuildFormationSlots()
 		WSFBattleFormationInternal::BuildLooseSkirmishSlots(TotalSlotsNeeded, ClampedBaseSpacing, LocalSlotOffsets);
 		break;
 	}
+
+	// 末排未满及疏阵交错都会偏移实际重心。以存活槽位的均值为原点，单兵始终落在锚点。
+	if (!LocalSlotOffsets.IsEmpty())
+	{
+		FVector2f Sum = FVector2f::ZeroVector;
+		for (const FVector2f& Offset : LocalSlotOffsets)
+		{
+			Sum += Offset;
+		}
+		const FVector2f Mean = Sum / static_cast<float>(LocalSlotOffsets.Num());
+		for (FVector2f& Offset : LocalSlotOffsets)
+		{
+			Offset -= Mean;
+		}
+	}
 }
 
 // ============================================================================
@@ -128,7 +130,7 @@ void FWSFSquadRuntime::RebuildFormationSlots()
 
 bool FWSFBattleSimulation::SetSquadDeploymentPosition(FWSFSquadId SquadId, FVector2f NewWorldPos2D)
 {
-	if (CurrentPhase != EWSFBattlePhase::PreBattleDeployment && CurrentPhase != EWSFBattlePhase::EnvironmentSetup)
+	if (NewWorldPos2D.ContainsNaN() || (CurrentPhase != EWSFBattlePhase::PreBattleDeployment && CurrentPhase != EWSFBattlePhase::EnvironmentSetup))
 	{
 		return false;
 	}
@@ -190,6 +192,50 @@ bool FWSFBattleSimulation::SetSquadDeploymentPosition(FWSFSquadId SquadId, FVect
 	return TryDeploySquad(*TargetSquad, ClampedAnchor, TargetSquad->Formation);
 }
 
+bool FWSFBattleSimulation::HasSlotOverlap(const TArray<FVector2f>& Positions, float Radius)
+{
+	// 仅在增援和变阵时扫描候选槽位。按横坐标排序后，只需比较横向间隔不足一个直径的邻位。
+	if (Positions.Num() < 2)
+	{
+		return false;
+	}
+	TArray<FVector2f> Sorted = Positions;
+	Sorted.Sort([](const FVector2f& A, const FVector2f& B) { return A.X < B.X; });
+	const float Diameter = Radius * 2.0f;
+	for (int32 I = 0; I < Sorted.Num(); ++I)
+	{
+		for (int32 J = I + 1; J < Sorted.Num() && Sorted[J].X - Sorted[I].X < Diameter; ++J)
+		{
+			if (FVector2f::DistSquared(Sorted[I], Sorted[J]) < FMath::Square(Diameter))
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+bool FWSFBattleSimulation::CanOccupySlot(FVector2f Position, const FWSFMovementBodySpec& Body, int32 MovingSquad)
+{
+	if (Position.ContainsNaN() || !ObstacleField.IsFree(BattleField, Position, Body))
+	{
+		return false;
+	}
+
+	// 原队员将整体迁走。增援没有旧队伍，不能将同为 INDEX_NONE 的武将一并忽略。
+	QueryNeighborScratch.Reset();
+	SpatialHash.QueryOverlappingDiscs(Position, Body.Radius, Units.Pos2D, Units.Radius, QueryNeighborScratch);
+	for (int32 Other : QueryNeighborScratch)
+	{
+		if (Units.bAlive[Other] && (MovingSquad == INDEX_NONE || Units.SquadIndex[Other] != MovingSquad)
+			&& FVector2f::DistSquared(Position, Units.Pos2D[Other]) < FMath::Square(Body.Radius + Units.Radius[Other]))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 bool FWSFBattleSimulation::TryDeploySquad(FWSFSquadRuntime& Squad, FVector2f Anchor, EWSFFormationType Formation)
 {
 	if (!BattleField.IsValidGrid())
@@ -200,46 +246,86 @@ bool FWSFBattleSimulation::TryDeploySquad(FWSFSquadRuntime& Squad, FVector2f Anc
 	// 战前指令频率低，先在副本中生成完整候选阵型。即使末位成员受阻，也不能留下已移动的前排。
 	FWSFSquadRuntime Candidate = Squad;
 	Candidate.Formation = Formation;
-	Candidate.AnchorPos2D = Anchor;
-	Candidate.TargetAnchorPos2D = Anchor;
+	Candidate.AliveCount = 0;
+	for (int32 UnitIdx : Squad.MemberUnitIndices)
+	{
+		Candidate.AliveCount += Units.bAlive[UnitIdx] ? 1 : 0;
+	}
+	if (Candidate.AliveCount == 0)
+	{
+		return false;
+	}
 	Candidate.RebuildFormationSlots();
 
+	// 将每名成员允许的锚点矩形取交集，再整体平移。逐人钳制会使贴边的槽位重叠。
 	float SinFacing = 0.0f;
 	float CosFacing = 1.0f;
 	WSFFloatMath::SinCosRad(Candidate.FacingRad, SinFacing, CosFacing);
 	const FVector2f WorldSize(BattleField.GridWidth * BattleField.CellSize, BattleField.GridHeight * BattleField.CellSize);
+	FVector2f Lower = BattleField.Origin2D;
+	FVector2f Upper = Lower + WorldSize;
 	TArray<FVector2f> Positions;
-	Positions.Reserve(Candidate.MemberUnitIndices.Num());
-
-	// 战前允许修改地形和水深，不能依赖开战后才刷新的流场。按移动阶段的同一规格检查圆盘、坡度和禁行格。
-	RefreshNavigationCosts();
-	EnvironmentSimulator.RefreshHazardCosts(BattleField);
+	Positions.Reserve(Candidate.AliveCount);
+	int32 MovingSquad = INDEX_NONE;
 	for (int32 UnitIdx : Candidate.MemberUnitIndices)
 	{
 		if (!Units.bAlive[UnitIdx])
 		{
 			continue;
 		}
+		MovingSquad = Units.SquadIndex[UnitIdx];
+		const auto Offset = WSFBattleSimInternal::RotateVector2D(Candidate.LocalSlotOffsets[Positions.Num()], CosFacing, SinFacing);
+		const float Margin = FMath::Max(80.0f, Units.Radius[UnitIdx]);
+		const FVector2f MinPos = BattleField.Origin2D + FVector2f(Margin, Margin) - Offset;
+		const FVector2f MaxPos = BattleField.Origin2D + WorldSize - FVector2f(Margin, Margin) - Offset;
+		Lower.X = FMath::Max(Lower.X, MinPos.X);
+		Lower.Y = FMath::Max(Lower.Y, MinPos.Y);
+		Upper.X = FMath::Min(Upper.X, MaxPos.X);
+		Upper.Y = FMath::Min(Upper.Y, MaxPos.Y);
+		Positions.Add(Offset);
+	}
+	// 贴边修正也受部署区约束。场景预设在区外的队伍可原地变阵，但不能借此进一步前移。
+	if (Candidate.FactionId == LeftFactionId)
+	{
+		Upper.X = FMath::Min(Upper.X, FMath::Max(Anchor.X, BattleField.Origin2D.X + WorldSize.X * 0.42f));
+	}
+	else if (Candidate.FactionId == RightFactionId)
+	{
+		Lower.X = FMath::Max(Lower.X, FMath::Min(Anchor.X, BattleField.Origin2D.X + WorldSize.X * 0.58f));
+	}
+	if (Lower.X > Upper.X || Lower.Y > Upper.Y)
+	{
+		return false;
+	}
+	Anchor.X = FMath::Clamp(Anchor.X, Lower.X, Upper.X);
+	Anchor.Y = FMath::Clamp(Anchor.Y, Lower.Y, Upper.Y);
+	Candidate.AnchorPos2D = Anchor;
+	Candidate.TargetAnchorPos2D = Anchor;
 
-		FWSFNavTerrainCostProfile Costs;
-		const FWSFMovementBodySpec Body = GetMovementBody(UnitIdx, Costs);
-		const FVector2f Offset = Candidate.LocalSlotOffsets[Positions.Num()];
-		FVector2f Pos = Anchor + WSFBattleSimInternal::RotateVector2D(Offset, CosFacing, SinFacing);
-		// 保留原有的 80 厘米部署边距，大体型单位额外内缩。战场过小时由 IsFree 拒绝越界圆盘。
-		const float Margin = FMath::Max(80.0f, Body.Radius);
-		const FVector2f MinPos = BattleField.Origin2D + FVector2f(Margin, Margin);
-		const FVector2f MaxPos = BattleField.Origin2D + WorldSize - FVector2f(Margin, Margin);
-		Pos.X = FMath::Clamp(Pos.X, MinPos.X, FMath::Max(MinPos.X, MaxPos.X));
-		Pos.Y = FMath::Clamp(Pos.Y, MinPos.Y, FMath::Max(MinPos.Y, MaxPos.Y));
-		if (!ObstacleField.IsFree(BattleField, Pos, Body))
+	RefreshNavigationCosts();
+	EnvironmentSimulator.RefreshHazardCosts(BattleField);
+	int32 NextSlot = 0;
+	for (int32 UnitIdx : Candidate.MemberUnitIndices)
+	{
+		if (Units.bAlive[UnitIdx])
 		{
-			return false;
+			FWSFNavTerrainCostProfile Costs;
+			const FWSFMovementBodySpec Body = GetMovementBody(UnitIdx, Costs);
+			FVector2f& Pos = Positions[NextSlot++];
+			Pos += Anchor;
+			if (!CanOccupySlot(Pos, Body, MovingSquad))
+			{
+				return false;
+			}
 		}
-		Positions.Add(Pos);
+	}
+
+	if (HasSlotOverlap(Positions, Units.Radius[Candidate.MemberUnitIndices[0]]))
+	{
+		return false;
 	}
 
 	// 通过校验后按同一成员顺序一次提交，前后帧位置同步，避免布阵瞬移产生虚假速度。
-	Candidate.AliveCount = Positions.Num();
 	Squad = MoveTemp(Candidate);
 	int32 Slot = 0;
 	for (int32 UnitIdx : Squad.MemberUnitIndices)
@@ -254,6 +340,9 @@ bool FWSFBattleSimulation::TryDeploySquad(FWSFSquadRuntime& Squad, FVector2f Anc
 		}
 	}
 	SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
+	// 暂停时没有下一逻辑步，提交位置的同时刷新光源和双方视野。
+	RefreshVisibility();
+	bFlowFieldsDirty = true;
 	return true;
 }
 
@@ -284,7 +373,16 @@ bool FWSFBattleSimulation::SetSquadFormation(FWSFSquadId SquadId, EWSFFormationT
 		return TryDeploySquad(*TargetSquad, TargetSquad->AnchorPos2D, NewFormation);
 	}
 
+	// 战中只校验目标阵型的内部间距，外部障碍由逐帧移动裁剪处理。
+	FWSFSquadRuntime Candidate = *TargetSquad;
+	Candidate.Formation = NewFormation;
+	Candidate.RebuildFormationSlots();
+	if (HasSlotOverlap(Candidate.LocalSlotOffsets, Units.Radius[Candidate.MemberUnitIndices[0]]))
+	{
+		return false;
+	}
 	TargetSquad->Formation = NewFormation;
+	TargetSquad->LocalSlotOffsets = MoveTemp(Candidate.LocalSlotOffsets);
 
 	// 战中仅压紧存活成员的槽位编号，由移动系统逐步归位。
 	int32 CompactSlot = 0;
@@ -296,7 +394,6 @@ bool FWSFBattleSimulation::SetSquadFormation(FWSFSquadId SquadId, EWSFFormationT
 		}
 	}
 	TargetSquad->AliveCount = CompactSlot;
-	TargetSquad->RebuildFormationSlots();
 	return true;
 }
 

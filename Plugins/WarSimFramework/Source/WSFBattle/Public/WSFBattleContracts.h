@@ -218,9 +218,19 @@ struct WSFBATTLE_API FWSFSquadBattleOutcome
 	bool bRouted = false;
 };
 
-/**
- * Final tactical battle settlement report returned to campaign or scenario orchestrators.
- */
+/** 终局原因与胜方分别记录。双方同时失去战力不等于耗尽战斗时间。 */
+UENUM(BlueprintType)
+enum class EWSFBattleEndReason : uint8
+{
+	None,
+	Timeout,
+	MutualDefeat,
+	Elimination,
+	Rout,
+	PursuitEnded
+};
+
+/** 交给战略层或宿主场景的最终结算快照。 */
 USTRUCT(BlueprintType)
 struct WSFBATTLE_API FWSFBattleResult
 {
@@ -240,4 +250,8 @@ struct WSFBATTLE_API FWSFBattleResult
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Result")
 	TArray<FWSFHeroId> CapturedHeroCandidates;
+
+	/** bIsDrawTimeout 仅为旧接口保留，只有 Timeout 会置位。 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Battle|Result")
+	EWSFBattleEndReason EndReason = EWSFBattleEndReason::None;
 };

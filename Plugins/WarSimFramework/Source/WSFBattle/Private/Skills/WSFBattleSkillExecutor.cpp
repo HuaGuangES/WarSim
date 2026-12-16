@@ -293,7 +293,19 @@ bool FWSFBattleSimulation::TryCastHeroSkill(
 
 void FWSFBattleSimulation::AdvanceSkillTimeline(FWSFActiveSkillExecution& Exec, float DeltaSeconds)
 {
-	Exec.ElapsedTimeSeconds = FMath::Min(Exec.ElapsedTimeSeconds + DeltaSeconds, Exec.Duration);
+	// 施放时的零时刻不消耗逻辑帧。用帧数直接求当前时刻，避免逐帧累加使末尾键延后一帧。
+	if (DeltaSeconds > 0.0f)
+	{
+		if (Exec.StepSeconds != DeltaSeconds)
+		{
+			Exec.SegmentStartSeconds += static_cast<double>(Exec.ElapsedSteps) * Exec.StepSeconds;
+			Exec.ElapsedSteps = 0;
+			Exec.StepSeconds = DeltaSeconds;
+		}
+		++Exec.ElapsedSteps;
+		const double Time = Exec.SegmentStartSeconds + static_cast<double>(Exec.ElapsedSteps) * Exec.StepSeconds;
+		Exec.ElapsedTimeSeconds = FMath::Min(static_cast<float>(Time), Exec.Duration);
+	}
 	while (Exec.NextKey < Exec.OrderedKeys.Num() && Exec.OrderedKeys[Exec.NextKey].TimeSeconds <= Exec.ElapsedTimeSeconds)
 	{
 		const auto& Value = Exec.OrderedKeys[Exec.NextKey++].Value;
@@ -481,6 +493,13 @@ void FWSFBattleSimulation::ExecuteSkillHitboxKey(const FWSFActiveSkillExecution&
 
 bool FWSFBattleSimulation::TryPlaceObstacle(const FWSFObstacleShape25D& Candidate)
 {
+	if (CurrentPhase == EWSFBattlePhase::Settlement)
+	{
+		return false;
+	}
+	// 水深、地表和抓地力都可能在本次逻辑步内改变。规划与出口验收须读取同一份最新代价。
+	RefreshNavigationCosts();
+	EnvironmentSimulator.RefreshHazardCosts(BattleField);
 	// 先在旧场上规划，全部成功后一次提交。只检查与本次形状真实相交的单位，
 	// 防止地图另一端的既有嵌入或边界净空不足被误当作本次造墙造成的问题。
 	FWSFObstacleShape25D Shape = Candidate;
@@ -536,7 +555,7 @@ bool FWSFBattleSimulation::TryPlaceObstacle(const FWSFObstacleShape25D& Candidat
 	}
 	if (!Affected.IsEmpty())
 	{
-		SpatialHash.Rebuild(Units.Pos2D);
+		SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
 	}
 	++TerrainRenderRevision;
 	bFlowFieldsDirty = true;

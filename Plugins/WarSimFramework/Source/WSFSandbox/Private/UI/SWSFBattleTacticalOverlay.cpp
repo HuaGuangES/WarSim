@@ -1723,7 +1723,11 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxSpawnReinforcement(bool bHeavyCa
 		SpawnSnapshot.DeployOffset2D = FVector2f(FieldMin.X + 750.0f, FieldMin.Y + FieldSpan.Y * 0.72f);
 	}
 
-	Sim.SpawnSquad(SpawnSnapshot, ArchetypeRow);
+	if (!Sim.SpawnSquad(SpawnSnapshot, ArchetypeRow).IsValid())
+	{
+		Sim.AnnounceBanner(FText::FromString(TEXT("当前阶段或部署位置不允许增援")), 2.2f);
+		return FReply::Handled();
+	}
 	Sim.AnnounceBanner(
 		bHeavyCavalry
 			? FText::FromString(TEXT("铁骑援军抵达侧翼！"))

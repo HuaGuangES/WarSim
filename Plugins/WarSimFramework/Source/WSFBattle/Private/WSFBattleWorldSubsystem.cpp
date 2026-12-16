@@ -167,42 +167,63 @@ void UWSFBattleWorldSubsystem::SyncAccumulatorTimeScale()
 
 void UWSFBattleWorldSubsystem::Tick(float DeltaTime)
 {
-	if (!bHasActiveSession || DeltaTime <= 0.0f)
+	if (!bHasActiveSession || !FMath::IsFinite(DeltaTime) || DeltaTime <= 0.0f)
 	{
 		return;
 	}
 
-	Simulation.TickPresentationDecay(DeltaTime);
-
-	if (Simulation.GetFeelFeedback().HitStopRemainingSeconds > 0.0f)
+	// 顿帧按真实时间消耗。一次渲染帧可能跨过顿帧起止点，只把剩余时间交给固定步长时钟。
+	float Remaining = DeltaTime;
+	int32 Budget = StepAccumulator.MaxSubStepsPerFrame;
+	while (Remaining > 0.0f && Budget > 0 && Simulation.GetPhase() != EWSFBattlePhase::Settlement)
 	{
-		return;
-	}
-
-	const EWSFBattlePhase PhaseAtFrameStart = Simulation.GetPhase();
-	if (PhaseAtFrameStart == EWSFBattlePhase::PreBattleDeployment
-		|| PhaseAtFrameStart == EWSFBattlePhase::EnvironmentSetup
-		|| PhaseAtFrameStart == EWSFBattlePhase::CombatActive
-		|| PhaseAtFrameStart == EWSFBattlePhase::Pursuit)
-	{
-		const int32 StepsToExecute = StepAccumulator.ConsumeFrame(DeltaTime);
-		for (int32 StepIdx = 0; StepIdx < StepsToExecute; ++StepIdx)
+		const float Frozen = FMath::Min(Remaining, Simulation.GetFeelFeedback().HitStopRemainingSeconds);
+		if (Frozen > 0.0f)
 		{
-			const EWSFBattlePhase PhaseBeforeStep = Simulation.GetPhase();
-			Simulation.StepFixedTick(StepAccumulator.FixedDeltaSeconds);
-			const EWSFBattlePhase PhaseAfterStep = Simulation.GetPhase();
+			Simulation.TickPresentationDecay(Frozen);
+			Remaining -= Frozen;
+		}
+		if (Remaining <= 0.0f || StepAccumulator.IsPaused())
+		{
+			break;
+		}
 
-			if (PhaseAfterStep != PhaseBeforeStep)
+		// 在副本上计算本段可执行步数。正式时钟逐步提交，确保阶段回调看见的帧号与仿真一致。
+		FWSFFixedStepAccumulator Plan = StepAccumulator;
+		Plan.MaxSubStepsPerFrame = Budget;
+		const int32 Steps = Plan.ConsumeFrame(Remaining);
+		bool bInterrupted = false;
+		for (int32 Index = 0; Index < Steps; ++Index)
+		{
+			const float UntilStep = (Plan.FixedDeltaSeconds - StepAccumulator.AccumulatedSeconds) / Plan.TimeScale;
+			const float Slice = FMath::Clamp(UntilStep, 0.0f, Remaining);
+			Simulation.TickPresentationDecay(Slice);
+			Remaining -= Slice;
+			StepAccumulator.AccumulatedSeconds = 0.0f;
+			++StepAccumulator.CurrentTickIndex;
+			--Budget;
+
+			const EWSFBattlePhase Before = Simulation.GetPhase();
+			Simulation.StepFixedTick(Plan.FixedDeltaSeconds);
+			const EWSFBattlePhase After = Simulation.GetPhase();
+			if (After != Before)
 			{
-				OnBattlePhaseChanged.Broadcast(PhaseAfterStep);
+				OnBattlePhaseChanged.Broadcast(After);
 			}
-
-			if (PhaseAfterStep == EWSFBattlePhase::Settlement)
+			if (After == EWSFBattlePhase::Settlement || Simulation.GetFeelFeedback().HitStopRemainingSeconds > 0.0f
+				|| StepAccumulator.IsPaused() || StepAccumulator.TimeScale != Plan.TimeScale)
 			{
+				bInterrupted = true;
 				break;
 			}
 		}
+		if (!bInterrupted)
+		{
+			StepAccumulator.AccumulatedSeconds = Plan.AccumulatedSeconds;
+			break;
+		}
 	}
+	Simulation.TickPresentationDecay(Remaining);
 
 	if (Simulation.GetPhase() == EWSFBattlePhase::Settlement && !bBroadcastedFinish)
 	{

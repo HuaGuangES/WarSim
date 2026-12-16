@@ -312,4 +312,199 @@ bool FWSFBarrierCombatTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWSFBattleWallPushTest,
+	"WarSim.M2.Battle.WallPush",
+	WSFBattleMovementTests::Flags)
+
+bool FWSFBattleWallPushTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFBattleMovementTests;
+	for (const bool bWall : { false, true })
+	{
+		FMovementScenario Scene;
+		Scene.AddUnit(Left, TEXT("Left"), -30.0f, 16.0f);
+		Scene.AddUnit(Right, TEXT("Right"), 30.0f, 16.0f);
+		for (auto& Pair : Scene.Troops)
+		{
+			Pair.Value.MoveSpeed = 0.0f;
+		}
+		FWSFBattleSimulation Sim;
+		Scene.Start(Sim);
+		if (bWall)
+		{
+			TestTrue(TEXT("放置薄墙"), Sim.TryPlaceObstacle(FWSFObstacleShape25D::MakeGroundRelativeBox(
+				Scene.Field, FVector2f::ZeroVector, FVector2f(2.0f, 400.0f))));
+		}
+		// 注入一次足以在单帧越过墙体的击退，隔墙对照组不能收到任何推挤冲量。
+		auto& Units = const_cast<FWSFUnitSoA&>(Sim.GetUnits());
+		Units.StaggerTimer[0] = 0.2f;
+		Units.Vel2D[0] = FVector2f(1550.0f, 0.0f);
+		Sim.StepFixedTick(Dt);
+		if (bWall)
+		{
+			TestTrue(TEXT("被击退者停在近侧"), Units.Pos2D[0].X <= -17.99f);
+			TestEqual(TEXT("墙后单位保持原位"), Units.Pos2D[1].X, 30.0f);
+			TestTrue(TEXT("墙后单位没有获得速度"), Units.Vel2D[1].IsNearlyZero());
+		}
+		else
+		{
+			TestTrue(TEXT("无墙对照组产生推挤"), Units.Pos2D[1].X > 30.0f);
+		}
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWSFBattleEscapeWaterTest,
+	"WarSim.M2.Battle.EscapeWater",
+	WSFBattleMovementTests::Flags)
+
+bool FWSFBattleEscapeWaterTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFBattleMovementTests;
+	FMovementScenario Scene;
+	Scene.AddUnit(Left, TEXT("Inside"), -550.0f, 30.0f);
+	Scene.Context.ParticipatingSquads[0].DeployOffset2D.Y = 50.0f;
+	Scene.AddUnit(Right, TEXT("Remote"), 950.0f, 30.0f);
+	FWSFBattleSimulation Sim;
+	Scene.Start(Sim);
+	auto& Env = Sim.GetEnvironmentSimulator();
+	const auto& Field = Scene.Field;
+	const auto Before = Sim.GetUnits().Pos2D;
+	const auto Revision = Sim.GetObstacleField().GetGeometryRevision();
+	const FIntPoint Start = Field.WorldToCell(Before[0]);
+	const auto Shape = FWSFObstacleShape25D::MakeGroundRelativeCircle(Field, Before[0], 80.0f);
+	for (int32 I = 0; I < Field.GetNumCells(); ++I)
+	{
+		Env.SetWaterDepth(I, 300.0f);
+	}
+	Env.SetWaterDepth(Field, Start.X, Start.Y, 0.0f);
+	TestFalse(TEXT("同帧涨水后不允许逃到深水"), Sim.TryPlaceObstacle(Shape));
+	TestTrue(TEXT("失败保持几何和位置"), Sim.GetObstacleField().GetGeometryRevision() == Revision && Sim.GetUnits().Pos2D == Before);
+	for (int32 I = 0; I < Field.GetNumCells(); ++I)
+	{
+		Env.SetWaterDepth(I, 0.0f);
+	}
+	TestTrue(TEXT("同帧退水后出口立即可用"), Sim.TryPlaceObstacle(Shape));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWSFBattleSurroundBarrierTest,
+	"WarSim.M2.Battle.SurroundBarrier",
+	WSFBattleMovementTests::Flags)
+
+bool FWSFBattleSurroundBarrierTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFBattleMovementTests;
+	for (const bool bWall : { false, true })
+	{
+		FMovementScenario Scene;
+		Scene.AddUnit(Left, TEXT("Friend"), -600.0f, 40.0f);
+		Scene.AddUnit(Right, TEXT("Enemy"), -240.0f, 40.0f);
+		auto& Hero = Scene.Context.ParticipatingHeroes.AddDefaulted_GetRef();
+		Hero.HeroId = FWSFHeroId(1);
+		Hero.FactionId = Left;
+		Hero.HeroRowName = TEXT("Commander");
+		TMap<FName, FWSFHeroTableRow> Table;
+		Table.Add(Hero.HeroRowName).SurroundPenaltyUnitThreshold = 1;
+		FWSFBattleSimulation Sim;
+		Sim.InitializeBattle(Scene.Context, Scene.Field, Scene.Troops, Table);
+		Sim.SetOpponentAIDirector(nullptr);
+		if (bWall)
+		{
+			TestTrue(TEXT("武将与敌军之间造墙"), Sim.TryPlaceObstacle(FWSFObstacleShape25D::MakeGroundRelativeBox(
+				Scene.Field, FVector2f(-300.0f, 0.0f), FVector2f(3.0f, 400.0f))));
+		}
+		Sim.StartCombat();
+		Sim.StepFixedTick(Dt);
+		const auto& Commander = Sim.GetHeroes()[0];
+		TestEqual(TEXT("包围仅统计能接触的敌军"), Commander.SurroundingEnemyCount, bWall ? 0 : 1);
+		TestEqual(TEXT("隔墙不触发减速"), Commander.CurrentSurroundSpeedRatio < 1.0f, !bWall);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWSFBattleFormationCentroidTest,
+	"WarSim.M2.Battle.FormationCentroid",
+	WSFBattleMovementTests::Flags)
+
+bool FWSFBattleFormationCentroidTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFBattleMovementTests;
+	FWSFSquadRuntime Squad;
+	Squad.InitialCount = 40;
+	for (const auto Formation : { EWSFFormationType::CloseLine, EWSFFormationType::LooseSkirmish, EWSFFormationType::ChargeWedge })
+	{
+		Squad.Formation = Formation;
+		for (const int32 Survivors : { 1, 7, 23 })
+		{
+			Squad.AliveCount = Survivors;
+			Squad.RebuildFormationSlots();
+			TestEqual(TEXT("按存活编制建槽"), Squad.LocalSlotOffsets.Num(), Survivors);
+			FVector2f Sum = FVector2f::ZeroVector;
+			for (const auto& Offset : Squad.LocalSlotOffsets)
+			{
+				Sum += Offset;
+			}
+			TestTrue(TEXT("单兵及不完整末排均以锚点为重心"), (Sum / static_cast<float>(Survivors)).IsNearlyZero(0.001f));
+		}
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWSFBattleFormationBorderTest,
+	"WarSim.M2.Battle.FormationBorder",
+	WSFBattleMovementTests::Flags)
+
+bool FWSFBattleFormationBorderTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFBattleMovementTests;
+	FMovementScenario Scene;
+	Scene.AddUnit(Left, TEXT("Line"), -600.0f, 40.0f);
+	auto& Snap = Scene.Context.ParticipatingSquads[0];
+	Snap.InitialSoldierCount = 3;
+	FWSFBattleSimulation Sim;
+	Sim.InitializeBattle(Scene.Context, Scene.Field, Scene.Troops, {});
+	const FVector2f Edge(-600.0f, -520.0f);
+	TestTrue(TEXT("整队向场内平移"), Sim.SetSquadDeploymentPosition(Snap.SquadId, Edge));
+	const auto& Positions = Sim.GetUnits().Pos2D;
+	TestEqual(TEXT("边缘保持槽距"), Positions[1].Y - Positions[0].Y, 110.0f);
+	TestEqual(TEXT("锚点同步平移"), Sim.GetSquads()[0].AnchorPos2D.Y, -410.0f);
+	Scene.Troops.FindChecked(Snap.TroopRowName).FormationSlotSpacing = 800.0f;
+	Sim.InitializeBattle(Scene.Context, Scene.Field, Scene.Troops, {});
+	const auto Before = Sim.GetUnits().Pos2D;
+	TestFalse(TEXT("场地过窄时拒绝整队"), Sim.SetSquadDeploymentPosition(Snap.SquadId, Edge));
+	TestTrue(TEXT("失败不移动任何人"), Sim.GetUnits().Pos2D == Before);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWSFBattleOccupiedSlotsTest,
+	"WarSim.M2.Battle.OccupiedSlots",
+	WSFBattleMovementTests::Flags)
+
+bool FWSFBattleOccupiedSlotsTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFBattleMovementTests;
+	FMovementScenario Scene;
+	Scene.AddUnit(Left, TEXT("Line"), -600.0f, 40.0f);
+	Scene.AddUnit(Left, TEXT("Line"), -400.0f, 40.0f);
+	FWSFBattleSimulation Sim;
+	Sim.InitializeBattle(Scene.Context, Scene.Field, Scene.Troops, {});
+	const auto Before = Sim.GetUnits().Pos2D;
+	const auto& Snap = Scene.Context.ParticipatingSquads[0];
+	TestFalse(TEXT("其他队占位不可重叠"), Sim.SetSquadDeploymentPosition(Snap.SquadId, Before[1]));
+	auto Extra = Snap;
+	Extra.SquadId = FWSFSquadId(3);
+	TestFalse(TEXT("增援不可与已有单位重叠"), Sim.SpawnSquad(Extra, Scene.Troops.FindChecked(Snap.TroopRowName)).IsValid());
+	TestTrue(TEXT("拒绝后全体保持原位"), Before == Sim.GetUnits().Pos2D);
+	TestTrue(TEXT("允许覆盖本队旧位置"), Sim.SetSquadDeploymentPosition(Snap.SquadId, Before[0]));
+	return true;
+}
+
 #endif

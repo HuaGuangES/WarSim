@@ -84,7 +84,9 @@ struct WSFBATTLE_API FWSFUnitSoA
 	TArray<int32> LastTargetUnitIndex;
 	TArray<FWSFFactionId> FactionId;
 	TArray<EWSFUnitAnimState> AnimState;
+	/** 在场且存活的单位参与索敌、碰撞和绘制。撤出与阵亡均离场，结算时单独统计撤出者。 */
 	TArray<uint8> bAlive;
+	TArray<uint8> bWithdrawn;
 	TArray<uint8> bIsHero;
 	TArray<uint8> bCarriesTorch;
 
@@ -215,6 +217,9 @@ struct WSFBATTLE_API FWSFHeroBattleRuntime
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	int32 UnitSoAIndex = INDEX_NONE;
 
+	/** 与军团共用同一轮视野快照，避免流场继续追踪消失的武将。 */
+	bool bVisibleToEnemy = false;
+
 	/** 武将独立于所属军团行军，按自身碰撞半径选择流场。 */
 	int32 NavigationGroup = 0;
 
@@ -298,6 +303,10 @@ struct WSFBATTLE_API FWSFActiveSkillExecution
 	TArray<FWSFSkillKeySnapshot, TInlineAllocator<4>> OrderedKeys;
 	int32 NextKey = 0;
 	float Duration = 0.0f;
+	/** 连续等长逻辑步按帧计数。切换步长时保留前一段时间，支持宿主调整固定步长。 */
+	int64 ElapsedSteps = 0;
+	float StepSeconds = 0.0f;
+	double SegmentStartSeconds = 0.0;
 	float ElapsedTimeSeconds = 0.0f;
 	bool bFinished = false;
 };
@@ -347,7 +356,7 @@ public:
 	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
 	virtual FString GetReferencerName() const override { return TEXT("FWSFBattleSimulation"); }
 
-	/** 重复的显式武将句柄会拒绝整次初始化，保留原战局。 */
+	/** 阵营非法或显式句柄重复时拒绝整次初始化，保留原战局。无参战者的空场景可用于环境预览。 */
 	bool InitializeBattle(
 		const FWSFBattleInitContext& InContext,
 		const FWSFBattleField25D& InField,
@@ -482,12 +491,18 @@ public:
 	FWSFFactionId GetRightFactionId() const { return RightFactionId; }
 	EWSFMacroCommandType GetFactionMacroCommand(FWSFFactionId FactionId) const;
 	float GetFactionCommandCooldown(FWSFFactionId FactionId) const;
+	/** 初始快照中相交的单位对数。允许宿主诊断旧场景，不静默移动预设单位。 */
+	int32 GetInitialOverlapCount() const { return InitialOverlapCount; }
+
 	int32 GetTotalAliveSoldiers(FWSFFactionId FactionId) const;
 
 	void AnnounceBanner(const FText& Message, float DurationSeconds = 2.8f);
 
 private:
-	/** 战前布阵与变阵共用逐兵净空校验。任一槽位无效时保持原军团及所有单位状态。 */
+	/** 同一兵种使用相同碰撞半径，整队提交前还须检查候选槽位之间的距离。 */
+	static bool HasSlotOverlap(const TArray<FVector2f>& Positions, float Radius);
+	bool CanOccupySlot(FVector2f Position, const FWSFMovementBodySpec& Body, int32 MovingSquad = INDEX_NONE);
+	int32 CountSurroundingEnemies(int32 HeroUnitIndex);
 	bool TryDeploySquad(FWSFSquadRuntime& Squad, FVector2f Anchor, EWSFFormationType Formation);
 
 	// --- Sub-Pipeline 1: Environment Bridge (Simulation/WSFBattleSimulation.cpp) ---
@@ -513,7 +528,7 @@ private:
 
 	// --- Lifecycle & Settlement (Simulation/WSFBattleSimulation.cpp) ---
 	void EvaluatePhaseTransitions(float FixedDt);
-	void BuildSettlementResult(FWSFFactionId WinnerId, bool bTimeoutDraw);
+	void BuildSettlementResult(FWSFFactionId WinnerId, EWSFBattleEndReason Reason);
 
 private:
 	EWSFBattlePhase CurrentPhase = EWSFBattlePhase::None;
@@ -552,6 +567,7 @@ private:
 	TArray<FWSFActiveSkillExecution> ActiveSkills;
 
 	FWSFSpatialHash2D SpatialHash;
+	int32 InitialOverlapCount = 0;
 	/** 按首次出现顺序分组。只持有数组，查询时才构造视图，避免重建后留下悬垂引用。 */
 	struct FNavigationGroup
 	{
@@ -571,6 +587,8 @@ private:
 	FWSFNavTerrainCostProfile GetNavigationCosts(int32 GroupIndex) const;
 	FWSFMovementBodySpec GetMovementBody(int32 UnitIdx, FWSFNavTerrainCostProfile& Costs) const;
 	TArray<int32> QueryNeighborScratch;
+	/** 本帧主动位移裁剪后的圆心，只有被推挤改变的单位才需要再次扫掠。 */
+	TArray<FVector2f> BeforePushPositions;
 
 	EWSFMacroCommandType LeftMacroCommand = EWSFMacroCommandType::AdvanceAndEngage;
 	EWSFMacroCommandType RightMacroCommand = EWSFMacroCommandType::AdvanceAndEngage;
