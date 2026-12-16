@@ -1,16 +1,17 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "WSFBattleWorldSubsystem.h"
+
 #include "Determinism/WSFFloatDeterminism.h"
 
 #include "Engine/World.h"
 #include "Engine/AssetManager.h"
 #include "Stats/Stats.h"
+#include "UObject/UObjectGlobals.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFBattleWorldSubsystem)
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
-
 
 void UWSFBattleWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
@@ -20,6 +21,7 @@ void UWSFBattleWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	StepAccumulator.Reset(1.0f / 30.0f);
 	UserTimeScale = 1.0f;
 	bIsAimingSlowMo = false;
+	bManualSlowMo = false;
 	SyncAccumulatorTimeScale();
 	bHasActiveSession = false;
 	bBroadcastedFinish = false;
@@ -53,15 +55,11 @@ bool UWSFBattleWorldSubsystem::StartNewBattleSession(
 	const TMap<FName, FWSFHeroTableRow>& InHeroTable,
 	const UWSFElementReactionMatrix* InReactionMatrix)
 {
-	if (FallbackRuleConfig == nullptr)
-	{
-		FallbackRuleConfig = NewObject<UWSFBattleRuleConfig>(this);
-	}
-
+	// 每局只修改自己的规则。未指定资产时由仿真创建默认实例，世界默认值仅供未开局时查询。
 	FWSFBattleInitContext EffectiveContext = InContext;
-	if (EffectiveContext.RuleConfigOverride == nullptr)
+	if (InContext.RuleConfigOverride)
 	{
-		EffectiveContext.RuleConfigOverride = FallbackRuleConfig;
+		EffectiveContext.RuleConfigOverride = DuplicateObject<UWSFBattleRuleConfig>(InContext.RuleConfigOverride.Get(), this);
 	}
 
 	// 宿主预载结果优先。只在会话准备阶段补齐缺项，同一 ID 最多尝试一次。
@@ -84,6 +82,7 @@ bool UWSFBattleWorldSubsystem::StartNewBattleSession(
 	StepAccumulator.Reset(1.0f / 30.0f);
 	UserTimeScale = 1.0f;
 	bIsAimingSlowMo = false;
+	bManualSlowMo = false;
 
 	bHasActiveSession = true;
 	bBroadcastedFinish = false;
@@ -126,13 +125,16 @@ bool UWSFBattleWorldSubsystem::ToggleBattlePaused()
 
 void UWSFBattleWorldSubsystem::SetBattleTimeScale(float NewTimeScale, bool bAutoUnpause)
 {
+	// 接近零的倍率按暂停处理，保留上次有效倍率供恢复时使用。
 	if (NewTimeScale <= KINDA_SMALL_NUMBER)
 	{
 		StepAccumulator.SetPaused(true);
 		return;
 	}
 
+	// 玩家显式改速会退出临时减速，是否同时解除暂停由调用方决定。
 	bIsAimingSlowMo = false;
+	bManualSlowMo = false;
 	UserTimeScale = FMath::Clamp(NewTimeScale, 0.001f, StepAccumulator.MaxAllowedTimeScale);
 	if (bAutoUnpause)
 	{
@@ -159,9 +161,15 @@ void UWSFBattleWorldSubsystem::SetTacticalAimingSlowMo(bool bAimingActive)
 	SyncAccumulatorTimeScale();
 }
 
+void UWSFBattleWorldSubsystem::SetManualSlowMo(bool bEnabled)
+{
+	bManualSlowMo = bEnabled;
+	SyncAccumulatorTimeScale();
+}
+
 void UWSFBattleWorldSubsystem::SyncAccumulatorTimeScale()
 {
-	const float DesiredScale = bIsAimingSlowMo ? GetAimingBulletTimeScale() : UserTimeScale;
+	const float DesiredScale = IsSlowMoActive() ? GetAimingBulletTimeScale() : UserTimeScale;
 	StepAccumulator.SetTimeScale(DesiredScale, /*bAutoUnpause=*/false);
 }
 

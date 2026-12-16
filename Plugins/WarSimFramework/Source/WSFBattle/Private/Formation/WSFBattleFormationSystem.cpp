@@ -1,11 +1,11 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Simulation/WSFBattleSimulation.h"
+
 #include "Determinism/WSFFloatDeterminism.h"
 #include "Simulation/WSFBattleSimulationInternal.h"
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
-
 
 namespace WSFBattleFormationInternal
 {
@@ -81,10 +81,6 @@ namespace WSFBattleFormationInternal
 
 }
 
-// ============================================================================
-// 军团阵型几何
-// ============================================================================
-
 void FWSFSquadRuntime::RebuildFormationSlots()
 {
 	const int32 TotalSlotsNeeded = FMath::Max(0, AliveCount);
@@ -124,13 +120,10 @@ void FWSFSquadRuntime::RebuildFormationSlots()
 	}
 }
 
-// ============================================================================
-// 战前部署与战中变阵
-// ============================================================================
-
 bool FWSFBattleSimulation::SetSquadDeploymentPosition(FWSFSquadId SquadId, FVector2f NewWorldPos2D)
 {
-	if (NewWorldPos2D.ContainsNaN() || (CurrentPhase != EWSFBattlePhase::PreBattleDeployment && CurrentPhase != EWSFBattlePhase::EnvironmentSetup))
+	if (NewWorldPos2D.ContainsNaN()
+		|| (CurrentPhase != EWSFBattlePhase::PreBattleDeployment && CurrentPhase != EWSFBattlePhase::EnvironmentSetup))
 	{
 		return false;
 	}
@@ -200,7 +193,10 @@ bool FWSFBattleSimulation::HasSlotOverlap(const TArray<FVector2f>& Positions, fl
 		return false;
 	}
 	TArray<FVector2f> Sorted = Positions;
-	Sorted.Sort([](const FVector2f& A, const FVector2f& B) { return A.X < B.X; });
+	Sorted.Sort([](const FVector2f& A, const FVector2f& B)
+	{
+		return A.X < B.X;
+	});
 	const float Diameter = Radius * 2.0f;
 	for (int32 I = 0; I < Sorted.Num(); ++I)
 	{
@@ -274,7 +270,8 @@ bool FWSFBattleSimulation::TryDeploySquad(FWSFSquadRuntime& Squad, FVector2f Anc
 			continue;
 		}
 		MovingSquad = Units.SquadIndex[UnitIdx];
-		const auto Offset = WSFBattleSimInternal::RotateVector2D(Candidate.LocalSlotOffsets[Positions.Num()], CosFacing, SinFacing);
+		const auto Offset = WSFBattleSimInternal::RotateVector2D(
+			Candidate.LocalSlotOffsets[Positions.Num()], CosFacing, SinFacing);
 		const float Margin = FMath::Max(80.0f, Units.Radius[UnitIdx]);
 		const FVector2f MinPos = BattleField.Origin2D + FVector2f(Margin, Margin) - Offset;
 		const FVector2f MaxPos = BattleField.Origin2D + WorldSize - FVector2f(Margin, Margin) - Offset;

@@ -204,8 +204,9 @@ void AWSFBattlePlayerController::PlayerTick(float DeltaTime)
 			return;
 		}
 
-		const EWSFBattlePhase Phase = BattleSubsystem->GetSimulation().GetPhase();
-		if (Phase == EWSFBattlePhase::Settlement || Phase == EWSFBattlePhase::None)
+		// 武将离场、规则热改或宿主直接切换阶段时，瞄准与实际施法使用同一份资格判定。
+		if (!BattleSubsystem->IsTacticalAimingSlowMo()
+			|| !BattleSubsystem->GetSimulation().CanCastHeroSkill(AimingHeroId, AimingSkillSlotIndex))
 		{
 			CancelSkillAiming();
 			return;
@@ -353,7 +354,14 @@ bool AWSFBattlePlayerController::ArmSkillAiming(FWSFHeroId InHeroId, int32 InSki
 		}
 	}
 
-	// Automatically engage 0.1x Tactical Bullet-Time while aiming!
+	// 阶段通知发生在固定步之间。立即撤销瞄准，使本帧剩余时间按恢复后的倍率重新结算。
+	if (!AimingPhaseHandle.IsValid())
+	{
+		AimingPhaseHandle = BattleSubsystem->OnBattlePhaseChanged.AddWeakLambda(this, [this](EWSFBattlePhase)
+		{
+			CancelSkillAiming();
+		});
+	}
 	BattleSubsystem->SetTacticalAimingSlowMo(true);
 	return true;
 }
@@ -371,8 +379,10 @@ void AWSFBattlePlayerController::CancelSkillAiming()
 
 	if (UWSFBattleWorldSubsystem* BattleSubsystem = GetBattleSubsystem())
 	{
+		BattleSubsystem->OnBattlePhaseChanged.Remove(AimingPhaseHandle);
 		BattleSubsystem->SetTacticalAimingSlowMo(false);
 	}
+	AimingPhaseHandle.Reset();
 }
 
 void AWSFBattlePlayerController::HandleLeftMousePressed()
@@ -397,36 +407,11 @@ void AWSFBattlePlayerController::HandleLeftMousePressed()
 			AimWorldPos3D = GroundPos3D;
 		}
 
-		FVector2f TargetCastPos2D = AimWorldPos2D;
-
-		// Clamp directional target to caster's CastRange when finite so directional clicks never fail by a few centimeters
-		const UWSFSkillDataAsset* SkillAsset = GetActiveAimingSkillAsset();
-		if (SkillAsset && !SkillAsset->bInfiniteCastRange && SkillAsset->CastRange > 1.0f)
-		{
-			const FWSFUnitSoA& Units = Sim.GetUnits();
-			for (const FWSFHeroBattleRuntime& Hero : Sim.GetHeroes())
-			{
-				if (Hero.HeroId == AimingHeroId
-					&& Hero.UnitSoAIndex >= 0
-					&& Hero.UnitSoAIndex < Units.NumUnits
-					&& Units.bAlive[Hero.UnitSoAIndex] != 0)
-				{
-					const FVector2f CasterPos = Units.Pos2D[Hero.UnitSoAIndex];
-					const FVector2f ToTarget = TargetCastPos2D - CasterPos;
-					const float Dist = ToTarget.Size();
-					if (Dist > SkillAsset->CastRange)
-					{
-						TargetCastPos2D = CasterPos + (ToTarget / Dist) * (SkillAsset->CastRange * 0.98f);
-					}
-					break;
-				}
-			}
-		}
-
+		// 由战斗执行器统一裁剪落点，控制器不再将超距点击额外缩短到射程的 98%。
 		const FWSFHeroId CastHero = AimingHeroId;
 		const int32 CastSlot = AimingSkillSlotIndex;
 		FString FailReason;
-		const bool bCastSucceeded = Sim.TryCastHeroSkill(CastHero, CastSlot, TargetCastPos2D, &FailReason);
+		const bool bCastSucceeded = Sim.TryCastHeroSkill(CastHero, CastSlot, AimWorldPos2D, &FailReason);
 
 		// Restore normal battle speed upon casting
 		CancelSkillAiming();

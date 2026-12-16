@@ -16,6 +16,10 @@
 #include "Skills/WSFSkillDataAsset.h"
 #include "Styling/CoreStyle.h"
 #include "UI/SWSFBattleTacticalOverlay.h"
+#include "UI/WSFSandboxPreview.h"
+#include "Determinism/WSFFloatDeterminism.h"
+#include "Elements/WSFElementReactionMatrix.h"
+#include "Tags/WSFEnvironmentTags.h"
 #include "Widgets/SWeakWidget.h"
 #include "WSFBattleWorldSubsystem.h"
 
@@ -140,7 +144,7 @@ void AWSFBattleSandboxHUD::DrawTerrainCircle3D(
 	float Thickness,
 	int32 NumSegments)
 {
-	if (!Canvas || Radius <= 1.0f || NumSegments < 6)
+	if (!Canvas || Radius <= 0.0f || NumSegments < 6)
 	{
 		return;
 	}
@@ -220,7 +224,7 @@ void AWSFBattleSandboxHUD::DrawEnvironmentDimmingVignette(
 	const float ScreenW = static_cast<float>(Canvas->SizeX);
 	const float ScreenH = static_cast<float>(Canvas->SizeY);
 
-	// Subtle full-screen tactical tint + cinematic top/bottom vignette bars
+	// 压暗环境并叠加上下遮幅，保留战场主体的辨识度。
 	DrawRect(FLinearColor(0.015f, 0.025f, 0.050f, CombinedDim * 0.42f), 0.0f, 0.0f, ScreenW, ScreenH);
 
 	const float EdgeBandH = ScreenH * 0.09f;
@@ -239,7 +243,7 @@ void AWSFBattleSandboxHUD::DrawPreBattleAndSelectionRings(
 
 	const FWSFBattleField25D& Field = Simulation.GetBattleField();
 
-	// Draw Left Faction deployment boundary line during PreBattleDeployment
+	// 只在布阵阶段绘制己方部署边界。
 	if (Simulation.GetPhase() == EWSFBattlePhase::PreBattleDeployment && Field.IsValidGrid())
 	{
 		const float MinY = Field.Origin2D.Y + Field.CellSize;
@@ -290,6 +294,100 @@ void AWSFBattleSandboxHUD::DrawPreBattleAndSelectionRings(
 	}
 }
 
+bool WSFSandboxPreview::CanShowHeroPlate(const FWSFBattleSimulation& Sim, const FWSFHeroBattleRuntime& Hero)
+{
+	const auto& Units = Sim.GetUnits();
+	const int32 Index = Hero.UnitSoAIndex;
+	return Units.bAlive.IsValidIndex(Index) && Units.bAlive[Index]
+		&& (Hero.FactionId == Sim.GetLeftFactionId()
+			|| Sim.IsPositionVisibleToFaction(Units.Pos2D[Index], Sim.GetLeftFactionId()));
+}
+
+bool WSFSandboxPreview::BuildReticle(const UWSFSkillDataAsset& Skill, FVector2f Origin, float FacingRad,
+	FVector2f Cursor, float CellSize, FReticle& Out)
+{
+	// 与施放时相同，零射程固定在自身，方向退回当前朝向。偏移始终在裁剪落点之后计算。
+	FVector2f Target = Cursor;
+	if (!Skill.bInfiniteCastRange)
+	{
+		const FVector2f Delta = Cursor - Origin;
+		if (Skill.CastRange <= KINDA_SMALL_NUMBER)
+		{
+			Target = Origin;
+		}
+		else if (Delta.SizeSquared() > FMath::Square(Skill.CastRange))
+		{
+			Target = Origin + Delta / FMath::Sqrt(Delta.SizeSquared()) * Skill.CastRange;
+		}
+	}
+	Out.Forward = Target - Origin;
+	if (Out.Forward.SizeSquared() > KINDA_SMALL_NUMBER)
+	{
+		Out.Forward.Normalize();
+	}
+	else
+	{
+		WSFFloatMath::SinCosRad(FacingRad, Out.Forward.Y, Out.Forward.X);
+	}
+	const FVector2f Right(-Out.Forward.Y, Out.Forward.X);
+
+	// 判定轨优先，同一轨道选择最早有效键，同刻保留资产顺序。无范围的纯表现技能不画虚构圆圈。
+	auto FirstKey = [&Skill](const auto& Track)
+	{
+		const typename std::decay_t<decltype(Track)>::ElementType* First = nullptr;
+		for (const auto& Key : Track)
+		{
+			if (Key.TimeSeconds >= 0.0f && Key.TimeSeconds <= Skill.TotalDuration
+				&& (!First || Key.TimeSeconds < First->TimeSeconds))
+			{
+				First = &Key;
+			}
+		}
+		return First;
+	};
+	if (const auto* Hit = FirstKey(Skill.HitboxTrack))
+	{
+		Out.Shape = Hit->Shape;
+		Out.Center = (Hit->Shape == EWSFSkillShape25D::SectorCone ? Origin : Target)
+			+ Out.Forward * Hit->LocalOffset2D.X + Right * Hit->LocalOffset2D.Y;
+		Out.Extents = Hit->BoxExtentsOrRadiusAngle;
+		if (Out.Shape == EWSFSkillShape25D::OrientedBox)
+		{
+			Out.Extents.X = FMath::Max(1.0f, Out.Extents.X);
+			Out.Extents.Y = FMath::Max(1.0f, Out.Extents.Y);
+		}
+		return true;
+	}
+	const auto* Key = FirstKey(Skill.EnvironmentTrack);
+	if (!Key)
+	{
+		return false;
+	}
+	Out.Center = Target + Out.Forward * Key->LocalOffset2D.X + Right * Key->LocalOffset2D.Y;
+	const float Radius = FMath::Max(CellSize * 0.5f, Key->Radius);
+	Out.Extents = FVector2f(Radius, Radius);
+	switch (Key->Operation)
+	{
+	case EWSFEnvironmentMutationOp::ApplyElementSurface:
+		Out.Shape = Key->AreaShape;
+		Out.Extents.Y = Key->TargetElementOrWeatherTag.MatchesTag(WSFTags::Element::FreezeIce)
+			|| FWSFElementalSurfaceSolver::ResolveElementTagToIndex(Key->TargetElementOrWeatherTag) == 0 ? 90.0f : 60.0f;
+		break;
+	case EWSFEnvironmentMutationOp::DeformTerrainHeight:
+		Out.Shape = EWSFSkillShape25D::Circle;
+		break;
+	case EWSFEnvironmentMutationOp::SpawnDynamicObstacle:
+	case EWSFEnvironmentMutationOp::BreachObstacleOrDam:
+		Out.Shape = EWSFSkillShape25D::OrientedBox;
+		Out.Forward = FVector2f(1.0f, 0.0f);
+		break;
+	default:
+		Out.Shape = EWSFSkillShape25D::GlobalField;
+		break;
+	}
+	return true;
+}
+
 void AWSFBattleSandboxHUD::DrawSkillAimingGroundReticle(
 	const FWSFBattleSimulation& Simulation,
 	const AWSFBattlePlayerController* BattlePC)
@@ -303,80 +401,43 @@ void AWSFBattleSandboxHUD::DrawSkillAimingGroundReticle(
 	const FWSFBattleField25D& Field = Simulation.GetBattleField();
 	const FVector2f AimPos2D = BattlePC->GetAimWorldPos2D();
 
-	// Locate caster Hero 2D position
-	FVector2f CasterPos2D = AimPos2D;
-	bool bHasCasterPos = false;
-	const FWSFUnitSoA& Units = Simulation.GetUnits();
-	for (const FWSFHeroBattleRuntime& Hero : Simulation.GetHeroes())
+	const auto& Units = Simulation.GetUnits();
+	const auto* Hero = Simulation.GetHeroes().FindByPredicate([BattlePC](const FWSFHeroBattleRuntime& Item)
 	{
-		if (Hero.HeroId == BattlePC->GetAimingHeroId()
-			&& Hero.UnitSoAIndex >= 0
-			&& Hero.UnitSoAIndex < Units.NumUnits
-			&& Units.bAlive[Hero.UnitSoAIndex] != 0)
-		{
-			CasterPos2D = Units.Pos2D[Hero.UnitSoAIndex];
-			bHasCasterPos = true;
-			break;
-		}
+		return Item.HeroId == BattlePC->GetAimingHeroId();
+	});
+	if (!Skill || !Hero || !Units.bAlive.IsValidIndex(Hero->UnitSoAIndex) || !Units.bAlive[Hero->UnitSoAIndex])
+	{
+		return;
 	}
 
-	FVector2f ClampedAim2D = AimPos2D;
-	if (Skill && !Skill->bInfiniteCastRange && Skill->CastRange > 1.0f && bHasCasterPos)
+	const FVector2f Origin = Units.Pos2D[Hero->UnitSoAIndex];
+	if (!Skill->bInfiniteCastRange && Skill->CastRange > KINDA_SMALL_NUMBER)
 	{
-		DrawTerrainCircle3D(
-			Simulation,
-			CasterPos2D,
-			Skill->CastRange,
-			FLinearColor(0.28f, 0.78f, 1.0f, 0.45f),
-			1.5f,
-			44);
-
-		const FVector2f ToAim = AimPos2D - CasterPos2D;
-		const float Dist = ToAim.Size();
-		if (Dist > Skill->CastRange)
-		{
-			ClampedAim2D = CasterPos2D + (ToAim / Dist) * (Skill->CastRange * 0.98f);
-		}
+		DrawTerrainCircle3D(Simulation, Origin, Skill->CastRange, FLinearColor(0.28f, 0.78f, 1.0f, 0.45f), 1.5f, 44);
 	}
-
-	// Determine primary targeting shape & radius/extents from Skill timeline tracks
-	EWSFSkillShape25D ReticleShape = EWSFSkillShape25D::Circle;
-	float ShapeParamX = 360.0f;
-	float ShapeParamY = 45.0f;
-
-	if (Skill)
+	WSFSandboxPreview::FReticle Preview;
+	if (!WSFSandboxPreview::BuildReticle(*Skill, Origin, Units.FacingRad[Hero->UnitSoAIndex], AimPos2D, Field.CellSize, Preview))
 	{
-		if (!Skill->HitboxTrack.IsEmpty())
-		{
-			ReticleShape = Skill->HitboxTrack[0].Shape;
-			ShapeParamX = FMath::Max(120.0f, Skill->HitboxTrack[0].BoxExtentsOrRadiusAngle.X);
-			ShapeParamY = FMath::Max(15.0f, Skill->HitboxTrack[0].BoxExtentsOrRadiusAngle.Y);
-		}
-		else if (!Skill->EnvironmentTrack.IsEmpty())
-		{
-			ReticleShape = Skill->EnvironmentTrack[0].AreaShape;
-			ShapeParamX = FMath::Max(140.0f, Skill->EnvironmentTrack[0].Radius);
-		}
+		return;
 	}
-
+	const FVector2f Center = Preview.Center;
+	const FVector2f AimDir2D = Preview.Forward;
+	const float ShapeParamX = Preview.Extents.X;
+	const float ShapeParamY = Preview.Extents.Y;
+	const EWSFSkillShape25D ReticleShape = Preview.Shape;
 	const float Pulse = 0.85f + 0.15f * FMath::Sin(HudAnimTimeSeconds * 7.5f);
 	const FLinearColor ReticleColor(1.0f, 0.78f * Pulse, 0.16f, 0.95f);
 
-	FVector2f AimDir2D = (ClampedAim2D - CasterPos2D).GetSafeNormal();
-	if (AimDir2D.IsNearlyZero())
-	{
-		AimDir2D = FVector2f(1.0f, 0.0f);
-	}
-
-	if (ReticleShape == EWSFSkillShape25D::SectorCone && bHasCasterPos)
+	if (ReticleShape == EWSFSkillShape25D::SectorCone)
 	{
 		const float ConeRadius = ShapeParamX;
-		const float HalfAngleRad = FMath::DegreesToRadians(FMath::Clamp(ShapeParamY, 10.0f, 160.0f));
+		const float HalfAngleRad = FMath::DegreesToRadians(FMath::Clamp(ShapeParamY, 1.0f, 180.0f));
 		const float CenterAngle = FMath::Atan2(AimDir2D.Y, AimDir2D.X);
 
-		const float CasterZ = (Field.IsValidGrid() ? Simulation.SampleSurfaceHeight(CasterPos2D) : 0.0f) + 22.0f;
+		const float CasterZ = (Field.IsValidGrid() ? Simulation.SampleSurfaceHeight(Center) : 0.0f) + 22.0f;
 		FVector2D CasterScreen;
-		const bool bCasterVis = ProjectWorldToHud(FVector(CasterPos2D.X, CasterPos2D.Y, CasterZ), CasterScreen);
+		const bool bCasterVis = ProjectWorldToHud(FVector(Center.X, Center.Y, CasterZ), CasterScreen);
 
 		constexpr int32 ArcSegments = 20;
 		FVector2D PrevArcScreen = FVector2D::ZeroVector;
@@ -386,7 +447,7 @@ void AWSFBattleSandboxHUD::DrawSkillAimingGroundReticle(
 		{
 			const float Alpha = static_cast<float>(Seg) / static_cast<float>(ArcSegments);
 			const float Ang = CenterAngle + FMath::Lerp(-HalfAngleRad, HalfAngleRad, Alpha);
-			const FVector2f ArcPt2D = CasterPos2D + FVector2f(FMath::Cos(Ang), FMath::Sin(Ang)) * ConeRadius;
+			const FVector2f ArcPt2D = Center + FVector2f(FMath::Cos(Ang), FMath::Sin(Ang)) * ConeRadius;
 			const float ArcZ = (Field.IsValidGrid() ? Simulation.SampleSurfaceHeight(ArcPt2D) : 0.0f) + 22.0f;
 
 			FVector2D CurrArcScreen;
@@ -409,10 +470,10 @@ void AWSFBattleSandboxHUD::DrawSkillAimingGroundReticle(
 	{
 		const FVector2f RightDir2D(-AimDir2D.Y, AimDir2D.X);
 		const FVector2f Corners[4] = {
-			ClampedAim2D - AimDir2D * ShapeParamX - RightDir2D * ShapeParamY,
-			ClampedAim2D + AimDir2D * ShapeParamX - RightDir2D * ShapeParamY,
-			ClampedAim2D + AimDir2D * ShapeParamX + RightDir2D * ShapeParamY,
-			ClampedAim2D - AimDir2D * ShapeParamX + RightDir2D * ShapeParamY
+			Center - AimDir2D * ShapeParamX - RightDir2D * ShapeParamY,
+			Center + AimDir2D * ShapeParamX - RightDir2D * ShapeParamY,
+			Center + AimDir2D * ShapeParamX + RightDir2D * ShapeParamY,
+			Center - AimDir2D * ShapeParamX + RightDir2D * ShapeParamY
 		};
 
 		FVector2D ScreenCorners[4];
@@ -431,14 +492,14 @@ void AWSFBattleSandboxHUD::DrawSkillAimingGroundReticle(
 			}
 		}
 	}
-	else
+	else if (ReticleShape == EWSFSkillShape25D::Circle)
 	{
-		const float EffectiveRadius = (ReticleShape == EWSFSkillShape25D::GlobalField) ? 750.0f : ShapeParamX;
-		DrawTerrainCircle3D(Simulation, ClampedAim2D, EffectiveRadius, ReticleColor, 2.6f, 36);
-		DrawTerrainCircle3D(Simulation, ClampedAim2D, EffectiveRadius * 0.24f, ReticleColor, 1.6f, 16);
+		const float EffectiveRadius = ShapeParamX;
+		DrawTerrainCircle3D(Simulation, Center, EffectiveRadius, ReticleColor, 2.6f, 36);
+		DrawTerrainCircle3D(Simulation, Center, EffectiveRadius * 0.24f, ReticleColor, 1.6f, 16);
 	}
 
-	// Ground Wind-Direction Arrow projected right onto the aiming reticle during 0.1x Bullet-Time!
+	// 瞄准时将风向投影到地面，便于判断技能朝向。
 	const FWSFBattleEnvironmentState& Env = Simulation.GetEnvironment();
 	if (Env.WindStrength > 0.04f)
 	{
@@ -446,8 +507,8 @@ void AWSFBattleSandboxHUD::DrawSkillAimingGroundReticle(
 		const FVector2f PerpDir(-WindDir.Y, WindDir.X);
 		const float ArrowLen = 220.0f + 260.0f * Env.WindStrength;
 
-		const FVector2f Start2D = ClampedAim2D;
-		const FVector2f Tip2D = ClampedAim2D + WindDir * ArrowLen;
+		const FVector2f Start2D = Center;
+		const FVector2f Tip2D = Center + WindDir * ArrowLen;
 		const FVector2f WingL2D = Tip2D - WindDir * 85.0f + PerpDir * 58.0f;
 		const FVector2f WingR2D = Tip2D - WindDir * 85.0f - PerpDir * 58.0f;
 
@@ -519,7 +580,7 @@ void AWSFBattleSandboxHUD::DrawFloatingSquadPlates(
 			continue;
 		}
 
-		// Compute squad aggregate health ratio
+		// 按军团成员汇总当前生命值与上限。
 		float CurrentHpSum = 0.0f;
 		float MaxHpSum = 0.0f;
 		for (int32 UnitIdx : Squad.MemberUnitIndices)
@@ -572,14 +633,14 @@ void AWSFBattleSandboxHUD::DrawFloatingSquadPlates(
 			: (Squad.bIsBracing ? FLinearColor(0.55f, 0.95f, 1.0f, 1.0f) : FLinearColor(0.96f, 0.94f, 0.88f, 1.0f));
 		DrawCanvasSlateText(TitleLine, FVector2D(LeftX + 7.0f, TopY + 2.0f), 9, TitleColor, true, false);
 
-		// Health Bar
+		// 生命条。
 		const float BarW = PlateW - 12.0f;
 		DrawRect(FLinearColor(0.12f, 0.12f, 0.14f, 0.9f), LeftX + 7.0f, TopY + 19.0f, BarW, 5.0f);
 		DrawRect(
 			bIsLeft ? FLinearColor(0.22f, 0.82f, 0.45f, 0.95f) : FLinearColor(0.94f, 0.30f, 0.22f, 0.95f),
 			LeftX + 7.0f, TopY + 19.0f, BarW * HpRatio, 5.0f);
 
-		// Morale Bar
+		// 士气条。
 		DrawRect(FLinearColor(0.10f, 0.10f, 0.12f, 0.9f), LeftX + 7.0f, TopY + 26.0f, BarW, 4.0f);
 		DrawRect(
 			Squad.bIsRouting ? FLinearColor(0.55f, 0.55f, 0.58f, 0.9f) : FLinearColor(0.96f, 0.78f, 0.24f, 0.95f),
@@ -590,25 +651,18 @@ void AWSFBattleSandboxHUD::DrawFloatingSquadPlates(
 void AWSFBattleSandboxHUD::DrawHeroCommanderPlates(const FWSFBattleSimulation& Simulation, float InterpAlpha)
 {
 	const FWSFBattleField25D& Field = Simulation.GetBattleField();
-	const FWSFBattleEnvironmentState& Env = Simulation.GetEnvironment();
 	const FWSFUnitSoA& Units = Simulation.GetUnits();
 	const FWSFFactionId LeftFaction = Simulation.GetLeftFactionId();
-	const bool bIsNight = Env.IsNightBattle();
 
 	for (const FWSFHeroBattleRuntime& Hero : Simulation.GetHeroes())
 	{
-		if (Hero.UnitSoAIndex < 0 || Hero.UnitSoAIndex >= Units.NumUnits || Units.bAlive[Hero.UnitSoAIndex] == 0)
+		if (!WSFSandboxPreview::CanShowHeroPlate(Simulation, Hero))
 		{
 			continue;
 		}
 
 		const FVector2f HeroPos2D = Units.GetInterpolatedPos2D(Hero.UnitSoAIndex, InterpAlpha);
 		const bool bIsLeft = (Hero.FactionId == LeftFaction);
-
-		if (bIsNight && !bIsLeft && !Simulation.IsPositionVisibleToFaction(Units.Pos2D[Hero.UnitSoAIndex], LeftFaction))
-		{
-			continue;
-		}
 
 		const float GroundZ = Field.IsValidGrid() ? Field.SampleGroundHeight(HeroPos2D) : 0.0f;
 		FVector2D ScreenPos;
@@ -650,7 +704,7 @@ void AWSFBattleSandboxHUD::DrawHeroCommanderPlates(const FWSFBattleSimulation& S
 		const float BarX = LeftX + 30.0f;
 		const float BarW = PlateW - 36.0f;
 
-		// HP Row
+		// 武将生命条。
 		DrawCanvasSlateText(FText::FromString(TEXT("体力")), FVector2D(LeftX + 5.0f, TopY + 19.0f), 7, FLinearColor(0.82f, 0.86f, 0.84f, 1.0f), false, false);
 		DrawRect(FLinearColor(0.12f, 0.12f, 0.14f, 0.95f), BarX, TopY + 21.0f, BarW, 6.0f);
 		DrawRect(
@@ -673,16 +727,16 @@ void AWSFBattleSandboxHUD::DrawTopRightWindCompass(const FWSFBattleSimulation& S
 {
 	const FWSFBattleEnvironmentState& Env = Simulation.GetEnvironment();
 
-	// Position neatly to the left of the Right Collapsible Sandbox Drawer when expanded
+	// 展开调试抽屉时将风向盘左移，避免与按钮重叠。
 	const float RightOffset = IsSandboxDrawerOpen() ? 364.0f : 72.0f;
 	const FVector2D Center(static_cast<float>(Canvas->SizeX) - RightOffset, 98.0f);
 	constexpr float Radius = 34.0f;
 
-	// Background plaque
+	// 风向盘底板。
 	DrawRect(FLinearColor(0.025f, 0.032f, 0.048f, 0.85f), Center.X - 48.0f, Center.Y - 44.0f, 96.0f, 98.0f);
 	DrawRect(FLinearColor(0.72f, 0.56f, 0.22f, 0.85f), Center.X - 48.0f, Center.Y - 44.0f, 96.0f, 2.0f);
 
-	// Dial ring
+	// 刻度环。
 	constexpr int32 Segs = 24;
 	for (int32 Seg = 0; Seg < Segs; ++Seg)
 	{
@@ -697,7 +751,7 @@ void AWSFBattleSandboxHUD::DrawTopRightWindCompass(const FWSFBattleSimulation& S
 			1.5f);
 	}
 
-	// Transform 3D wind vector into camera-aligned screen 2D axes (matching AWSFBattlePawn BroadsideYawDegrees = -90 deg)
+	// 将世界风向转换到战场镜头的屏幕坐标系。
 	float CamYawDeg = -90.0f;
 	if (const APlayerController* PC = GetOwningPlayerController())
 	{
@@ -714,7 +768,7 @@ void AWSFBattleSandboxHUD::DrawTopRightWindCompass(const FWSFBattleSimulation& S
 	const FVector2f WindNorm = Env.WindDirection.GetSafeNormal();
 	const FVector WindWorld3D(WindNorm.X, WindNorm.Y, 0.0f);
 
-	// Screen +X is CamRight, Screen -Y (up) is CamForward
+	// 镜头右向对应屏幕正 X，前向对应屏幕负 Y。
 	FVector2D ScreenDir(
 		FVector::DotProduct(WindWorld3D, CamRight),
 		-FVector::DotProduct(WindWorld3D, CamForward));

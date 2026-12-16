@@ -1,6 +1,7 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Simulation/WSFBattleSimulation.h"
+
 #include "WSFBattleModule.h"
 #include "Determinism/WSFFloatDeterminism.h"
 #include "Simulation/WSFBattleSimulationInternal.h"
@@ -12,7 +13,6 @@
 #include "Weather/WSFWeatherSystem.h"
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
-
 
 void FWSFBattleSimulation::RegisterSkillPayloadHandler(const UScriptStruct* Type, FPayloadHandler Handler)
 {
@@ -45,7 +45,9 @@ bool FWSFBattleSimulation::IsSkillAllowedInPhase(const UWSFSkillDataAsset& Skill
 	}
 	if (ActiveRuleConfig)
 	{
-		const auto& Categories = bPreBattle ? ActiveRuleConfig->PreBattleAllowedSkillCategories : ActiveRuleConfig->CombatAllowedSkillCategories;
+		const auto& Categories = bPreBattle
+			? ActiveRuleConfig->PreBattleAllowedSkillCategories
+			: ActiveRuleConfig->CombatAllowedSkillCategories;
 		if (!Categories.IsEmpty())
 		{
 			// 白名单启用后，未填类别同样必须拒绝。
@@ -117,13 +119,17 @@ bool FWSFBattleSimulation::CanCastHeroSkill(FWSFHeroId HeroId, int32 SkillSlotIn
 		return SetReason(TEXT("Skill is not permitted in the current battle phase."));
 	}
 
-	const int32 UsesSoFar = FoundHero->SkillUsesCount.IsValidIndex(SkillSlotIndex) ? FoundHero->SkillUsesCount[SkillSlotIndex] : 0;
+	const int32 UsesSoFar = FoundHero->SkillUsesCount.IsValidIndex(SkillSlotIndex)
+		? FoundHero->SkillUsesCount[SkillSlotIndex]
+		: 0;
 	if (Skill->MaxUsesPerBattle > 0 && UsesSoFar >= Skill->MaxUsesPerBattle)
 	{
 		return SetReason(TEXT("Maximum uses per battle reached for this skill."));
 	}
 
-	const float RemainingCD = FoundHero->SkillCooldownRemaining.IsValidIndex(SkillSlotIndex) ? FoundHero->SkillCooldownRemaining[SkillSlotIndex] : 0.0f;
+	const float RemainingCD = FoundHero->SkillCooldownRemaining.IsValidIndex(SkillSlotIndex)
+		? FoundHero->SkillCooldownRemaining[SkillSlotIndex]
+		: 0.0f;
 	if (RemainingCD > KINDA_SMALL_NUMBER)
 	{
 		return SetReason(TEXT("Skill is on cooldown."));
@@ -148,6 +154,7 @@ bool FWSFBattleSimulation::TryCastHeroSkill(
 	FVector2f TargetWorldPos2D,
 	FString* OutFailReason)
 {
+	// 扩展处理器可能再次调用施法入口。先拦截重入，避免重复扣费或修改正在派发的时间轴。
 	if (bDispatchingSkill || TargetWorldPos2D.ContainsNaN())
 	{
 		if (OutFailReason)
@@ -235,7 +242,8 @@ bool FWSFBattleSimulation::TryCastHeroSkill(
 	Units.AnimState[CasterUnitIdx] = EWSFUnitAnimState::Attack;
 
 	const FText SkillLabel = Skill->DisplayName.IsEmpty() ? FText::FromString(TEXT("Stratagem")) : Skill->DisplayName;
-	AnnounceBanner(FText::Format(NSLOCTEXT("WSFBattle", "HeroCastCallout", "{0}: {1}!"), Hero.DisplayName, SkillLabel), 2.8f);
+	AnnounceBanner(
+		FText::Format(NSLOCTEXT("WSFBattle", "HeroCastCallout", "{0}: {1}!"), Hero.DisplayName, SkillLabel), 2.8f);
 
 	FWSFActiveSkillExecution Exec;
 	Exec.SkillAsset = Skill;
@@ -312,7 +320,8 @@ void FWSFBattleSimulation::AdvanceSkillTimeline(FWSFActiveSkillExecution& Exec, 
 		if (const auto* Feel = Value.TryGet<FWSFSkillFeelTrackKey>())
 		{
 			FeelFeedback.HitStopRemainingSeconds = FMath::Max(FeelFeedback.HitStopRemainingSeconds, Feel->HitStopDuration);
-			FeelFeedback.EnvironmentDimmingWeight = FMath::Max(FeelFeedback.EnvironmentDimmingWeight, Feel->EnvironmentDimmingWeight);
+			FeelFeedback.EnvironmentDimmingWeight = FMath::Max(
+				FeelFeedback.EnvironmentDimmingWeight, Feel->EnvironmentDimmingWeight);
 			FeelFeedback.CameraZoomDelta = Feel->CameraZoomDelta;
 			FeelFeedback.CameraShakeIntensity = FMath::Max(FeelFeedback.CameraShakeIntensity, Feel->ShakeIntensity);
 		}
@@ -382,7 +391,8 @@ void FWSFBattleSimulation::ExecuteSkillHitboxKey(const FWSFActiveSkillExecution&
 	float ScaledDamage = Key.BaseDamage;
 	if (Key.ScalingAttributeTag.IsValid() && Heroes.IsValidIndex(Exec.CasterHeroRuntimeIndex))
 	{
-		const float AttrVal = Heroes[Exec.CasterHeroRuntimeIndex].EvaluatedAttributes.GetBaseValue(Key.ScalingAttributeTag, 0.0f);
+		const float AttrVal = Heroes[Exec.CasterHeroRuntimeIndex].EvaluatedAttributes.GetBaseValue(
+			Key.ScalingAttributeTag, 0.0f);
 		ScaledDamage += AttrVal * Key.ScalingCoefficient;
 	}
 	ScaledDamage = FMath::Max(0.0f, ScaledDamage);
@@ -392,6 +402,7 @@ void FWSFBattleSimulation::ExecuteSkillHitboxKey(const FWSFActiveSkillExecution&
 
 	TMap<int32, int32> HitCountBySquad;
 
+	// 按单位索引顺序结算命中，军团士气在遍历结束后按命中覆盖率统一扣减。
 	for (int32 UnitIdx = 0; UnitIdx < Units.NumUnits; ++UnitIdx)
 	{
 		if (!Units.bAlive[UnitIdx] || Units.FactionId[UnitIdx] == Exec.CasterFactionId)
@@ -400,7 +411,8 @@ void FWSFBattleSimulation::ExecuteSkillHitboxKey(const FWSFActiveSkillExecution&
 		}
 
 		const FVector2f UnitPos = Units.Pos2D[UnitIdx];
-		if (!WSFBattleSimInternal::IsPointInSkillShape25D(UnitPos, ShapeCenter, Forward, Key.Shape, Key.BoxExtentsOrRadiusAngle))
+		if (!WSFBattleSimInternal::IsPointInSkillShape25D(
+			UnitPos, ShapeCenter, Forward, Key.Shape, Key.BoxExtentsOrRadiusAngle))
 		{
 			continue;
 		}
@@ -413,6 +425,7 @@ void FWSFBattleSimulation::ExecuteSkillHitboxKey(const FWSFActiveSkillExecution&
 		if (Key.KnockbackImpulse > KINDA_SMALL_NUMBER)
 		{
 			FVector2f PushDir = UnitPos - Exec.OriginPos2D;
+			// 施放起点与单位中心重合时无法计算径向方向，沿本次技能的前向击退。
 			if (PushDir.SizeSquared() <= KINDA_SMALL_NUMBER)
 			{
 				PushDir = Forward;
@@ -473,7 +486,7 @@ void FWSFBattleSimulation::ExecuteSkillHitboxKey(const FWSFActiveSkillExecution&
 		}
 	}
 
-	// Apply bounded per-squad skill morale shock proportional to hit coverage (capped at 1.0x Key.MoraleDamage)
+	// 按命中人数占初始编制的比例结算士气，同一军团的冲击限制在关键帧配置量的 25% 至 100%。
 	if (Key.MoraleDamage > 0.0f)
 	{
 		for (const TPair<int32, int32>& Pair : HitCountBySquad)
@@ -562,7 +575,9 @@ bool FWSFBattleSimulation::TryPlaceObstacle(const FWSFObstacleShape25D& Candidat
 	return true;
 }
 
-void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecution& Exec, const FWSFSkillEnvironmentTrackKey& Key)
+void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(
+	const FWSFActiveSkillExecution& Exec,
+	const FWSFSkillEnvironmentTrackKey& Key)
 {
 	const FVector2f Forward = Exec.AimDir2D.IsNearlyZero() ? FVector2f(1.0f, 0.0f) : Exec.AimDir2D.GetSafeNormal();
 	const FVector2f Right(-Forward.Y, Forward.X);
@@ -675,7 +690,8 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecu
 				}
 
 				if (!bHandledByMatrix && bFreezeTag && FWSFHydrologyStepConfig::CanFreezeDepth(
-					EnvironmentSimulator.GetWaterDepth(BattleField, CellX, CellY), EnvironmentSimulator.HydrologyConfig.MaxFreezableDepth))
+					EnvironmentSimulator.GetWaterDepth(BattleField, CellX, CellY),
+					EnvironmentSimulator.HydrologyConfig.MaxFreezableDepth))
 				{
 					Elem.bFrozenSurface = 1;
 					if (Elem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire))

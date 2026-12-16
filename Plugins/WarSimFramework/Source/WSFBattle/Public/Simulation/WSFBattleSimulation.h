@@ -24,7 +24,12 @@
 #include "WSFBattleSimulation.generated.h"
 
 /**
- * Squad formation presets trading off bracing mass, charge momentum, and ranged dispersion.
+ * @file WSFBattleSimulation.h
+ * @brief 战术单局的单位数据、技能执行快照与固定步长仿真入口。
+ */
+
+/**
+ * 军团阵型预设。各阵型使用不同的局部槽位分布，供布阵校验与行军转向共用。
  */
 UENUM(BlueprintType)
 enum class EWSFFormationType : uint8
@@ -35,7 +40,7 @@ enum class EWSFFormationType : uint8
 };
 
 /**
- * Per-unit animation/state enum passed to ISM/VAT custom data and hero visual actors.
+ * 单位动作状态。数值直接提供给实例渲染与武将表现，新增状态时须保持既有编号稳定。
  */
 UENUM(BlueprintType)
 enum class EWSFUnitAnimState : uint8
@@ -51,48 +56,106 @@ enum class EWSFUnitAnimState : uint8
 };
 
 /**
- * Cache-friendly Structure-of-Arrays (SoA) storage for 1,000~5,000+ 2.5D battlefield units (soldiers + heroes).
+ * 士兵和武将共享的分列存储。各列按同一单位索引访问，移动、战斗与表现只读取所需属性。
+ *
+ * 单局内只追加槽位。阵亡或撤出时保留索引，避免军团成员表、投射物和结算记录指向其他单位。
  */
 struct WSFBATTLE_API FWSFUnitSoA
 {
+	/** 已分配的单位槽位数，包含阵亡与撤出单位。 */
 	int32 NumUnits = 0;
 
+	/** 上一步结束时的平面位置（厘米），供表现层插值。 */
 	TArray<FVector2f> PrevPos2D;
+
+	/** 本步解算后的平面位置（厘米）。 */
 	TArray<FVector2f> Pos2D;
+
+	/** 平面速度（厘米/秒）。 */
 	TArray<FVector2f> Vel2D;
+
+	/** 当前朝向（弧度）。 */
 	TArray<float> FacingRad;
+
+	/** 平面碰撞圆半径（厘米）。 */
 	TArray<float> Radius;
+
+	/** 未计入架阵修正的基础质量。 */
 	TArray<float> BaseMass;
+
+	/** 架阵时抵抗推挤的质量倍率。 */
 	TArray<float> BracingMassMult;
+
+	/** 冲锋状态下的动量修正倍率。 */
 	TArray<float> ChargeBonusMult;
+
+	/** 地形和包围修正前的移动速度（厘米/秒）。 */
 	TArray<float> MoveSpeed;
 
+	/** 当前生命值。 */
 	TArray<float> Health;
+
+	/** 生命值上限。 */
 	TArray<float> MaxHealth;
+
+	/** 结算攻防修正前的基础伤害。 */
 	TArray<float> AttackDamage;
+
+	/** 承受攻击时使用的护甲值。 */
 	TArray<float> Armor;
+
+	/** 基础攻击距离（厘米）。 */
 	TArray<float> AttackRange;
+
+	/** 相邻两次普通攻击的间隔（秒）。 */
 	TArray<float> AttackInterval;
+
+	/** 距离下次允许攻击的剩余时间（秒）。 */
 	TArray<float> AttackCooldown;
 
+	/** 受击闪烁的剩余表现时间（秒）。 */
 	TArray<float> HitFlashTimer;
+
+	/** 硬直剩余时间（秒）。 */
 	TArray<float> StaggerTimer;
 
+	/** 所属军团在 Squads 中的索引，无编制时为 INDEX_NONE。 */
 	TArray<int32> SquadIndex;
+
+	/** 军团内的阵型槽位索引，与全局单位索引分开维护。 */
 	TArray<int32> SlotIndexInSquad;
+
+	/** 武将在 Heroes 中的索引，普通士兵为 INDEX_NONE。 */
 	TArray<int32> HeroRuntimeIndex;
+
+	/** 上次索敌选中的单位索引，使用前需重新确认目标仍在场。 */
 	TArray<int32> LastTargetUnitIndex;
+
+	/** 所属阵营句柄，用于区分友军与敌军。 */
 	TArray<FWSFFactionId> FactionId;
+
+	/** 供表现层读取的当前动作状态。 */
 	TArray<EWSFUnitAnimState> AnimState;
+
 	/** 在场且存活的单位参与索敌、碰撞和绘制。撤出与阵亡均离场，结算时单独统计撤出者。 */
 	TArray<uint8> bAlive;
+
+	/** 是否已撤出战场。结算时据此区分撤出与阵亡。 */
 	TArray<uint8> bWithdrawn;
+
+	/** 是否使用独立的武将运行时数据。 */
 	TArray<uint8> bIsHero;
+
+	/** 是否携带随单位移动的夜间光源。 */
 	TArray<uint8> bCarriesTorch;
 
+	/** 清空所有列并按预计单位数预留空间。 */
 	void Reset(int32 ExpectedCapacity = 2048);
+
+	/** 为所有列追加同一槽位并返回其索引，调用方负责填入兵种或武将属性。 */
 	int32 AllocateUnit();
 
+	/** 在相邻逻辑帧的位置间插值，表现层传入 [0, 1] 范围内的权重。 */
 	FORCEINLINE FVector2f GetInterpolatedPos2D(int32 Index, float Alpha) const
 	{
 		return FMath::Lerp(PrevPos2D[Index], Pos2D[Index], Alpha);
@@ -100,120 +163,155 @@ struct WSFBATTLE_API FWSFUnitSoA
 };
 
 /**
- * Runtime tactical state for a troop squad/formation on the battlefield.
+ * 军团在当前战局中的战术状态。行军阶段更新成员重心，阵型槽位相对目标锚点展开。
  */
 USTRUCT(BlueprintType)
 struct WSFBATTLE_API FWSFSquadRuntime
 {
 	GENERATED_BODY()
 
+	/** 用于下令与结算的稳定军团句柄。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	FWSFSquadId SquadId;
 
+	/** 所属阵营句柄。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	FWSFFactionId FactionId;
 
+	/** 生成军团时使用的兵种表行名。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	FName TroopRowName;
 
+	/** 供军团铭牌和战报使用的名称。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	FText DisplayName;
 
+	/** 兵种分类，用于匹配克制关系。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	FGameplayTag TroopCategoryTag;
 
+	/** 移动类别，用于查询地形通行代价。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	FGameplayTag MovementTypeTag;
 
 	/** 仿真内部索引，指向同移动类型、同坡度上限共享的导航数据。 */
 	int32 NavigationGroup = 0;
 
+	/** 当前阵型，切换后需重建局部槽位。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	EWSFFormationType Formation = EWSFFormationType::CloseLine;
 
+	/** 普通攻击的弹道类型，None 表示无投射物。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	EWSFProjectileTrajectory TrajectoryType = EWSFProjectileTrajectory::None;
 
+	/** 投射物初速度参数（厘米/秒）。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	float ProjectileSpeed = 1800.0f;
 
+	/** 是否采用骑兵冲锋与地表减速规则。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	bool bIsMountedCavalry = false;
 
+	/** 是否具备重型攻城单位的物理特性。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	bool bIsHeavySiege = false;
 
+	/** 由在场成员位置求得的军团中心（厘米）。 */
 	UPROPERTY(VisibleAnywhere, Category = "WSF|Squad")
 	FVector2f AnchorPos2D = FVector2f::ZeroVector;
 
+	/** 军令给出的目标锚点（厘米），驻守时保持独立以避免随推挤漂移。 */
 	UPROPERTY(VisibleAnywhere, Category = "WSF|Squad")
 	FVector2f TargetAnchorPos2D = FVector2f::ZeroVector;
 
+	/** 阵型局部坐标转向战场坐标时使用的偏航角（弧度）。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	float FacingRad = 0.0f;
 
+	/** 当前士气，跌至规则阈值时触发溃逃。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	float CurrentMorale = 100.0f;
 
+	/** 士气恢复上限。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	float MaxMorale = 100.0f;
 
+	/** 是否正在向己方边界溃逃。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	bool bIsRouting = false;
 
+	/** 是否处于架阵抵抗推挤状态。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	bool bIsBracing = false;
 
+	/** 本轮视野更新后敌方能否发现该军团。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	bool bVisibleToEnemy = true;
 
+	/** 入场编制人数，作为士气损失归一化的基数。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	int32 InitialCount = 0;
 
+	/** 最近一次统计的在场存活人数。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	int32 AliveCount = 0;
 
+	/** 本军团累计击杀数。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	int32 KillCount = 0;
 
+	/** 当前敌方军团索引，无有效目标时为 INDEX_NONE。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	int32 TargetEnemySquadIndex = INDEX_NONE;
 
+	/** 阵型调整前的基础槽位间距（厘米）。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	float BaseSlotSpacing = 110.0f;
 
+	/** 天气修正前的夜间近身视距（厘米）。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	float NightVisionRadius = 800.0f;
 
+	/** 普通攻击可获得克制加成的目标类别。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	FGameplayTagContainer CounterBonusTargets;
 
+	/** 成员在单位数组中的全局索引，离场后仍保留结算关联。 */
 	TArray<int32> MemberUnitIndices;
+
+	/** 各槽位相对于阵型锚点的局部偏移（厘米）。 */
 	TArray<FVector2f> LocalSlotOffsets;
 
+	/** 根据编制、基础间距与阵型重建局部槽位，世界坐标由行军阶段投影。 */
 	void RebuildFormationSlots();
 };
 
 /**
- * Runtime combat, dual-resource (Mana + Rage), surround-penalty, and skill state for a Hero commander.
+ * 武将独立维护资源、包围状态和技能槽位，通过 UnitSoAIndex 与普通士兵共用运动和战斗解算。
  */
 USTRUCT(BlueprintType)
 struct WSFBATTLE_API FWSFHeroBattleRuntime
 {
 	GENERATED_BODY()
 
+	/** 跨战局关联的武将句柄。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	FWSFHeroId HeroId;
 
+	/** 武将所属阵营。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	FWSFFactionId FactionId;
 
+	/** 武将基础配置行名。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	FName HeroRowName;
 
+	/** 供武将铭牌与技能提示使用的名称。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	FText DisplayName;
 
+	/** 对应的单位槽位，位置与生命值统一存放在单位数组中。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	int32 UnitSoAIndex = INDEX_NONE;
 
@@ -223,65 +321,109 @@ struct WSFBATTLE_API FWSFHeroBattleRuntime
 	/** 武将独立于所属军团行军，按自身碰撞半径选择流场。 */
 	int32 NavigationGroup = 0;
 
+	/** 当前可用于施法的法力值。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	float CurrentMana = 100.0f;
 
+	/** 法力恢复上限。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	float MaxMana = 100.0f;
 
+	/** 当前战斗怒气。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	float CurrentRage = 0.0f;
 
+	/** 怒气累积上限。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	float MaxRage = 100.0f;
 
+	/** 开始计算包围惩罚的敌人数阈值。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	int32 SurroundPenaltyThreshold = 8;
 
+	/** 本轮近邻查询得到的包围人数。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	int32 SurroundingEnemyCount = 0;
 
+	/** 受围后的移动速度比例，1 表示未减速。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	float CurrentSurroundSpeedRatio = 1.0f;
 
+	/** 按入战时的大地图时刻求值的属性快照。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	FWSFAttributeSetData EvaluatedAttributes;
 
+	/** 本局解析出的技能资产，以下两个数组沿用相同槽位顺序。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	TArray<TObjectPtr<UWSFSkillDataAsset>> Skills;
 
+	/** 各技能距离下次可用的剩余时间（秒）。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	TArray<float> SkillCooldownRemaining;
 
+	/** 各技能本局已成功施放的次数。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	TArray<int32> SkillUsesCount;
 };
 
 /**
- * Dual-track 2.5D projectile (DirectFlat bolt/gun blocked by terrain ridges & shields vs ParabolicArc arrow/boulder).
+ * 在途投射物的独立状态。平射与抛射共用空间坐标和命中记录，发射者离场后仍能追溯来源。
  */
 struct WSFBATTLE_API FWSFProjectileInstance
 {
+	/** 上一步的空间位置（厘米），与当前位置共同确定本步扫掠线段。 */
 	FVector3f PrevPos3D = FVector3f::ZeroVector;
+
+	/** 当前空间位置（厘米）。 */
 	FVector3f Pos3D = FVector3f::ZeroVector;
+
+	/** 当前空间速度（厘米/秒）。 */
 	FVector3f Vel3D = FVector3f::ZeroVector;
+
+	/** 发射时记录的阵营，用于命中时判断敌我。 */
 	FWSFFactionId SourceFactionId;
+
+	/** 发射者的单位索引，用于伤害归属。 */
 	int32 SourceUnitIndex = INDEX_NONE;
+
+	/** 决定每个逻辑步的位置与速度更新方式。 */
 	EWSFProjectileTrajectory TrajectoryType = EWSFProjectileTrajectory::ParabolicArc;
+
+	/** 命中时结算的基础伤害。 */
 	float Damage = 15.0f;
+
+	/** 命中时施加的击退冲量。 */
 	float KnockbackImpulse = 0.0f;
+
+	/** 落点范围效果半径（厘米）。 */
 	float SplashRadius = 0.0f;
+
+	/** 落点附加的内置地表元素索引，零表示不附加。 */
 	uint8 ApplyElementIndex = 0;
+
+	/** 本次命中是否具有破冰效果。 */
 	bool bBreaksFrozenIce = false;
+
+	/** 剩余飞行时间（秒），耗尽后停止更新。 */
 	float RemainingLifetime = 4.0f;
+
+	/** 是否仍参与本帧飞行与命中判定。 */
 	bool bActive = true;
 };
 
 /** 施放时只复制有效关键帧。后续编辑资产或重新排序不能改变已经排队的效果。 */
 struct FWSFSkillKeySnapshot
 {
-	using FValue = TVariant<FWSFSkillFeelTrackKey, FWSFSkillEnvironmentTrackKey, FWSFSkillHitboxTrackKey, FWSFSkillAnimTrackKey>;
+	using FValue = TVariant<
+		FWSFSkillFeelTrackKey,
+		FWSFSkillEnvironmentTrackKey,
+		FWSFSkillHitboxTrackKey,
+		FWSFSkillAnimTrackKey>;
+
+	/** 相对施放起点的触发时间（秒）。 */
 	float TimeSeconds;
+
+	/** 保留原轨道类型的关键帧副本。 */
 	FValue Value;
 
 	template <typename TKey>
@@ -294,54 +436,86 @@ struct FWSFSkillKeySnapshot
 /** 单次施放持有独立游标。相邻逻辑步不重复扫描已执行的关键帧。 */
 struct WSFBATTLE_API FWSFActiveSkillExecution
 {
+	/** 本次施放引用的技能资产，由战局统一上报垃圾回收器。 */
 	TObjectPtr<const UWSFSkillDataAsset> SkillAsset = nullptr;
+
+	/** 施法者在武将数组中的索引。 */
 	int32 CasterHeroRuntimeIndex = INDEX_NONE;
+
+	/** 施放时记录的阵营。 */
 	FWSFFactionId CasterFactionId;
+
+	/** 施放起点的平面坐标（厘米）。 */
 	FVector2f OriginPos2D = FVector2f::ZeroVector;
+
+	/** 施放时确定的目标坐标（厘米）。 */
 	FVector2f TargetPos2D = FVector2f::ZeroVector;
+
+	/** 施放时确定的平面瞄准方向。 */
 	FVector2f AimDir2D = FVector2f(1.0f, 0.0f);
+
+	/** 按触发顺序合并的各轨道关键帧。 */
 	TArray<FWSFSkillKeySnapshot, TInlineAllocator<4>> OrderedKeys;
+
+	/** 首个尚未消费的关键帧索引。 */
 	int32 NextKey = 0;
+
+	/** 本次施放的时间轴总长（秒）。 */
 	float Duration = 0.0f;
+
 	/** 连续等长逻辑步按帧计数。切换步长时保留前一段时间，支持宿主调整固定步长。 */
 	int64 ElapsedSteps = 0;
+
+	/** 当前连续计数段的逻辑步长（秒）。 */
 	float StepSeconds = 0.0f;
+
+	/** 当前计数段开始前已累计的时间（秒）。 */
 	double SegmentStartSeconds = 0.0;
+
+	/** 时间轴当前播放位置（秒）。 */
 	float ElapsedTimeSeconds = 0.0f;
+
+	/** 是否已结束并可从活动列表移除。 */
 	bool bFinished = false;
 };
 
 /**
- * Transient in-place presentation feedback (HitStop, background dimming, micro camera zoom, banner callout).
+ * 瞬时表现反馈。由逻辑事件写入，表现层按未缩放时间衰减，避免变速延长提示与镜头效果。
  */
 USTRUCT(BlueprintType)
 struct WSFBATTLE_API FWSFBattleFeelFeedback
 {
 	GENERATED_BODY()
 
+	/** 顿帧剩余时间（秒）。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Feel")
 	float HitStopRemainingSeconds = 0.0f;
 
+	/** 环境压暗效果的混合权重。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Feel")
 	float EnvironmentDimmingWeight = 0.0f;
 
+	/** 技能演出叠加的镜头缩放偏移。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Feel")
 	float CameraZoomDelta = 0.0f;
 
+	/** 当前镜头震动强度。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Feel")
 	float CameraShakeIntensity = 0.0f;
 
+	/** 最近一次横幅公告的本地化文本。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Feel")
 	FText LastBannerAnnouncement;
 
+	/** 当前公告的剩余展示时间（秒）。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Feel")
 	float BannerAnnouncementRemainingSeconds = 0.0f;
 };
 
 /**
- * Modular 30Hz deterministic 2.5D single-battle simulation orchestrator.
- * Delegates natural physics to FWSFEnvironmentSimulator (WSFEnvironment), and organizes battle logic into
- * 6 clean internal compilation units: Formation, Kinematics, Combat, Skills, AI, and Orchestrator.
+ * 战术单局的固定步长仿真入口，默认每秒推进 30 个逻辑帧。
+ * 每步先保存插值起点，再按阶段推进技能、环境、军团决策、移动与战斗，最后判定终局。
+ * 仿真独立于世界帧运行。规则、地表和技能资产通过 FGCObject 保持引用，直至战局释放。
  */
 class WSFBATTLE_API FWSFBattleSimulation : public FGCObject
 {
@@ -352,7 +526,7 @@ public:
 	FWSFBattleSimulation(const FWSFBattleSimulation&) = delete;
 	FWSFBattleSimulation& operator=(const FWSFBattleSimulation&) = delete;
 
-	// ~FGCObject interface
+	// 向垃圾回收器上报纯 C++ 战局持有的资产，避免长局中途失效。
 	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
 	virtual FString GetReferencerName() const override { return TEXT("FWSFBattleSimulation"); }
 
@@ -364,22 +538,27 @@ public:
 		const TMap<FName, FWSFHeroTableRow>& InHeroTable,
 		const UWSFElementReactionMatrix* InReactionMatrix = nullptr);
 
-	/** Replaces the opponent tactical AI policy at runtime (pass nullptr to disable automated opponent commands). */
+	/** 替换对手的决策策略，传入空指针可关闭自动指挥。 */
 	void SetOpponentAIDirector(TUniquePtr<IWSFBattleAIDirector> InAIDirector);
 
-	/** Transitions from PreBattleDeployment into active 90s CombatActive clash. */
+	/** 请求从布阵切换到交战阶段，返回是否成功切换。 */
 	bool StartCombat();
 
-	/** Advances exactly one fixed logic tick (default dt = 1/30s). */
+	/** 推进一个固定逻辑步，FixedDt 以秒计，默认由宿主传入 1/30 秒。 */
 	void StepFixedTick(float FixedDt);
 
-	/** Updates transient presentation decay (HitStop, banner announcement, hit flashes) on real frame dt. */
+	/** 按未缩放的真实时间衰减顿帧、公告与受击闪烁。 */
 	void TickPresentationDecay(float RealUnscaledDt);
 
-	// --- Player / AI Commander Minimalist Decisions ---
+	/** 环境准备或布阵时移动军团，整队通过部署校验后才提交。 */
 	bool SetSquadDeploymentPosition(FWSFSquadId SquadId, FVector2f NewWorldPos2D);
+
+	/** 切换军团阵型，布阵阶段同时校验新槽位能否容纳所有成员。 */
 	bool SetSquadFormation(FWSFSquadId SquadId, EWSFFormationType NewFormation);
+
+	/** 向指定阵营下达军令，bIgnoreCooldown 允许调用方跳过冷却检查。 */
 	bool IssueMacroCommand(FWSFFactionId FactionId, EWSFMacroCommandType Command, bool bIgnoreCooldown = false);
+
 	/** 仅查询阶段和类别，供沙盒筛选按钮。资源、冷却及次数在 CanCastHeroSkill 中另行判断。 */
 	bool IsSkillAllowedInPhase(const UWSFSkillDataAsset& Skill, EWSFBattlePhase Phase) const;
 
@@ -389,21 +568,45 @@ public:
 
 	/** 处理器由宿主在开战前按结构类型注册。每次成功施放按载荷数组顺序调用一次，禁止递归施放。 */
 	using FPayloadHandler = void (*)(FWSFBattleSimulation&, FWSFHeroId, FVector2f, const FInstancedStruct&);
+
+	/** 按载荷结构类型登记技能扩展处理器。 */
 	void RegisterSkillPayloadHandler(const UScriptStruct* Type, FPayloadHandler Handler);
 
+	/** 检查指定技能槽位能否施放，可选返回失败原因。 */
 	bool CanCastHeroSkill(FWSFHeroId HeroId, int32 SkillSlotIndex, FString* OutFailReason = nullptr) const;
-	bool TryCastHeroSkill(FWSFHeroId HeroId, int32 SkillSlotIndex, FVector2f TargetWorldPos2D, FString* OutFailReason = nullptr);
+
+	/** 向指定世界坐标施放技能，返回本次请求是否成功。 */
+	bool TryCastHeroSkill(
+		FWSFHeroId HeroId,
+		int32 SkillSlotIndex,
+		FVector2f TargetWorldPos2D,
+		FString* OutFailReason = nullptr);
 
 	/** 在旧场中为受影响单位预留合法退出点。任一单位无路可退时整次放置不生效。 */
 	bool TryPlaceObstacle(const FWSFObstacleShape25D& Candidate);
 
-	// 局内操作由技能、场景初始化和开发调试共用。
+	/** 调试时修改归一化时刻，常规战局沿用入战时刻。 */
 	void SandboxSetTimeOfDayNormalized(float NewTimeOfDayNormalized);
-	void SandboxSetWeatherAndWind(FGameplayTag WeatherTag, FVector2f WindDir, float WindStrength, float Wetness, float Coldness);
+
+	/** 更新天气标签、风向、风力及湿冷参数。 */
+	void SandboxSetWeatherAndWind(
+		FGameplayTag WeatherTag,
+		FVector2f WindDir,
+		float WindStrength,
+		float Wetness,
+		float Coldness);
+
+	/** 按快照追加军团，失败时返回无效句柄。 */
 	FWSFSquadId SpawnSquad(const FWSFSquadSpawnSnapshot& Snapshot, const FWSFTroopTableRow& TroopRow);
+
+	/** 在圆形区域施加地表元素，持续时间以环境更新步数计。 */
 	void ApplySurfaceElementCircle(FVector2f Center2D, float Radius, EWSFBuiltinElementType Element, int32 DurationTicks,
 		FGameplayTag SourceTag = FGameplayTag());
+
+	/** 按圆形范围修改地表高度，半径与高差均以厘米计。 */
 	void DeformTerrainCircle(FVector2f Center2D, float Radius, float HeightDelta);
+
+	/** 处理世界坐标矩形内可被移除的障碍。 */
 	void BreachObstacleRect(FVector2f WorldMin, FVector2f WorldMax);
 
 	// 兼容已有宿主的沙盒入口。正式仿真、技能与新版调试面板统一调用上方的领域接口。
@@ -411,54 +614,114 @@ public:
 	{
 		return SpawnSquad(Snapshot, Row);
 	}
+
 	void SandboxApplySurfaceElementCircle(FVector2f Center, float Radius, EWSFBuiltinElementType Element, int32 Ticks)
 	{
 		ApplySurfaceElementCircle(Center, Radius, Element, Ticks);
 	}
-	void SandboxDeformTerrainCircle(FVector2f Center, float Radius, float Delta) { DeformTerrainCircle(Center, Radius, Delta); }
-	void SandboxBreachObstacleRect(FVector2f Min, FVector2f Max) { BreachObstacleRect(Min, Max); }
 
-	// 供表现、调试工具与自动化测试读取的战场状态。
+	void SandboxDeformTerrainCircle(FVector2f Center, float Radius, float Delta)
+	{
+		DeformTerrainCircle(Center, Radius, Delta);
+	}
+
+	void SandboxBreachObstacleRect(FVector2f Min, FVector2f Max)
+	{
+		BreachObstacleRect(Min, Max);
+	}
+
+	/** 读取当前战局阶段，供宿主选择可用操作。 */
 	EWSFBattlePhase GetPhase() const { return CurrentPhase; }
+
+	/** 读取正式交战用时（秒），不含布阵与追击。 */
 	float GetElapsedCombatSeconds() const { return static_cast<float>(ElapsedCombatSeconds); }
+
+	/** 交战与追击分别返回本阶段剩余秒数，结算后返回零。 */
 	float GetRemainingCombatSeconds() const;
+
+	/** 只读访问当前高度场，不触发地形刷新。 */
 	const FWSFBattleField25D& GetBattleField() const { return BattleField; }
-	FWSFBattleField25D& GetBattleFieldMutable() { ++TerrainRenderRevision; bFlowFieldsDirty = true; return BattleField; }
+
+	/** 获取可写高度场时提前标记地形表现与导航流场需要刷新。 */
+	FWSFBattleField25D& GetBattleFieldMutable()
+	{
+		++TerrainRenderRevision;
+		bFlowFieldsDirty = true;
+		return BattleField;
+	}
+
+	/** 只读访问当前障碍场，不改变流场状态。 */
 	const FWSFObstacleField25D& GetObstacleField() const { return ObstacleField; }
-	FWSFObstacleField25D& GetObstacleFieldMutable() { ++TerrainRenderRevision; bFlowFieldsDirty = true; return ObstacleField; }
+
+	/** 获取可写障碍场时同步使地形表现与流场缓存失效。 */
+	FWSFObstacleField25D& GetObstacleFieldMutable()
+	{
+		++TerrainRenderRevision;
+		bFlowFieldsDirty = true;
+		return ObstacleField;
+	}
+
+	/** 返回地形表现修订号，供宿主判断是否需要更新网格。 */
 	uint32 GetTerrainRenderRevision() const { return TerrainRenderRevision; }
+
+	/** 读取本局昼夜、风场及能见度快照。 */
 	const FWSFBattleEnvironmentState& GetEnvironment() const { return Environment; }
+
+	/** 访问本局环境求解器，供宿主配置求解参数。 */
 	FWSFEnvironmentSimulator& GetEnvironmentSimulator() { return EnvironmentSimulator; }
+
+	/** 查询环境求解结果，保持求解器状态不变。 */
 	const FWSFEnvironmentSimulator& GetEnvironmentSimulator() const { return EnvironmentSimulator; }
+
+	/** 按世界平面坐标采样当前表面高度（厘米）。 */
 	FORCEINLINE float SampleSurfaceHeight(FVector2f WorldPos2D) const
 	{
 		return EnvironmentSimulator.SampleSurfaceHeight(BattleField, WorldPos2D);
 	}
+
+	/** 查询指定格对地面移动的阻挡状态。 */
 	bool IsCellBlockedForGround(int32 CellX, int32 CellY) const;
+
+	/** 按格坐标读取地表元素，越界时交由环境层处理无效索引。 */
 	FORCEINLINE const FWSFCellElementState& GetCellElement(int32 CellX, int32 CellY) const
 	{
-		return EnvironmentSimulator.GetCellElement(BattleField.IsValidCell(CellX, CellY) ? BattleField.GetCellIndex(CellX, CellY) : INDEX_NONE);
+		return EnvironmentSimulator.GetCellElement(
+			BattleField.IsValidCell(CellX, CellY) ? BattleField.GetCellIndex(CellX, CellY) : INDEX_NONE);
 	}
+
+	/** 使用二维格坐标读取同一份地表状态。 */
 	FORCEINLINE const FWSFCellElementState& GetCellElement(FIntPoint CellCoord) const
 	{
 		return GetCellElement(CellCoord.X, CellCoord.Y);
 	}
+
+	/** 取得指定格的可写元素状态，越界时沿用环境求解器的无效格约定。 */
 	FORCEINLINE FWSFCellElementState& GetCellElementMutable(int32 CellX, int32 CellY)
 	{
-		return EnvironmentSimulator.GetCellElementMutable(BattleField.IsValidCell(CellX, CellY) ? BattleField.GetCellIndex(CellX, CellY) : INDEX_NONE);
+		return EnvironmentSimulator.GetCellElementMutable(
+			BattleField.IsValidCell(CellX, CellY) ? BattleField.GetCellIndex(CellX, CellY) : INDEX_NONE);
 	}
+
 	/** 夜战固定光源按格计算，移动火把按世界厘米计算。战斗、地表和调试层读取同一份光照。 */
 	static constexpr float StaticLightRadiusCells = 6.0f;
 	static constexpr float TorchRadiusCm = 520.0f;
+
+	/** 按格索引查询光照强度，越界返回零。 */
 	float GetCellLight(int32 CellIndex) const
 	{
 		return CellLight.IsValidIndex(CellIndex) ? CellLight[CellIndex] : 0.0f;
 	}
+
+	/** 判断指定位置是否受光，固定光源的搜索半径以格计。 */
 	bool IsWorldPosIlluminated(FVector2f WorldPos2D, float LightSourceRadiusCells = StaticLightRadiusCells) const;
+
 	/** 阵营共享视野供军团决策、模型和铭牌使用。单兵发射时还要检查自身的视距与烟雾。 */
 	bool IsPositionVisibleToFaction(FVector2f Position, FWSFFactionId Observer) const;
+
 	/** 白昼光照与能见度分开计算。晴天不设上限，雾天按规则表缩短视距。 */
 	bool IsDayVisionLimited() const { return !Environment.IsNightBattle() && Environment.GlobalVisionMultiplier < 1.0f; }
+
+	/** 返回受天气修正的白昼视距（厘米），仅在白昼视野受限时使用。 */
 	float GetDayVisionRadius() const
 	{
 		const float Base = ActiveRuleConfig ? ActiveRuleConfig->DayVisionRadius : 3000.0f;
@@ -467,143 +730,310 @@ public:
 
 	/** 无军团编制的主将保留独立近身夜视，但不向周围发光。 */
 	float GetHeroNightVisionRadius() const { return 900.0f * FMath::Max(0.1f, Environment.GlobalVisionMultiplier); }
+
+	/** 按军团基础夜视范围和当前天气计算近身视距（厘米）。 */
 	float GetNightVisionRadius(const FWSFSquadRuntime& Squad) const
 	{
 		return Squad.NightVisionRadius * FMath::Max(0.1f, Environment.GlobalVisionMultiplier);
 	}
+
+	/** 读取与地形格索引对应的配置表。 */
 	const TArray<TObjectPtr<UWSFTerrainProfile>>& GetTerrainPalette() const { return TerrainPalette; }
+
+	/** 读取本局规则，未配置时可能为空。 */
 	const UWSFBattleRuleConfig* GetRuleConfig() const { return ActiveRuleConfig; }
+
+	/** 供宿主调整当前规则资产，返回值与只读接口指向同一对象。 */
 	UWSFBattleRuleConfig* GetRuleConfigMutable() { return ActiveRuleConfig; }
 
+	/** 读取全部已分配槽位，遍历在场单位时须检查 bAlive。 */
 	const FWSFUnitSoA& GetUnits() const { return Units; }
+
+	/** 读取军团状态，顺序与单位的 SquadIndex 对应。 */
 	const TArray<FWSFSquadRuntime>& GetSquads() const { return Squads; }
+
+	/** 读取武将状态，顺序与单位的 HeroRuntimeIndex 对应。 */
 	const TArray<FWSFHeroBattleRuntime>& GetHeroes() const { return Heroes; }
+
+	/** 读取投射物位置快照，供表现层插值。 */
 	const TArray<FWSFProjectileInstance>& GetProjectiles() const { return Projectiles; }
+
+	/** 读取技能执行进度，调用方不持有跨帧的数组元素引用。 */
 	const TArray<FWSFActiveSkillExecution>& GetActiveSkills() const { return ActiveSkills; }
+
+	/** 地形、障碍或可见目标变化后，旧流场在下次重建前不能作为当前路径依据。 */
+	bool AreFlowFieldsDirty() const { return bFlowFieldsDirty; }
+
 	/** 调试层按所选军团读取实际通行组，未选中时展示左侧默认流场。 */
 	const FWSFFlowField25D& GetSquadFlowField(FWSFSquadId Id) const;
+
+	/** 返回军团的移动体与通行代价视图。Costs 须比返回值存活更久，通行组刷新后应重新查询。 */
+	FWSFMovementBodySpec GetSquadMovementBody(FWSFSquadId Id, FWSFNavTerrainCostProfile& Costs) const;
+
+	/** 指定目标方向上的攻击距离（厘米）。仅远程计入相对高差和顺风修正，不含视野与遮挡判定。 */
+	float GetAttackRangeAgainst(int32 UnitIndex, int32 TargetIndex) const;
+
+	/** 读取默认通行组从左向右的调试流场。 */
 	const FWSFFlowField25D& GetLeftToRightFlowField() const { return NavigationGroups[0].ToRight; }
+
+	/** 读取默认通行组从右向左的调试流场。 */
 	const FWSFFlowField25D& GetRightToLeftFlowField() const { return NavigationGroups[0].ToLeft; }
+
+	/** 获取当前顿帧、镜头与公告反馈。 */
 	const FWSFBattleFeelFeedback& GetFeelFeedback() const { return FeelFeedback; }
+
+	/** 读取战局结果，完整人员明细在结算阶段生成。 */
 	const FWSFBattleResult& GetSettlementResult() const { return FinalResult; }
 
+	/** 读取本局左侧阵营句柄。 */
 	FWSFFactionId GetLeftFactionId() const { return LeftFactionId; }
+
+	/** 读取本局右侧阵营句柄。 */
 	FWSFFactionId GetRightFactionId() const { return RightFactionId; }
+
+	/** 查询指定阵营当前执行的宏观军令。 */
 	EWSFMacroCommandType GetFactionMacroCommand(FWSFFactionId FactionId) const;
+
+	/** 查询指定阵营距离下次允许下令的剩余时间（秒）。 */
 	float GetFactionCommandCooldown(FWSFFactionId FactionId) const;
+
 	/** 初始快照中相交的单位对数。允许宿主诊断旧场景，不静默移动预设单位。 */
 	int32 GetInitialOverlapCount() const { return InitialOverlapCount; }
 
+	/** 统计指定阵营在场与已撤出的存活士兵总数，不含武将。 */
 	int32 GetTotalAliveSoldiers(FWSFFactionId FactionId) const;
 
+	/** 更新表现层公告及其显示时长（秒）。 */
 	void AnnounceBanner(const FText& Message, float DurationSeconds = 2.8f);
 
 private:
 	/** 同一兵种使用相同碰撞半径，整队提交前还须检查候选槽位之间的距离。 */
 	static bool HasSlotOverlap(const TArray<FVector2f>& Positions, float Radius);
+
+	/** 检查候选槽位是否可用，整队重新部署时排除本队原位置。 */
 	bool CanOccupySlot(FVector2f Position, const FWSFMovementBodySpec& Body, int32 MovingSquad = INDEX_NONE);
+
+	/** 统计参与武将包围判定的附近敌军数。 */
 	int32 CountSurroundingEnemies(int32 HeroUnitIndex);
+
+	/** 先计算所有候选槽位，再统一提交锚点、阵型与成员位置。 */
 	bool TryDeploySquad(FWSFSquadRuntime& Squad, FVector2f Anchor, EWSFFormationType Formation);
 
-	// --- Sub-Pipeline 1: Environment Bridge (Simulation/WSFBattleSimulation.cpp) ---
+	/** 以环境步长推进地表、天气与水文求解。 */
 	void StepEnvironmentAutomata(float EnvDt);
+
+	/** 将环境反应按格关联到受影响的在场单位。 */
 	void ResolveReactionEvents();
+
+	/** 向单位及所在军团结算环境伤害与士气损失。 */
 	void ApplyEnvironmentImpact(int32 UnitIdx, float Damage, float MoraleLoss);
+
+	/** 复用未变化的光照缓存，更新双方对军团和武将的可见性。 */
 	void RefreshVisibility(bool bForce = false);
 
-	// --- Sub-Pipeline 2: Skill Timelines (Skills/WSFBattleSkillExecutor.cpp) ---
 	/** 首次结算包含零时刻，后续只消费上次终点之后尚未执行的关键帧。 */
 	void AdvanceSkillTimeline(FWSFActiveSkillExecution& Exec, float DeltaSeconds);
+
+	/** 推进活动时间轴并清理已结束的施放记录。 */
 	void StepActiveSkillTimelines(float FixedDt);
+
+	/** 按命中范围结算单位效果和军团士气。 */
 	void ExecuteSkillHitboxKey(const FWSFActiveSkillExecution& Exec, const FWSFSkillHitboxTrackKey& Key);
+
+	/** 将环境关键帧投影到地表与障碍场。 */
 	void ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecution& Exec, const FWSFSkillEnvironmentTrackKey& Key);
 
-	// --- Sub-Pipeline 3: Kinematics, Flow Fields & SC2 Push Collision (Kinematics/WSFBattleKinematicsSystem.cpp) ---
+	/** 为各通行组重建面向双方目标的流场。 */
 	void RebuildSideFlowFields();
+
+	/** 重算军团重心与士气，再按军令确定目标锚点。 */
 	void StepSquadTacticsAndMorale(float FixedDt);
+
+	/** 先按阵型和地形裁剪主动位移，再处理接触分离与二次裁剪。 */
 	void StepUnitMovementAndSC2Collision(float FixedDt);
 
-	// --- Sub-Pipeline 4: Melee, Dual-Track Ballistics & Morale (Combat/WSFBattleCombatSystem.cpp) ---
+	/** 使用移动后的空间索引结算普通攻击与在途投射物。 */
 	void StepUnitCombatAndProjectiles(float FixedDt);
 
-	// --- Lifecycle & Settlement (Simulation/WSFBattleSimulation.cpp) ---
+	/** 在本步伤亡落定后判定胜负、追击与超时。 */
 	void EvaluatePhaseTransitions(float FixedDt);
+
+	/** 按阵营与终局原因生成交给宿主的结算快照。 */
 	void BuildSettlementResult(FWSFFactionId WinnerId, EWSFBattleEndReason Reason);
 
 private:
+	/** 当前战局阶段，决定可接受的指令和本步需要执行的子系统。 */
 	EWSFBattlePhase CurrentPhase = EWSFBattlePhase::None;
+
+	/** 战场左侧阵营句柄。 */
 	FWSFFactionId LeftFactionId;
+
+	/** 战场右侧阵营句柄。 */
 	FWSFFactionId RightFactionId;
 
+	/** 战斗判定使用的随机流，与环境演进分离。 */
 	FWSFDeterministicRng RandomStream;
+
 	/** 火势蔓延单独取样，避免战斗索敌次数改变天气演进的随机序列。 */
 	FWSFDeterministicRng EnvironmentRandomStream;
+
+	/** 本局独立的可变高度场。 */
 	FWSFBattleField25D BattleField;
+
+	/** 与当前高度场配套的连续障碍场。 */
 	FWSFObstacleField25D ObstacleField;
+
+	/** 本局时刻、天气和能见度参数。 */
 	FWSFBattleEnvironmentState Environment;
+
+	/** 按环境步长推进的地表与水文状态。 */
 	FWSFEnvironmentSimulator EnvironmentSimulator;
-	// 光照快照仅在地表光源或存活持炬者位置变化时重绘。两个数组在逻辑帧间复用。
+
+	/** 按战场格索引的光照快照，跨逻辑帧复用。 */
 	TArray<float> CellLight;
+
+	/** 上次生成光照时的在场持炬单位位置（厘米）。 */
 	TArray<FVector2f> TorchPositions;
+
+	/** 生成光照时使用的地形修订号。 */
 	uint32 LightTerrainRevision = 0;
+
+	/** 生成光照时使用的地表光源修订号。 */
 	uint32 CachedLightSourceRevision = 0;
 
 	/** 同一批次每格最多一条即时反应，沿用地表遍历顺序，按格号二分查找。 */
 	TArray<FWSFElementReactionEvent> ReactionEvents;
+
+	/** 缓存的光照网格是否按夜战规则生成。 */
 	bool bLightGridAtNight = false;
+
+	/** 固定步执行期间拒绝重入，避免同一步重复推进。 */
 	bool bInFixedTick = false;
+
+	/** 对手决策策略，允许为空。 */
 	TUniquePtr<IWSFBattleAIDirector> OpponentAIDirector;
 
+	/** 当前战局的可调规则资产。 */
 	TObjectPtr<UWSFBattleRuleConfig> ActiveRuleConfig = nullptr;
+
+	/** 用于解析地表元素相互作用的反应矩阵。 */
 	TObjectPtr<const UWSFElementReactionMatrix> ReactionMatrix = nullptr;
+
+	/** 格子按索引引用的地表配置。 */
 	TArray<TObjectPtr<UWSFTerrainProfile>> TerrainPalette;
 
+	/** 士兵和武将共用的分列单位数据。 */
 	FWSFUnitSoA Units;
+
+	/** 按军团索引访问的战术状态。 */
 	TArray<FWSFSquadRuntime> Squads;
+
+	/** 按武将运行时索引访问的资源和技能状态。 */
 	TArray<FWSFHeroBattleRuntime> Heroes;
+
+	/** 当前战局的投射物实例。 */
 	TArray<FWSFProjectileInstance> Projectiles;
+
+	/** 按载荷结构类型查找的宿主扩展处理器。 */
 	TMap<FObjectKey, FPayloadHandler> PayloadHandlers;
+
+	/** 派发技能效果时阻止递归施放。 */
 	bool bDispatchingSkill = false;
+
+	/** 尚待推进的技能时间轴。 */
 	TArray<FWSFActiveSkillExecution> ActiveSkills;
 
+	/** 按单位位置与半径重建的近邻查询索引。 */
 	FWSFSpatialHash2D SpatialHash;
+
+	/** 完成入场部署时记录的重叠单位对数。 */
 	int32 InitialOverlapCount = 0;
+
 	/** 按首次出现顺序分组。只持有数组，查询时才构造视图，避免重建后留下悬垂引用。 */
 	struct FNavigationGroup
 	{
+		/** 用于地形代价查询的移动类型。 */
 		FGameplayTag MoveType;
+
+		/** 本组允许跨越的基础高差（厘米）。 */
 		float MaxClimb = 150.0f;
+
 		/** 与实体最终写入的半径完全一致。零半径仅用于默认调试流场。 */
 		float Radius = 0.0f;
+
+		/** 按地表配置索引排列的通行代价。 */
 		TArray<float> PaletteCosts;
+
+		/** 左侧阵营面向右侧目标的流场。 */
 		FWSFFlowField25D ToRight;
+
+		/** 右侧阵营面向左侧目标的流场。 */
 		FWSFFlowField25D ToLeft;
+
+		/** 根据出发阵营选取行军方向。 */
 		const FWSFFlowField25D& Flow(bool bLeft) const { return bLeft ? ToRight : ToLeft; }
 	};
+
+	/** 按移动类型、可跨高差和半径共享的导航数据。 */
 	TArray<FNavigationGroup> NavigationGroups;
+
+	/** 按地表索引排列的攀爬能力倍率。 */
 	TArray<float> PaletteClimbScales;
+
+	/** 复用参数相同的通行组，返回稳定的组索引。 */
 	int32 RegisterNavigationGroup(FGameplayTag MoveType, float MaxClimb, float Radius);
+
+	/** 按当前地表配置更新各组的通行代价。 */
 	void RefreshNavigationCosts();
+
+	/** 构造引用当前数组的通行视图，重建后必须重新获取。 */
 	FWSFNavTerrainCostProfile GetNavigationCosts(int32 GroupIndex) const;
+
+	/** 按单位选择通行参数，调用方在使用期间须保持 Costs 有效。 */
 	FWSFMovementBodySpec GetMovementBody(int32 UnitIdx, FWSFNavTerrainCostProfile& Costs) const;
+
+	/** 近邻查询共用的临时索引数组，下一次查询会覆盖结果。 */
 	TArray<int32> QueryNeighborScratch;
+
 	/** 本帧主动位移裁剪后的圆心，只有被推挤改变的单位才需要再次扫掠。 */
 	TArray<FVector2f> BeforePushPositions;
 
+	/** 左侧当前生效的军令。 */
 	EWSFMacroCommandType LeftMacroCommand = EWSFMacroCommandType::AdvanceAndEngage;
+
+	/** 右侧当前生效的军令。 */
 	EWSFMacroCommandType RightMacroCommand = EWSFMacroCommandType::AdvanceAndEngage;
+
+	/** 左侧军令剩余冷却时间（秒）。 */
 	float LeftCommandCooldown = 0.0f;
+
+	/** 右侧军令剩余冷却时间（秒）。 */
 	float RightCommandCooldown = 0.0f;
 
-	// 双精度累积以避免 30Hz 单精度步长在 2700 帧时仍未达到 90 秒。
+	/** 正式交战用时（秒）。双精度累积避免默认 30 Hz 下第 2700 步仍未达到 90 秒。 */
 	double ElapsedCombatSeconds = 0.0;
+
+	/** 追击阶段单独累计的用时（秒）。 */
 	double PursuitElapsedSeconds = 0.0;
+
+	/** 尚未凑够一个环境步长的余量（秒）。 */
 	float EnvironmentStepAccumulator = 0.0f;
+
+	/** 距上次重建流场的累计时间（秒）。 */
 	float FlowFieldRefreshAccumulator = 0.0f;
+
+	/** 地形或障碍变化后提前触发流场重建。 */
 	bool bFlowFieldsDirty = true;
+
+	/** 供表现层识别地形与障碍变更的修订号。 */
 	uint32 TerrainRenderRevision = 1;
+
+	/** 动态生成军团句柄时使用的下一候选序号。 */
 	int32 NextDynamicSquadSerial = 1000;
 
+	/** 由表现层读取的瞬时反馈。 */
 	FWSFBattleFeelFeedback FeelFeedback;
+
+	/** 追击时记录胜方，终局时补全各军团结算结果。 */
 	FWSFBattleResult FinalResult;
 };

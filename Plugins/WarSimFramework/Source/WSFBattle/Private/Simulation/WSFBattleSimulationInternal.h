@@ -13,24 +13,34 @@
 #include "Tags/WSFUnitTags.h"
 
 /**
- * Shared deterministic 2.5D math, geometry, and canonical GameplayTag helpers
- * used across the internal WSFBattle simulation compilation units.
+ * @file WSFBattleSimulationInternal.h
+ * @brief 战术仿真各子系统共享的确定性几何运算、物理常量与标签解析规则。
+ */
+
+/**
+ * 仅供战术模块内部使用。几何计算采用世界厘米，朝向计算采用弧度。
  */
 namespace WSFBattleSimInternal
 {
+	/** 缺少通行配置时使用的相邻格最大高差（厘米）。 */
 	inline constexpr float DefaultMaxClimbDelta = 150.0f;
+
 	/** 连续高打低战术优势的基准高差单位（每高出 200cm 折算为 1 档连续高地加成）。 */
 	inline constexpr float HighGroundElevationUnitCm = 200.0f;
+
+	/** 抛射轨迹竖直加速度的绝对值（厘米/秒²）。 */
 	inline constexpr float ProjectileGravityZ = 980.0f;
-	inline constexpr float EnvAutomataIntervalSeconds = 0.2f; // 5Hz natural physics step
+
+	/** 环境更新的固定步长（秒），对应每秒 5 次求解。 */
+	inline constexpr float EnvAutomataIntervalSeconds = 0.2f;
+
+	/** 无额外地形变化时，双向流场的刷新间隔（秒）。 */
 	inline constexpr float FlowFieldRefreshIntervalSeconds = 0.5f;
+
 	/** WSFBattle 业务层对 WSFSpatial 自定义碰撞位 Custom0 的约定：标记可被破障/爆破技能移除的动态障碍。 */
 	inline constexpr uint8 DestructibleObstacleLayerBit = static_cast<uint8>(EWSFObstacleCollisionLayer::Custom0);
 
-	// ========================================================================
-	// 2D / 2.5D Deterministic Geometry & Angle Helpers
-	// ========================================================================
-
+	/** 使用预先计算的朝向旋转局部偏移，适用于同一阵型的大批槽位。 */
 	FORCEINLINE FVector2f RotateVector2D(const FVector2f& LocalVec, float CosAngle, float SinAngle)
 	{
 		return FVector2f(
@@ -38,6 +48,7 @@ namespace WSFBattleSimInternal
 			LocalVec.X * SinAngle + LocalVec.Y * CosAngle);
 	}
 
+	/** 按弧度旋转单个平面向量，正弦和余弦由确定性数学库求值。 */
 	FORCEINLINE FVector2f RotateVector2D(const FVector2f& LocalVec, float AngleRad)
 	{
 		float SinAngle = 0.0f;
@@ -46,11 +57,13 @@ namespace WSFBattleSimInternal
 		return RotateVector2D(LocalVec, CosAngle, SinAngle);
 	}
 
+	/** 将朝向归一到以零为中心的一个周期内。 */
 	FORCEINLINE float WrapAngleRad(float AngleRad)
 	{
 		return WSFFloatMath::WrapAnglePi(AngleRad);
 	}
 
+	/** 沿最短角差插值，限制单步权重以避免越过目标方向。 */
 	FORCEINLINE float InterpAngleRad(float CurrentRad, float TargetRad, float DeltaTime, float InterpSpeed)
 	{
 		const float Diff = WrapAngleRad(TargetRad - CurrentRad);
@@ -58,6 +71,7 @@ namespace WSFBattleSimInternal
 		return WrapAngleRad(CurrentRad + Diff * Step);
 	}
 
+	/** 计算点到有限线段的距离平方，退化线段按起点处理。 */
 	FORCEINLINE float PointToSegmentDistSq2D(FVector2f Point, FVector2f SegA, FVector2f SegB)
 	{
 		const FVector2f AB = SegB - SegA;
@@ -71,6 +85,7 @@ namespace WSFBattleSimInternal
 		return FVector2f::DistSquared(Point, Closest);
 	}
 
+	/** 在战场平面内判断目标点是否落入关键帧指定的技能范围。 */
 	inline bool IsPointInSkillShape25D(
 		FVector2f Point,
 		FVector2f ShapeCenter,
@@ -123,11 +138,7 @@ namespace WSFBattleSimInternal
 		}
 	}
 
-	// ========================================================================
-	// Canonical WSFGameplayTags + Explicit Flag Resolvers
-	// (O(1) native tag hierarchy checks first; fallback ONLY for custom test tags like WarSimTest.*)
-	// ========================================================================
-
+	/** 为宿主自定义标签提供关键词兼容匹配。 */
 	FORCEINLINE bool CustomTagContainsKeywordFallback(const FGameplayTag& Tag, const TCHAR* Keyword)
 	{
 		if (!Tag.IsValid() || Keyword == nullptr)
@@ -137,6 +148,7 @@ namespace WSFBattleSimInternal
 		return Tag.GetTagName().ToString().Contains(Keyword, ESearchCase::IgnoreCase);
 	}
 
+	/** 根据兵种能力与标签判断是否采用骑兵规则。 */
 	inline bool IsMountedCavalryArchetype(
 		bool bExplicitMountedFlag,
 		const FGameplayTag& MoveTypeTag,
@@ -185,12 +197,14 @@ namespace WSFBattleSimInternal
 		return false;
 	}
 
+	/** 读取军团的骑兵能力，兼容仅声明标签的旧数据。 */
 	FORCEINLINE bool IsCavalrySquad(const FWSFSquadRuntime& Squad)
 	{
 		return Squad.bIsMountedCavalry
 			|| IsMountedCavalryArchetype(Squad.bIsMountedCavalry, Squad.MovementTypeTag, Squad.TroopCategoryTag);
 	}
 
+	/** 结合显式能力与兵种标签识别重型攻城单位。 */
 	inline bool IsHeavySiegeArchetype(
 		bool bExplicitSiegeFlag,
 		const FGameplayTag& MoveTypeTag,
@@ -231,6 +245,7 @@ namespace WSFBattleSimInternal
 		return false;
 	}
 
+	/** 读取军团的重型攻城能力。 */
 	FORCEINLINE bool IsSiegeSquad(const FWSFSquadRuntime& Squad)
 	{
 		return Squad.bIsHeavySiege
@@ -238,7 +253,7 @@ namespace WSFBattleSimInternal
 	}
 
 	/**
-	 * Semantic buckets for mapping evaluated Hero attributes onto runtime unit combat stats.
+	 * 将武将属性标签归入战斗属性类别，未识别的扩展属性保留为 Unmapped。
 	 */
 	enum class EWSFHeroAttributeSemantic : uint8
 	{
@@ -253,6 +268,7 @@ namespace WSFBattleSimInternal
 		Intellect
 	};
 
+	/** 将武将属性映射到战斗字段，未知属性不参与覆盖。 */
 	inline EWSFHeroAttributeSemantic ClassifyHeroAttributeTag(const FGameplayTag& AttrTag)
 	{
 		if (!AttrTag.IsValid())
@@ -260,7 +276,7 @@ namespace WSFBattleSimInternal
 			return EWSFHeroAttributeSemantic::Unmapped;
 		}
 
-		// 1. Canonical WSFTags::Attr::Hero::* hierarchical checks
+		// 优先按原生武将属性标签的父子层级匹配。
 		if (AttrTag.MatchesTag(WSFTags::Attr::Hero::MaxHealth))
 		{
 			return EWSFHeroAttributeSemantic::MaxHealth;
@@ -290,7 +306,7 @@ namespace WSFBattleSimInternal
 			return EWSFHeroAttributeSemantic::Intellect;
 		}
 
-		// 2. Fallback for custom downstream or WarSimTest.* attribute tags
+		// 未命中原生层级时再兼容宿主自定义的属性命名。
 		if (CustomTagContainsKeywordFallback(AttrTag, TEXT("Health"))
 			|| CustomTagContainsKeywordFallback(AttrTag, TEXT("HP")))
 		{
@@ -335,6 +351,7 @@ namespace WSFBattleSimInternal
 		return EWSFHeroAttributeSemantic::Unmapped;
 	}
 
+	/** 判断技能是否属于战前军师技类别。 */
 	inline bool IsAdvisorStratagemSkillCategory(const FGameplayTag& CategoryTag)
 	{
 		if (!CategoryTag.IsValid())
@@ -354,6 +371,7 @@ namespace WSFBattleSimInternal
 			|| CustomTagContainsKeywordFallback(CategoryTag, TEXT("PreBattle"));
 	}
 
+	/** 判断技能是否属于战中武将主动技类别。 */
 	inline bool IsHeroActiveCombatSkillCategory(const FGameplayTag& CategoryTag)
 	{
 		if (!CategoryTag.IsValid())
@@ -372,6 +390,7 @@ namespace WSFBattleSimInternal
 			|| CustomTagContainsKeywordFallback(CategoryTag, TEXT("Combat"));
 	}
 
+	/** 识别触发结冰语义的元素标签。 */
 	inline bool IsFreezeIceElementTag(const FGameplayTag& Tag)
 	{
 		if (!Tag.IsValid())
@@ -396,6 +415,7 @@ namespace WSFBattleSimInternal
 			|| CustomTagContainsKeywordFallback(Tag, TEXT("Frost"));
 	}
 
+	/** 识别可以提供照明的语义标签。 */
 	inline bool IsLightSourceSemanticTag(const FGameplayTag& Tag)
 	{
 		if (!Tag.IsValid())
@@ -408,6 +428,7 @@ namespace WSFBattleSimInternal
 			|| CustomTagContainsKeywordFallback(Tag, TEXT("Brazier"));
 	}
 
+	/** 识别与水坝相关的环境标签。 */
 	inline bool IsWaterDamSemanticTag(const FGameplayTag& Tag)
 	{
 		if (!Tag.IsValid())

@@ -1,11 +1,68 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Simulation/WSFBattleSimulation.h"
+
 #include "Determinism/WSFFloatDeterminism.h"
 #include "Simulation/WSFBattleSimulationInternal.h"
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
+namespace WSFBattleSimInternal
+{
+	/** 高差加成的封顶档数。粗筛只用这个上界，不能假定战场最低点在某个固定海拔。 */
+	static constexpr float MaxRangeElevationTiers = 3.0f;
+
+	/** 索敌与只读查询共用相对高差和顺风投影。批量索敌时复用已归一化的风向。 */
+	static float EvaluateRangedDistance(
+		float BaseRange,
+		EWSFProjectileTrajectory Trajectory,
+		float ElevationDelta,
+		FVector2f TargetDelta,
+		float HighGroundBonus,
+		FVector2f WindDir,
+		float WindStrength,
+		float DownwindBonus)
+	{
+		const float Tiers = FMath::Clamp(ElevationDelta / HighGroundElevationUnitCm, 0.0f, MaxRangeElevationTiers);
+		float Range = BaseRange * (1.0f + Tiers * HighGroundBonus);
+		if (Trajectory == EWSFProjectileTrajectory::ParabolicArc && WindStrength > KINDA_SMALL_NUMBER)
+		{
+			const float Alignment = FMath::Clamp(FVector2f::DotProduct(TargetDelta.GetSafeNormal(), WindDir), 0.0f, 1.0f);
+			Range *= (1.0f + Alignment * WindStrength * DownwindBonus);
+		}
+		return Range;
+	}
+}
+
+float FWSFBattleSimulation::GetAttackRangeAgainst(int32 UnitIndex, int32 TargetIndex) const
+{
+	if (!Units.bAlive.IsValidIndex(UnitIndex) || !Units.bAlive[UnitIndex]
+		|| !Units.bAlive.IsValidIndex(TargetIndex) || !Units.bAlive[TargetIndex])
+	{
+		return 0.0f;
+	}
+	const float BaseRange = Units.AttackRange[UnitIndex];
+	const int32 SquadIndex = Units.SquadIndex[UnitIndex];
+	if (Units.bIsHero[UnitIndex] || !Squads.IsValidIndex(SquadIndex)
+		|| Squads[SquadIndex].TrajectoryType == EWSFProjectileTrajectory::None)
+	{
+		return BaseRange;
+	}
+
+	// 索敌按所在格的基础高程判断，不能用平滑插值高度或水面高度代替。
+	const auto HeightAt = [this](FVector2f Position)
+	{
+		const FIntPoint Cell = BattleField.WorldToCell(Position);
+		return BattleField.IsValidCell(Cell) ? BattleField.GetCell(Cell).BaseHeight : 0.0f;
+	};
+	const FVector2f From = Units.Pos2D[UnitIndex];
+	const FVector2f To = Units.Pos2D[TargetIndex];
+	return WSFBattleSimInternal::EvaluateRangedDistance(
+		BaseRange, Squads[SquadIndex].TrajectoryType, HeightAt(From) - HeightAt(To), To - From,
+		ActiveRuleConfig ? ActiveRuleConfig->HighGroundRangeBonusPerCliff : 0.15f,
+		Environment.WindDirection.IsNearlyZero() ? FVector2f::ZeroVector : Environment.WindDirection.GetSafeNormal(),
+		Environment.WindStrength, ActiveRuleConfig ? ActiveRuleConfig->DownwindArcRangeBonus : 0.15f);
+}
 
 void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 {
@@ -20,7 +77,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 
 	const bool bNightBattle = Environment.IsNightBattle();
 	const FVector2f WindVector = Environment.GetWindVector();
-	const FVector2f WindDirNorm = (Environment.WindStrength > KINDA_SMALL_NUMBER && !Environment.WindDirection.IsNearlyZero())
+	const FVector2f WindDirNorm = (Environment.WindStrength > KINDA_SMALL_NUMBER
+		&& !Environment.WindDirection.IsNearlyZero())
 		? Environment.WindDirection.GetSafeNormal()
 		: FVector2f::ZeroVector;
 
@@ -41,7 +99,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		}
 	};
 
-	auto ApplyCombatDamageToUnit = [this, FlankShockMult, RearShockMult, HeroFallenShock, SurroundStaggerMax, &GrantCombatRage](
+	auto ApplyCombatDamageToUnit =
+		[this, FlankShockMult, RearShockMult, HeroFallenShock, SurroundStaggerMax, &GrantCombatRage](
 		int32 AttackerIdx,
 		FWSFFactionId AttackerFaction,
 		FVector2f AttackSourcePos,
@@ -59,7 +118,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		if (!bIsRangedHit && BattleField.IsValidCell(TargetCellCoord))
 		{
 			const FWSFBattleCell& TargetCell = BattleField.GetCell(TargetCellCoord);
-			if (TerrainPalette.IsValidIndex(TargetCell.TerrainPaletteIndex) && TerrainPalette[TargetCell.TerrainPaletteIndex] != nullptr)
+			if (TerrainPalette.IsValidIndex(TargetCell.TerrainPaletteIndex)
+				&& TerrainPalette[TargetCell.TerrainPaletteIndex] != nullptr)
 			{
 				DefenseMult = FMath::Max(0.25f, TerrainPalette[TargetCell.TerrainPaletteIndex]->MeleeDefenseMultiplier);
 			}
@@ -135,7 +195,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		if (!bIsRangedHit && Squads.IsValidIndex(TargetSqIdx) && MoraleShockMult > 1.05f)
 		{
 			const float InvInitialSize = 1.0f / static_cast<float>(FMath::Max(10, Squads[TargetSqIdx].InitialCount));
-			Squads[TargetSqIdx].CurrentMorale = FMath::Max(0.0f, Squads[TargetSqIdx].CurrentMorale - 5.5f * MoraleShockMult * InvInitialSize);
+			Squads[TargetSqIdx].CurrentMorale = FMath::Max(
+				0.0f, Squads[TargetSqIdx].CurrentMorale - 5.5f * MoraleShockMult * InvInitialSize);
 		}
 
 		if (Units.Health[TargetIdx] <= 0.0f)
@@ -159,7 +220,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			{
 				const float InvInitialSize = 1.0f / static_cast<float>(FMath::Max(10, Squads[TargetSqIdx].InitialCount));
 				Squads[TargetSqIdx].AliveCount = FMath::Max(0, Squads[TargetSqIdx].AliveCount - 1);
-				Squads[TargetSqIdx].CurrentMorale = FMath::Max(0.0f, Squads[TargetSqIdx].CurrentMorale - 58.0f * MoraleShockMult * InvInitialSize);
+				Squads[TargetSqIdx].CurrentMorale = FMath::Max(
+					0.0f, Squads[TargetSqIdx].CurrentMorale - 58.0f * MoraleShockMult * InvInitialSize);
 			}
 			else if (Units.bIsHero[TargetIdx] != 0)
 			{
@@ -233,10 +295,10 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				}
 				else
 				{
-					const float MaxPotentialElevTiers = FMath::Clamp(AttackerCell.BaseHeight / WSFBattleSimInternal::HighGroundElevationUnitCm, 0.0f, 3.0f);
-					const float MaxKeepRange = (Trajectory == EWSFProjectileTrajectory::None)
-						? (Units.AttackRange[UnitIdx] + Units.Radius[UnitIdx] + Units.Radius[TrackedTarget] + 40.0f)
-						: (Units.AttackRange[UnitIdx] * (1.0f + MaxPotentialElevTiers * HighGroundRangePerCliff) * (1.0f + Environment.WindStrength * DownwindArcBonus) + 40.0f);
+					// 近战保留接触容差。远程已有明确目标，按双方实际高差与风向复核。
+					const float MaxKeepRange = Trajectory == EWSFProjectileTrajectory::None
+						? Units.AttackRange[UnitIdx] + Units.Radius[UnitIdx] + Units.Radius[TrackedTarget] + 40.0f
+						: GetAttackRangeAgainst(UnitIdx, TrackedTarget);
 					const float TrackedDistSq = FVector2f::DistSquared(AttackerPos, Units.Pos2D[TrackedTarget]);
 					if (TrackedDistSq > FMath::Square(MaxKeepRange)
 						|| (Trajectory != EWSFProjectileTrajectory::None && !CanSeeRangedTarget(UnitIdx, TrackedTarget, TrackedDistSq)))
@@ -262,6 +324,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			int32 PrimaryTarget = INDEX_NONE;
 			float PrimaryDistSq = MAX_FLT;
 
+			// 近邻查询只提供候选。先排除无法直接接触的单位，再按距离选主目标。
 			for (int32 CandidateIdx : QueryNeighborScratch)
 			{
 				if (!Units.bAlive[CandidateIdx] || Units.FactionId[CandidateIdx] == AttackerFaction)
@@ -306,6 +369,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				Units.AnimState[UnitIdx] = EWSFUnitAnimState::Attack;
 				Units.AttackCooldown[UnitIdx] = Units.AttackInterval[UnitIdx];
 
+				// 每个命中目标分别计算高差与兵种克制，避免相邻单位沿用主目标的修正。
 				auto ComputeMeleeDamageAgainst = [&](int32 VictimIdx, float CleaveScale) -> float
 				{
 					float Dmg = Units.AttackDamage[UnitIdx] * CleaveScale;
@@ -314,7 +378,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					if (BattleField.IsValidCell(VictimCellCoord))
 					{
 						const float ElevAdvTiers = FMath::Clamp(
-							(AttackerCell.BaseHeight - BattleField.GetCell(VictimCellCoord).BaseHeight) / WSFBattleSimInternal::HighGroundElevationUnitCm,
+							(AttackerCell.BaseHeight - BattleField.GetCell(VictimCellCoord).BaseHeight)
+								/ WSFBattleSimInternal::HighGroundElevationUnitCm,
 							0.0f,
 							3.0f);
 						if (ElevAdvTiers > 0.0f)
@@ -335,7 +400,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					return Dmg;
 				};
 
-				ApplyCombatDamageToUnit(UnitIdx, AttackerFaction, AttackerPos, PrimaryTarget, ComputeMeleeDamageAgainst(PrimaryTarget, 1.0f), false);
+				ApplyCombatDamageToUnit(
+					UnitIdx, AttackerFaction, AttackerPos, PrimaryTarget, ComputeMeleeDamageAgainst(PrimaryTarget, 1.0f), false);
 				if (!Units.bAlive[PrimaryTarget])
 				{
 					Units.LastTargetUnitIndex[UnitIdx] = INDEX_NONE;
@@ -347,7 +413,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					int32 ExtraCleaved = 0;
 					for (int32 CandidateIdx : QueryNeighborScratch)
 					{
-						if (CandidateIdx == PrimaryTarget || !Units.bAlive[CandidateIdx] || Units.FactionId[CandidateIdx] == AttackerFaction)
+						if (CandidateIdx == PrimaryTarget
+							|| !Units.bAlive[CandidateIdx] || Units.FactionId[CandidateIdx] == AttackerFaction)
 						{
 							continue;
 						}
@@ -358,7 +425,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 							if (FVector2f::DotProduct(ToPrimary, ToExtra) >= 0.45f
 							&& ObstacleField.CanInteractLocally(BattleField, AttackerPos, Units.Pos2D[CandidateIdx]))
 							{
-								ApplyCombatDamageToUnit(UnitIdx, AttackerFaction, AttackerPos, CandidateIdx, ComputeMeleeDamageAgainst(CandidateIdx, 0.72f), false);
+								ApplyCombatDamageToUnit(
+									UnitIdx, AttackerFaction, AttackerPos, CandidateIdx, ComputeMeleeDamageAgainst(CandidateIdx, 0.72f), false);
 								if (++ExtraCleaved >= 2)
 								{
 									break;
@@ -375,15 +443,16 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			const FWSFSquadRuntime& AttackerSquad = Squads[SqIdx];
 			const float BaseRange = Units.AttackRange[UnitIdx];
 
-			// 按连续高差修正射程，抛射另计顺风加成。
-			const float MaxPotentialElevTiers = FMath::Clamp(
-				(AttackerCell.BaseHeight + 100.0f) / WSFBattleSimInternal::HighGroundElevationUnitCm,
-				0.0f,
-				3.0f);
-			const float MaxPotentialCliffBoost = 1.0f + MaxPotentialElevTiers * HighGroundRangePerCliff;
-			const float MaxSearchRange = BaseRange * MaxPotentialCliffBoost * (1.0f + Environment.WindStrength * DownwindArcBonus);
+			// 候选位置尚未确定时取可能的最大正向加成。整体抬升或下沉地图不能改变候选集。
+			const float MaxElevationScale = 1.0f + WSFBattleSimInternal::MaxRangeElevationTiers
+				* FMath::Max(0.0f, HighGroundRangePerCliff);
+			const float MaxWindScale = Trajectory == EWSFProjectileTrajectory::ParabolicArc
+				? 1.0f + FMath::Max(0.0f, Environment.WindStrength * DownwindArcBonus)
+				: 1.0f;
+			const float MaxSearchRange = BaseRange * MaxElevationScale * MaxWindScale;
 
 			int32 ChosenTarget = INDEX_NONE;
+			float ChosenRange = 0.0f;
 			float ChosenTargetDistSq = MAX_FLT;
 
 			auto TryAcceptRangedCandidate = [&](int32 CandidateIdx)
@@ -404,24 +473,16 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				const float TargetBaseHeight = BattleField.IsValidCell(TargetCellCoord)
 					? BattleField.GetCell(TargetCellCoord).BaseHeight
 					: 0.0f;
-				const float ElevDeltaTiers = FMath::Clamp(
-					(AttackerCell.BaseHeight - TargetBaseHeight) / WSFBattleSimInternal::HighGroundElevationUnitCm,
-					0.0f,
-					3.0f);
-
-				float EffectiveRange = BaseRange * (1.0f + ElevDeltaTiers * HighGroundRangePerCliff);
-				if (Trajectory == EWSFProjectileTrajectory::ParabolicArc && Environment.WindStrength > KINDA_SMALL_NUMBER)
-				{
-					const FVector2f AimDir = (CandidatePos - AttackerPos).GetSafeNormal();
-					const float WindAlign = FMath::Max(0.0f, FVector2f::DotProduct(AimDir, WindDirNorm));
-					EffectiveRange *= (1.0f + WindAlign * Environment.WindStrength * DownwindArcBonus);
-				}
+				const float EffectiveRange = WSFBattleSimInternal::EvaluateRangedDistance(
+					BaseRange, Trajectory, AttackerCell.BaseHeight - TargetBaseHeight, CandidatePos - AttackerPos,
+					HighGroundRangePerCliff, WindDirNorm, Environment.WindStrength, DownwindArcBonus);
 
 				if (DistSq <= (EffectiveRange * EffectiveRange) && DistSq < ChosenTargetDistSq
 					&& CanSeeRangedTarget(UnitIdx, CandidateIdx, DistSq))
 				{
 					ChosenTargetDistSq = DistSq;
 					ChosenTarget = CandidateIdx;
+					ChosenRange = EffectiveRange;
 				}
 			};
 
@@ -503,7 +564,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				}
 
 				const FIntPoint MidCellCoord = BattleField.WorldToCell((AttackerPos + TargetPos) * 0.5f);
-				const bool bSmokeOccluded = (BattleField.IsValidCell(AttackerCellCoord) && GetCellElement(AttackerCellCoord).IsSmokeObscured())
+				const bool bSmokeOccluded = (BattleField.IsValidCell(AttackerCellCoord)
+					&& GetCellElement(AttackerCellCoord).IsSmokeObscured())
 					|| (BattleField.IsValidCell(TargetCellCoord) && GetCellElement(TargetCellCoord).IsSmokeObscured())
 					|| (BattleField.IsValidCell(MidCellCoord) && GetCellElement(MidCellCoord).IsSmokeObscured());
 				if (bSmokeOccluded)
@@ -511,7 +573,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					AccuracyPenalty += 0.35f;
 				}
 
-				if (TerrainPalette.IsValidIndex(TargetCell.TerrainPaletteIndex) && TerrainPalette[TargetCell.TerrainPaletteIndex] != nullptr)
+				if (TerrainPalette.IsValidIndex(TargetCell.TerrainPaletteIndex)
+					&& TerrainPalette[TargetCell.TerrainPaletteIndex] != nullptr)
 				{
 					AccuracyPenalty += TerrainPalette[TargetCell.TerrainPaletteIndex]->RangedEvasionBonus;
 				}
@@ -536,7 +599,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				Units.AttackCooldown[UnitIdx] = Units.AttackInterval[UnitIdx];
 
 				const float StartZ = SampleSurfaceHeight(AttackerPos) + 95.0f;
-				const float TargetZ = SampleSurfaceHeight(AimedXY) + ((Trajectory == EWSFProjectileTrajectory::DirectFlat) ? 68.0f : 15.0f);
+				const float TargetZ = SampleSurfaceHeight(AimedXY)
+					+ ((Trajectory == EWSFProjectileTrajectory::DirectFlat) ? 68.0f : 15.0f);
 
 				float ProjDamage = Units.AttackDamage[UnitIdx] * ElevDmgBonus;
 				const int32 ChosenSq = Units.SquadIndex[ChosenTarget];
@@ -564,9 +628,9 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					Proj.SplashRadius = 0.0f;
 					Proj.KnockbackImpulse = 40.0f;
 					Proj.bBreaksFrozenIce = false;
-					Proj.RemainingLifetime = FMath::Clamp(MaxSearchRange / ProjSpeed + 0.5f, 0.8f, 3.5f);
+					Proj.RemainingLifetime = FMath::Clamp(ChosenRange / ProjSpeed + 0.5f, 0.8f, 3.5f);
 				}
-				else // EWSFProjectileTrajectory::ParabolicArc
+				else // 抛射轨迹
 				{
 					const FVector2f DeltaXY = AimedXY - AttackerPos;
 					const float HorizDist = FMath::Max(60.0f, DeltaXY.Size());
@@ -574,11 +638,13 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					const float FlightTime = FMath::Clamp(HorizDist / HorizSpeed, 0.30f, 3.8f);
 
 					const FVector2f VelXY = DeltaXY / FlightTime;
-					const float VelZ = ((TargetZ - StartZ) + 0.5f * WSFBattleSimInternal::ProjectileGravityZ * FlightTime * FlightTime) / FlightTime;
+					const float VelZ = ((TargetZ - StartZ) + 0.5f
+						* WSFBattleSimInternal::ProjectileGravityZ * FlightTime * FlightTime) / FlightTime;
 
 					Proj.Vel3D = FVector3f(VelXY.X, VelXY.Y, VelZ);
 
-					const bool bHeavySiegeShot = WSFBattleSimInternal::IsSiegeSquad(AttackerSquad) || Units.AttackDamage[UnitIdx] >= 45.0f;
+					const bool bHeavySiegeShot = WSFBattleSimInternal::IsSiegeSquad(AttackerSquad)
+						|| Units.AttackDamage[UnitIdx] >= 45.0f;
 					Proj.SplashRadius = bHeavySiegeShot ? 190.0f : 0.0f;
 					Proj.KnockbackImpulse = bHeavySiegeShot ? 340.0f : 0.0f;
 					Proj.bBreaksFrozenIce = bHeavySiegeShot;
@@ -650,7 +716,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			if (BattleField.IsValidGrid() && !TerrainPalette.IsEmpty())
 			{
 				const float StepLen2D = FVector2f::Distance(PrevXY, CurXY);
-				const int32 SubSamples = FMath::Clamp(FMath::CeilToInt(StepLen2D / FMath::Max(25.0f, BattleField.CellSize * 0.45f)), 1, 8);
+				const int32 SubSamples = FMath::Clamp(
+					FMath::CeilToInt(StepLen2D / FMath::Max(25.0f, BattleField.CellSize * 0.45f)), 1, 8);
 				for (int32 SampleIdx = 1; SampleIdx <= SubSamples; ++SampleIdx)
 				{
 					const float Alpha = static_cast<float>(SampleIdx) / static_cast<float>(SubSamples);
@@ -749,7 +816,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				Proj.bActive = false;
 			}
 		}
-		else // EWSFProjectileTrajectory::ParabolicArc
+		else // 抛射轨迹
 		{
 			// 抛射受风场和重力影响，落点触发范围效果及破冰结算。
 			Proj.Vel3D.X += WindVector.X * (320.0f * DownwindArcBonus) * FixedDt;
@@ -870,13 +937,15 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 						const float Dist = FVector2f::Distance(ImpactXY, Units.Pos2D[HitIdx]);
 						if (Dist <= (Proj.SplashRadius + Units.Radius[HitIdx]))
 						{
-							const float Falloff = FMath::Clamp(1.0f - (Dist / (Proj.SplashRadius + Units.Radius[HitIdx])) * 0.55f, 0.35f, 1.0f);
+							const float Falloff = FMath::Clamp(
+								1.0f - (Dist / (Proj.SplashRadius + Units.Radius[HitIdx])) * 0.55f, 0.35f, 1.0f);
 							ApplyCombatDamageToUnit(ValidAttacker, Proj.SourceFactionId, SourcePrevXY, HitIdx, Proj.Damage * Falloff, true);
 
 							if (Proj.KnockbackImpulse > 0.0f && Units.bAlive[HitIdx])
 							{
 								const FVector2f PushDir = (Units.Pos2D[HitIdx] - ImpactXY).GetSafeNormal();
-								Units.Vel2D[HitIdx] += (PushDir.IsNearlyZero() ? FVector2f(1.0f, 0.0f) : PushDir) * (Proj.KnockbackImpulse * Falloff);
+								Units.Vel2D[HitIdx] += (PushDir.IsNearlyZero() ? FVector2f(1.0f, 0.0f) : PushDir)
+									* (Proj.KnockbackImpulse * Falloff);
 								Units.StaggerTimer[HitIdx] = FMath::Max(Units.StaggerTimer[HitIdx], 0.30f);
 							}
 						}

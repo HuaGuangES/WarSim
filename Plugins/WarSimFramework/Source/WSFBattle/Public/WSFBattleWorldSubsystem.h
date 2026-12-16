@@ -8,12 +8,17 @@
 #include "Time/WSFFixedTickClock.h"
 #include "WSFBattleWorldSubsystem.generated.h"
 
+/**
+ * @file WSFBattleWorldSubsystem.h
+ * @brief 世界级战局生命周期、固定步长调度与阶段通知。
+ */
+
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnWSFBattlePhaseChanged, EWSFBattlePhase /*NewPhase*/);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnWSFBattleFinished, const FWSFBattleResult& /*Result*/);
 
 /**
  * 承载 30Hz 确定性战术单局仿真（FWSFBattleSimulation）的世界子系统。
- * 负责桥接固定步长时钟、正交暂停开关、任意浮点时间倍率、可配战术子弹时间（AimingBulletTimeScale）、顿帧（HitStop）与渲染插值权重。
+ * 世界帧提供时间增量，累加器按有效倍率换算出逻辑步数。表现层通过余量在相邻快照间插值。
  */
 UCLASS()
 class WSFBATTLE_API UWSFBattleWorldSubsystem : public UTickableWorldSubsystem
@@ -21,7 +26,6 @@ class WSFBATTLE_API UWSFBattleWorldSubsystem : public UTickableWorldSubsystem
 	GENERATED_BODY()
 
 public:
-	// ~UTickableWorldSubsystem interface
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
 	virtual void Tick(float DeltaTime) override;
@@ -36,10 +40,11 @@ public:
 		const TMap<FName, FWSFHeroTableRow>& InHeroTable,
 		const UWSFElementReactionMatrix* InReactionMatrix = nullptr);
 
+	/** 请求结束布阵并进入交战阶段，阶段不允许切换时返回 false。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle")
 	bool BeginCombatPhase();
 
-	/** 设置单局暂停或恢复状态（正交控制，绝不覆盖玩家当前选定的 UserTimeScale 倍速）。 */
+	/** 暂停或恢复战局，保留玩家原先设定的倍率。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle")
 	void SetBattlePaused(bool bInPaused);
 
@@ -47,10 +52,11 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle")
 	bool ToggleBattlePaused();
 
+	/** 查询显式暂停开关，瞄准减速与暂停分别记录。 */
 	UFUNCTION(BlueprintPure, Category = "WSF|Battle")
 	bool IsBattlePaused() const { return StepAccumulator.IsPaused(); }
 
-	/** 设置玩家期望的非暂停浮点战斗倍速（如 0.1 / 1.0 / 2.0 / 4.0 等任意正浮点数）。 */
+	/** 设置常规战斗倍率。接近零时暂停，正倍率退出瞄准减速，bAutoUnpause 控制是否解除暂停。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle")
 	void SetBattleTimeScale(float NewTimeScale, bool bAutoUnpause = true);
 
@@ -66,16 +72,25 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WSF|Battle")
 	float GetAimingBulletTimeScale() const;
 
-	/** 开启或退出技能瞄准战术子弹时间（不改变暂停状态，退出时自动恢复至 UserTimeScale）。 */
+	/** 开启或退出技能瞄准战术子弹时间（不改变暂停状态，两种减速均结束后恢复常规倍率）。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle")
 	void SetTacticalAimingSlowMo(bool bAimingActive);
 
+	/** 查询是否处于瞄准减速状态。 */
 	UFUNCTION(BlueprintPure, Category = "WSF|Battle")
 	bool IsTacticalAimingSlowMo() const { return bIsAimingSlowMo; }
 
+	/** 手动减速与技能瞄准独立记录，切换时保留暂停状态及玩家设定的常规倍率。 */
+	void SetManualSlowMo(bool bEnabled);
+
+	/** 任一减速来源生效时使用规则资产中的子弹时间倍率。 */
+	bool IsSlowMoActive() const { return bManualSlowMo || bIsAimingSlowMo; }
+
+	/** 当前世界是否持有有效战局。 */
 	UFUNCTION(BlueprintPure, Category = "WSF|Battle")
 	bool IsBattleActive() const { return bHasActiveSession; }
 
+	/** 返回上一帧与当前帧之间的表现插值权重。 */
 	UFUNCTION(BlueprintPure, Category = "WSF|Battle")
 	float GetRenderInterpolationAlpha() const { return StepAccumulator.GetRenderInterpolationAlpha(); }
 
@@ -84,20 +99,39 @@ public:
 	const FWSFFixedStepAccumulator& GetStepAccumulator() const { return StepAccumulator; }
 
 public:
+	/** 战局阶段发生变化时通知宿主。 */
 	FOnWSFBattlePhaseChanged OnBattlePhaseChanged;
+
+	/** 结算完成后广播本局结果。 */
 	FOnWSFBattleFinished OnBattleFinished;
 
 private:
+	/** 根据两种减速状态在规则倍率与玩家倍率之间切换。 */
 	void SyncAccumulatorTimeScale();
 
 private:
+	/** 宿主未指定规则时使用的默认资产，由世界子系统持有。 */
 	UPROPERTY(Transient)
 	TObjectPtr<UWSFBattleRuleConfig> FallbackRuleConfig = nullptr;
 
+	/** 当前世界独立持有的战局状态。 */
 	FWSFBattleSimulation Simulation;
+
+	/** 将世界帧时间转换为固定逻辑步与插值余量。 */
 	FWSFFixedStepAccumulator StepAccumulator;
+
+	/** 玩家指定的常规倍率，退出瞄准后恢复。 */
 	float UserTimeScale = 1.0f;
+
+	/** 是否暂时使用瞄准倍率。 */
 	bool bIsAimingSlowMo = false;
+
+	/** 手动减速仅在本局有效，明确选择常规倍率时清除。 */
+	bool bManualSlowMo = false;
+
+	/** 会话是否已成功初始化。 */
 	bool bHasActiveSession = false;
+
+	/** 防止后续世界帧重复派发同一局的结算通知。 */
 	bool bBroadcastedFinish = false;
 };

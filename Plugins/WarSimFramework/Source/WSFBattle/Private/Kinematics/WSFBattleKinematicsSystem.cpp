@@ -1,6 +1,7 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Simulation/WSFBattleSimulation.h"
+
 #include "Determinism/WSFFloatDeterminism.h"
 #include "Simulation/WSFBattleSimulationInternal.h"
 #include "Navigation/WSFTacticalPathfinder25D.h"
@@ -100,7 +101,6 @@ namespace WSFBattleKinematicsInternal
 	};
 }
 
-
 int32 FWSFBattleSimulation::RegisterNavigationGroup(FGameplayTag MoveType, float MaxClimb, float Radius)
 {
 	// 净空相切也允许通过。同一门洞可能只差极小的半径就会阻挡实体，因此分组不能近似合并。
@@ -159,6 +159,33 @@ FWSFMovementBodySpec FWSFBattleSimulation::GetMovementBody(int32 UnitIdx, FWSFNa
 	FWSFMovementBodySpec Body;
 	Body.Radius = Units.Radius[UnitIdx];
 	Body.MaxClimbHeightDelta = NavigationGroups[GroupIdx].MaxClimb;
+	Body.TerrainCostProfile = &Costs;
+	return Body;
+}
+
+FWSFMovementBodySpec FWSFBattleSimulation::GetSquadMovementBody(
+	FWSFSquadId Id,
+	FWSFNavTerrainCostProfile& Costs) const
+{
+	// 未选中军团时沿用默认流场的零半径探针。尚未初始化的战局没有可引用的通行组。
+	if (NavigationGroups.IsEmpty())
+	{
+		Costs = FWSFNavTerrainCostProfile();
+		return FWSFMovementBodySpec();
+	}
+	int32 GroupIndex = 0;
+	for (const FWSFSquadRuntime& Squad : Squads)
+	{
+		if (Squad.SquadId == Id)
+		{
+			GroupIndex = Squad.NavigationGroup;
+			break;
+		}
+	}
+	Costs = GetNavigationCosts(GroupIndex);
+	FWSFMovementBodySpec Body;
+	Body.Radius = NavigationGroups[GroupIndex].Radius;
+	Body.MaxClimbHeightDelta = NavigationGroups[GroupIndex].MaxClimb;
 	Body.TerrainCostProfile = &Costs;
 	return Body;
 }
@@ -264,7 +291,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 	const FVector2f FieldMax = BattleField.Origin2D + FVector2f(WorldWidth, WorldHeight);
 	const float FieldCenterY = (FieldMin.Y + FieldMax.Y) * 0.5f;
 
-	// 1. Recompute live member counts, squad centroids, morale routing triggers, and army Y-centers
+	// 先按在场成员重算军团重心与人数，再汇总阵营纵向中心，避免离场成员继续牵引队形。
 	float LeftArmySumY = 0.0f;
 	int32 LeftArmySquads = 0;
 	float RightArmySumY = 0.0f;
@@ -305,8 +332,9 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 			++RightArmySquads;
 		}
 
-		// Check routing threshold & Pursuit phase forced rout on defeated side
-		if (CurrentPhase == EWSFBattlePhase::Pursuit && FinalResult.WinnerFactionId.IsValid() && Squad.FactionId != FinalResult.WinnerFactionId)
+		// 追击阶段强制败方溃逃，常规交战则按军团士气阈值判定。
+		if (CurrentPhase == EWSFBattlePhase::Pursuit
+			&& FinalResult.WinnerFactionId.IsValid() && Squad.FactionId != FinalResult.WinnerFactionId)
 		{
 			Squad.bIsRouting = true;
 			Squad.bIsBracing = false;
@@ -318,7 +346,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 		}
 		else if (Squad.bIsRouting && CurrentPhase == EWSFBattlePhase::CombatActive)
 		{
-			// Slight morale recovery when routing; rally if above threshold + 22 with sufficient survivors
+			// 溃逃与重整使用不同阈值。士气回升后还要检查剩余人数，避免在临界值附近反复切换。
 			Squad.CurrentMorale = FMath::Min(Squad.MaxMorale, Squad.CurrentMorale + 1.2f * FixedDt);
 			if (Squad.CurrentMorale >= (RoutingThreshold + 22.0f) && LiveMembers >= FMath::Max(3, Squad.InitialCount / 5))
 			{
@@ -352,7 +380,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 	const float LeftMeanY = (LeftArmySquads > 0) ? (LeftArmySumY / static_cast<float>(LeftArmySquads)) : FieldCenterY;
 	const float RightMeanY = (RightArmySquads > 0) ? (RightArmySumY / static_cast<float>(RightArmySquads)) : FieldCenterY;
 
-	// 2. Night visibility & Squad macro movement orders
+	// 基于本轮视野和军令更新目标锚点，单兵在后续步骤追随各自的槽位。
 	for (int32 SquadIdx = 0; SquadIdx < Squads.Num(); ++SquadIdx)
 	{
 		FWSFSquadRuntime& Squad = Squads[SquadIdx];
@@ -364,7 +392,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 		const bool bIsLeft = (Squad.FactionId == LeftFactionId);
 		const float FriendlyRetreatX = bIsLeft ? (FieldMin.X + 160.0f) : (FieldMax.X - 160.0f);
 
-		// Routing squads flee toward friendly X boundary
+		// 溃兵朝己方所在的横轴边界撤出。
 		if (Squad.bIsRouting)
 		{
 			Squad.bIsBracing = false;
@@ -374,12 +402,13 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 			if (!FleeDir.IsNearlyZero())
 			{
 				Squad.TargetAnchorPos2D = Squad.AnchorPos2D + FleeDir * 240.0f;
-				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, WSFFloatMath::Atan2Rad(FleeDir.Y, FleeDir.X), FixedDt, 5.0f);
+				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(
+					Squad.FacingRad, WSFFloatMath::Atan2Rad(FleeDir.Y, FleeDir.X), FixedDt, 5.0f);
 			}
 			continue;
 		}
 
-		// Find nearest alive enemy squad (or enemy hero fallback)
+		// 优先搜索可见的敌方军团，没有合适军团时再考虑独立武将。
 		int32 BestEnemySquadIdx = INDEX_NONE;
 		float BestDistSq = MAX_FLT;
 		FVector2f EnemyGoalPos = FVector2f(bIsLeft ? (FieldMax.X - 300.0f) : (FieldMin.X + 300.0f), Squad.AnchorPos2D.Y);
@@ -407,6 +436,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 			}
 		}
 
+		// 只有视野内没有敌方军团时才考虑独立武将，沿用相同的可见性快照。
 		if (BestEnemySquadIdx == INDEX_NONE)
 		{
 			for (const FWSFHeroBattleRuntime& EnemyHero : Heroes)
@@ -468,10 +498,11 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 		case EWSFMacroCommandType::HoldAndBrace:
 		{
 			Squad.bIsBracing = true;
-			// Keep Squad.TargetAnchorPos2D locked so braced phalanxes hold ground without centroid drift
+			// 架阵时保留原目标点，避免受推挤后新的成员重心带动整队漂移。
 			if (!DirectToEnemy.IsNearlyZero())
 			{
-				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, WSFFloatMath::Atan2Rad(DirectToEnemy.Y, DirectToEnemy.X), FixedDt, 3.0f);
+				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(
+					Squad.FacingRad, WSFFloatMath::Atan2Rad(DirectToEnemy.Y, DirectToEnemy.X), FixedDt, 3.0f);
 			}
 			break;
 		}
@@ -482,16 +513,18 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 			const float HoldFireRange = bIsRangedSquad ? (RepresentativeRange * 0.85f) : 0.0f;
 			if (bIsRangedSquad && BestDistSq < MAX_FLT && DistToEnemy <= HoldFireRange)
 			{
-				// Hold current firing line anchor rather than drifting forward when pushed from behind
+				// 保持射击线的位置，后排的推挤不应转化为新的推进命令。
 				if (!DirectToEnemy.IsNearlyZero())
 				{
-					Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, WSFFloatMath::Atan2Rad(DirectToEnemy.Y, DirectToEnemy.X), FixedDt, 4.5f);
+					Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(
+						Squad.FacingRad, WSFFloatMath::Atan2Rad(DirectToEnemy.Y, DirectToEnemy.X), FixedDt, 4.5f);
 				}
 			}
 			else if (!FlowSteer.IsNearlyZero())
 			{
 				Squad.TargetAnchorPos2D += FlowSteer * (RepresentativeSpeed * FixedDt);
-				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, WSFFloatMath::Atan2Rad(FlowSteer.Y, FlowSteer.X), FixedDt, 4.0f);
+				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(
+					Squad.FacingRad, WSFFloatMath::Atan2Rad(FlowSteer.Y, FlowSteer.X), FixedDt, 4.0f);
 			}
 			break;
 		}
@@ -507,7 +540,8 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 			else if (!FlowSteer.IsNearlyZero())
 			{
 				Squad.TargetAnchorPos2D += FlowSteer * (RepresentativeSpeed * 1.15f * FixedDt);
-				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, WSFFloatMath::Atan2Rad(FlowSteer.Y, FlowSteer.X), FixedDt, 5.5f);
+				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(
+					Squad.FacingRad, WSFFloatMath::Atan2Rad(FlowSteer.Y, FlowSteer.X), FixedDt, 5.5f);
 			}
 			break;
 		}
@@ -524,7 +558,8 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 			if (bIsOuterWing && FMath::Abs(Squad.AnchorPos2D.X - EnemyGoalPos.X) > 420.0f)
 			{
 				const float FlankSign = (OffsetFromCenterY >= 0.0f) ? 1.0f : -1.0f;
-				const float WingLaneY = FMath::Clamp(FieldCenterY + FlankSign * (WorldHeight * 0.36f), FieldMin.Y + 180.0f, FieldMax.Y - 180.0f);
+				const float WingLaneY = FMath::Clamp(
+					FieldCenterY + FlankSign * (WorldHeight * 0.36f), FieldMin.Y + 180.0f, FieldMax.Y - 180.0f);
 				const FVector2f Waypoint(EnemyGoalPos.X, WingLaneY);
 				ManeuverDir = ((Waypoint - Squad.AnchorPos2D).GetSafeNormal() * 0.65f + FlowSteer * 0.35f).GetSafeNormal();
 			}
@@ -536,19 +571,21 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 			else if (!ManeuverDir.IsNearlyZero())
 			{
 				Squad.TargetAnchorPos2D += ManeuverDir * (RepresentativeSpeed * 1.08f * FixedDt);
-				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, WSFFloatMath::Atan2Rad(ManeuverDir.Y, ManeuverDir.X), FixedDt, 4.5f);
+				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(
+					Squad.FacingRad, WSFFloatMath::Atan2Rad(ManeuverDir.Y, ManeuverDir.X), FixedDt, 4.5f);
 			}
 			break;
 		}
 
 		case EWSFMacroCommandType::HeroSoloAssault:
 		{
-			// Squads hold supporting line while Hero commanders surge ahead
+			// 武将独自出击时，军团留在支援位置。
 			Squad.bIsBracing = (!bIsRangedSquad && DistToEnemy > 260.0f);
 			Squad.TargetAnchorPos2D = Squad.AnchorPos2D;
 			if (!DirectToEnemy.IsNearlyZero())
 			{
-				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, WSFFloatMath::Atan2Rad(DirectToEnemy.Y, DirectToEnemy.X), FixedDt, 3.5f);
+				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(
+					Squad.FacingRad, WSFFloatMath::Atan2Rad(DirectToEnemy.Y, DirectToEnemy.X), FixedDt, 3.5f);
 			}
 			break;
 		}
@@ -562,13 +599,14 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 			{
 				const FVector2f RetreatDir = RetreatVec.GetSafeNormal();
 				Squad.TargetAnchorPos2D += RetreatDir * (RepresentativeSpeed * 0.95f * FixedDt);
-				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(Squad.FacingRad, WSFFloatMath::Atan2Rad(RetreatDir.Y, RetreatDir.X), FixedDt, 4.5f);
+				Squad.FacingRad = WSFBattleSimInternal::InterpAngleRad(
+					Squad.FacingRad, WSFFloatMath::Atan2Rad(RetreatDir.Y, RetreatDir.X), FixedDt, 4.5f);
 			}
 			break;
 		}
 		}
 
-		// Leash TargetAnchorPos2D to live AnchorPos2D so engaged frontlines never drift infinitely ahead
+		// 限制目标锚点与真实重心的距离，防止前排接战受阻时槽位仍在不断前移。
 		const FVector2f AnchorLead = Squad.TargetAnchorPos2D - Squad.AnchorPos2D;
 		constexpr float MaxAnchorLead = 260.0f;
 		if (AnchorLead.SizeSquared() > (MaxAnchorLead * MaxAnchorLead))
@@ -630,7 +668,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 		Hero.CurrentSurroundSpeedRatio = FMath::FInterpTo(Hero.CurrentSurroundSpeedRatio, TargetSpeedRatio, FixedDt, 5.0f);
 	}
 
-	// Precompute SinCos per squad for fast formation slot projection
+	// 每个军团只计算一次朝向的正弦与余弦，同阵型成员复用旋转参数。
 	TArray<FVector2f, TInlineAllocator<64>> SquadCosSin;
 	SquadCosSin.SetNumUninitialized(Squads.Num());
 	for (int32 SqIdx = 0; SqIdx < Squads.Num(); ++SqIdx)
@@ -641,7 +679,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 		SquadCosSin[SqIdx] = FVector2f(CosVal, SinVal);
 	}
 
-	// 2. Per-unit steering + Terrain/Mud/Water/Slope/Surround speed modifiers
+	// 先计算单位的期望移动方向，再叠加地表、坡度和包围修正。
 	for (int32 UnitIdx = 0; UnitIdx < Units.NumUnits; ++UnitIdx)
 	{
 		if (!Units.bAlive[UnitIdx])
@@ -675,7 +713,8 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 
 		if (bIsHeroUnit)
 		{
-			if (CurrentPhase == EWSFBattlePhase::Pursuit && FinalResult.WinnerFactionId.IsValid() && UnitFaction != FinalResult.WinnerFactionId)
+			if (CurrentPhase == EWSFBattlePhase::Pursuit
+				&& FinalResult.WinnerFactionId.IsValid() && UnitFaction != FinalResult.WinnerFactionId)
 			{
 				bUnitRouting = true;
 				const float RetreatX = bIsLeft ? (FieldMin.X + 140.0f) : (FieldMax.X - 140.0f);
@@ -692,7 +731,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 			}
 			else
 			{
-				// Hero seeks nearest enemy hero or frontline enemy cluster
+				// 武将从敌将与敌方前线中选择接近目标。
 				FVector2f BestTargetPos = CurPos;
 				float BestTargetDistSq = MAX_FLT;
 
@@ -732,7 +771,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 				}
 				if (BestTargetDistSq > 0.0f)
 				{
-					// Unless explicitly ordered to HeroSoloAssault or AllOutCharge, keep commander disciplined with friendly vanguard line
+					// 除武将出击和全军冲锋外，以友军前锋位置限制武将独自深入的距离。
 					bool bHoldWithVanguard = false;
 					if (FactionCmd != EWSFMacroCommandType::HeroSoloAssault && FactionCmd != EWSFMacroCommandType::AllOutCharge)
 					{
@@ -765,7 +804,9 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 						const int32 HeroIdx = Units.HeroRuntimeIndex[UnitIdx];
 						const int32 GroupIdx = Heroes.IsValidIndex(HeroIdx) ? Heroes[HeroIdx].NavigationGroup : 0;
 						const FWSFFlowField25D& Flow = NavigationGroups[GroupIdx].Flow(bIsLeft);
-						const FVector2f FlowVec = Flow.IsValidForField(BattleField) ? Flow.SampleFlowVector(BattleField, CurPos) : FVector2f::ZeroVector;
+						const FVector2f FlowVec = Flow.IsValidForField(BattleField)
+							? Flow.SampleFlowVector(BattleField, CurPos)
+							: FVector2f::ZeroVector;
 						const FVector2f DirectVec = (BestTargetPos - CurPos).GetSafeNormal();
 						DesiredDir = (!FlowVec.IsNearlyZero() && BestTargetDistSq > 160000.0f)
 							? (FlowVec * 0.65f + DirectVec * 0.35f).GetSafeNormal()
@@ -813,7 +854,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 				const FVector2f ToSlot = WorldSlotPos - CurPos;
 				const float DistToSlotSq = ToSlot.SizeSquared();
 
-				// Check immediate local melee engagement when non-bracing melee unit is close to enemies
+				// 近战单位未架阵时检查身边的敌人，允许局部接战改变原有槽位方向。
 				bool bEngagingLocalEnemy = false;
 				if (!bWantsBrace
 					&& Squad.TrajectoryType == EWSFProjectileTrajectory::None
@@ -834,7 +875,8 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 								continue;
 							}
 							const float EDistSq = FVector2f::DistSquared(CurPos, Units.Pos2D[NeighborIdx]);
-							if (EDistSq < ClosestEnemyDistSq && ObstacleField.CanInteractLocally(BattleField, CurPos, Units.Pos2D[NeighborIdx]))
+							if (EDistSq < ClosestEnemyDistSq
+								&& ObstacleField.CanInteractLocally(BattleField, CurPos, Units.Pos2D[NeighborIdx]))
 							{
 								ClosestEnemyDistSq = EDistSq;
 								ClosestEnemy = NeighborIdx;
@@ -873,7 +915,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 						const FVector2f SlotDir = ToSlot / DistToSlot;
 						const FWSFFlowField25D& Flow = NavigationGroups[Squad.NavigationGroup].Flow(bIsLeft);
 
-						// Blend flow-field navigation when slot or squad anchor crosses terrain obstacles
+						// 直达槽位或锚点受阻时，引入所属通行组的流场方向。
 						if (DistToSlot > 260.0f && Flow.IsValidForField(BattleField) && FactionCmd != EWSFMacroCommandType::SoundRetreat)
 						{
 							const FVector2f FlowVec = Flow.SampleFlowVector(BattleField, CurPos);
@@ -895,13 +937,14 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 					{
 						DesiredDir = FVector2f::ZeroVector;
 						DesiredSpeedRatio = 0.0f;
-						Units.FacingRad[UnitIdx] = WSFBattleSimInternal::InterpAngleRad(Units.FacingRad[UnitIdx], Squad.FacingRad, FixedDt, 6.0f);
+						Units.FacingRad[UnitIdx] = WSFBattleSimInternal::InterpAngleRad(
+							Units.FacingRad[UnitIdx], Squad.FacingRad, FixedDt, 6.0f);
 					}
 				}
 			}
 		}
 
-		// Sample terrain, surface hazard, 2.5D slope, and Hero surround speed multipliers
+		// 沿期望移动方向采样地形与地表状态，合并武将受围时的减速。
 		float EnvironmentSpeedMult = 1.0f;
 		const FIntPoint CurCellCoord = BattleField.WorldToCell(CurPos);
 		if (BattleField.IsValidCell(CurCellCoord))
@@ -939,12 +982,12 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 			const float SlopeAlongMove = FVector2f::DotProduct(DesiredDir, SlopeGrad);
 			if (SlopeAlongMove > 0.0f)
 			{
-				// Uphill climb penalty
+				// 上坡时按高差降低移动速度。
 				EnvironmentSpeedMult *= FMath::Clamp(1.0f - SlopeAlongMove * 0.85f, 0.45f, 1.0f);
 			}
 			else if (SlopeAlongMove < 0.0f)
 			{
-				// Downhill charge boost up to +20%
+				// 下坡时对速度加成设置上限。
 				EnvironmentSpeedMult *= FMath::Clamp(1.0f + (-SlopeAlongMove) * 0.65f, 1.0f, 1.20f);
 			}
 		}
@@ -954,7 +997,8 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 			EnvironmentSpeedMult *= Heroes[Units.HeroRuntimeIndex[UnitIdx]].CurrentSurroundSpeedRatio;
 		}
 
-		const float FinalTargetSpeed = Units.MoveSpeed[UnitIdx] * DesiredSpeedRatio * FMath::Clamp(EnvironmentSpeedMult, 0.15f, 1.6f);
+		const float FinalTargetSpeed = Units.MoveSpeed[UnitIdx] * DesiredSpeedRatio
+			* FMath::Clamp(EnvironmentSpeedMult, 0.15f, 1.6f);
 		const FVector2f TargetVel = DesiredDir * FinalTargetSpeed;
 		Units.Vel2D[UnitIdx] = FMath::Lerp(Units.Vel2D[UnitIdx], TargetVel, FMath::Clamp(FixedDt * 10.0f, 0.0f, 1.0f));
 
@@ -1020,7 +1064,8 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 		}
 		else
 		{
-			Units.Pos2D[UnitIdx] = ClipDisplacement(UnitIdx, Start, Units.Pos2D[UnitIdx] - Start + Units.Vel2D[UnitIdx] * FixedDt, Body);
+			Units.Pos2D[UnitIdx] = ClipDisplacement(
+				UnitIdx, Start, Units.Pos2D[UnitIdx] - Start + Units.Vel2D[UnitIdx] * FixedDt, Body);
 		}
 		BeforePushPositions[UnitIdx] = Units.Pos2D[UnitIdx];
 	}
@@ -1030,7 +1075,8 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 	const float HeroFallenShock = ActiveRuleConfig ? ActiveRuleConfig->HeroFallenArmyMoraleShock : 24.0f;
 	const float GlobalBracingScale = ActiveRuleConfig ? FMath::Max(0.25f, ActiveRuleConfig->GlobalBracingMassScale) : 1.0f;
 
-	auto ComputeUnitEffectiveMass = [this, GlobalBracingScale](int32 Idx, bool& bOutBracing, float& OutEffectiveChargeMult) -> float
+	auto ComputeUnitEffectiveMass = [this, GlobalBracingScale](
+		int32 Idx, bool& bOutBracing, float& OutEffectiveChargeMult) -> float
 	{
 		bOutBracing = false;
 		OutEffectiveChargeMult = Units.ChargeBonusMult[Idx];
@@ -1050,7 +1096,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 				FormationMult = 0.8f;
 			}
 
-			// MudBog & Terrain cavalry charge momentum dampening
+			// 泥泞与地形阻力会削弱骑兵的冲锋动量。
 			if (WSFBattleSimInternal::IsCavalrySquad(Squad))
 			{
 				const FIntPoint CellCoord = BattleField.WorldToCell(Units.Pos2D[Idx]);
@@ -1097,7 +1143,8 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 		}
 	};
 
-	auto ApplyCollisionImpactDamage = [this, HeroFallenShock, &GrantRageToSide](int32 AttackerIdx, int32 VictimIdx, float RawDamage)
+	auto ApplyCollisionImpactDamage = [this, HeroFallenShock, &GrantRageToSide](
+		int32 AttackerIdx, int32 VictimIdx, float RawDamage)
 	{
 		if (!Units.bAlive[VictimIdx] || RawDamage <= 0.0f)
 		{
@@ -1210,7 +1257,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 
 				if (Units.FactionId[UnitI] == Units.FactionId[UnitJ])
 				{
-					// --- StarCraft II Friendly Push Rules ---
+					// 友军按架阵和移动状态分摊重叠距离，必要时沿行军方向的法线侧移。
 					const bool bHeroI = (Units.bIsHero[UnitI] != 0);
 					const bool bHeroJ = (Units.bIsHero[UnitJ] != 0);
 					const bool bMovingI = bHeroI || (Units.Vel2D[UnitI].SizeSquared() > 2500.0f);
@@ -1223,7 +1270,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 
 					if (bBracingI && !bBracingJ)
 					{
-						// Bracing friendlies resist 90%
+						// 仅一方架阵时，架阵者只承担一成分离位移。
 						WeightI = 0.10f;
 						WeightJ = 0.90f;
 					}
@@ -1234,7 +1281,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 					}
 					else if (bMovingI && !bMovingJ && !bBracingJ)
 					{
-						// Idle non-bracing friendly yields 80% + lateral slide to part ranks for Hero / charging cavalry
+						// 未架阵的静止友军承担八成分离位移，并向行进路线外侧让行。
 						WeightI = 0.20f;
 						WeightJ = 0.80f;
 						const FVector2f MoveDirI = Units.Vel2D[UnitI].IsNearlyZero() ? Normal : Units.Vel2D[UnitI].GetSafeNormal();
@@ -1265,11 +1312,13 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 						WeightI = InvI / InvSum;
 						WeightJ = InvJ / InvSum;
 
-						// Hero or heavier faster friendly (e.g. charging cavalry passing infantry) parts friendly ranks laterally
+						// 双方都在移动时，为武将或动量占优的友军保留侧向通道。
 						const bool bIHeavyCharger = (bHeroI && !bHeroJ)
-							|| (!bBracingJ && EffMassI > EffMassJ * 1.35f && Units.Vel2D[UnitI].SizeSquared() > Units.Vel2D[UnitJ].SizeSquared() + 6400.0f);
+							|| (!bBracingJ
+								&& EffMassI > EffMassJ * 1.35f && Units.Vel2D[UnitI].SizeSquared() > Units.Vel2D[UnitJ].SizeSquared() + 6400.0f);
 						const bool bJHeavyCharger = (bHeroJ && !bHeroI)
-							|| (!bBracingI && EffMassJ > EffMassI * 1.35f && Units.Vel2D[UnitJ].SizeSquared() > Units.Vel2D[UnitI].SizeSquared() + 6400.0f);
+							|| (!bBracingI
+								&& EffMassJ > EffMassI * 1.35f && Units.Vel2D[UnitJ].SizeSquared() > Units.Vel2D[UnitI].SizeSquared() + 6400.0f);
 
 						if (bIHeavyCharger && !bBracingJ)
 						{
@@ -1302,12 +1351,12 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 				}
 				else
 				{
-					// --- Enemy vs Enemy: Hard Frontline Block + Charge Momentum Override ---
+					// 敌对单位先解算接触面的分离位移，再根据架阵和冲锋状态处理速度变化。
 					float EnemyYieldI = 0.5f;
 					float EnemyYieldJ = 0.5f;
 					if (bBracingI && !bBracingJ && EffMassI > EffMassJ * 1.25f)
 					{
-						// Ground-anchored braced phalanx yields almost zero ground against unbraced attacker
+						// 单方架阵时，优先由未架阵一侧退让。
 						EnemyYieldI = 0.05f;
 						EnemyYieldJ = 0.95f;
 					}
@@ -1359,7 +1408,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 
 							if (bDefenderBracing && (EffMassDefender > EffMassAttacker * 1.25f || bDefenderCountersAttacker))
 							{
-								// 1. Braced Spear Counter-Stop
+								// 先判定架阵反制，避免同一次接触继续触发冲锋击退。
 								const float InwardVel = FVector2f::DotProduct(Units.Vel2D[Attacker], AttackNormal);
 								if (InwardVel > 0.0f)
 								{
@@ -1376,7 +1425,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 							}
 							else if ((EffMassAttacker * AttackerChargeMult) > (EffMassDefender * 1.45f))
 							{
-								// 2. Heavy Cavalry Trample / Knockback
+								// 冲锋条件成立时结算击退与践踏。
 								if (Units.StaggerTimer[Defender] <= 0.05f)
 								{
 									const float ImpulseSpeed = FMath::Clamp(ClosingSpeed * 1.35f, 300.0f, 620.0f);
@@ -1392,7 +1441,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 									{
 										const float InvInitialSize = 1.0f / static_cast<float>(FMath::Max(10, Squads[DefenderSq].InitialCount));
 										Squads[DefenderSq].CurrentMorale = FMath::Max(0.0f, Squads[DefenderSq].CurrentMorale - 16.0f * InvInitialSize);
-										// Buckling frontline shock pushes unbraced squad's formation anchor back slightly
+										// 前排被冲退时同步修正未架阵军团的目标位置，避免下一步立即拉回。
 										const float InvSquadSize = 1.0f / static_cast<float>(FMath::Max(1, Squads[DefenderSq].AliveCount));
 										Squads[DefenderSq].TargetAnchorPos2D += AttackNormal * (95.0f * InvSquadSize * 6.0f);
 									}
@@ -1400,7 +1449,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 							}
 							else
 							{
-								// Standard hard frontline momentum stop proportional to yield weights
+								// 普通接触按双方退让权重削减相向动量。
 								const float RelVelAlongNormal = FVector2f::DotProduct(Units.Vel2D[UnitI] - Units.Vel2D[UnitJ], Normal);
 								if (RelVelAlongNormal > 0.0f)
 								{

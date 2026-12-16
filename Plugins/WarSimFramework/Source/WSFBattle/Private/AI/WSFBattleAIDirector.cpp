@@ -1,6 +1,7 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "AI/WSFBattleAIDirector.h"
+
 #include "Determinism/WSFFloatDeterminism.h"
 
 #include "Simulation/WSFBattleSimulation.h"
@@ -8,7 +9,6 @@
 #include "Skills/WSFSkillDataAsset.h"
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
-
 
 namespace WSFBattleAIInternal
 {

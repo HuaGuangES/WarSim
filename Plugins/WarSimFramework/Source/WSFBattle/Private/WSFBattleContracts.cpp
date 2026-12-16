@@ -1,12 +1,12 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "WSFBattleContracts.h"
+
 #include "Determinism/WSFFloatDeterminism.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFBattleContracts)
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
-
 
 bool UWSFBattleRuleConfig::IsSkillCategoryAllowedInPhase(
 	EWSFBattlePhase Phase,

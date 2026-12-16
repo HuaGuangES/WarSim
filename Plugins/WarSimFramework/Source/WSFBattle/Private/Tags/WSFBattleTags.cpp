@@ -1,10 +1,10 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Tags/WSFBattleTags.h"
+
 #include "Determinism/WSFFloatDeterminism.h"
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
-
 
 namespace WSFTags::Phase
 {

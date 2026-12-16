@@ -134,6 +134,9 @@ private:
 	FWSFSquadId SelectedSquadId;
 	uint8 ActiveDebugLayerMask = 0;
 
+	/** 仅瞄准期间监听阶段变化，取消时解除绑定，避免重开后沿用旧目标。 */
+	FDelegateHandle AimingPhaseHandle;
+
 	bool bIsSkillAiming = false;
 	FWSFHeroId AimingHeroId;
 	int32 AimingSkillSlotIndex = INDEX_NONE;
