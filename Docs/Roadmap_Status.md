@@ -1,7 +1,7 @@
 # WarSim & WarSimFramework — 研发进度与跨端交接看板
 
 > 最后更新：2026-12-16
-> 当前状态：`WSFCore`、`WSFSpatial`、`WSFEnvironment`、`WSFUnit` 和 `WSFBattle` 已正式封板。`WSFSandbox`、`WSFBattleView`、`WSFEditor`（E1 至 E4）、`WSFCampaign` 和 `WSFCampaignView` 已通过封板前技术验收，正式封板由制作人确认。验收基线为 `codex/review-fixes-20261215` 工作区，UE 5.9 Win64 Development 独立副本项目模块编译通过，M1 共 29 项、M2 共 135 项无头测试全部通过。
+> 当前状态：`WSFCore`、`WSFSpatial`、`WSFEnvironment`、`WSFUnit` 和 `WSFBattle` 已正式封板。`WSFSandbox`、`WSFBattleView`、`WSFEditor`（E1 至 E4）、`WSFCampaign` 和 `WSFCampaignView` 已通过封板前技术验收，正式封板由制作人确认。验收基线为 `codex/review-fixes-20261215` 工作区，UE 5.9 Win64 Development 独立副本项目模块编译通过，M1 共 29 项、M2 共 136 项无头测试全部通过。
 
 ---
 
@@ -42,7 +42,7 @@
 
 ---
 
-## 2. 现有自动化测试回归基线（164 / 164 全绿）
+## 2. 现有自动化测试回归基线（165 / 165 全绿）
 
 2026-12-16 本地审查分支完成句柄反射、源码审计覆盖、跨场净空缓存、流场导向、正交通道、动态造障、异构推挤、兵种通行、冰封决堤、烟雾和火把视野、残局 AI 修复。战斗和环境分别使用确定性随机流，旧种子的具体战况可能变化。
 
@@ -211,6 +211,7 @@
 162. `WarSim.M2.CampaignView.City`（边界、旋转、重叠和跨格拆除）
 163. `WarSim.M2.CampaignView.Encounter`（接敌退出内政、延迟绑定与单次交接）
 164. `WarSim.M2.CampaignView.BattleRoundTrip`（真实战场结算、兵力回写、冻结与恢复）
+165. `WarSim.M2.BattleView.MixedVisuals`（混合批次、动画授时、重开与角色释放）
 
 长局测试使用小型战场，验证 2700 帧超时结算和人数守恒。无头命令额外传入 `-NullRHI -WSFTestGC` 时在第 1800 帧执行全量垃圾回收并验证资产存活。本次已启用。1600 人 Demo 仍使用独立的短时回归。
 
@@ -269,6 +270,12 @@
 - 视口提供播放、暂停、逐帧、循环、倍速、目标距离与重置镜头。可选动画蒙太奇，预览网格和选择只在当前会话有效。红色键表示时间异常，允许移动或删除。
 - 勾选“战场试演”后观察实际单位位置、生命、地形形变、元素和风场。使用固定测试阵容、免耗副本及原生轨道，不执行宿主自定义载荷。
 - UE 5.9 Win64 Development 验收通过 152 项，其中 Editor 专项 18 项。使用 `-RenderOffscreen -WSFCaptureSkill` 跑 Editor 专项并检查真实工具截图，修正镜头左右、时间刻度和详情默认展开。截图用例不依赖具体角色内容，未使用项目角色蒙太奇验收骨骼姿态。
+
+### BattleView 混合表现补验（2026-12-16）
+
+- 兵种行名决定顶点动画实例批次，武将句柄绑定独立骨骼角色。保留原有几何回退、视野裁剪、弹道与军旗。绑定、材质通道和资源边界见架构 §3.5。
+- UE 5.9 Win64 Development 全部 165 项无头回归通过。另以 `-RenderOffscreen` 复跑 BattleView 21 项、CampaignView 4 项、Editor 18 项，43 项均成功。两条缺失挂载点警告来自 `BrokenReferences` 的故意失效输入。
+- 引擎基础网格及骨骼立方体用于验证实例通道和角色生命周期。仓库无成品 VAT 纹理、对应材质和项目角色动画，未验收实际美术内容。
 
 ### BattleView 封板前综合验收（2026-12-16）
 
@@ -441,9 +448,9 @@ UE 5.9 独立副本临时诊断记录如下。诊断只采集现象，未纳入�
 
 ---
 
-## 4. 后续打磨排期（第 3 ~ 6 站）
+## 4. 模块打磨进度（第 3 ~ 6 站）
 
 - **第 3 站（已封板）**：`WSFUnit`（兵种物理质量与克制参数、武将成长修饰器、技能时间轴、CSV/JSON 导表与校验管线）
 - **第 4 站（Battle 已封板，沙盒已完成封板前回归）**：`WSFBattle` + `WSFSandbox`（结合 `F1~F5` 深度打磨阵型弹性、骑枪冲锋碰撞手感、3D 弹道散布、士气博弈曲线与多样化性格敌将 AI）
-- **第 5 站**：`WSFBattleView` & `WSFEditor`（升级 VAT+ISM 士兵与 `ACharacter` 武将混合渲染后端；开发 `FAssetEditorToolkit` 3D 技能多轨时间轴编辑器）
-- **第 6 站**：`WSFCampaign` & `WSFCampaignView`（点线战略大地图行军/粮道/时辰推进、2D 城建内政闭环、大地图切入单局战场数据桥接与毫秒级存读档）
+- **第 5 站（技术验收通过）**：`WSFBattleView` & `WSFEditor`（升级 VAT+ISM 士兵与 `ACharacter` 武将混合渲染后端；开发 `FAssetEditorToolkit` 3D 技能多轨时间轴编辑器）
+- **第 6 站（技术验收通过）**：`WSFCampaign` & `WSFCampaignView`（点线战略大地图行军/粮道/时辰推进、2D 城建内政闭环、大地图切入单局战场数据桥接与毫秒级存读档）

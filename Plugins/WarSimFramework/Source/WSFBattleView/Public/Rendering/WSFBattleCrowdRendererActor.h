@@ -9,6 +9,10 @@
 #include "Templates/SharedPointer.h"
 #include "WSFBattleCrowdRendererActor.generated.h"
 
+class ACharacter;
+class UAnimMontage;
+class UWSFTroopVisualAsset;
+class UWSFHeroVisualAsset;
 class UInstancedStaticMeshComponent;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
@@ -37,9 +41,19 @@ public:
 	void SetRenderBackend(TSharedPtr<IWSFSoldierRenderBackend> NewBackend);
 	TSharedPtr<IWSFSoldierRenderBackend> GetRenderBackend() const { return ActiveRenderBackend; }
 
+	/**
+	 * 宿主在开战后为当前局绑定表现资源。软引用只在显式绑定时加载，失败时保留原表现。
+	 * 顶点动画网格以足底为原点、正 X 为前方。材质按实例读取逻辑秒、动作枚举、阵营侧和单位序号。
+	 */
+	UInstancedStaticMeshComponent* BindTroopVisual(FName Row, const UWSFTroopVisualAsset& Visual);
+
+	/** 武将使用无移动、无碰撞的表现角色。可选蒙太奇按技能动画键指定的段落播放。 */
+	ACharacter* BindHeroVisual(FWSFHeroId Id, const UWSFHeroVisualAsset& Visual, UAnimMontage* Montage = nullptr);
+
 	/** 以下接口供内置实例化网格后端调用。 */
 	void InitializeBuiltinISMBackend();
 	void PlayBuiltinSkillAnimation(const FWSFHeroId& HeroId, float PlayRate);
+	void PlayCharacterSection(FWSFHeroId Id, const FWSFSkillAnimTrackKey& Key);
 	void SyncBuiltinISMFrame(const FWSFBattleSimulation& Simulation, float InterpAlpha, float DeltaSeconds);
 	void ClearAllISMs();
 
@@ -99,6 +113,27 @@ public:
 	TObjectPtr<UInstancedStaticMeshComponent> RightBannerFlagISM;
 
 private:
+	/** 每个兵种保留一组连续实例缓冲，复用上一帧容量。组件由表现对象注册和销毁。 */
+	struct FVertexBatch
+	{
+		TWeakObjectPtr<UInstancedStaticMeshComponent> Component;
+		float Scale = 1.0f;
+		TArray<FTransform> Transforms;
+		TArray<float> Data;
+	};
+
+	TMap<FName, FVertexBatch> VertexBatches;
+	TMap<FWSFHeroId, TWeakObjectPtr<ACharacter>> Characters;
+	TSet<FWSFHeroId> VisibleCharacters;
+
+	UPROPERTY(Transient)
+	TMap<FWSFHeroId, TObjectPtr<UAnimMontage>> CharacterMontages;
+
+	void ResetMixedVisuals();
+	void BeginMixedFrame();
+	void EndMixedFrame();
+	bool PositionCharacter(FWSFHeroId Id, const FVector& Feet, float Yaw);
+
 	UInstancedStaticMeshComponent* CreateCrowdISM(const FName& ComponentName, UStaticMesh* MeshAsset, bool bCastDynamicShadow);
 	void EnsureDefaultRenderBackend();
 	void InitializeDynamicMaterials();
@@ -134,6 +169,8 @@ private:
 	/** 按军团索引缓存兵种标签解析结果，骑乘与远程能力独立更新。 */
 	struct FSquadStyle
 	{
+		/** 每帧按军团查找一次，单位循环期间不修改批次表。 */
+		FVertexBatch* VertexBatch = nullptr;
 		FName CategoryName = NAME_None;
 		bool bRangedCategory = false;
 		bool bMounted = false;

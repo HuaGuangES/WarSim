@@ -16,6 +16,11 @@
 #include "DynamicMesh/DynamicMeshAttributeSet.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
+#include "GameFramework/Character.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Materials/MaterialInterface.h"
 #include "GameFramework/PlayerInput.h"
 #include "Misc/ScopeExit.h"
 #include "Rendering/IWSFSoldierRenderBackend.h"
@@ -759,6 +764,62 @@ bool FWSFViewAdaptiveGroundTest::RunTest(const FString& Parameters)
 		}
 		TestTrue(TEXT("格内采样误差不超过十厘米"), WorstError <= 10.01);
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFBattleViewMixedTest,
+	"WarSim.M2.BattleView.MixedVisuals", WSFBattleViewTests::Flags)
+
+bool FWSFBattleViewMixedTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(Scene.World);
+	ON_SCOPE_EXIT
+	{
+		GEngine->DestroyWorldContext(Scene.World);
+	};
+	Scene.World->InitializeActorsForPlay(FURL());
+	Scene.Context.Environment.FixedTimeOfDayNormalized = 0.5f;
+	if (!TestTrue(TEXT("白昼混合表现战场"), Scene.Fight()))
+	{
+		return false;
+	}
+
+	// 使用引擎公共网格验证绑定与实例通道，无需宿主提供已烘焙的动画纹理。
+	auto* Crowd = Scene.Spawn<AWSFBattleCrowdRendererActor>();
+	auto* Troop = NewObject<UWSFTroopVisualAsset>();
+	const FName Row(TEXT("Troop"));
+	TestNull(TEXT("缺少材质保留几何表现"), Crowd->BindTroopVisual(Row, *Troop));
+	Troop->VATStaticMesh = Crowd->LeftInfantryISM->GetStaticMesh();
+	Troop->VATMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	auto* Batch = Crowd->BindTroopVisual(Row, *Troop);
+	auto* Visual = NewObject<UWSFHeroVisualAsset>();
+	Visual->HeroSkeletalMesh = LoadObject<USkeletalMesh>(nullptr, TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube"));
+	auto* Character = Crowd->BindHeroVisual(FWSFHeroId(9), *Visual);
+	if (!TestTrue(TEXT("两类资源绑定成功"), Batch && Character))
+	{
+		return false;
+	}
+	Crowd->Tick(0.1f);
+	TestEqual(TEXT("双方同兵种共用一批"), Batch->GetInstanceCount(), 2);
+	TestEqual(TEXT("不重复绘制主将"), Crowd->LeftHeroISM->GetInstanceCount(), 0);
+	TestTrue(TEXT("骨骼角色可见且不参与碰撞"), !Character->IsHidden() && !Character->GetActorEnableCollision());
+	if (TestEqual(TEXT("每实例四个通道"), Batch->PerInstanceSMCustomData.Num(), 8))
+	{
+		TestTrue(TEXT("双方侧别和单位编号独立"), Batch->PerInstanceSMCustomData[2] != Batch->PerInstanceSMCustomData[6]
+			&& Batch->PerInstanceSMCustomData[3] != Batch->PerInstanceSMCustomData[7]);
+	}
+	Scene.Sub->SetBattlePaused(true);
+	Crowd->Tick(0.1f);
+	TestEqual(TEXT("暂停同步至武将动画"), Character->GetMesh()->GlobalAnimRateScale, 0.0f);
+	TestTrue(TEXT("新战局初始化"), Scene.Reset());
+	TestTrue(TEXT("旧局销毁角色和实例组件"), !IsValid(Character) && !IsValid(Batch));
+	Crowd->Tick(0.1f);
+	TestEqual(TEXT("同编号新武将恢复内置表现"), Crowd->LeftHeroISM->GetInstanceCount(), 1);
+	auto* Replacement = Crowd->BindHeroVisual(FWSFHeroId(9), *Visual);
+	TestNotNull(TEXT("新战局允许重新绑定"), Replacement);
+	Crowd->Destroy();
+	TestFalse(TEXT("表现对象退场不遗留独立角色"), IsValid(Replacement));
 	return true;
 }
 

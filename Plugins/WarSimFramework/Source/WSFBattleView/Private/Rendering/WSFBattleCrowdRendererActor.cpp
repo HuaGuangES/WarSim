@@ -80,6 +80,7 @@ namespace
 			if (OwnerCrowdActor.IsValid())
 			{
 				OwnerCrowdActor->PlayBuiltinSkillAnimation(HeroId, Key.PlayRate);
+				OwnerCrowdActor->PlayCharacterSection(HeroId, Key);
 			}
 		}
 
@@ -216,6 +217,8 @@ void AWSFBattleCrowdRendererActor::EndPlay(const EEndPlayReason::Type EndPlayRea
 	{
 		ActiveRenderBackend->ResetBackend();
 	}
+	// 所属对象销毁期间后端弱引用可能已失效，主动清理独立生成的表现角色。
+	ResetMixedVisuals();
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -388,6 +391,7 @@ void AWSFBattleCrowdRendererActor::SyncISMTransforms(
 
 void AWSFBattleCrowdRendererActor::ClearAllISMs()
 {
+	ResetMixedVisuals();
 	SkillPoses.Reset();
 	SquadStyles.Reset();
 	const TArray<FTransform> Empty;
@@ -438,6 +442,7 @@ void AWSFBattleCrowdRendererActor::Tick(float DeltaTime)
 
 void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulation& Simulation, float InterpAlpha)
 {
+	BeginMixedFrame();
 	ScratchLeftInfantry.Reset();
 	ScratchRightInfantry.Reset();
 	ScratchLeftCavalryMount.Reset();
@@ -466,6 +471,7 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 	{
 		const FWSFSquadRuntime& Squad = Squads[Index];
 		FSquadStyle& Style = SquadStyles[Index];
+		Style.VertexBatch = VertexBatches.Find(Squad.TroopRowName);
 		const FGameplayTag& Category = Squad.TroopCategoryTag;
 		if (Style.CategoryName != Category.GetTagName())
 		{
@@ -506,6 +512,27 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 		const EWSFUnitAnimState State = Units.AnimState[UnitIdx];
 		const float HitFlash = Units.HitFlashTimer[UnitIdx];
 		const float FlashScaleBoost = (HitFlash > 0.0f) ? (1.0f + 0.20f * FMath::Clamp(HitFlash * 6.0f, 0.0f, 1.0f)) : 1.0f;
+
+		// 复用上方的存活与视野裁剪。资源缺失时继续绘制原有几何外形。
+		if (Units.bIsHero[UnitIdx] && !Characters.IsEmpty())
+		{
+			const auto Id = Simulation.GetHeroes()[Units.HeroRuntimeIndex[UnitIdx]].HeroId;
+			if (PositionCharacter(Id, FVector(InterpPos2D.X, InterpPos2D.Y, GroundZ), FacingYawDeg))
+			{
+				continue;
+			}
+		}
+		else if (!Units.bIsHero[UnitIdx] && !VertexBatches.IsEmpty() && Squads.IsValidIndex(SquadIdx))
+		{
+			auto* Batch = SquadStyles[SquadIdx].VertexBatch;
+			if (Batch && Batch->Component.IsValid())
+			{
+				Batch->Transforms.Emplace(FRotator(0, FacingYawDeg, 0),
+					FVector(InterpPos2D.X, InterpPos2D.Y, GroundZ), FVector(Batch->Scale));
+				Batch->Data.Append({ BattleSeconds, static_cast<float>(State), bIsLeftSide ? 0.0f : 1.0f, static_cast<float>(UnitIdx) });
+				continue;
+			}
+		}
 
 		// 主将单独计算动作与轮廓，硬直优先于技能姿态。
 		if (Units.bIsHero[UnitIdx] != 0)
@@ -736,6 +763,7 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 		}
 	}
 
+	EndMixedFrame();
 	SyncISMTransforms(LeftInfantryISM, ScratchLeftInfantry);
 	SyncISMTransforms(RightInfantryISM, ScratchRightInfantry);
 	SyncISMTransforms(LeftCavalryMountISM, ScratchLeftCavalryMount);
