@@ -1,0 +1,76 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#pragma once
+
+#include "WSFCampaignState.h"
+
+struct FWSFBattleInitContext;
+struct FWSFBattleResult;
+
+/**
+ * @file WSFCampaignSimulation.h
+ * @brief 战略时段管线。先结算生产与补给，再按道路事件推进。遭遇冻结时钟，战报通过校验后续行。
+ */
+
+/** 最近一次时段推进的只读轨迹，供视图沿实际经过的边插值。进度统一从道路 NodeA 起算。 */
+struct FWSFCampaignLeg
+{
+	FWSFArmyId Army;
+	int32 EdgeId = INDEX_NONE;
+	float BeginTime = 0.0f;
+	float EndTime = 0.0f;
+	float BeginProgress = 0.0f;
+	float EndProgress = 0.0f;
+};
+
+class WSFCAMPAIGN_API FWSFCampaignSimulation
+{
+public:
+	/** 仅在全量验证成功后替换现有战局。宿主可通过相同入口提供新剧本。 */
+	bool Initialize(FWSFCampaignState Initial);
+	const FWSFCampaignState& GetState() const { return State; }
+	TConstArrayView<FWSFCampaignLeg> GetRecentLegs() const { return RecentLegs; }
+	bool HasEncounter() const { return State.Encounter.Left.IsValid(); }
+
+	const FWSFCampaignCity* FindCity(FWSFSettlementId Id) const;
+	const FWSFCampaignArmy* FindArmy(FWSFArmyId Id) const;
+	FVector2f GetMapPosition(const FWSFCampaignArmy& Army) const;
+
+	/** 按实际秒数推进日历，返回已进入的时段数。暂停与遭遇均不累计欠帧。 */
+	int32 Advance(float DeltaSeconds);
+	void SetPaused(bool bPaused) { State.Clock.SetPaused(bPaused); }
+	void SetTimeScale(float Scale);
+
+	/** 仅允许驻扎集团军改令，拒绝不可达目标与过期句柄。 */
+	bool March(FWSFArmyId Army, FWSFSettlementId Destination);
+
+	/** 预检与提交使用相同的资源、地形、占地和尺寸约束。 */
+	bool CanBuild(FWSFSettlementId City, const FWSFConstructionSpec& Spec, FIntPoint Anchor, int32 Rotation) const;
+	int32 Build(FWSFSettlementId City, const FWSFConstructionSpec& Spec, FIntPoint Anchor, int32 Rotation);
+	bool Demolish(FWSFSettlementId City, int32 BuildingId);
+
+	/** 保留宿主提供的规则、表现无关配置与技能映射，只替换本次参战者和战略时刻。 */
+	bool PrepareBattle(FWSFBattleInitContext& Context) const;
+
+	/** 校验双方阵营、编制与战报人数守恒。旧序列号、缺项或重复项不改变战略状态。 */
+	bool ResolveBattle(int64 Serial, const FWSFBattleResult& Result);
+
+	/** 含版本及校验值的内存存档。读取失败不覆盖现有战局。 */
+	bool Save(TArray<uint8>& Bytes) const;
+	bool Load(TConstArrayView<uint8> Bytes);
+
+private:
+	FWSFCampaignState State;
+	TArray<FWSFCampaignLeg> RecentLegs;
+	bool bInitialized = false;
+
+	void BeginPhase();
+	void ContinuePhase();
+	void Produce(FWSFCampaignCity& City);
+	void Supply(FWSFCampaignArmy& Army);
+	void ChooseDestination(FWSFCampaignArmy& Army);
+	bool EnterRoad(FWSFCampaignArmy& Army);
+	bool CheckEncounter();
+	void CaptureUndefended();
+	void Retreat(FWSFCampaignArmy& Army);
+};

@@ -1,7 +1,7 @@
 # WarSim & WarSimFramework — 研发进度与跨端交接看板
 
 > 最后更新：2026-12-16
-> 当前状态：`WSFCore`、`WSFSpatial`、`WSFEnvironment`、`WSFUnit` 和 `WSFBattle` 已正式封板。`WSFSandbox` 已完成封板前回归，`WSFBattleView` 已通过封板前综合验收，待制作人确认。`WSFEditor` 已完成 E1 至 E4，独立时间轴、预览与试演已进入封版验收。`WSFCampaign` 和 `WSFCampaignView` 已完成现有代码审查。验收基线为 `codex/review-fixes-20261215` 工作区，UE 5.9 Win64 Development 独立副本项目模块编译通过，M1 共 21 项、M2 共 131 项无头测试全部通过，其中 BattleView 专项 20 项、Editor 专项 18 项。
+> 当前状态：`WSFCore`、`WSFSpatial`、`WSFEnvironment`、`WSFUnit` 和 `WSFBattle` 已正式封板。`WSFSandbox` 已完成封板前回归，`WSFBattleView` 已通过封板前综合验收，待制作人确认。`WSFEditor` 已完成 E1 至 E4，独立时间轴、预览与试演已进入封版验收。`WSFCampaign` 已完成阶段 F 仿真验收，`WSFCampaignView` 待接入战略视图。验收基线为 `codex/review-fixes-20261215` 工作区，UE 5.9 Win64 Development 独立副本项目模块编译通过，M1 共 29 项、M2 共 131 项无头测试全部通过，其中 BattleView 专项 20 项、Editor 专项 18 项。
 
 ---
 
@@ -42,7 +42,7 @@
 
 ---
 
-## 2. 现有自动化测试回归基线（152 / 152 全绿）
+## 2. 现有自动化测试回归基线（160 / 160 全绿）
 
 2026-12-16 本地审查分支完成句柄反射、源码审计覆盖、跨场净空缓存、流场导向、正交通道、动态造障、异构推挤、兵种通行、冰封决堤、烟雾和火把视野、残局 AI 修复。战斗和环境分别使用确定性随机流，旧种子的具体战况可能变化。
 
@@ -199,6 +199,14 @@
 150. `WarSim.M2.Editor.PreviewArea`（范围、锚点、射程与半格边界）
 151. `WarSim.M2.Editor.RehearsalIsolation`（试演隔离、追帧预算与地形重算）
 152. `WarSim.M2.Editor.RehearsalPhase`（战前风场与阶段限制）
+153. `WarSim.M1.Campaign.Construction`（占地、施工、邻接收益与拆除）
+154. `WarSim.M1.Campaign.March`（跨路段推进、占领与暂停）
+155. `WarSim.M1.Campaign.Supply`（粮道方向、自动行军与断粮）
+156. `WarSim.M1.Campaign.Encounter`（路中相遇、真实入战、战报回写与续行）
+157. `WarSim.M1.Campaign.Archive`（施工与遭遇存档、损坏和截断保护）
+158. `WarSim.M1.Campaign.Growth`（战后成长与快照隔离）
+159. `WarSim.M1.Campaign.Replay`（分批推进、存档一致性及中途恢复）
+160. `WarSim.M1.Campaign.ArchiveScale`（64 城内存存读档）
 
 长局测试使用小型战场，验证 2700 帧超时结算和人数守恒。无头命令额外传入 `-NullRHI -WSFTestGC` 时在第 1800 帧执行全量垃圾回收并验证资产存活。本次已启用。1600 人 Demo 仍使用独立的短时回归。
 
@@ -220,13 +228,20 @@
 
 - 战略表现当前仅注册模块与日志，沿用引擎默认生命周期。移除未使用的 UI、输入和仿真模块依赖，保留宿主设置需要的 CommonUI 插件启用项。
 - 在宿主 M1 纯净度与确定性审计中增加启动检查。编辑器环境验证全部 10 个模块已经加载，不主动加载缺失模块。继续逐模块检查头文件、实现文件覆盖和六个仿真模块的确定性约束。
-- 本轮审查覆盖现有插件代码。阶段 F 战略玩法与表现仍待开发。各模块的正式封板状态沿用制作人已有决定。
+- 本轮审查覆盖现有插件代码。本节为初审记录，阶段 F 进展见下方。各模块的正式封板状态沿用制作人已有决定。
 
-### Campaign 现有代码审查（2026-12-16）
+### Campaign 阶段 F 仿真验收（2026-12-16）
+
+- 已接通战略日历、可暂停和变速的时段推进、有向加权行军、同路截击、友方粮道、自主目标选择、城建施工与邻接增产。按时段输出实际道路轨迹供视图插值。
+- 遭遇冻结后调用 `PrepareBattle` 生成正式入战上下文。使用当前序列号与战报调用 `ResolveBattle`，按逐队人数守恒校验后回写幸存者、撤退、武将经验和剩余行程。阵营分组禁止跨世代混用。
+- 内存存档包含版本、长度与 CRC。版本 2 使用定序属性流，变更反射字段类型、顺序或嵌套布局时需升级版本。64 城基准包含 61 个 16 × 16 网格与 3 个 6 × 4 网格，独立副本单次记录 98,904 字节，写入 5.083 ms，读取 4.901 ms。未包含磁盘耗时。
+- 当前策略采用每城单施工队、每期最近可达友方仓库补给、断粮默认半速、战后可配置升级经验。无安全撤退据点的败军解散。战略视图、宿主演示及战局往返联调由 CampaignView 阶段完成。
+
+### Campaign 初始代码审查（2026-12-16）
 
 - 移除未使用的 Engine、GameplayTags、Environment 和 Unit 直接依赖。战略层只公开 Core、CoreUObject、WSFCore 与 WSFSpatial。
 - 编译期检查句柄宽度与显式类型隔离。新增测试覆盖旧据点无法命中新世代、极值往返与集团军帧指纹。反射存档仍由 M1 句柄测试覆盖。
-- 当前实现限于类型和模块入口，行军、城建队列与势力 AI 按阶段 F 开发。
+- 初审时仅有类型与模块入口，后续实现见上方阶段 F 仿真验收。
 
 ### Editor E1 资产注册与配表校验（2026-12-16）
 

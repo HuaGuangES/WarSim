@@ -8,13 +8,15 @@ public class WSFCampaign : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
-		// 公开句柄只依赖反射、Core 句柄契约和 Spatial 图节点。
+		// 战略快照持有空间与武将数据。战斗桥接只在实现文件中展开入战及结算契约。
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
 			"Core",
 			"CoreUObject",
 			"WSFCore",
-			"WSFSpatial"
+			"WSFSpatial",
+			"WSFUnit"
 		});
+		PrivateDependencyModuleNames.AddRange(new string[] { "WSFBattle", "WSFEnvironment" });
 	}
 }

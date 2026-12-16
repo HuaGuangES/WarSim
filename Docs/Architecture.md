@@ -29,7 +29,7 @@ flowchart TD
 
     subgraph SimLayer["玩法纯数据模拟层"]
         WSFBattle["5. WSFBattle (6大子系统: Formation / Kinematics / Combat / Skills / AI / Rules)"]
-        WSFCampaign["6. WSFCampaign (战略据点与集团军句柄 / 空间节点映射)"]
+        WSFCampaign["6. WSFCampaign (时段行军 / 粮道城建 / 遭遇与战报 / 存读档)"]
     end
 
     subgraph DomainLayer["领域数据与自然物理层"]
@@ -56,6 +56,9 @@ flowchart TD
     WSFBattle --> WSFUnit
     WSFCampaign --> WSFCore
     WSFCampaign --> WSFSpatial
+    WSFCampaign --> WSFUnit
+    WSFCampaign --> WSFEnvironment
+    WSFCampaign --> WSFBattle
     WSFEnvironment --> WSFSpatial
     WSFUnit --> WSFCore
     WSFSpatial --> WSFCore
@@ -155,7 +158,12 @@ flowchart TD
 
 ### 3.6 战略层当前边界
 
-`WSFCampaign` 声明集团军和据点的强类型句柄。只有据点提供与空间节点的显式双向映射，完整保留 32 位槽位和 32 位世代。业务代码不得只用槽位复建动态据点。空间图与城建网格由 `WSFSpatial` 提供，行军、产出和势力决策属于阶段 F。
+`WSFCampaign` 声明集团军和据点的强类型句柄。只有据点提供与空间节点的显式双向映射，完整保留 32 位槽位和 32 位世代。业务代码不得只用槽位复建动态据点。空间图与城建网格由 `WSFSpatial` 提供。
+
+- **时段与行军**。每时段先推进各城施工和产出，再处理自主目标选择、补给及行军。沿有向道路按加权代价消耗时段，在节点重新寻路。同一路段按统一方向求两军进度交点，先处理到达或相遇中更早的事件。相遇冻结战略时钟，保存剩余行军时间。
+- **城建与粮道**。建造入队立即占地并扣费，单城一支施工队。完工当期产出，邻接只统计已建成的四向相邻建筑，每栋只计一次。粮道从友方仓库沿可达己方据点向出发地输送，每期选择代价最低的一座仓库，断粮倍率可配。自动行军按最低代价选择可达敌城，同代价依次按据点句柄裁决。
+- **战略与战斗**。`PrepareBattle` 填充阵营、编制、武将、战略累计时段与锁定时辰，宿主提供规则、地形和技能映射。战报需与当前遭遇序列、双方编制及战前人数匹配。胜方续行，败方退回安全据点，无处可退则解散。成长由每战经验和升级阈值控制，默认交给宿主。
+- **存读档**。`Save` 和 `Load` 在内存中处理带版本、长度和 CRC 的完整快照，文件槽位由宿主管理。读档在临时状态中复建图索引、核对占地与世代、重验相遇双方，成功后整体替换。
 
 `WSFCampaignView` 当前只注册运行时模块与日志，依赖引擎 Core。战略镜头、路线表现和城建摆放预览尚未实现。阶段 F 接入视图时按需添加对战略层的单向依赖。
 
