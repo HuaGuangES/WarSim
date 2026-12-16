@@ -74,6 +74,14 @@ int32 UWSFBuildExamplesCommandlet::Main(const FString& Params)
 	{
 		bSuccess = WSFExamples::BuildHero(Input);
 	}
+	else if (Stage == TEXT("Elements"))
+	{
+		bSuccess = WSFExamples::BuildElements(Input);
+	}
+	else if (Stage == TEXT("Maps"))
+	{
+		bSuccess = WSFExamples::BuildMaps(Input);
+	}
 	else
 	{
 		UE_LOG(LogWSFEditor, Error, TEXT("未知生产阶段：%s"), *Stage);

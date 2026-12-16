@@ -44,10 +44,13 @@ namespace WSFExamples
 	}
 
 	bool Save(UObject* Asset);
-	UTexture2D* MakeMotionTexture(const FString& Path, int32 Width, const TArray<FFloat16Color>& Samples);
+	UTexture2D* MakeMotionTexture(const FString& Path, int32 Width, const TArray<FFloat16Color>& Samples, int32 Height = 48);
 	bool BuildMaterials();
 	bool BuildMeshes(const FString& Input);
 	bool BuildHero(const FString& Input);
 	bool BuildData();
+	bool BuildElements(const FString& Input);
+	bool BuildElementMaterial();
+	bool BuildGround(const FString& Input, const FString& Name);
 	bool BuildMaps(const FString& Input);
 }

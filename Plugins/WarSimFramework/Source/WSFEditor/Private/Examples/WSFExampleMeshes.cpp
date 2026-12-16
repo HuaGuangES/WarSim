@@ -44,9 +44,9 @@ namespace WSFExamples
 
 	/** 每行是一帧，静止位置不依赖动作的首帧。包围盒同时纳入所有姿态，防止边缘过早裁剪。 */
 	static UMaterialInterface* BuildPose(const FString& Name, const FValues& Frames,
-		const TArray<FVector3f>& Rest, FBox3f& Bounds)
+		const TArray<FVector3f>& Rest, FBox3f& Bounds, bool bEffect)
 	{
-		if (Frames.Num() != 48 || Rest.Num() > 8192)
+		if (Frames.Num() != (bEffect ? 24 : 48) || Rest.Num() > 8192)
 		{
 			return nullptr;
 		}
@@ -76,9 +76,11 @@ namespace WSFExamples
 			}
 		}
 
-		UTexture2D* Texture = MakeMotionTexture(TEXT("Units/Animations/T_") + Name, Rest.Num(), Samples);
-		auto* Parent = Load<UMaterial>(TEXT("Materials/M_Troop"));
-		auto* Instance = Create<UMaterialInstanceConstant>(TEXT("Units/MI_") + Name);
+		UTexture2D* Texture = MakeMotionTexture(
+			(bEffect ? TEXT("Environment/Elements/T_") : TEXT("Units/Animations/T_")) + Name, Rest.Num(), Samples, Frames.Num());
+		auto* Parent = Load<UMaterial>(bEffect ? TEXT("Materials/M_Elements") : TEXT("Materials/M_Troop"));
+		auto* Instance = Create<UMaterialInstanceConstant>(
+			(bEffect ? TEXT("Environment/Elements/MI_") : TEXT("Units/MI_")) + Name);
 		if (!Texture || !Parent || !Instance)
 		{
 			return nullptr;
@@ -207,7 +209,7 @@ namespace WSFExamples
 			{
 				return false;
 			}
-			Paint = BuildPose(Name, *Frames, Rest, Bounds);
+			Paint = BuildPose(Name, *Frames, Rest, Bounds, Folder == TEXT("Environment/Elements"));
 		}
 		if (!Paint)
 		{
@@ -232,6 +234,28 @@ namespace WSFExamples
 		Mesh->SetNegativeBoundsExtension(FVector(StaticBounds.Min - Bounds.Min));
 		Mesh->Build(false);
 		return Save(Mesh);
+	}
+
+	bool BuildGround(const FString& Input, const FString& Name)
+	{
+		return BuildOne(Input / TEXT("Layouts"), TEXT("Examples/Ground"), Name, false);
+	}
+
+	bool BuildElements(const FString& Input)
+	{
+		if (!BuildElementMaterial())
+		{
+			return false;
+		}
+		for (const FString Name : { TEXT("Fire"), TEXT("Smoke"), TEXT("Splash"), TEXT("Ice"), TEXT("Fracture") })
+		{
+			if (!BuildOne(Input / TEXT("Elements"), TEXT("Environment/Elements"), Name, true))
+			{
+				UE_LOG(LogWSFEditor, Error, TEXT("环境动画生成失败：%s"), *Name);
+				return false;
+			}
+		}
+		return true;
 	}
 
 	bool BuildMeshes(const FString& Input)
