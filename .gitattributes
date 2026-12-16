@@ -1,0 +1,9 @@
+# UE 包和范例源模型按二进制原样传输，禁止换行转换与文本合并。
+*.uasset binary
+*.umap binary
+*.ubulk binary
+*.uexp binary
+*.blend binary
+*.fbx binary
+*.png binary
+Tools/Art/Blender/*.py text eol=lf
