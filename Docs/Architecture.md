@@ -24,7 +24,7 @@ flowchart TD
 
     subgraph ViewLayer["场景解耦 3D 表现层"]
         WSFBattleView["7. WSFBattleView (DynamicMesh动态地形水体 / 可插拔士兵渲染后端 / 宽幅横轴镜头)"]
-        WSFCampaignView["8. WSFCampaignView (大地图Spline行军表现 / 2D城建摆放虚影与战略镜头)"]
+        WSFCampaignView["8. WSFCampaignView (战略表现模块入口 / 视图待实现)"]
     end
 
     subgraph SimLayer["玩法纯数据模拟层"]
@@ -51,7 +51,6 @@ flowchart TD
     WSFEditor --> WSFBattle
     WSFSandbox --> WSFBattleView
     WSFBattleView --> WSFBattle
-    WSFCampaignView --> WSFCampaign
     WSFBattle --> WSFEnvironment
     WSFBattle --> WSFUnit
     WSFCampaign --> WSFCore
@@ -153,6 +152,8 @@ flowchart TD
 ### 3.6 战略层当前边界
 
 `WSFCampaign` 声明集团军和据点的强类型句柄。只有据点提供与空间节点的显式双向映射，完整保留 32 位槽位和 32 位世代。业务代码不得只用槽位复建动态据点。空间图与城建网格由 `WSFSpatial` 提供，行军、产出和势力决策属于阶段 F。
+
+`WSFCampaignView` 当前只注册运行时模块与日志，依赖引擎 Core。战略镜头、路线表现和城建摆放预览尚未实现。阶段 F 接入视图时按需添加对战略层的单向依赖。
 
 ### 3.7 回归与确定性边界
 

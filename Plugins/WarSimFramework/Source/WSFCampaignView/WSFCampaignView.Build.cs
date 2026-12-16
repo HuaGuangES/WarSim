@@ -8,27 +8,7 @@ public class WSFCampaignView : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
-		PublicDependencyModuleNames.AddRange(new string[]
-		{
-			"Core",
-			"CoreUObject",
-			"Engine",
-			"InputCore",
-			"EnhancedInput",
-			"UMG",
-			"CommonUI",
-			"GameplayTags",
-			"WSFCore",
-			"WSFSpatial",
-			"WSFEnvironment",
-			"WSFUnit",
-			"WSFCampaign",
-		});
-
-		PrivateDependencyModuleNames.AddRange(new string[]
-		{
-			"Slate",
-			"SlateCore",
-		});
+		// 当前入口只声明日志与模块类型。实际接入战略表现时，再按实现引入私有依赖。
+		PublicDependencyModuleNames.Add("Core");
 	}
 }

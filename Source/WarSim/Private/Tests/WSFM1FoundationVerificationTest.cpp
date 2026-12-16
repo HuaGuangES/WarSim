@@ -19,6 +19,7 @@
 #include "Math/RandomStream.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Modules/ModuleManager.h"
 #include "NativeGameplayTags.h"
 #include "Navigation/WSFFlowField25D.h"
 #include "Navigation/WSFTacticalPathfinder25D.h"
@@ -1179,6 +1180,12 @@ bool FWSFM1PluginPurityAndDeterminismAuditTest::RunTest(const FString& Parameter
 	ExpectedModules.Append({ TEXT("WSFBattleView"), TEXT("WSFCampaignView"), TEXT("WSFSandbox"), TEXT("WSFEditor") });
 	for (const FString& Module : ExpectedModules)
 	{
+		// 只观察启动结果，禁止在测试里主动加载缺失模块，否则空入口漏注册仍会通过。
+		if (Module != TEXT("WSFEditor") || GIsEditor)
+		{
+			TestTrue(FString::Printf(TEXT("%s 已按插件描述加载"), *Module),
+				FModuleManager::Get().IsModuleLoaded(FName(*Module)));
+		}
 		TestTrue(FString::Printf(TEXT("%s 已扫描头文件"), *Module), ScannedHeaders.Contains(Module));
 		TestTrue(FString::Printf(TEXT("%s 已扫描实现文件"), *Module), ScannedImplementations.Contains(Module));
 	}

@@ -1,7 +1,7 @@
 # WarSim & WarSimFramework — 研发进度与跨端交接看板
 
 > 最后更新：2026-12-16
-> 当前状态：`WSFCore`、`WSFSpatial`、`WSFEnvironment`、`WSFUnit` 和 `WSFBattle` 已正式封板。`WSFSandbox` 已完成封板前回归，`WSFBattleView` 已通过封板前综合验收，待制作人确认。`WSFEditor` 已完成 E1 资产注册与配表校验。`WSFCampaign` 已完成现有句柄与模块依赖审查。验收基线为 `codex/review-fixes-20261215` 工作区，UE 5.9 Win64 Development 独立副本项目模块编译通过，M1 共 21 项、M2 共 123 项无头测试全部通过，其中 BattleView 专项 20 项、Editor 专项 10 项。
+> 当前状态：`WSFCore`、`WSFSpatial`、`WSFEnvironment`、`WSFUnit` 和 `WSFBattle` 已正式封板。`WSFSandbox` 已完成封板前回归，`WSFBattleView` 已通过封板前综合验收，待制作人确认。`WSFEditor` 已完成 E1 资产注册与配表校验。`WSFCampaign` 和 `WSFCampaignView` 已完成现有代码审查。验收基线为 `codex/review-fixes-20261215` 工作区，UE 5.9 Win64 Development 独立副本项目模块编译通过，M1 共 21 项、M2 共 123 项无头测试全部通过，其中 BattleView 专项 20 项、Editor 专项 10 项。
 
 ---
 
@@ -49,7 +49,7 @@
 每次核心重构或模块打磨后，均须保持以下测试套件 100% `Result={Success}`（并随打磨继续扩充新用例）：
 1. `WarSim.M1.CoreClockAndAttributes`
 2. `WarSim.M1.CoreDeterminismHandlesAndTagModifiers`（`WSFCore` 确定性随机流、跨架构纯多项式三角函数、UTF-8 状态指纹、世代对象池、引用计数标签与限时/覆写修饰器测试）
-3. `WarSim.M1.PluginPurityAndDeterminismAudit`（插件 10 模块零 `/Game/` 硬编码污染 + 六个仿真模块的禁用函数、浮点作用域及扫描覆盖校验）
+3. `WarSim.M1.PluginPurityAndDeterminismAudit`（插件 10 模块启动加载、零 `/Game/` 硬编码污染 + 六个仿真模块的禁用函数、浮点作用域及扫描覆盖校验）
 4. `WarSim.M1.BattleField25DAndFlowField`
 5. `WarSim.M1.ObstacleShapesAndTacticalPathfinder`（新增：三维 `[BottomZ, TopZ]` 矮拒马/悬空门楣地面与弹道过滤、悬崖相切净空、`ClipMotion` 斜墙/悬崖滑移裁剪、`CanInteractLocally` 隔崖隔离、流场骑缝门楣身高联动、连续半径 A* 窄缝/绕沼泽平滑及动态障碍三态逃逸搜索测试）
 6. `WarSim.M1.SpatialHash2000Units`
@@ -207,6 +207,12 @@
 5. 2026-12-16，`WSFEnvironment` 正式封板，遵循 [架构总蓝图 §3.2](Architecture.md)。
 6. 2026-12-16，`WSFUnit` 正式封板，遵循 [架构总蓝图 §3.3](Architecture.md)。
 7. 2026-12-16，`WSFBattle` 正式封板，遵循 [架构总蓝图 §3.4](Architecture.md)。三轮修复和封板前 6 组问题均已完成回归验收。
+
+### CampaignView 与插件整体复核（2026-12-16）
+
+- 战略表现当前仅注册模块与日志，沿用引擎默认生命周期。移除未使用的 UI、输入和仿真模块依赖，保留宿主设置需要的 CommonUI 插件启用项。
+- 在宿主 M1 纯净度与确定性审计中增加启动检查。编辑器环境验证全部 10 个模块已经加载，不主动加载缺失模块。继续逐模块检查头文件、实现文件覆盖和六个仿真模块的确定性约束。
+- 本轮审查覆盖现有插件代码。Editor 独立时间轴与 3D 预览、阶段 F 战略玩法与表现仍待开发。各模块的正式封板状态沿用制作人已有决定。
 
 ### Campaign 现有代码审查（2026-12-16）
 
