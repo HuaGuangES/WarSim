@@ -19,6 +19,7 @@ class UAssetDefinition_WSFSkill final : public UAssetDefinition_DataAsset
 	GENERATED_BODY()
 
 public:
+	virtual EAssetCommandResult OpenAssets(const FAssetOpenArgs& OpenArgs) const override;
 	virtual FText GetAssetDisplayName() const override;
 	virtual FText GetAssetDisplayName(const FAssetData& AssetData) const override { return GetAssetDisplayName(); }
 	virtual TSoftClassPtr<UObject> GetAssetClass() const override;

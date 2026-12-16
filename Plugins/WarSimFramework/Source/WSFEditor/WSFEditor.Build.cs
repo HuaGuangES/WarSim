@@ -21,12 +21,14 @@ public class WSFEditor : ModuleRules
 			"DataValidation",
 			"ContentBrowser",
 			"UnrealEd",
+			"PropertyEditor",
 			"Slate",
 			"SlateCore",
 			"InputCore",
 			"ToolMenus",
 			"WSFCore",
 			"WSFSpatial",
+			"WSFEnvironment",
 			"WSFUnit",
 			"WSFBattle"
 		});

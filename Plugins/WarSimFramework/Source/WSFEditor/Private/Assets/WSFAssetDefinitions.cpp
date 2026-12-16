@@ -3,6 +3,7 @@
 #include "Assets/WSFAssetDefinitions.h"
 #include "Skills/WSFSkillDataAsset.h"
 #include "WSFBattleContracts.h"
+#include "Timeline/WSFSkillEditor.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFAssetDefinitions)
 
@@ -16,6 +17,21 @@ namespace
 		static const FAssetCategoryPath Categories[] = { FAssetCategoryPath(LOCTEXT("Category", "WSF 战场配置")) };
 		return Categories;
 	}
+}
+
+EAssetCommandResult UAssetDefinition_WSFSkill::OpenAssets(const FAssetOpenArgs& OpenArgs) const
+{
+	// 只读查看沿用引擎入口，避免通过时间轴命令绕过只读模式。
+	if (OpenArgs.OpenMethod != EAssetOpenMethod::Edit)
+	{
+		return Super::OpenAssets(OpenArgs);
+	}
+	const auto Skills = OpenArgs.LoadObjects<UWSFSkillDataAsset>();
+	for (UWSFSkillDataAsset* Skill : Skills)
+	{
+		MakeShared<FWSFSkillEditor>()->Open(*Skill, OpenArgs);
+	}
+	return Skills.IsEmpty() ? EAssetCommandResult::Unhandled : EAssetCommandResult::Handled;
 }
 
 FText UAssetDefinition_WSFSkill::GetAssetDisplayName() const
