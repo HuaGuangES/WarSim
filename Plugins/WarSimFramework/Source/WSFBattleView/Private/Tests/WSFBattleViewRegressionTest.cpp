@@ -121,6 +121,13 @@ bool FWSFViewTerrainRestartTest::RunTest(const FString& Parameters)
 	}
 
 	auto* Terrain = Scene.Spawn<AWSFDynamicBattleTerrainActor>();
+
+	// 无头环境不创建场景代理，直接检查地表和水面均持有材质且不走全局调试覆盖。
+	for (const auto* Component : { Terrain->GetGroundMeshComponent(), Terrain->GetWaterMeshComponent() })
+	{
+		TestTrue(TEXT("动态网格持有顶点色材质"), Component->GetMaterial(0) != nullptr);
+		TestTrue(TEXT("场景代理不查询全局顶点色覆盖"), Component->GetColorOverrideMode() == EDynamicMeshComponentColorOverrideMode::None);
+	}
 	for (auto& Cell : Scene.Field.Cells)
 	{
 		Cell.BaseHeight = 400.0f;

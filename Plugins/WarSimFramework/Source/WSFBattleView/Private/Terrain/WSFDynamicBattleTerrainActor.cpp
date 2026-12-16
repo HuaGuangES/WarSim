@@ -12,6 +12,8 @@
 #include "DynamicMesh/MeshNormals.h"
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Engine/World.h"
+#include "Materials/MaterialInterface.h"
+#include "UObject/ConstructorHelpers.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Tags/WSFEnvironmentTags.h"
 #include "Terrain/WSFTerrainProfile.h"
@@ -67,11 +69,16 @@ AWSFDynamicBattleTerrainActor::AWSFDynamicBattleTerrainActor()
 	SceneRoot = CreateDefaultSubobject<USceneComponent>(TEXT("SceneRoot"));
 	SetRootComponent(SceneRoot);
 
+	// 运行时动态生成战场可能晚于首次垃圾回收。组件直接持有顶点色材质，
+	// 避免场景代理依赖建模插件替换的全局调试材质裸指针。
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> VertexColor(
+		TEXT("/Engine/EngineDebugMaterials/VertexColorMaterial.VertexColorMaterial"));
+
 	GroundMeshComponent = CreateDefaultSubobject<UDynamicMeshComponent>(TEXT("GroundMeshComponent"));
 	GroundMeshComponent->SetupAttachment(SceneRoot);
 	GroundMeshComponent->SetMobility(EComponentMobility::Movable);
-	GroundMeshComponent->SetColorOverrideMode(EDynamicMeshComponentColorOverrideMode::VertexColors);
-	GroundMeshComponent->SetVertexColorSpaceTransformMode(EDynamicMeshVertexColorTransformMode::LinearToSRGB);
+	GroundMeshComponent->SetMaterial(0, VertexColor.Object);
+	GroundMeshComponent->SetVertexColorSpaceTransformMode(EDynamicMeshVertexColorTransformMode::NoTransform);
 	GroundMeshComponent->SetTangentsType(EDynamicMeshComponentTangentsMode::AutoCalculated);
 	GroundMeshComponent->SetCastShadow(true);
 	GroundMeshComponent->bEnableComplexCollision = true;
@@ -84,8 +91,8 @@ AWSFDynamicBattleTerrainActor::AWSFDynamicBattleTerrainActor()
 	WaterMeshComponent = CreateDefaultSubobject<UDynamicMeshComponent>(TEXT("WaterMeshComponent"));
 	WaterMeshComponent->SetupAttachment(SceneRoot);
 	WaterMeshComponent->SetMobility(EComponentMobility::Movable);
-	WaterMeshComponent->SetColorOverrideMode(EDynamicMeshComponentColorOverrideMode::VertexColors);
-	WaterMeshComponent->SetVertexColorSpaceTransformMode(EDynamicMeshVertexColorTransformMode::LinearToSRGB);
+	WaterMeshComponent->SetMaterial(0, VertexColor.Object);
+	WaterMeshComponent->SetVertexColorSpaceTransformMode(EDynamicMeshVertexColorTransformMode::NoTransform);
 	WaterMeshComponent->SetTangentsType(EDynamicMeshComponentTangentsMode::AutoCalculated);
 	WaterMeshComponent->SetTwoSided(true);
 	WaterMeshComponent->SetCastShadow(false);
