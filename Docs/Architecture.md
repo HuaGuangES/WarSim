@@ -24,7 +24,7 @@ flowchart TD
 
     subgraph ViewLayer["场景解耦 3D 表现层"]
         WSFBattleView["7. WSFBattleView (DynamicMesh动态地形水体 / 可插拔士兵渲染后端 / 宽幅横轴镜头)"]
-        WSFCampaignView["8. WSFCampaignView (战略表现模块入口 / 视图待实现)"]
+        WSFCampaignView["8. WSFCampaignView (战略镜头 / 曲线行军 / 城建摆放)"]
     end
 
     subgraph SimLayer["玩法纯数据模拟层"]
@@ -44,6 +44,12 @@ flowchart TD
 
     WarSim --> WSFSandbox
     WarSim --> WSFBattleView
+    WarSim --> WSFCampaignView
+    WarSim --> WSFCampaign
+    WSFCampaignView --> WSFCampaign
+    WSFCampaignView --> WSFCore
+    WSFCampaignView --> WSFSpatial
+    WSFCampaignView --> WSFUnit
     WarSim --> WSFBattle
     WSFEditor --> WSFCore
     WSFEditor --> WSFSpatial
@@ -165,7 +171,9 @@ flowchart TD
 - **战略与战斗**。`PrepareBattle` 填充阵营、编制、武将、战略累计时段与锁定时辰，宿主提供规则、地形和技能映射。战报需与当前遭遇序列、双方编制及战前人数匹配。胜方续行，败方退回安全据点，无处可退则解散。成长由每战经验和升级阈值控制，默认交给宿主。
 - **存读档**。`Save` 和 `Load` 在内存中处理带版本、长度和 CRC 的完整快照，文件槽位由宿主管理。读档在临时状态中复建图索引、核对占地与世代、重验相遇双方，成功后整体替换。
 
-`WSFCampaignView` 当前只注册运行时模块与日志，依赖引擎 Core。战略镜头、路线表现和城建摆放预览尚未实现。阶段 F 接入视图时按需添加对战略层的单向依赖。
+`WSFCampaignView` 的 `AWSFCampaignPawn` 封装战略仿真和镜头。道路与军团共用同一条二次曲线，反向移动只反转进度。按实际经过的路段插值，接敌立即显示接触位置。城建按网格占地和旋转方向预览，预览与提交共用战略层校验。表现层只通过命令修改状态。
+
+宿主 `AWSFDemoCampaignGameMode` 提供可选战略演示。接到 `OnEncounter` 后，宿主按当前遭遇生成战场，切换视角并订阅结算。仅在 `SubmitBattle` 接受序列号及战报后恢复战略地图。战术表现对象、演示剧本、存档槽和快捷键均由宿主管理，战略视图不依赖战场表现和调试模块。
 
 ### 3.7 回归与确定性边界
 

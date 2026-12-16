@@ -22,6 +22,8 @@ public class WarSim : ModuleRules
 			"WSFUnit",
 			"WSFBattle",
 			"WSFBattleView",
+			"WSFCampaign",
+			"WSFCampaignView",
 			"WSFSandbox"
 		});
 

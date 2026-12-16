@@ -8,7 +8,17 @@ public class WSFCampaignView : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
-		// 当前入口只声明日志与模块类型。实际接入战略表现时，再按实现引入私有依赖。
-		PublicDependencyModuleNames.Add("Core");
+		// 战略表现从 Campaign 读取状态，通过命令提交改动，不直接依赖战场表现或沙盒。
+		PublicDependencyModuleNames.AddRange(new string[]
+		{
+			"Core",
+			"CoreUObject",
+			"Engine",
+			"WSFCore",
+			"WSFSpatial",
+			"WSFUnit",
+			"WSFCampaign"
+		});
+		PrivateDependencyModuleNames.Add("InputCore");
 	}
 }
