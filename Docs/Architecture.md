@@ -1,4 +1,6 @@
-# WarSimFramework (WSF) 系列单机 SLG 通用底座插件架构设计方案（v0.2 10 模块重构版）
+# WarSimFramework (WSF) 系列单机 SLG 通用底座插件架构设计方案（0.2.0 封板版）
+
+> 2026-12-16，全部 10 个模块正式封板。冻结模块职责、公开接口和数据契约。缺陷修复和必要优化须补充对应测试并通过全量回归，架构及兼容性变更须单独评审。
 
 ## 1. 核心愿景与架构铁律
 
@@ -188,6 +190,6 @@ flowchart TD
 1. **阶段 A（已封板）：`WSFCore` & `WSFSpatial`** —— 确定性随机数流与状态快照校验、大体积兵种多格通行半径（Clearance）、流场拐角丝滑度、异构半径空间哈希、2.5D 视线遮挡精度与多线程只读安全。
 2. **阶段 B（已封板）：`WSFEnvironment`** —— 地形形变、水文与冰面、天气照明、地表元素反应及跨模块状态同步。
 3. **阶段 C（已封板）：`WSFUnit`** —— 核对兵种能力、武将成长修饰器、技能时间轴与配表校验，追踪配置从资产到战斗结算的完整路径。
-4. **阶段 D（Battle 已封板，沙盒待验收）：`WSFBattle` + `WSFSandbox`** —— 借助 `F1~F5` 透视层逐项调校阵型保持度、骑枪碰撞反馈、弹道散布、士气曲线与不同性格的敌将 AI。
-5. **阶段 E（第 5 站）：`WSFBattleView` & `WSFEditor`** —— 升级 VAT+ISM 士兵与 `ACharacter` 武将混合渲染，落地 `FAssetEditorToolkit` 3D 技能时间轴可视化编辑器。
-6. **阶段 F（第 6 站）：`WSFCampaign` & `WSFCampaignView`** —— 落地 2D 城市建设与点线战略大地图全流程闭环及毫秒级存读档。
+4. **阶段 D（已封板）：`WSFBattle` + `WSFSandbox`** —— 借助 `F1~F5` 透视层逐项调校阵型保持度、骑枪碰撞反馈、弹道散布、士气曲线与不同性格的敌将 AI。
+5. **阶段 E（已封板）：`WSFBattleView` & `WSFEditor`** —— 升级 VAT+ISM 士兵与 `ACharacter` 武将混合渲染，落地 `FAssetEditorToolkit` 3D 技能时间轴可视化编辑器。
+6. **阶段 F（已封板）：`WSFCampaign` & `WSFCampaignView`** —— 落地 2D 城市建设与点线战略大地图全流程闭环及毫秒级存读档。

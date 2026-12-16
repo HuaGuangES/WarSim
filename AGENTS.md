@@ -71,4 +71,4 @@
      - 禁用 `FMath::Sin / Cos / SinCos / Tan / Asin / Acos / Atan / Atan2 / Exp / Loge / Log2 / Pow / Fmod` $\rightarrow$ 一律改用 **`WSFFloatMath::SinCosRad / SinRad / CosRad / Atan2Rad / WrapAnglePi / ExpDecayFactor`**；
      - 禁用 `FMath::InvSqrtEst` 与 `FMath::InvSqrt` $\rightarrow$ 改用精确 `1.0f / FMath::Sqrt(...)`；
      - 禁用 `FMath::Rand / FRand / RandRange / FRandRange / VRand` 与 `FRandomStream` $\rightarrow$ 一律改用 **`FWSFDeterministicRng`**。
-   - 自动化测试 `WarSim.M1.PluginPurityAndDeterminismAudit` 已覆盖上述 6 个仿真模块的确定性检查，并扫描插件源码中的 `/Game/` 路径污染。审计覆盖与封板状态分开记录。沿用原有 `WSFCampaign` 锁定约定。`WSFSpatial`、`WSFEnvironment` 和 `WSFUnit` 于 2026-12-16 正式封板，与 `WSFCore` 一样，架构、公开接口和数据契约变更须单独评审。当前评审 `WSFBattle`。
+   - 自动化测试 `WarSim.M1.PluginPurityAndDeterminismAudit` 已覆盖上述 6 个仿真模块的确定性检查，并扫描插件源码中的 `/Game/` 路径污染。审计覆盖与封板状态分开记录。2026-12-16，WarSimFramework 0.2.0 全部 10 个模块正式封板。模块职责、公开接口和数据契约变更须单独评审，缺陷修复及必要优化须补充对应测试并通过全量回归。

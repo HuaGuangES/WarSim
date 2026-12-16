@@ -1,7 +1,9 @@
 # WarSim & WarSimFramework — 研发进度与跨端交接看板
 
 > 最后更新：2026-12-16
-> 当前状态：`WSFCore`、`WSFSpatial`、`WSFEnvironment`、`WSFUnit` 和 `WSFBattle` 已正式封板。`WSFSandbox`、`WSFBattleView`、`WSFEditor`（E1 至 E4）、`WSFCampaign` 和 `WSFCampaignView` 已通过封板前技术验收，正式封板由制作人确认。验收基线为 `codex/review-fixes-20261215` 工作区，UE 5.9 Win64 Development 独立副本项目模块编译通过，M1 共 29 项、M2 共 136 项无头测试全部通过。
+> **WarSimFramework 0.2.0 已正式封板。** 制作人于 2026-12-16 确认全部 10 个模块封板。代码基线为 `codex/review-fixes-20261215` 分支的 `b7586a2`。
+>
+> UE 5.9 Win64 Development 独立副本编译通过。无头测试 165/165 通过（M1 29 项，M2 136 项），其中 43 项另经离屏渲染复跑通过。实际角色动画和 VAT 美术资源待内容接入后验收。封板后的变更遵循[架构约定](Architecture.md)。
 
 ---
 
@@ -451,6 +453,6 @@ UE 5.9 独立副本临时诊断记录如下。诊断只采集现象，未纳入�
 ## 4. 模块打磨进度（第 3 ~ 6 站）
 
 - **第 3 站（已封板）**：`WSFUnit`（兵种物理质量与克制参数、武将成长修饰器、技能时间轴、CSV/JSON 导表与校验管线）
-- **第 4 站（Battle 已封板，沙盒已完成封板前回归）**：`WSFBattle` + `WSFSandbox`（结合 `F1~F5` 深度打磨阵型弹性、骑枪冲锋碰撞手感、3D 弹道散布、士气博弈曲线与多样化性格敌将 AI）
-- **第 5 站（技术验收通过）**：`WSFBattleView` & `WSFEditor`（升级 VAT+ISM 士兵与 `ACharacter` 武将混合渲染后端；开发 `FAssetEditorToolkit` 3D 技能多轨时间轴编辑器）
-- **第 6 站（技术验收通过）**：`WSFCampaign` & `WSFCampaignView`（点线战略大地图行军/粮道/时辰推进、2D 城建内政闭环、大地图切入单局战场数据桥接与毫秒级存读档）
+- **第 4 站（已封板）**：`WSFBattle` + `WSFSandbox`（结合 `F1~F5` 深度打磨阵型弹性、骑枪冲锋碰撞手感、3D 弹道散布、士气博弈曲线与多样化性格敌将 AI）
+- **第 5 站（已封板）**：`WSFBattleView` & `WSFEditor`（升级 VAT+ISM 士兵与 `ACharacter` 武将混合渲染后端；开发 `FAssetEditorToolkit` 3D 技能多轨时间轴编辑器）
+- **第 6 站（已封板）**：`WSFCampaign` & `WSFCampaignView`（点线战略大地图行军/粮道/时辰推进、2D 城建内政闭环、大地图切入单局战场数据桥接与毫秒级存读档）
