@@ -29,7 +29,7 @@ FWSFTacticalPathParams FWSFTacticalPathParams::FromFlowFieldParams(
 
 void FWSFTacticalPathfinder25D::ReserveForGrid(int32 InGridWidth, int32 InGridHeight)
 {
-	const int32 TotalCells = FMath::Max(0, InGridWidth) * FMath::Max(0, InGridHeight);
+	const int32 TotalCells = WSFGridDimensions::CheckedBattleCellCount(InGridWidth, InGridHeight);
 	GScoreBuffer.Reserve(TotalCells);
 	FScoreBuffer.Reserve(TotalCells);
 	HScoreBuffer.Reserve(TotalCells);
@@ -628,7 +628,8 @@ EWSFEscapeOutcome FWSFTacticalPathfinder25D::PlanEscapeToTargetField(
 	FVector2f Start2D,
 	const FWSFMovementBodySpec& BodySpec,
 	TConstArrayView<FWSFOccupiedDisc2D> OccupiedDiscs,
-	FWSFEscapePlan25D& OutEscapePlan)
+	FWSFEscapePlan25D& OutEscapePlan,
+	const FWSFNavTerrainCostProfile* AfterTerrainCosts)
 {
 	return PlanEscapeInternal(
 		Field,
@@ -638,7 +639,8 @@ EWSFEscapeOutcome FWSFTacticalPathfinder25D::PlanEscapeToTargetField(
 		Start2D,
 		BodySpec,
 		OccupiedDiscs,
-		OutEscapePlan);
+		OutEscapePlan,
+		AfterTerrainCosts);
 }
 
 EWSFEscapeOutcome FWSFTacticalPathfinder25D::PlanEscapeInternal(
@@ -649,7 +651,8 @@ EWSFEscapeOutcome FWSFTacticalPathfinder25D::PlanEscapeInternal(
 	FVector2f Start2D,
 	const FWSFMovementBodySpec& BodySpec,
 	TConstArrayView<FWSFOccupiedDisc2D> OccupiedDiscs,
-	FWSFEscapePlan25D& OutEscapePlan)
+	FWSFEscapePlan25D& OutEscapePlan,
+	const FWSFNavTerrainCostProfile* AfterTerrainCosts)
 {
 	OutEscapePlan = FWSFEscapePlan25D();
 	OutEscapePlan.Route.GeometryRevision = OptionalAfterField
@@ -662,17 +665,23 @@ EWSFEscapeOutcome FWSFTacticalPathfinder25D::PlanEscapeInternal(
 		return OutEscapePlan.Outcome;
 	}
 
+	// 形状变化与地表禁行共用单向退出搜索。姿态、碰撞半径、坡度能力始终沿用同一实体的规格。
+	FWSFMovementBodySpec AfterBody = BodySpec;
+	if (AfterTerrainCosts)
+	{
+		AfterBody.TerrainCostProfile = AfterTerrainCosts;
+	}
 	auto IsFreeAfter = [&](FVector2f Pos) -> bool
 	{
 		return OptionalAfterField
-			? OptionalAfterField->IsFree(Field, Pos, BodySpec)
+			? OptionalAfterField->IsFree(Field, Pos, AfterBody)
 			: CurrentObstacles.IsFree(Field, Pos, BodySpec, OptionalCandidateShape);
 	};
 
 	auto IsCorridorClearAfter = [&](FVector2f A, FVector2f B) -> bool
 	{
 		return OptionalAfterField
-			? OptionalAfterField->IsCorridorClear(Field, A, B, BodySpec)
+			? OptionalAfterField->IsCorridorClear(Field, A, B, AfterBody)
 			: CurrentObstacles.IsCorridorClear(Field, A, B, BodySpec, OptionalCandidateShape);
 	};
 

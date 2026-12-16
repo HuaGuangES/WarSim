@@ -65,7 +65,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			}
 		}
 
-		// Directional flank / rear check
+		// 根据受击方向与单位朝向的夹角区分正面、侧翼和背面。
 		float DirectionalDmgMult = 1.0f;
 		float MoraleShockMult = 1.0f;
 		const FVector2f AttackDir = (Units.Pos2D[TargetIdx] - AttackSourcePos).GetSafeNormal();
@@ -77,19 +77,19 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			const float DirDot = FVector2f::DotProduct(AttackDir, TargetFacingVec);
 			if (DirDot > 0.65f)
 			{
-				// True Rear strike (> ~130 deg behind facing)
+				// 夹角超过约 130 度时计入背面受击。
 				DirectionalDmgMult = 1.25f;
 				MoraleShockMult = RearShockMult;
 			}
 			else if (DirDot > 0.25f)
 			{
-				// True Flank strike (> ~104 deg off frontal arc)
+				// 其余夹角超过约 104 度的命中计入侧翼受击。
 				DirectionalDmgMult = 1.12f;
 				MoraleShockMult = FlankShockMult;
 			}
 		}
 
-		// Hero surround stagger/pressure vulnerability
+		// 武将受围时按当前压制程度修正易伤倍率。
 		if (Units.bIsHero[TargetIdx] != 0 && Heroes.IsValidIndex(Units.HeroRuntimeIndex[TargetIdx]))
 		{
 			const FWSFHeroBattleRuntime& TargetHero = Heroes[Units.HeroRuntimeIndex[TargetIdx]];
@@ -169,14 +169,18 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		}
 	};
 
-	// 夜间先检查视距和照明。即使目标已被照亮，昼夜均不能隔着浓烟锁定或维持锁定。
+	// 白昼天气限制直接作用于观察者，夜间允许光源补充视野。两者均不能穿过浓烟维持锁定。
 	auto CanSeeRangedTarget = [this, bNightBattle](int32 AttackerIdx, int32 TargetIdx, float DistSq)
 	{
 		const FVector2f Target = Units.Pos2D[TargetIdx];
+		if (IsDayVisionLimited() && DistSq > FMath::Square(GetDayVisionRadius()))
+		{
+			return false;
+		}
 		if (bNightBattle && !IsWorldPosIlluminated(Target))
 		{
 			const float Vision = GetNightVisionRadius(Squads[Units.SquadIndex[AttackerIdx]]);
-			if (DistSq > FMath::Square(Vision))
+			if (Vision <= 0.0f || DistSq > FMath::Square(Vision))
 			{
 				return false;
 			}
@@ -185,7 +189,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			BattleField, EnvironmentSimulator.GetElementCells(), Units.Pos2D[AttackerIdx], Target);
 	};
 
-	// 1. Melee strikes, Ranged projectile launches & F4 live target tracking
+	// 1. 处理近战、远程发射与 F4 实时目标追踪。
 	for (int32 UnitIdx = 0; UnitIdx < Units.NumUnits; ++UnitIdx)
 	{
 		if (!Units.bAlive[UnitIdx])
@@ -211,7 +215,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			? Squads[SqIdx].TrajectoryType
 			: EWSFProjectileTrajectory::None;
 
-		// While cycling AttackCooldown / StaggerTimer, keep LastTargetUnitIndex valid only if still alive and in range
+		// 攻击冷却或硬直期间，仅保留仍存活且在有效范围内的目标。
 		if (Units.StaggerTimer[UnitIdx] > 0.0f || Units.AttackCooldown[UnitIdx] > 0.0f)
 		{
 			const int32 TrackedTarget = Units.LastTargetUnitIndex[UnitIdx];
@@ -242,7 +246,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 
 		if (Trajectory == EWSFProjectileTrajectory::None)
 		{
-			// --- Melee Combat ---
+			// 近战按接触范围检索相邻单位。
 			const float BaseReach = Units.AttackRange[UnitIdx];
 			const float QueryReach = BaseReach + Units.Radius[UnitIdx];
 
@@ -331,7 +335,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					Units.LastTargetUnitIndex[UnitIdx] = INDEX_NONE;
 				}
 
-				// Hero melee cleave hits up to 2 additional enemies in frontal weapon arc
+				// 武将正面扇区内最多额外命中两个敌方单位。
 				if (Units.bIsHero[UnitIdx] != 0 && !ToPrimary.IsNearlyZero())
 				{
 					int32 ExtraCleaved = 0;
@@ -361,11 +365,11 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		}
 		else
 		{
-			// --- Ranged Combat (DirectFlat vs ParabolicArc) ---
+			// 远程分为平射与抛射两条轨迹。
 			const FWSFSquadRuntime& AttackerSquad = Squads[SqIdx];
 			const float BaseRange = Units.AttackRange[UnitIdx];
 
-			// Continuous high-ground range bonus + downwind parabolic arc range bonus
+			// 按连续高差修正射程，抛射另计顺风加成。
 			const float MaxPotentialElevTiers = FMath::Clamp(
 				(AttackerCell.BaseHeight + 100.0f) / WSFBattleSimInternal::HighGroundElevationUnitCm,
 				0.0f,
@@ -415,7 +419,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				}
 			};
 
-			// Fast squad-guided target acquisition (O(NumSquads + NumHeroes))
+			// 以军团为单位筛选目标，候选数量随军团和武将数量线性增长。
 			auto SampleSquadForTarget = [&](const FWSFSquadRuntime& EnemySquad)
 			{
 				if (EnemySquad.AliveCount <= 0 || EnemySquad.MemberUnitIndices.IsEmpty())
@@ -493,9 +497,9 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				}
 
 				const FIntPoint MidCellCoord = BattleField.WorldToCell((AttackerPos + TargetPos) * 0.5f);
-				const bool bSmokeOccluded = (BattleField.IsValidCell(AttackerCellCoord) && GetCellElement(AttackerCellCoord).bObscuredBySmoke != 0)
-					|| (BattleField.IsValidCell(TargetCellCoord) && GetCellElement(TargetCellCoord).bObscuredBySmoke != 0)
-					|| (BattleField.IsValidCell(MidCellCoord) && GetCellElement(MidCellCoord).bObscuredBySmoke != 0);
+				const bool bSmokeOccluded = (BattleField.IsValidCell(AttackerCellCoord) && GetCellElement(AttackerCellCoord).IsSmokeObscured())
+					|| (BattleField.IsValidCell(TargetCellCoord) && GetCellElement(TargetCellCoord).IsSmokeObscured())
+					|| (BattleField.IsValidCell(MidCellCoord) && GetCellElement(MidCellCoord).IsSmokeObscured());
 				if (bSmokeOccluded)
 				{
 					AccuracyPenalty += 0.35f;
@@ -508,7 +512,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 
 				AccuracyPenalty = FMath::Clamp(AccuracyPenalty, 0.0f, 0.85f);
 
-				// Lead moving target slightly & apply scatter proportional to AccuracyPenalty
+				// 根据目标运动估算提前量，再按精度惩罚计算散布。
 				FVector2f AimedXY = TargetPos + Units.Vel2D[ChosenTarget] * 0.25f;
 				if (AccuracyPenalty > 0.01f && RandomStream.NextFloat01() < AccuracyPenalty)
 				{
@@ -546,7 +550,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				Proj.Damage = ProjDamage;
 				Proj.bActive = true;
 
-				const float ProjSpeed = FMath::Max(300.0f, AttackerSquad.ProjectileSpeed);
+				const float ProjSpeed = AttackerSquad.ProjectileSpeed;
 				if (Trajectory == EWSFProjectileTrajectory::DirectFlat)
 				{
 					const FVector3f Delta3D(AimedXY.X - AttackerPos.X, AimedXY.Y - AttackerPos.Y, TargetZ - StartZ);
@@ -580,7 +584,11 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		}
 	}
 
-	// 2. Step Active 3D Dual-Track Projectiles
+	// 2. 推进双轨投射物。粗筛只传入投射物自身的水平包络，空间哈希逐个叠加目标圆盘半径。
+	// 同一分支的粗筛与精判共用接触余量，避免大体型单位在精判前被固定搜索半径排除。
+	constexpr float FlatContactMargin = 10.0f;
+	constexpr float DescendingContactMargin = 12.0f;
+	constexpr float GroundContactMargin = 18.0f;
 	if (Projectiles.IsEmpty())
 	{
 		return;
@@ -611,7 +619,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 
 		if (Proj.TrajectoryType == EWSFProjectileTrajectory::DirectFlat)
 		{
-			// --- DirectFlat: blocked by terrain ridges, StaticBlock/DynamicBlock walls/gates, or first frontline enemy ---
+			// 平射先按地形和形状截短线段，再从未遮挡的部分选取命中目标。
 			Proj.Pos3D += Proj.Vel3D * FixedDt;
 			const FVector2f PrevXY(Proj.PrevPos3D.X, Proj.PrevPos3D.Y);
 			const FVector2f CurXY(Proj.Pos3D.X, Proj.Pos3D.Y);
@@ -632,7 +640,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				RayHit);
 			float BlockedFraction = RayHit.HitFraction;
 
-			// Also check TerrainPalette bBlocksDirectProjectiles along the ray up to BlockedFraction
+			// 在已知遮挡点之前补查调色板中单独配置的平射阻挡。
 			if (BattleField.IsValidGrid() && !TerrainPalette.IsEmpty())
 			{
 				const float StepLen2D = FVector2f::Distance(PrevXY, CurXY);
@@ -667,7 +675,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			const float HalfSeg = FVector2f::Distance(PrevXY, EffectiveEndXY) * 0.5f;
 
 			QueryNeighborScratch.Reset();
-			SpatialHash.QueryRadius(MidXY, HalfSeg + 75.0f, Units.Pos2D, QueryNeighborScratch);
+			// 以线段中点为圆心，半段长加余量可完整包住扫掠区域。端点附近的候选仍须通过点到线段距离判定。
+			SpatialHash.QueryOverlappingDiscs(MidXY, HalfSeg + FlatContactMargin, Units.Pos2D, Units.Radius, QueryNeighborScratch);
 
 			int32 HitEnemyIdx = INDEX_NONE;
 			float ClosestAlongRaySq = MAX_FLT;
@@ -680,13 +689,13 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				}
 
 				const FVector2f UnitPos = Units.Pos2D[CandidateIdx];
-				const float HitRadius = Units.Radius[CandidateIdx] + 10.0f;
+				const float HitRadius = Units.Radius[CandidateIdx] + FlatContactMargin;
 				if (WSFBattleSimInternal::PointToSegmentDistSq2D(UnitPos, PrevXY, EffectiveEndXY) > (HitRadius * HitRadius))
 				{
 					continue;
 				}
 
-				// Verify vertical height alignment with soldier body
+				// 水平命中后再核对投射物高度与单位躯干区间。
 				const float UnitBaseZ = SampleSurfaceHeight(UnitPos);
 				const float ProjMidZ = (Proj.PrevPos3D.Z + Proj.Pos3D.Z) * 0.5f;
 				if (ProjMidZ < (UnitBaseZ - 15.0f) || ProjMidZ > (UnitBaseZ + 165.0f))
@@ -709,7 +718,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				const bool bHitUnitBracing = Squads.IsValidIndex(HitSq) && Squads[HitSq].bIsBracing && !Squads[HitSq].bIsRouting;
 				if (bHitUnitBracing)
 				{
-					// Braced units with raised shields/formations take 40% less flat bolt damage
+					// 驻定结阵时减免四成平射伤害。
 					FlatBoltDamage *= 0.60f;
 				}
 
@@ -736,7 +745,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		}
 		else // EWSFProjectileTrajectory::ParabolicArc
 		{
-			// --- ParabolicArc: true ballistic arc clearing frontlines, drifted by wind, AoE / ice-shattering on impact ---
+			// 抛射受风场和重力影响，落点触发范围效果及破冰结算。
 			Proj.Vel3D.X += WindVector.X * (320.0f * DownwindArcBonus) * FixedDt;
 			Proj.Vel3D.Y += WindVector.Y * (320.0f * DownwindArcBonus) * FixedDt;
 			Proj.Vel3D.Z -= WSFBattleSimInternal::ProjectileGravityZ * FixedDt;
@@ -753,11 +762,11 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			bool bImpacted = (Proj.Pos3D.Z <= SurfaceZ);
 			int32 DirectHitUnit = INDEX_NONE;
 
-			// Descending arrows/boulders can strike an enemy unit's torso before touching ground
+			// 下落阶段可在接地前触及敌方躯干。
 			if (!bImpacted && Proj.Vel3D.Z < 0.0f && Proj.Pos3D.Z <= (SurfaceZ + 135.0f))
 			{
 				QueryNeighborScratch.Reset();
-				SpatialHash.QueryRadius(CurXY, 75.0f, Units.Pos2D, QueryNeighborScratch);
+				SpatialHash.QueryOverlappingDiscs(CurXY, DescendingContactMargin, Units.Pos2D, Units.Radius, QueryNeighborScratch);
 				float ClosestSq = MAX_FLT;
 				for (int32 CandidateIdx : QueryNeighborScratch)
 				{
@@ -765,7 +774,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					{
 						continue;
 					}
-					const float HitRad = Units.Radius[CandidateIdx] + 12.0f;
+					const float HitRad = Units.Radius[CandidateIdx] + DescendingContactMargin;
 					const float DSq = FVector2f::DistSquared(CurXY, Units.Pos2D[CandidateIdx]);
 					if (DSq <= (HitRad * HitRad) && DSq < ClosestSq)
 					{
@@ -788,13 +797,13 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					? (ImpactXY - ArcHorizDir * 300.0f)
 					: ((ValidAttacker != INDEX_NONE) ? Units.Pos2D[ValidAttacker] : FVector2f(Proj.PrevPos3D.X, Proj.PrevPos3D.Y));
 
-				// 1. Frozen river ice-shattering boulder / firebomb mechanic (executed before element splat melts bFrozenSurface)
+				// 1. 先结算破冰，避免后续元素覆盖提前清除冰面标记。
 				if ((Proj.bBreaksFrozenIce || Proj.ApplyElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire))
 					&& BattleField.IsValidGrid()
 					&& EnvironmentSimulator.Toggles.bEnableHydrology)
 				{
 					const float ShatterRadius = FMath::Max(BattleField.CellSize * 0.85f, Proj.SplashRadius);
-					const float MinShatterDepth = EnvironmentSimulator.HydrologyConfig.IceShatterMinWaterDepth + KINDA_SMALL_NUMBER;
+					const float MinShatterDepth = EnvironmentSimulator.HydrologyConfig.IceShatterMinWaterDepth;
 
 					EnvironmentSimulator.EnsureSized(BattleField.GetNumCells());
 					if (EnvironmentSimulator.HydrologySolver.ShatterFrozenIceCircle(
@@ -817,7 +826,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 							{
 								if (Units.bAlive[PlungedUnit] && BattleField.WorldToCell(Units.Pos2D[PlungedUnit]) == CellCoord)
 								{
-									const float DrownDmg = (ShatteredDepth >= WSFBattleSimInternal::DeepWaterImpassableDepth)
+									const float DrownDmg = (ShatteredDepth >= EnvironmentSimulator.DefaultDeepWaterThreshold)
 										? (Units.MaxHealth[PlungedUnit] * 2.0f)
 										: 95.0f;
 									ApplyCombatDamageToUnit(ValidAttacker, Proj.SourceFactionId, ImpactXY, PlungedUnit, DrownDmg, true);
@@ -825,13 +834,13 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 							}
 						}
 
-						EnvironmentSimulator.RefreshHazardCosts(BattleField, WSFBattleSimInternal::DeepWaterImpassableDepth, 1.0f, false);
+						EnvironmentSimulator.RefreshHazardCosts(BattleField);
 						++TerrainRenderRevision;
 						bFlowFieldsDirty = true;
 					}
 				}
 
-				// 2. Apply surface element payload on impact
+				// 2. 在落点注入地表元素。
 				if (Proj.ApplyElementIndex != 0)
 				{
 					ApplySurfaceElementCircle(
@@ -841,11 +850,11 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 						50);
 				}
 
-				// 3. Apply AoE splash or single-arrow impact damage
+				// 3. 分别处理范围伤害和单体命中。
 				if (Proj.SplashRadius > 1.0f)
 				{
 					QueryNeighborScratch.Reset();
-					SpatialHash.QueryRadius(ImpactXY, Proj.SplashRadius + 45.0f, Units.Pos2D, QueryNeighborScratch);
+					SpatialHash.QueryOverlappingDiscs(ImpactXY, Proj.SplashRadius, Units.Pos2D, Units.Radius, QueryNeighborScratch);
 					for (int32 HitIdx : QueryNeighborScratch)
 					{
 						if (!Units.bAlive[HitIdx] || Units.FactionId[HitIdx] == Proj.SourceFactionId)
@@ -873,13 +882,13 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					if (VictimIdx == INDEX_NONE)
 					{
 						QueryNeighborScratch.Reset();
-						SpatialHash.QueryRadius(ImpactXY, 70.0f, Units.Pos2D, QueryNeighborScratch);
+						SpatialHash.QueryOverlappingDiscs(ImpactXY, GroundContactMargin, Units.Pos2D, Units.Radius, QueryNeighborScratch);
 						float ClosestSq = MAX_FLT;
 						for (int32 CandidateIdx : QueryNeighborScratch)
 						{
 							if (Units.bAlive[CandidateIdx] && Units.FactionId[CandidateIdx] != Proj.SourceFactionId)
 							{
-								const float MaxArrowHit = Units.Radius[CandidateIdx] + 18.0f;
+								const float MaxArrowHit = Units.Radius[CandidateIdx] + GroundContactMargin;
 								const float DSq = FVector2f::DistSquared(ImpactXY, Units.Pos2D[CandidateIdx]);
 								if (DSq <= (MaxArrowHit * MaxArrowHit) && DSq < ClosestSq)
 								{

@@ -98,7 +98,7 @@ struct WSFSPATIAL_API FWSFCityPlacedFootprint
 /**
  * 单层 2D 离散城池内政建造棋盘：
  * - 放弃无序哈希表 TMap，采用按 BuildingInstanceId 严格升序维护的确定性连续数组 PlacedBuildings（O(log N) 二分查找 + 100% 确定性存档与指纹）；
- * - 支持地形掩码校验、O(1) 单格占用查询、带 90 度旋转的矩形建筑落位与拆除、以及零堆分配 4 邻域 / 8 邻域 / Chebyshev 半径相邻建筑去重扫描。
+ * - 支持地形掩码校验、O(1) 单格占用查询、带 90 度旋转的矩形建筑落位与拆除，以及按行优先顺序去重的 4 邻域 / 8 邻域 / Chebyshev 半径扫描。
  */
 USTRUCT(BlueprintType)
 struct WSFSPATIAL_API FWSFCityGrid2D
@@ -136,7 +136,7 @@ public:
 			: BaseFootprintSize;
 	}
 
-	/** 初始化指定宽高的新 2D 占位棋盘。 */
+	/** 初始化指定宽高的新 2D 占位棋盘。尺寸非正或总格数超出 int32 索引范围时重置为空棋盘。 */
 	void Initialize(
 		int32 InWidth,
 		int32 InHeight,
@@ -147,7 +147,7 @@ public:
 
 	FORCEINLINE bool IsValidGrid() const
 	{
-		return GridWidth > 0 && GridHeight > 0 && Cells.Num() == (GridWidth * GridHeight);
+		return GridWidth > 0 && GridHeight > 0 && Cells.Num() == static_cast<int64>(GridWidth) * GridHeight;
 	}
 
 	FORCEINLINE bool IsValidCell(int32 CellX, int32 CellY) const
@@ -220,7 +220,8 @@ public:
 		TArray<int32>& OutUniqueBuildingIds) const;
 
 	/**
-	 * 支持落位前悬停预览（Ghost Preview）的通用周边建筑扫描接口：
+	 * 支持落位前悬停预览。允许占地跨越地图边界，只扫描外扩矩形与地图的交集。
+	 * 按行优先首次遇到建筑的顺序输出。小邻域复用输出数组，大邻域另按不同建筑数分配临时查重表。
 	 * 当 bIncludeCorners == false 且 ChebyshevRadius == 1 时执行严格正交 4 邻域外框扫描。
 	 */
 	void QueryUniqueBuildingsAroundFootprint(

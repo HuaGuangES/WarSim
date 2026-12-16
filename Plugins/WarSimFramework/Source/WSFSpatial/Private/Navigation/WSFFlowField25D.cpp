@@ -10,6 +10,19 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 namespace WSFFlowFieldInternal
 {
+	/** 格心净空和转向扫掠共用同一套体型，代价视图仅在本次流场生成期间有效。 */
+	FORCEINLINE FWSFMovementBodySpec MakeFlowProbe(const FWSFFlowFieldCostParams& Params)
+	{
+		FWSFMovementBodySpec Probe;
+		Probe.Radius = FMath::Max(0.0f, Params.ObstacleProbeRadius);
+		Probe.BottomClearance = Params.UnitBottomClearance;
+		Probe.BodyHeight = Params.UnitBodyHeight;
+		Probe.BlockingLayerMask = Params.ObstacleBlockingLayerMask;
+		Probe.MaxClimbHeightDelta = Params.MaxClimbHeightDelta;
+		Probe.TerrainCostProfile = &Params.TerrainCosts;
+		return Probe;
+	}
+
 	/**
 	 * 二叉堆严格全序比较：优先按积分代价升序；当积分代价完全相等时，严格按网格线性下标 CellIndex 升序决胜，
 	 * 彻底消除堆元素交换历史引起的跨帧/跨端平局弹出顺序差异。
@@ -36,9 +49,7 @@ namespace WSFFlowFieldInternal
 
 void FWSFFlowField25D::ReserveForGrid(int32 InGridWidth, int32 InGridHeight)
 {
-	const int32 SafeWidth = FMath::Max(0, InGridWidth);
-	const int32 SafeHeight = FMath::Max(0, InGridHeight);
-	const int32 TotalCells = SafeWidth * SafeHeight;
+	const int32 TotalCells = WSFGridDimensions::CheckedBattleCellCount(InGridWidth, InGridHeight);
 
 	IntegrationCost.Reserve(TotalCells);
 	FlowVectors.Reserve(TotalCells);
@@ -72,22 +83,22 @@ float FWSFFlowField25D::EvaluateCellBaseCostMultiplier(
 {
 	const int32 CellIndex = CellY * Field.GridWidth + CellX;
 
-	// 1. 若绑定了亚格三维形状几何场，则按寻路兵种身高包络校验格子中心是否被三维形状占据
-	if (CostParams.ObstacleField
-		&& CostParams.ObstacleField->IsCellCenterBlockedByShapes(
-			Field,
-			CellX,
-			CellY,
-			CostParams.ObstacleProbeRadius,
-			CostParams.UnitBottomClearance,
-			CostParams.UnitBodyHeight,
-			CostParams.ObstacleBlockingLayerMask))
+	// 半径不超过半格时，格心圆盘至多与格边相切，只需额外检查亚格障碍。
+	// 较大的圆盘还可能侵入邻格的禁行地表、坡边或地图外部，须按实际移动规则判定。
+	if (const FWSFObstacleField25D* Obstacles = CostParams.ObstacleField)
 	{
-		bOutPassable = false;
-		return UnreachableCost;
+		const bool bBlocked = CostParams.ObstacleProbeRadius > 0.5f * Field.CellSize
+			? !Obstacles->IsFree(Field, Field.CellToWorldCenter(CellX, CellY), WSFFlowFieldInternal::MakeFlowProbe(CostParams))
+			: Obstacles->IsCellCenterBlockedByShapes(Field, CellX, CellY, CostParams.ObstacleProbeRadius,
+				CostParams.UnitBottomClearance, CostParams.UnitBodyHeight, CostParams.ObstacleBlockingLayerMask);
+		if (bBlocked)
+		{
+			bOutPassable = false;
+			return UnreachableCost;
+		}
 	}
 
-	// 2. 委托共享纯空间地形代价契约求值（静动态禁行与地形倍率）
+	// 委托共享纯空间地形代价契约求值（静动态禁行与地形倍率）。
 	return CostParams.TerrainCosts.EvaluateCellCost(Field, CellIndex, bOutPassable);
 }
 
@@ -527,13 +538,7 @@ void FWSFFlowField25D::GenerateFlowField(
 			return true;
 		}
 
-		FWSFMovementBodySpec Probe;
-		Probe.Radius = FMath::Max(0.0f, CostParams.ObstacleProbeRadius);
-		Probe.BottomClearance = CostParams.UnitBottomClearance;
-		Probe.BodyHeight = CostParams.UnitBodyHeight;
-		Probe.BlockingLayerMask = CostParams.ObstacleBlockingLayerMask;
-		Probe.MaxClimbHeightDelta = CostParams.MaxClimbHeightDelta;
-		Probe.TerrainCostProfile = &CostParams.TerrainCosts;
+		const FWSFMovementBodySpec Probe = WSFFlowFieldInternal::MakeFlowProbe(CostParams);
 		const FVector2f Step = Steering * (Field.CellSize / FMath::Max(AbsX, AbsY));
 		for (int32 SubY = 0; SubY < ClearanceK; ++SubY)
 		{

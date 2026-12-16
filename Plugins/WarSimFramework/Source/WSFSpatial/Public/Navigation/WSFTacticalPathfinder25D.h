@@ -137,7 +137,9 @@ public:
 		FVector2f Start2D,
 		const FWSFMovementBodySpec& BodySpec,
 		TConstArrayView<FWSFOccupiedDisc2D> OccupiedDiscs,
-		FWSFEscapePlan25D& OutEscapePlan);
+		FWSFEscapePlan25D& OutEscapePlan,
+		/** 仅在地表通行性发生变化时传入。退出前沿用 BodySpec，出口及其后续路径必须满足新代价表。 */
+		const FWSFNavTerrainCostProfile* AfterTerrainCosts = nullptr);
 
 private:
 	struct FClearanceCacheKey
@@ -220,5 +222,6 @@ private:
 		FVector2f Start2D,
 		const FWSFMovementBodySpec& BodySpec,
 		TConstArrayView<FWSFOccupiedDisc2D> OccupiedDiscs,
-		FWSFEscapePlan25D& OutEscapePlan);
+		FWSFEscapePlan25D& OutEscapePlan,
+		const FWSFNavTerrainCostProfile* AfterTerrainCosts = nullptr);
 };

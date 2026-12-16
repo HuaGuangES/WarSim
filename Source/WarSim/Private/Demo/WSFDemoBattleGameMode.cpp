@@ -186,6 +186,16 @@ void AWSFDemoBattleGameMode::LaunchOrResetDemoScenario()
 	const int32 ActiveSeed = BaseScenarioSeed + (ScenarioLaunchCounter++);
 	FWSFDemoBattleScenarioBuilder::BuildBowangRiverValleyScenario(this, ScenarioPkg, ActiveSeed);
 
+	if (!BattleSubsystem->StartNewBattleSession(
+		ScenarioPkg.InitContext,
+		ScenarioPkg.BattleField,
+		ScenarioPkg.TroopTable,
+		ScenarioPkg.HeroTable,
+		ScenarioPkg.ReactionMatrix))
+	{
+		return;
+	}
+
 	RootedScenarioAssets = ScenarioPkg.CreatedAssets;
 
 	if (ActiveTerrainActor)
@@ -193,12 +203,6 @@ void AWSFDemoBattleGameMode::LaunchOrResetDemoScenario()
 		ActiveTerrainActor->OptionalTerrainPalette = ScenarioPkg.InitContext.TerrainPalette;
 	}
 
-	BattleSubsystem->StartNewBattleSession(
-		ScenarioPkg.InitContext,
-		ScenarioPkg.BattleField,
-		ScenarioPkg.TroopTable,
-		ScenarioPkg.HeroTable,
-		ScenarioPkg.ReactionMatrix);
 	FWSFDemoBattleScenarioBuilder::ApplyBowangEnvironmentSetup(BattleSubsystem->GetSimulation());
 	BattleSubsystem->SetBattleTimeScale(1.0f, /*bAutoUnpause=*/true);
 

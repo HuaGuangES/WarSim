@@ -6,6 +6,8 @@
 
 class AActor;
 class FWSFBattleSimulation;
+struct FWSFHeroId;
+struct FWSFSkillAnimTrackKey;
 
 /**
  * Pluggable soldier, hero, projectile, and banner rendering backend seam for WSFBattleView.
@@ -23,6 +25,9 @@ public:
 
 	/** Synchronizes visual instances/actors against the latest interpolated battle simulation frame. */
 	virtual void SyncBattleFrame(const FWSFBattleSimulation& Sim, float InterpAlpha, float DeltaSeconds) = 0;
+
+	/** 按逻辑帧顺序接收动画段落与速率，骨骼后端可按 SectionOrSlotName 选择动画。 */
+	virtual void PlayHeroSkillAnimation(const FWSFHeroId& HeroId, const FWSFSkillAnimTrackKey& Key) {}
 
 	/** Clears all active visual instances when a battle session ends or resets. */
 	virtual void ResetBackend() = 0;

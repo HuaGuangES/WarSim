@@ -3,7 +3,9 @@
 #include "Grid/WSFCityGrid2D.h"
 
 #include "Algo/BinarySearch.h"
+#include "Containers/Set.h"
 #include "Determinism/WSFFloatDeterminism.h"
+#include "WSFGridDimensions.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFCityGrid2D)
 
@@ -11,15 +13,22 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 void FWSFCityGrid2D::Initialize(int32 InWidth, int32 InHeight, uint8 DefaultTerrainMask)
 {
-	GridWidth = FMath::Max(0, InWidth);
-	GridHeight = FMath::Max(0, InHeight);
+	// 先在宽整数域校验格数，再提交尺寸，确保所有合法格子的行优先下标均可由 int32 表示。
+	const int32 NumCells = WSFGridDimensions::CheckedCellCount(InWidth, InHeight);
+	if (NumCells == 0)
+	{
+		Reset();
+		return;
+	}
+	GridWidth = InWidth;
+	GridHeight = InHeight;
 
 	FWSFCityGridCell DefaultCell;
 	DefaultCell.TerrainMask = DefaultTerrainMask;
 	DefaultCell.TerrainPaletteIndex = 0;
 	DefaultCell.BuildingInstanceId = INDEX_NONE;
 
-	Cells.Init(DefaultCell, GridWidth * GridHeight);
+	Cells.Init(DefaultCell, NumCells);
 	PlacedBuildings.Reset();
 }
 
@@ -77,8 +86,8 @@ bool FWSFCityGrid2D::CanPlaceBuilding(
 	}
 
 	const FIntPoint RotSize = GetRotatedFootprintSize(BaseFootprintSize, RotationQuarterTurns);
-	const int32 EndX = AnchorCell.X + RotSize.X;
-	const int32 EndY = AnchorCell.Y + RotSize.Y;
+	const int64 EndX = static_cast<int64>(AnchorCell.X) + RotSize.X;
+	const int64 EndY = static_cast<int64>(AnchorCell.Y) + RotSize.Y;
 
 	if (AnchorCell.X < 0 || AnchorCell.Y < 0 || EndX > GridWidth || EndY > GridHeight)
 	{
@@ -176,8 +185,9 @@ bool FWSFCityGrid2D::RemoveBuilding(int32 BuildingInstanceId)
 		const FIntPoint RotSize = RemovedRecord.GetRotatedSize();
 		const int32 StartX = FMath::Clamp(RemovedRecord.AnchorCell.X, 0, GridWidth);
 		const int32 StartY = FMath::Clamp(RemovedRecord.AnchorCell.Y, 0, GridHeight);
-		const int32 EndX = FMath::Clamp(RemovedRecord.AnchorCell.X + RotSize.X, 0, GridWidth);
-		const int32 EndY = FMath::Clamp(RemovedRecord.AnchorCell.Y + RotSize.Y, 0, GridHeight);
+		// 外部存档中的占地记录未必经过 CanPlaceBuilding，先拓宽再相加，防止溢出后遗漏待清理格子。
+		const int64 EndX = FMath::Min<int64>(static_cast<int64>(RemovedRecord.AnchorCell.X) + RotSize.X, GridWidth);
+		const int64 EndY = FMath::Min<int64>(static_cast<int64>(RemovedRecord.AnchorCell.Y) + RotSize.Y, GridHeight);
 
 		for (int32 Y = StartY; Y < EndY; ++Y)
 		{
@@ -271,22 +281,31 @@ void FWSFCityGrid2D::QueryUniqueBuildingsAroundFootprint(
 	}
 
 	const FIntPoint RotSize = GetRotatedFootprintSize(BaseFootprintSize, RotationQuarterTurns);
-	const int32 FootMinX = AnchorCell.X;
-	const int32 FootMinY = AnchorCell.Y;
-	const int32 FootMaxX = AnchorCell.X + RotSize.X - 1;
-	const int32 FootMaxY = AnchorCell.Y + RotSize.Y - 1;
+	// 保留预览占地的原始边界。只对外扩后的搜索矩形求交，防止完全越界的区间被压缩到地图边缘。
+	const int64 FootMinX = AnchorCell.X;
+	const int64 FootMinY = AnchorCell.Y;
+	const int64 FootMaxX = FootMinX + RotSize.X - 1;
+	const int64 FootMaxY = FootMinY + RotSize.Y - 1;
+	const int64 SearchMinX = FMath::Max<int64>(FootMinX - ChebyshevRadius, 0);
+	const int64 SearchMaxX = FMath::Min<int64>(FootMaxX + ChebyshevRadius, GridWidth - 1);
+	const int64 SearchMinY = FMath::Max<int64>(FootMinY - ChebyshevRadius, 0);
+	const int64 SearchMaxY = FMath::Min<int64>(FootMaxY + ChebyshevRadius, GridHeight - 1);
+	if (SearchMinX > SearchMaxX || SearchMinY > SearchMaxY)
+	{
+		return;
+	}
 
-	const int32 SearchMinX = FMath::Clamp(FootMinX - ChebyshevRadius, 0, GridWidth - 1);
-	const int32 SearchMaxX = FMath::Clamp(FootMaxX + ChebyshevRadius, 0, GridWidth - 1);
-	const int32 SearchMinY = FMath::Clamp(FootMinY - ChebyshevRadius, 0, GridHeight - 1);
-	const int32 SearchMaxY = FMath::Clamp(FootMaxY + ChebyshevRadius, 0, GridHeight - 1);
+	// 常见的单格建筑四邻域和八邻域直接使用输出数组。不同建筑较多时，仅用哈希集合判重，
+	// 始终按首次命中的顺序写入输出，避免遍历无序容器导致邻接加成的结算顺序发生变化。
+	constexpr int32 LinearLookupLimit = 16;
+	TSet<int32> SeenIds;
 
-	for (int32 Y = SearchMinY; Y <= SearchMaxY; ++Y)
+	for (int32 Y = static_cast<int32>(SearchMinY); Y <= SearchMaxY; ++Y)
 	{
 		const bool bInsideFootY = (Y >= FootMinY && Y <= FootMaxY);
 		const int32 RowOffset = Y * GridWidth;
 
-		for (int32 X = SearchMinX; X <= SearchMaxX; ++X)
+		for (int32 X = static_cast<int32>(SearchMinX); X <= SearchMaxX; ++X)
 		{
 			const bool bInsideFootX = (X >= FootMinX && X <= FootMaxX);
 			if (bInsideFootX && bInsideFootY)
@@ -300,9 +319,24 @@ void FWSFCityGrid2D::QueryUniqueBuildingsAroundFootprint(
 			}
 
 			const int32 OccupantId = Cells[RowOffset + X].BuildingInstanceId;
-			if (OccupantId != INDEX_NONE && OccupantId != IgnoreBuildingInstanceId)
+			if (OccupantId == INDEX_NONE || OccupantId == IgnoreBuildingInstanceId)
+			{
+				continue;
+			}
+			if (OutUniqueBuildingIds.Num() < LinearLookupLimit)
 			{
 				OutUniqueBuildingIds.AddUnique(OccupantId);
+				continue;
+			}
+			if (SeenIds.IsEmpty())
+			{
+				SeenIds.Append(OutUniqueBuildingIds);
+			}
+			bool bAlreadySeen = false;
+			SeenIds.Add(OccupantId, &bAlreadySeen);
+			if (!bAlreadySeen)
+			{
+				OutUniqueBuildingIds.Add(OccupantId);
 			}
 		}
 	}

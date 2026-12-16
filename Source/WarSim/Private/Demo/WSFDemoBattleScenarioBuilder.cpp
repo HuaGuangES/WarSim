@@ -992,15 +992,15 @@ void FWSFDemoBattleScenarioBuilder::BuildBowangRiverValleyScenario(
 		SkillOverlordCleave->HitboxTrack.Add(CleaveKey);
 	}
 
-	SkillBorrowEastWind->SortTracksByTime();
-	SkillLayFireOil->SortTracksByTime();
-	SkillFreezeRiver->SortTracksByTime();
-	SkillFirebreaker->SortTracksByTime();
-	SkillBreachDamFlood->SortTracksByTime();
-	SkillRockslideBlock->SortTracksByTime();
-	SkillOverlordCleave->SortTracksByTime();
+	// 临时资产没有可跨局复用的对象名，用宿主技能标签建立稳定的装备 ID 映射。
+	for (UWSFSkillDataAsset* Skill : { SkillBorrowEastWind, SkillLayFireOil, SkillFreezeRiver,
+		SkillFirebreaker, SkillBreachDamFlood, SkillRockslideBlock, SkillOverlordCleave })
+	{
+		const FPrimaryAssetId Id(FPrimaryAssetType(UWSFSkillDataAsset::StaticClass()->GetFName()), Skill->SkillIdTag.GetTagName());
+		OutScenario.InitContext.ResolvedSkills.Add(Id, Skill);
+	}
 
-	// 5. Populate Hero Table & Participating Hero Commander Instances (2 per side = 4 commanders)
+	// 5. 创建双方武将模板及参战实例。
 	const FName RowName_LeftStrategist(TEXT("Hero_ZhugeStrategist"));
 	const FName RowName_LeftMarshal(TEXT("Hero_ZilongMarshal"));
 	const FName RowName_RightCommander(TEXT("Hero_CaoRenCommander"));

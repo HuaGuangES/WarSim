@@ -458,7 +458,7 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 			break;
 		}
 	}
-	else if (CellElem.bObscuredBySmoke)
+	else if (CellElem.IsSmokeObscured())
 	{
 		BaseColor = FMath::Lerp(BaseColor, SmokeVeilGrey, 0.55f);
 	}

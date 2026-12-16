@@ -736,12 +736,17 @@ void SWSFBattleTacticalOverlay::RefreshDynamicSkillButtonsIfNeeded()
 	{
 		if (Hero.FactionId == LeftFaction)
 		{
-			Signature ^= static_cast<uint64>(Hero.HeroId.Value + 131) * 1469598103934665603ULL;
+			Signature ^= static_cast<uint64>(GetTypeHash(Hero.HeroId)) * 1469598103934665603ULL;
 			Signature ^= static_cast<uint64>(GetTypeHash(Hero.HeroRowName)) * 1099511628211ULL;
 			Signature ^= static_cast<uint64>(Hero.Skills.Num() + 17) * 16777619ULL;
 			for (const TObjectPtr<UWSFSkillDataAsset>& SkillPtr : Hero.Skills)
 			{
-				Signature ^= static_cast<uint64>(PointerHash(SkillPtr.Get())) * 2654435761ULL;
+				// 槽位换序或规则热改时同步刷新按钮，重复技能不能互相抵消。
+				Signature = (Signature ^ PointerHash(SkillPtr.Get())) * 1099511628211ULL;
+				if (SkillPtr)
+				{
+					Signature = (Signature ^ static_cast<uint64>(Sim.IsSkillAllowedInPhase(*SkillPtr, Phase))) * 1099511628211ULL;
+				}
 			}
 		}
 	}
@@ -753,8 +758,6 @@ void SWSFBattleTacticalOverlay::RefreshDynamicSkillButtonsIfNeeded()
 
 	CachedSkillListSignature = Signature;
 	CachedSkillPhase = Phase;
-
-	const UWSFBattleRuleConfig* RuleConfig = Sim.GetRuleConfig();
 
 	if (PreBattleSkillsContainer.IsValid())
 	{
@@ -774,26 +777,7 @@ void SWSFBattleTacticalOverlay::RefreshDynamicSkillButtonsIfNeeded()
 					continue;
 				}
 
-				bool bAllowedPreBattle = false;
-				if (RuleConfig && !RuleConfig->PreBattleAllowedSkillCategories.IsEmpty() && Skill->SkillCategoryTag.IsValid())
-				{
-					bAllowedPreBattle = RuleConfig->IsSkillCategoryAllowedInPhase(EWSFBattlePhase::PreBattleDeployment, Skill->SkillCategoryTag);
-				}
-				else if (Skill->SkillCategoryTag.MatchesTag(WSFTags::Skill::Category::AdvisorStratagem)
-					|| (!Skill->AllowedPhaseTags.IsEmpty() && Skill->IsAllowedInPhase(WSFTags::Phase::PreBattle)))
-				{
-					bAllowedPreBattle = true;
-				}
-				else
-				{
-					const FString CatStr = Skill->SkillCategoryTag.ToString();
-					bAllowedPreBattle = CatStr.Contains(TEXT("Advisor"), ESearchCase::IgnoreCase)
-						|| CatStr.Contains(TEXT("Stratagem"), ESearchCase::IgnoreCase)
-						|| CatStr.Contains(TEXT("PreBattle"), ESearchCase::IgnoreCase)
-						|| Skill->AllowedPhaseTags.ToString().Contains(TEXT("PreBattle"), ESearchCase::IgnoreCase);
-				}
-
-				if (!bAllowedPreBattle)
+				if (!Sim.IsSkillAllowedInPhase(*Skill, EWSFBattlePhase::PreBattleDeployment))
 				{
 					continue;
 				}
@@ -851,12 +835,9 @@ void SWSFBattleTacticalOverlay::RefreshDynamicSkillButtonsIfNeeded()
 					continue;
 				}
 
-				if (RuleConfig && !RuleConfig->CombatAllowedSkillCategories.IsEmpty() && Skill->SkillCategoryTag.IsValid())
+				if (!Sim.IsSkillAllowedInPhase(*Skill, EWSFBattlePhase::CombatActive))
 				{
-					if (!RuleConfig->IsSkillCategoryAllowedInPhase(EWSFBattlePhase::CombatActive, Skill->SkillCategoryTag))
-					{
-						continue;
-					}
+					continue;
 				}
 
 				const FWSFHeroId CapturedHeroId = Hero.HeroId;

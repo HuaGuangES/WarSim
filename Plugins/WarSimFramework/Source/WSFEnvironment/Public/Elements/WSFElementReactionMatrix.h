@@ -14,8 +14,8 @@
 #include "WSFElementReactionMatrix.generated.h"
 
 /**
- * Default physical surface element indices stored in FWSFCellElementState::ElementIndex.
- * Indices >= 5 remain open for project-specific custom element definitions.
+ * 单格地表元素的内置编号，存入 FWSFCellElementState::ElementIndex。
+ * 编号 5 及以上预留给宿主自定义元素。
  */
 UENUM(BlueprintType)
 enum class EWSFBuiltinElementType : uint8
@@ -28,56 +28,56 @@ enum class EWSFBuiltinElementType : uint8
 };
 
 /**
- * Single data-driven rule defining an elemental surface/terrain reaction.
+ * 单条反应规则，由施加元素和目标地表共同决定反应结果。
  */
 USTRUCT(BlueprintType)
 struct WSFENVIRONMENT_API FWSFElementReactionRule
 {
 	GENERATED_BODY()
 
-	/** Element tag applied to the cell (e.g. WSF.Element.Fire, WSF.Element.FreezeIce, WSF.Element.WaterFlood). */
+	/** 施加到目标格的元素标签。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|ElementReaction")
 	FGameplayTag IncomingElementTag;
 
-	/** Existing surface element or terrain tag on the target cell. */
+	/** 目标格已有元素或地形的标签。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|ElementReaction")
 	FGameplayTag TargetSurfaceOrTerrainTag;
 
-	/** Resulting element tag placed onto the cell after the reaction triggers. */
+	/** 反应后的地表元素。留空时可单独生成限时烟幕。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|ElementReaction")
 	FGameplayTag ResultingElementTag;
 
-	/** Duration of the resulting elemental state in 5Hz environment ticks. */
+	/** 结果元素或独立烟幕的持续时间，单位为 5Hz 环境刻。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|ElementReaction", meta = (ClampMin = "0"))
 	int32 ResultDurationTicks = 50;
 
-	/** Immediate AoE damage dealt to units on the reacting cell. */
+	/** 反应格内单位受到的即时范围伤害配置。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|ElementReaction")
 	float InstantDamage = 0.0f;
 
-	/** Immediate morale shock inflicted on units caught in the reaction. */
+	/** 反应格内单位受到的即时士气冲击配置。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|ElementReaction")
 	float MoraleShock = 0.0f;
 
-	/** True if the reaction produces dense smoke/steam blocking line of sight. */
+	/** 反应是否产生阻挡视线的浓烟或蒸汽。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|ElementReaction")
 	bool bCreatesSmokeOcclusion = false;
 
-	/** True if the reaction freezes shallow water into passable ice. */
+	/** 是否将浅水冻结成可通行冰面。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|ElementReaction")
 	bool bFreezesWater = false;
 
-	/** True if the reaction shatters frozen ice surfaces back into water. */
+	/** 是否打破现有冰面并恢复液态水。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|ElementReaction")
 	bool bBreaksFrozenIce = false;
 
-	/** True if burning out transitions the cell to inert scorched earth. */
+	/** 燃尽后是否留下不可复燃的焦土。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|ElementReaction")
 	bool bScorchesTerrainOnBurnout = false;
 };
 
 /**
- * Data-driven lookup matrix of elemental reaction rules for battlefield cellular automata.
+ * 按施加元素与目标标签查找地表反应规则。
  */
 UCLASS(BlueprintType)
 class WSFENVIRONMENT_API UWSFElementReactionMatrix : public UPrimaryDataAsset
@@ -90,57 +90,68 @@ public:
 
 public:
 	/**
-	 * Finds the matching reaction rule for IncomingTag against TargetTag.
-	 * Prefers an exact tag pair match before falling back to hierarchical GameplayTag matching.
+	 * 优先精确匹配两个标签，再按标签层级匹配。
+	 * 同一优先级按配置顺序返回首条命中规则。
 	 */
 	const FWSFElementReactionRule* FindMatchingRule(const FGameplayTag& IncomingTag, const FGameplayTag& TargetTag) const;
+
+	/** 宿主原始标签优先于内置编号。每一层先匹配已有元素，再回退到地形，只返回一条规则。 */
+	const FWSFElementReactionRule* FindCellRule(
+		FGameplayTag SourceTag, FGameplayTag BuiltinTag, const FWSFCellElementState& Elem,
+		const UWSFTerrainProfile* Terrain) const;
 };
 
 /**
- * Step parameters for the 5Hz physical/elemental surface cellular automata sub-solver.
+ * 地表元素单步演算参数。
  */
 USTRUCT(BlueprintType)
 struct WSFENVIRONMENT_API FWSFElementalStepParams
 {
 	GENERATED_BODY()
 
-	/** Multiplicative fire spread boost along the downwind vector at full gale strength. */
+	/** 施加反应时由模拟器同步水文上限。 */
+	float MaxFreezableDepth = 140.0f;
+
+	/** 满风力下正顺风传播的额外倍率。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Elements", meta = (ClampMin = "0.0"))
 	float DownwindFireSpreadBoost = 2.5f;
 
-	/** Minimum water column depth (cm) that extinguishes active Fire into DenseSmoke steam. */
+	/** 灭火水深阈值（厘米）。经环境模拟器调用时取自水文配置。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Elements", meta = (ClampMin = "0.0"))
 	float FireQuenchWaterDepth = 25.0f;
 
-	/** Duration in 5Hz ticks of DenseSmoke steam produced when floodwater quenches active Fire. */
+	/** 水火反应生成的蒸汽持续刻数，最少一刻。 */
 	UPROPERTY(EditAnywhere, Category = "WSF|Elements")
 	uint16 QuenchSteamTicks = 20;
 };
 
-/**
- * Decoupled 5Hz elemental surface cellular automata sub-solver (Fire, Oil, Smoke/Steam, MudBog, ScorchedInert).
- * Owns a reusable scratch buffer to prevent single-tick cascade artifacts with zero per-step heap allocations.
- */
+/** 单格即时反应。仅传递格号和数值，单位伤亡与士气由上层结算。 */
+struct FWSFElementReactionEvent
+{
+	int32 CellIndex;
+	float InstantDamage;
+	float MoraleShock;
+};
+
+/** 地表元素求解器。先读取步初邻域，再衰减本格状态，最后统一提交点火请求。 */
 class WSFENVIRONMENT_API FWSFElementalSurfaceSolver
 {
 public:
-	/** Pre-allocates the double-buffered next-element ignition scratch array for NumCells cells. */
+	/** 预分配每格一个字节的点火缓冲，供后续环境步复用。 */
 	void ReserveBuffers(int32 NumCells);
 
-	/**
-	 * Resolves a surface element GameplayTag to its compact uint8 ElementIndex.
-	 * Checks canonical WSFTags::Element::* first, with clean keyword fallback for custom sub-tags.
-	 */
+	/** 优先匹配原生标签，再兼容自定义子标签。 */
 	static uint8 ResolveElementTagToIndex(const FGameplayTag& ElementTag);
 
-	/** Maps a built-in element enum value back to its canonical WSFTags::Element::* tag. */
+	/** 将内置元素还原为反应矩阵使用的原生标签。 */
 	static FGameplayTag ResolveBuiltinElementToTag(EWSFBuiltinElementType Element);
 
-	/**
-	 * Applies an elemental surface state across a circular disc, evaluating optional UWSFElementReactionMatrix
-	 * rules and strictly enforcing bScorchedInert fire-restraint rules.
-	 * Returns true if at least one cell's elemental state was modified.
-	 */
+	/** 统一提交矩阵规则。按格号顺序追加即时事件，未配置单位效果时不写事件。 */
+	static bool ApplyReaction(
+		FWSFCellElementState& Elem, int32 CellIndex, float Depth, const FWSFElementalStepParams& Params,
+		const FWSFElementReactionRule& Rule, int32 FallbackTicks, TArray<FWSFElementReactionEvent>* OutEvents);
+
+	/** 圆形区域即时反应。调用方传入与周期演算相同的灭火参数，独立求解时使用默认值。 */
 	static bool ApplySurfaceElementCircle(
 		const FWSFBattleField25D& Field,
 		TConstArrayView<float> WaterDepthCells,
@@ -150,15 +161,12 @@ public:
 		EWSFBuiltinElementType Element,
 		int32 DurationTicks,
 		const UWSFElementReactionMatrix* ReactionMatrix = nullptr,
-		TConstArrayView<TObjectPtr<UWSFTerrainProfile>> TerrainPalette = {});
+		TConstArrayView<TObjectPtr<UWSFTerrainProfile>> TerrainPalette = {},
+		const FWSFElementalStepParams& Params = FWSFElementalStepParams(),
+		TArray<FWSFElementReactionEvent>* OutEvents = nullptr,
+		FGameplayTag SourceTag = FGameplayTag());
 
-	/**
-	 * Advances one 5Hz elemental cellular automata step:
-	 * - Water quenches Fire into DenseSmoke steam
-	 * - Heavy rain accelerates Fire decay & softens dry low-ground into MudBog
-	 * - Wind-biased 8-neighbor Fire spread across FlammableOil & bFlammable terrain profiles
-	 * - Fuel burnout permanently marks cells bScorchedInert = 1 for historical-tactical restraint
-	 */
+	/** 推进一刻水火反应、雨天地表软化、顺风蔓延和燃料消耗，分别报告表现与导航变化。 */
 	void StepElementalAutomata(
 		const FWSFBattleField25D& Field,
 		TConstArrayView<float> WaterDepthCells,
@@ -171,6 +179,6 @@ public:
 		bool& bOutTopologyChanged);
 
 private:
-	/** Double-buffered queued ignition states preventing unbounded single-tick map-wide cascades. */
+	/** 待点火类型（0 无、1 地表、2 火油）。同一目标有多个来源时优先保留火油。 */
 	TArray<uint8> ScratchNextElementBuffer;
 };

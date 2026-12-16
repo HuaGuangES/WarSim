@@ -4,6 +4,7 @@
 #include "Determinism/WSFFloatDeterminism.h"
 
 #include "Engine/World.h"
+#include "Engine/AssetManager.h"
 #include "Stats/Stats.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFBattleWorldSubsystem)
@@ -45,7 +46,7 @@ TStatId UWSFBattleWorldSubsystem::GetStatId() const
 	RETURN_QUICK_DECLARE_CYCLE_STAT(UWSFBattleWorldSubsystem, STATGROUP_Tickables);
 }
 
-void UWSFBattleWorldSubsystem::StartNewBattleSession(
+bool UWSFBattleWorldSubsystem::StartNewBattleSession(
 	const FWSFBattleInitContext& InContext,
 	const FWSFBattleField25D& InField,
 	const TMap<FName, FWSFTroopTableRow>& InTroopTable,
@@ -63,6 +64,23 @@ void UWSFBattleWorldSubsystem::StartNewBattleSession(
 		EffectiveContext.RuleConfigOverride = FallbackRuleConfig;
 	}
 
+	// 宿主预载结果优先。只在会话准备阶段补齐缺项，同一 ID 最多尝试一次。
+	for (const FWSFHeroInstance& Hero : EffectiveContext.ParticipatingHeroes)
+	{
+		for (const FPrimaryAssetId& Id : Hero.EquippedSkillIds)
+		{
+			if (Id.IsValid() && !EffectiveContext.ResolvedSkills.Contains(Id))
+			{
+				const FSoftObjectPath Path = UAssetManager::Get().GetPrimaryAssetPath(Id);
+				EffectiveContext.ResolvedSkills.Add(Id, Path.IsValid() ? Cast<UWSFSkillDataAsset>(Path.TryLoad()) : nullptr);
+			}
+		}
+	}
+	if (!Simulation.InitializeBattle(EffectiveContext, InField, InTroopTable, InHeroTable, InReactionMatrix))
+	{
+		return false;
+	}
+
 	StepAccumulator.Reset(1.0f / 30.0f);
 	UserTimeScale = 1.0f;
 	bIsAimingSlowMo = false;
@@ -70,9 +88,9 @@ void UWSFBattleWorldSubsystem::StartNewBattleSession(
 	bHasActiveSession = true;
 	bBroadcastedFinish = false;
 
-	Simulation.InitializeBattle(EffectiveContext, InField, InTroopTable, InHeroTable, InReactionMatrix);
 	SyncAccumulatorTimeScale();
 	OnBattlePhaseChanged.Broadcast(Simulation.GetPhase());
+	return true;
 }
 
 bool UWSFBattleWorldSubsystem::BeginCombatPhase()

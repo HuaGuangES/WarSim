@@ -21,7 +21,6 @@ namespace WSFBattleSimInternal
 	inline constexpr float DefaultMaxClimbDelta = 150.0f;
 	/** 连续高打低战术优势的基准高差单位（每高出 200cm 折算为 1 档连续高地加成）。 */
 	inline constexpr float HighGroundElevationUnitCm = 200.0f;
-	inline constexpr float DeepWaterImpassableDepth = 120.0f;
 	inline constexpr float ProjectileGravityZ = 980.0f;
 	inline constexpr float EnvAutomataIntervalSeconds = 0.2f; // 5Hz natural physics step
 	inline constexpr float FlowFieldRefreshIntervalSeconds = 0.5f;
@@ -334,64 +333,6 @@ namespace WSFBattleSimInternal
 		}
 
 		return EWSFHeroAttributeSemantic::Unmapped;
-	}
-
-	inline bool DoesPhaseTagMatchBattlePhase(const FGameplayTag& AllowedTag, EWSFBattlePhase Phase)
-	{
-		if (!AllowedTag.IsValid())
-		{
-			return false;
-		}
-
-		switch (Phase)
-		{
-		case EWSFBattlePhase::PreBattleDeployment:
-		{
-			if (AllowedTag.MatchesTag(WSFTags::Phase::PreBattle))
-			{
-				return true;
-			}
-			if (AllowedTag.MatchesTag(WSFTags::Phase::CombatActive)
-				|| AllowedTag.MatchesTag(WSFTags::Phase::Pursuit))
-			{
-				return false;
-			}
-			return CustomTagContainsKeywordFallback(AllowedTag, TEXT("PreBattle"))
-				|| CustomTagContainsKeywordFallback(AllowedTag, TEXT("Deployment"));
-		}
-
-		case EWSFBattlePhase::CombatActive:
-		{
-			if (AllowedTag.MatchesTag(WSFTags::Phase::CombatActive))
-			{
-				return true;
-			}
-			if (AllowedTag.MatchesTag(WSFTags::Phase::PreBattle)
-				|| AllowedTag.MatchesTag(WSFTags::Phase::Pursuit))
-			{
-				return false;
-			}
-			return CustomTagContainsKeywordFallback(AllowedTag, TEXT("Combat"))
-				|| CustomTagContainsKeywordFallback(AllowedTag, TEXT("Active"));
-		}
-
-		case EWSFBattlePhase::Pursuit:
-		{
-			if (AllowedTag.MatchesTag(WSFTags::Phase::Pursuit))
-			{
-				return true;
-			}
-			if (AllowedTag.MatchesTag(WSFTags::Phase::PreBattle)
-				|| AllowedTag.MatchesTag(WSFTags::Phase::CombatActive))
-			{
-				return false;
-			}
-			return CustomTagContainsKeywordFallback(AllowedTag, TEXT("Pursuit"));
-		}
-
-		default:
-			return false;
-		}
 	}
 
 	inline bool IsAdvisorStratagemSkillCategory(const FGameplayTag& CategoryTag)

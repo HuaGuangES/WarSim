@@ -13,9 +13,7 @@
 class UMaterialInterface;
 class UStaticMesh;
 
-/**
- * Ballistic trajectory classification for troop attacks.
- */
+/** 兵种的弹道类型。 */
 UENUM(BlueprintType)
 enum class EWSFProjectileTrajectory : uint8
 {
@@ -24,10 +22,7 @@ enum class EWSFProjectileTrajectory : uint8
 	ParabolicArc UMETA(DisplayName = "Parabolic Arc (Bow / Siege)")
 };
 
-/**
- * Lightweight visual asset descriptor for Vertex Animation Texture (VAT) troop rendering.
- * Keeps data schema decoupled from heavy mesh/material hard references.
- */
+/** 兵种表现资源。顶点动画纹理、模型与材质均按需加载。 */
 UCLASS(BlueprintType)
 class WSFUNIT_API UWSFTroopVisualAsset : public UPrimaryDataAsset
 {
@@ -44,9 +39,7 @@ public:
 	float MeshScale = 1.0f;
 };
 
-/**
- * DataTable row defining a genre-agnostic troop archetype's combat, physics, and formation stats.
- */
+/** 兵种数据表行，统一定义战斗、物理及阵型参数。 */
 USTRUCT(BlueprintType)
 struct WSFUNIT_API FWSFTroopTableRow : public FTableRowBase
 {
@@ -55,11 +48,11 @@ struct WSFUNIT_API FWSFTroopTableRow : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Identity")
 	FText DisplayName;
 
-	/** Archetype tag (e.g. Troop.Infantry, Troop.Spear, Troop.Cavalry, Troop.Archer, Troop.Siege). */
+	/** 兵种类别，供克制关系与战术规则查询。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Identity")
 	FGameplayTag TroopCategoryTag;
 
-	/** Movement classification tag used for terrain traversal cost lookups. */
+	/** 移动类型，供导航查询地形代价。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Movement")
 	FGameplayTag MovementTypeTag;
 
@@ -85,11 +78,11 @@ struct WSFUNIT_API FWSFTroopTableRow : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Physics", meta = (ClampMin = "1.0"))
 	float CollisionRadius = 40.0f;
 
-	/** Physical collision mass used in crowd pushing and impact resolution. */
+	/** 单位质量，用于群体推挤及冲量结算。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Physics", meta = (ClampMin = "1.0"))
 	float UnitMass = 80.0f;
 
-	/** Mass multiplier applied when holding formation / bracing against cavalry charges. */
+	/** 结阵抵御冲击时的质量倍率。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Physics", meta = (ClampMin = "1.0"))
 	float BracingMassMultiplier = 3.0f;
 
@@ -120,17 +113,22 @@ struct WSFUNIT_API FWSFTroopTableRow : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Morale", meta = (ClampMin = "1.0"))
 	float BaseMorale = 100.0f;
 
+	/** 自身夜视半径。为零时只能借助外部照明发现远程目标。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Vision", meta = (ClampMin = "0.0"))
 	float NightVisionRadius = 800.0f;
 
-	/** True if soldiers carry dynamic torches acting as night illumination sources. */
+	/** 夜战是否携带照亮周边的火把。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Vision")
 	bool bCarriesTorchAtNight = false;
 
-	/** Troop category tags against which this unit receives counter-bonus damage. */
+	/** 本兵种攻击这些类别的目标时获得克制加成。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Combat")
 	FGameplayTagContainer CounterBonusTargets;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Visual")
 	TSoftObjectPtr<UWSFTroopVisualAsset> VisualAsset;
+
+	/** 导表和动态增援使用同一组数值边界。只有越界或非有限字段才会被修正。 */
+	void NormalizeParameters(TArray<FString>* OutInvalidFields = nullptr);
+	virtual void OnPostDataImport(const UDataTable* InDataTable, FName InRowName, TArray<FString>& OutCollectedImportProblems) override;
 };

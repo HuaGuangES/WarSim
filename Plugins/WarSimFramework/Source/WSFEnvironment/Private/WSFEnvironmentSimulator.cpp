@@ -13,6 +13,7 @@ void FWSFEnvironmentSimulator::ReserveBuffers(int32 NumCells)
 	const int32 SafeCells = FMath::Max(0, NumCells);
 	WaterDepthCells.Reset();
 	WaterDepthCells.SetNumZeroed(SafeCells);
+	++LightSourceRevision;
 	ElementCells.Reset();
 	ElementCells.SetNum(SafeCells);
 	CellHazardCosts.Reset();
@@ -32,6 +33,7 @@ void FWSFEnvironmentSimulator::EnsureSized(int32 NumCells)
 	if (ElementCells.Num() != SafeCells)
 	{
 		ElementCells.SetNum(SafeCells);
+		++LightSourceRevision;
 	}
 	if (CellHazardCosts.Num() != SafeCells)
 	{
@@ -136,54 +138,7 @@ bool FWSFEnvironmentSimulator::SetWaterDamRect(
 	FVector2f WorldMax,
 	bool bIntact)
 {
-	if (!Field.IsValidGrid())
-	{
-		return false;
-	}
-	EnsureSized(Field.GetNumCells());
-
-	const FVector2f ActualMin(FMath::Min(WorldMin.X, WorldMax.X), FMath::Min(WorldMin.Y, WorldMax.Y));
-	const FVector2f ActualMax(FMath::Max(WorldMin.X, WorldMax.X), FMath::Max(WorldMin.Y, WorldMax.Y));
-	const FVector2f GridMaxWorld(
-		Field.Origin2D.X + static_cast<float>(Field.GridWidth) * Field.CellSize,
-		Field.Origin2D.Y + static_cast<float>(Field.GridHeight) * Field.CellSize);
-	if (ActualMax.X < Field.Origin2D.X || ActualMax.Y < Field.Origin2D.Y || ActualMin.X > GridMaxWorld.X || ActualMin.Y > GridMaxWorld.Y)
-	{
-		return false;
-	}
-
-	const float InvCell = 1.0f / Field.CellSize;
-	const FIntPoint MinCell = Field.WorldToCell(ActualMin);
-	const FIntPoint MaxCell(
-		(ActualMax.X > ActualMin.X) ? (FMath::CeilToInt((ActualMax.X - Field.Origin2D.X) * InvCell) - 1) : MinCell.X,
-		(ActualMax.Y > ActualMin.Y) ? (FMath::CeilToInt((ActualMax.Y - Field.Origin2D.Y) * InvCell) - 1) : MinCell.Y);
-
-	const int32 X0 = FMath::Clamp(MinCell.X, 0, Field.GridWidth - 1);
-	const int32 X1 = FMath::Clamp(MaxCell.X, 0, Field.GridWidth - 1);
-	const int32 Y0 = FMath::Clamp(MinCell.Y, 0, Field.GridHeight - 1);
-	const int32 Y1 = FMath::Clamp(MaxCell.Y, 0, Field.GridHeight - 1);
-
-	const uint8 TargetBit = bIntact ? 1u : 0u;
-	bool bChanged = false;
-	for (int32 Y = Y0; Y <= Y1; ++Y)
-	{
-		const int32 RowOff = Y * Field.GridWidth;
-		for (int32 X = X0; X <= X1; ++X)
-		{
-			FWSFCellElementState& Elem = ElementCells[RowOff + X];
-			if (Elem.bWaterDamBarrier != TargetBit)
-			{
-				Elem.bWaterDamBarrier = TargetBit;
-				bChanged = true;
-			}
-		}
-	}
-
-	if (bChanged)
-	{
-		RefreshHazardCosts(Field);
-	}
-	return bChanged;
+	return SetHydraulicRect(Field, WorldMin, WorldMax, bIntact, true);
 }
 
 bool FWSFEnvironmentSimulator::SetHydraulicWallRect(
@@ -192,45 +147,61 @@ bool FWSFEnvironmentSimulator::SetHydraulicWallRect(
 	FVector2f WorldMax,
 	bool bWall)
 {
+	return SetHydraulicRect(Field, WorldMin, WorldMax, bWall, false);
+}
+
+bool FWSFEnvironmentSimulator::SetHydraulicRect(
+	const FWSFBattleField25D& Field,
+	FVector2f A,
+	FVector2f B,
+	bool bEnabled,
+	bool bDam)
+{
 	if (!Field.IsValidGrid())
 	{
 		return false;
 	}
-	EnsureSized(Field.GetNumCells());
 
-	const FVector2f ActualMin(FMath::Min(WorldMin.X, WorldMax.X), FMath::Min(WorldMin.Y, WorldMax.Y));
-	const FVector2f ActualMax(FMath::Max(WorldMin.X, WorldMax.X), FMath::Max(WorldMin.Y, WorldMax.Y));
-	const FVector2f GridMaxWorld(
-		Field.Origin2D.X + static_cast<float>(Field.GridWidth) * Field.CellSize,
-		Field.Origin2D.Y + static_cast<float>(Field.GridHeight) * Field.CellSize);
-	if (ActualMax.X < Field.Origin2D.X || ActualMax.Y < Field.Origin2D.Y || ActualMin.X > GridMaxWorld.X || ActualMin.Y > GridMaxWorld.Y)
+	// 先求世界坐标交集，再换算格号。直接夹紧两端会把场外相切的矩形压成边缘一格。
+	auto ClipAxis = [&Field](float Start, float End, float Origin, int32 Count, int32& First, int32& Last)
+	{
+		const float Limit = Origin + Count * Field.CellSize;
+		const float Lower = FMath::Max(Origin, FMath::Min(Start, End));
+		const float Upper = FMath::Min(Limit, FMath::Max(Start, End));
+		if (Start == End ? (Start < Origin || Start >= Limit) : (Lower >= Upper))
+		{
+			return false;
+		}
+
+		First = FMath::Clamp(FMath::FloorToInt((Lower - Origin) / Field.CellSize), 0, Count - 1);
+		Last = FMath::Clamp(FMath::CeilToInt((Upper - Origin) / Field.CellSize) - 1, First, Count - 1);
+		return true;
+	};
+
+	FIntPoint First;
+	FIntPoint Last;
+	if (!ClipAxis(A.X, B.X, Field.Origin2D.X, Field.GridWidth, First.X, Last.X)
+		|| !ClipAxis(A.Y, B.Y, Field.Origin2D.Y, Field.GridHeight, First.Y, Last.Y))
 	{
 		return false;
 	}
 
-	const float InvCell = 1.0f / Field.CellSize;
-	const FIntPoint MinCell = Field.WorldToCell(ActualMin);
-	const FIntPoint MaxCell(
-		(ActualMax.X > ActualMin.X) ? (FMath::CeilToInt((ActualMax.X - Field.Origin2D.X) * InvCell) - 1) : MinCell.X,
-		(ActualMax.Y > ActualMin.Y) ? (FMath::CeilToInt((ActualMax.Y - Field.Origin2D.Y) * InvCell) - 1) : MinCell.Y);
-
-	const int32 X0 = FMath::Clamp(MinCell.X, 0, Field.GridWidth - 1);
-	const int32 X1 = FMath::Clamp(MaxCell.X, 0, Field.GridWidth - 1);
-	const int32 Y0 = FMath::Clamp(MinCell.Y, 0, Field.GridHeight - 1);
-	const int32 Y1 = FMath::Clamp(MaxCell.Y, 0, Field.GridHeight - 1);
-
-	const uint8 TargetBit = bWall ? 1u : 0u;
+	EnsureSized(Field.GetNumCells());
 	bool bChanged = false;
-	for (int32 Y = Y0; Y <= Y1; ++Y)
+	for (int32 Y = First.Y; Y <= Last.Y; ++Y)
 	{
-		const int32 RowOff = Y * Field.GridWidth;
-		for (int32 X = X0; X <= X1; ++X)
+		for (int32 X = First.X; X <= Last.X; ++X)
 		{
-			FWSFCellElementState& Elem = ElementCells[RowOff + X];
-			if (Elem.bHydraulicWall != TargetBit)
+			FWSFCellElementState& Elem = ElementCells[Field.GetCellIndex(X, Y)];
+			if (bDam)
 			{
-				Elem.bHydraulicWall = TargetBit;
-				bChanged = true;
+				bChanged |= Elem.bWaterDamBarrier != bEnabled;
+				Elem.bWaterDamBarrier = bEnabled;
+			}
+			else
+			{
+				bChanged |= Elem.bHydraulicWall != bEnabled;
+				Elem.bHydraulicWall = bEnabled;
 			}
 		}
 	}
@@ -253,7 +224,12 @@ void FWSFEnvironmentSimulator::SetStaticLightSource(
 		return;
 	}
 	EnsureSized(Field.GetNumCells());
-	ElementCells[Field.GetCellIndex(CellX, CellY)].bStaticLightSource = bEnabled ? 1u : 0u;
+	FWSFCellElementState& Elem = ElementCells[Field.GetCellIndex(CellX, CellY)];
+	if (Elem.bStaticLightSource != bEnabled)
+	{
+		Elem.bStaticLightSource = bEnabled;
+		++LightSourceRevision;
+	}
 }
 
 FWSFEnvironmentStepResult FWSFEnvironmentSimulator::Step5Hz(
@@ -284,7 +260,8 @@ FWSFEnvironmentStepResult FWSFEnvironmentSimulator::Step5Hz(
 			EnvState,
 			HydrologyConfig,
 			bHydroVisualChanged,
-			bHydroTopologyChanged);
+			bHydroTopologyChanged,
+			DefaultDeepWaterThreshold);
 
 		Result.bVisualChanged |= bHydroVisualChanged;
 		Result.bTopologyChanged |= bHydroTopologyChanged;
@@ -292,9 +269,8 @@ FWSFEnvironmentStepResult FWSFEnvironmentSimulator::Step5Hz(
 
 	if (Toggles.bEnableElements)
 	{
-		FWSFElementalStepParams StepParams = ElementalParams;
+		FWSFElementalStepParams StepParams = GetElementalStepParams();
 		StepParams.DownwindFireSpreadBoost = DownwindFireSpreadBoost;
-		StepParams.FireQuenchWaterDepth = HydrologyConfig.FireQuenchWaterDepth;
 
 		bool bElemVisualChanged = false;
 		bool bElemTopologyChanged = false;

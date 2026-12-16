@@ -70,6 +70,14 @@ namespace
 			}
 		}
 
+		virtual void PlayHeroSkillAnimation(const FWSFHeroId& HeroId, const FWSFSkillAnimTrackKey& Key) override
+		{
+			if (OwnerCrowdActor.IsValid())
+			{
+				OwnerCrowdActor->PlayBuiltinSkillAnimation(HeroId, Key.PlayRate);
+			}
+		}
+
 		virtual void ResetBackend() override
 		{
 			if (OwnerCrowdActor.IsValid())
@@ -214,10 +222,38 @@ void AWSFBattleCrowdRendererActor::BeginPlay()
 	SetActorLocation(FVector::ZeroVector);
 	SetActorRotation(FRotator::ZeroRotator);
 	EnsureDefaultRenderBackend();
+	if (UWSFBattleWorldSubsystem* Subsystem = GetWorld()->GetSubsystem<UWSFBattleWorldSubsystem>())
+	{
+		// 逐次接收通知，不依赖渲染帧轮询，避免同一渲染帧内的多个逻辑步漏播。
+		Subsystem->GetSimulation().OnSkillAnimation.AddWeakLambda(this, [this](FWSFHeroId Id, const FWSFSkillAnimTrackKey& Key)
+		{
+			if (ActiveRenderBackend.IsValid())
+			{
+				ActiveRenderBackend->PlayHeroSkillAnimation(Id, Key);
+			}
+		});
+		Subsystem->OnBattlePhaseChanged.AddWeakLambda(this, [this](EWSFBattlePhase Phase)
+		{
+			if (Phase == EWSFBattlePhase::PreBattleDeployment)
+			{
+				SkillPoses.Reset();
+			}
+		});
+	}
+}
+
+void AWSFBattleCrowdRendererActor::PlayBuiltinSkillAnimation(const FWSFHeroId& HeroId, float PlayRate)
+{
+	SkillPoses.Add(HeroId, FSkillPose{ AnimClockSeconds, PlayRate });
 }
 
 void AWSFBattleCrowdRendererActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (UWSFBattleWorldSubsystem* Subsystem = GetWorld()->GetSubsystem<UWSFBattleWorldSubsystem>())
+	{
+		Subsystem->GetSimulation().OnSkillAnimation.RemoveAll(this);
+		Subsystem->OnBattlePhaseChanged.RemoveAll(this);
+	}
 	if (ActiveRenderBackend.IsValid())
 	{
 		ActiveRenderBackend->ResetBackend();
@@ -395,6 +431,7 @@ void AWSFBattleCrowdRendererActor::SyncISMTransforms(
 
 void AWSFBattleCrowdRendererActor::ClearAllISMs()
 {
+	SkillPoses.Reset();
 	const TArray<FTransform> Empty;
 	SyncISMTransforms(LeftInfantryISM, Empty);
 	SyncISMTransforms(RightInfantryISM, Empty);
@@ -477,7 +514,7 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 		const FWSFSquadRuntime* ParentSquad = Squads.IsValidIndex(SquadIdx) ? &Squads[SquadIdx] : nullptr;
 
 		// 以当前逻辑位置查询夜间视野，插值只用于渲染，防止目标经过光照边缘时闪烁。
-		if (bIsNight && !bIsLeftSide && !Simulation.IsPositionVisibleToFaction(Units.Pos2D[UnitIdx], LeftFaction))
+		if ((bIsNight || Simulation.IsDayVisionLimited()) && !bIsLeftSide && !Simulation.IsPositionVisibleToFaction(Units.Pos2D[UnitIdx], LeftFaction))
 		{
 			continue;
 		}
@@ -506,6 +543,20 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 			else if (State == EWSFUnitAnimState::Stagger)
 			{
 				HeroPitch = 15.0f;
+			}
+
+			const FWSFHeroId Id = Simulation.GetHeroes()[Units.HeroRuntimeIndex[UnitIdx]].HeroId;
+			if (const FSkillPose* Pose = SkillPoses.Find(Id))
+			{
+				const float Progress = (AnimClockSeconds - Pose->StartSeconds) * Pose->PlayRate / 0.35f;
+				if (Progress >= 1.0f)
+				{
+					SkillPoses.Remove(Id);
+				}
+				else if (State != EWSFUnitAnimState::Stagger)
+				{
+					HeroPitch = -28.0f * FMath::Sin(UE_PI * Progress);
+				}
 			}
 
 			// Heroic Warhorse Base
@@ -797,7 +848,7 @@ void AWSFBattleCrowdRendererActor::RenderSquadBanners(const FWSFBattleSimulation
 		}
 
 		const bool bIsLeftSide = (Squad.FactionId == LeftFaction);
-		if (bIsNight && !bIsLeftSide && !Squad.bVisibleToEnemy)
+		if ((bIsNight || Simulation.IsDayVisionLimited()) && !bIsLeftSide && !Squad.bVisibleToEnemy)
 		{
 			continue;
 		}

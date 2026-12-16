@@ -9,7 +9,7 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 namespace WSFBattleFormationInternal
 {
-	/** Builds compact rectangular phalanx ranks with Local +X as front rank and Local +Y as right flank. */
+	/** 紧密方阵，以局部 +X 为前方，+Y 为右翼。 */
 	static void BuildCloseLineSlots(int32 TotalSlotsNeeded, float BaseSpacing, TArray<FVector2f>& OutOffsets)
 	{
 		const float Spacing = 1.0f * BaseSpacing;
@@ -30,7 +30,7 @@ namespace WSFBattleFormationInternal
 		}
 	}
 
-	/** Builds a V-shaped assault chevron tapering backward from the front spearhead (+X) with zeroed X centroid. */
+	/** 锋矢阵从 +X 方向的尖端逐排展开，沿纵轴校正重心。 */
 	static void BuildChargeWedgeSlots(int32 TotalSlotsNeeded, float BaseSpacing, TArray<FVector2f>& OutOffsets)
 	{
 		const float Spacing = 0.95f * BaseSpacing;
@@ -60,7 +60,7 @@ namespace WSFBattleFormationInternal
 
 		if (!OutOffsets.IsEmpty())
 		{
-			// Center X centroid around 0 so formation switches preserve the squad's world anchor position
+			// 令纵向偏移均值为零，确保变阵时军团锚点保持不动。
 			const float MeanX = SumX / static_cast<float>(OutOffsets.Num());
 			for (FVector2f& Offset : OutOffsets)
 			{
@@ -69,7 +69,7 @@ namespace WSFBattleFormationInternal
 		}
 	}
 
-	/** Builds dispersed, staggered skirmish ranks minimizing AoE & parabolic volley casualties. */
+	/** 疏阵交错展开，降低范围攻击及抛射齐射的覆盖率。 */
 	static void BuildLooseSkirmishSlots(int32 TotalSlotsNeeded, float BaseSpacing, TArray<FVector2f>& OutOffsets)
 	{
 		const float Spacing = 1.45f * BaseSpacing;
@@ -91,52 +91,10 @@ namespace WSFBattleFormationInternal
 		}
 	}
 
-	/** Snaps alive squad members directly to their rotated world-space formation slots around AnchorPos. */
-	static void SnapAliveMembersToFormationAnchor(
-		const FWSFSquadRuntime& Squad,
-		FVector2f AnchorPos,
-		FVector2f ClampMin,
-		FVector2f ClampMax,
-		FWSFUnitSoA& Units)
-	{
-		if (Squad.LocalSlotOffsets.IsEmpty())
-		{
-			return;
-		}
-
-		float SinFacing = 0.0f;
-		float CosFacing = 1.0f;
-		WSFFloatMath::SinCosRad(Squad.FacingRad, SinFacing, CosFacing);
-
-		const float SafeMaxX = FMath::Max(ClampMin.X, ClampMax.X);
-		const float SafeMaxY = FMath::Max(ClampMin.Y, ClampMax.Y);
-
-		for (int32 UnitIdx : Squad.MemberUnitIndices)
-		{
-			if (!Units.bAlive[UnitIdx])
-			{
-				continue;
-			}
-
-			const int32 SlotIdx = FMath::Clamp(Units.SlotIndexInSquad[UnitIdx], 0, Squad.LocalSlotOffsets.Num() - 1);
-			FVector2f MemberPos = AnchorPos
-				+ WSFBattleSimInternal::RotateVector2D(Squad.LocalSlotOffsets[SlotIdx], CosFacing, SinFacing);
-			// 部署区已留出 80cm，超出部分再按单位实际半径内缩。
-			const float Extra = FMath::Max(0.0f, Units.Radius[UnitIdx] - 80.0f);
-			const float PadX = FMath::Min(Extra, (SafeMaxX - ClampMin.X) * 0.5f);
-			const float PadY = FMath::Min(Extra, (SafeMaxY - ClampMin.Y) * 0.5f);
-			MemberPos.X = FMath::Clamp(MemberPos.X, ClampMin.X + PadX, SafeMaxX - PadX);
-			MemberPos.Y = FMath::Clamp(MemberPos.Y, ClampMin.Y + PadY, SafeMaxY - PadY);
-
-			Units.Pos2D[UnitIdx] = MemberPos;
-			Units.PrevPos2D[UnitIdx] = MemberPos;
-			Units.Vel2D[UnitIdx] = FVector2f::ZeroVector;
-		}
-	}
 }
 
 // ============================================================================
-// FWSFSquadRuntime Formation Geometry
+// 军团阵型几何
 // ============================================================================
 
 void FWSFSquadRuntime::RebuildFormationSlots()
@@ -145,7 +103,7 @@ void FWSFSquadRuntime::RebuildFormationSlots()
 	const int32 TotalSlotsNeeded = FMath::Max(ActiveSlots, MemberUnitIndices.Num());
 	LocalSlotOffsets.Reset(TotalSlotsNeeded);
 
-	const float ClampedBaseSpacing = FMath::Max(25.0f, BaseSlotSpacing);
+	const float ClampedBaseSpacing = FMath::Max(10.0f, BaseSlotSpacing);
 
 	switch (Formation)
 	{
@@ -165,7 +123,7 @@ void FWSFSquadRuntime::RebuildFormationSlots()
 }
 
 // ============================================================================
-// FWSFBattleSimulation Pre-Battle Deployment & Formation Commands
+// 战前部署与战中变阵
 // ============================================================================
 
 bool FWSFBattleSimulation::SetSquadDeploymentPosition(FWSFSquadId SquadId, FVector2f NewWorldPos2D)
@@ -194,7 +152,7 @@ bool FWSFBattleSimulation::SetSquadDeploymentPosition(FWSFSquadId SquadId, FVect
 	const FVector2f FieldMin = BattleField.Origin2D + FVector2f(80.0f, 80.0f);
 	const FVector2f FieldMax = BattleField.Origin2D + FVector2f(WorldWidth - 80.0f, WorldHeight - 80.0f);
 
-	// Enforce faction deployment zones (Left: 0..42% width; Right: 58..100% width) so clicking enemy territory is rejected.
+	// 按阵营限制锚点部署区，左方为战场宽度的 0 至 42%，右方为 58% 至 100%。
 	float ZoneMinX = FieldMin.X;
 	float ZoneMaxX = FMath::Max(FieldMin.X, FieldMax.X);
 	if (TargetSquad->FactionId == LeftFactionId)
@@ -229,18 +187,73 @@ bool FWSFBattleSimulation::SetSquadDeploymentPosition(FWSFSquadId SquadId, FVect
 		}
 	}
 
-	TargetSquad->AnchorPos2D = ClampedAnchor;
-	TargetSquad->TargetAnchorPos2D = ClampedAnchor;
-	TargetSquad->RebuildFormationSlots();
+	return TryDeploySquad(*TargetSquad, ClampedAnchor, TargetSquad->Formation);
+}
 
-	WSFBattleFormationInternal::SnapAliveMembersToFormationAnchor(
-		*TargetSquad,
-		ClampedAnchor,
-		FieldMin,
-		FieldMax,
-		Units);
+bool FWSFBattleSimulation::TryDeploySquad(FWSFSquadRuntime& Squad, FVector2f Anchor, EWSFFormationType Formation)
+{
+	if (!BattleField.IsValidGrid())
+	{
+		return false;
+	}
 
-	SpatialHash.Rebuild(Units.Pos2D);
+	// 战前指令频率低，先在副本中生成完整候选阵型。即使末位成员受阻，也不能留下已移动的前排。
+	FWSFSquadRuntime Candidate = Squad;
+	Candidate.Formation = Formation;
+	Candidate.AnchorPos2D = Anchor;
+	Candidate.TargetAnchorPos2D = Anchor;
+	Candidate.RebuildFormationSlots();
+
+	float SinFacing = 0.0f;
+	float CosFacing = 1.0f;
+	WSFFloatMath::SinCosRad(Candidate.FacingRad, SinFacing, CosFacing);
+	const FVector2f WorldSize(BattleField.GridWidth * BattleField.CellSize, BattleField.GridHeight * BattleField.CellSize);
+	TArray<FVector2f> Positions;
+	Positions.Reserve(Candidate.MemberUnitIndices.Num());
+
+	// 战前允许修改地形和水深，不能依赖开战后才刷新的流场。按移动阶段的同一规格检查圆盘、坡度和禁行格。
+	RefreshNavigationCosts();
+	EnvironmentSimulator.RefreshHazardCosts(BattleField);
+	for (int32 UnitIdx : Candidate.MemberUnitIndices)
+	{
+		if (!Units.bAlive[UnitIdx])
+		{
+			continue;
+		}
+
+		FWSFNavTerrainCostProfile Costs;
+		const FWSFMovementBodySpec Body = GetMovementBody(UnitIdx, Costs);
+		const FVector2f Offset = Candidate.LocalSlotOffsets[Positions.Num()];
+		FVector2f Pos = Anchor + WSFBattleSimInternal::RotateVector2D(Offset, CosFacing, SinFacing);
+		// 保留原有的 80 厘米部署边距，大体型单位额外内缩。战场过小时由 IsFree 拒绝越界圆盘。
+		const float Margin = FMath::Max(80.0f, Body.Radius);
+		const FVector2f MinPos = BattleField.Origin2D + FVector2f(Margin, Margin);
+		const FVector2f MaxPos = BattleField.Origin2D + WorldSize - FVector2f(Margin, Margin);
+		Pos.X = FMath::Clamp(Pos.X, MinPos.X, FMath::Max(MinPos.X, MaxPos.X));
+		Pos.Y = FMath::Clamp(Pos.Y, MinPos.Y, FMath::Max(MinPos.Y, MaxPos.Y));
+		if (!ObstacleField.IsFree(BattleField, Pos, Body))
+		{
+			return false;
+		}
+		Positions.Add(Pos);
+	}
+
+	// 通过校验后按同一成员顺序一次提交，前后帧位置同步，避免布阵瞬移产生虚假速度。
+	Candidate.AliveCount = Positions.Num();
+	Squad = MoveTemp(Candidate);
+	int32 Slot = 0;
+	for (int32 UnitIdx : Squad.MemberUnitIndices)
+	{
+		if (Units.bAlive[UnitIdx])
+		{
+			Units.SlotIndexInSquad[UnitIdx] = Slot;
+			Units.Pos2D[UnitIdx] = Positions[Slot];
+			Units.PrevPos2D[UnitIdx] = Positions[Slot];
+			Units.Vel2D[UnitIdx] = FVector2f::ZeroVector;
+			++Slot;
+		}
+	}
+	SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
 	return true;
 }
 
@@ -265,9 +278,15 @@ bool FWSFBattleSimulation::SetSquadFormation(FWSFSquadId SquadId, EWSFFormationT
 		return false;
 	}
 
+	// 战前变阵沿用场景锚点，不重复套用玩家拖动时的阵营部署区限制。
+	if (CurrentPhase == EWSFBattlePhase::PreBattleDeployment || CurrentPhase == EWSFBattlePhase::EnvironmentSetup)
+	{
+		return TryDeploySquad(*TargetSquad, TargetSquad->AnchorPos2D, NewFormation);
+	}
+
 	TargetSquad->Formation = NewFormation;
 
-	// Compact alive member slot indices so ranks stay contiguous after casualties
+	// 战中仅压紧存活成员的槽位编号，由移动系统逐步归位。
 	int32 CompactSlot = 0;
 	for (int32 UnitIdx : TargetSquad->MemberUnitIndices)
 	{
@@ -278,27 +297,6 @@ bool FWSFBattleSimulation::SetSquadFormation(FWSFSquadId SquadId, EWSFFormationT
 	}
 	TargetSquad->AliveCount = CompactSlot;
 	TargetSquad->RebuildFormationSlots();
-
-	// Snap immediately in-place around current AnchorPos2D during PreBattleDeployment without rejecting custom scenario coordinates
-	if (CurrentPhase == EWSFBattlePhase::PreBattleDeployment || CurrentPhase == EWSFBattlePhase::EnvironmentSetup)
-	{
-		const float WorldWidth = static_cast<float>(BattleField.GridWidth) * BattleField.CellSize;
-		const float WorldHeight = static_cast<float>(BattleField.GridHeight) * BattleField.CellSize;
-		const FVector2f FieldMin = BattleField.Origin2D + FVector2f(80.0f, 80.0f);
-		const FVector2f FieldMax = BattleField.Origin2D + FVector2f(
-			FMath::Max(80.0f, WorldWidth - 80.0f),
-			FMath::Max(80.0f, WorldHeight - 80.0f));
-
-		WSFBattleFormationInternal::SnapAliveMembersToFormationAnchor(
-			*TargetSquad,
-			TargetSquad->AnchorPos2D,
-			FieldMin,
-			FieldMax,
-			Units);
-
-		SpatialHash.Rebuild(Units.Pos2D);
-	}
-
 	return true;
 }
 

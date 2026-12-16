@@ -11,11 +11,13 @@
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Determinism/WSFDeterministicRng.h"
 #include "Navigation/WSFFlowField25D.h"
+#include "Misc/TVariant.h"
 #include "Skills/WSFSkillDataAsset.h"
 #include "SpatialHash/WSFSpatialHash2D.h"
 #include "Templates/UniquePtr.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "UObject/GCObject.h"
+#include "UObject/ObjectKey.h"
 #include "WSFBattleContracts.h"
 #include "WSFEnvironmentSimulator.h"
 #include "WSFEnvironmentTypes.h"
@@ -213,6 +215,9 @@ struct WSFBATTLE_API FWSFHeroBattleRuntime
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	int32 UnitSoAIndex = INDEX_NONE;
 
+	/** 武将独立于所属军团行军，按自身碰撞半径选择流场。 */
+	int32 NavigationGroup = 0;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	float CurrentMana = 100.0f;
 
@@ -267,9 +272,21 @@ struct WSFBATTLE_API FWSFProjectileInstance
 	bool bActive = true;
 };
 
-/**
- * Running timeline instance of a cast Advisor Stratagem or Hero Skill.
- */
+/** 施放时只复制有效关键帧。后续编辑资产或重新排序不能改变已经排队的效果。 */
+struct FWSFSkillKeySnapshot
+{
+	using FValue = TVariant<FWSFSkillFeelTrackKey, FWSFSkillEnvironmentTrackKey, FWSFSkillHitboxTrackKey, FWSFSkillAnimTrackKey>;
+	float TimeSeconds;
+	FValue Value;
+
+	template <typename TKey>
+	explicit FWSFSkillKeySnapshot(const TKey& Key)
+		: TimeSeconds(Key.TimeSeconds), Value(TInPlaceType<TKey>(), Key)
+	{
+	}
+};
+
+/** 单次施放持有独立游标。相邻逻辑步不重复扫描已执行的关键帧。 */
 struct WSFBATTLE_API FWSFActiveSkillExecution
 {
 	TObjectPtr<const UWSFSkillDataAsset> SkillAsset = nullptr;
@@ -278,7 +295,9 @@ struct WSFBATTLE_API FWSFActiveSkillExecution
 	FVector2f OriginPos2D = FVector2f::ZeroVector;
 	FVector2f TargetPos2D = FVector2f::ZeroVector;
 	FVector2f AimDir2D = FVector2f(1.0f, 0.0f);
-	float PrevTimeSeconds = -0.001f;
+	TArray<FWSFSkillKeySnapshot, TInlineAllocator<4>> OrderedKeys;
+	int32 NextKey = 0;
+	float Duration = 0.0f;
 	float ElapsedTimeSeconds = 0.0f;
 	bool bFinished = false;
 };
@@ -328,7 +347,8 @@ public:
 	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
 	virtual FString GetReferencerName() const override { return TEXT("FWSFBattleSimulation"); }
 
-	void InitializeBattle(
+	/** 重复的显式武将句柄会拒绝整次初始化，保留原战局。 */
+	bool InitializeBattle(
 		const FWSFBattleInitContext& InContext,
 		const FWSFBattleField25D& InField,
 		const TMap<FName, FWSFTroopTableRow>& InTroopTable,
@@ -351,6 +371,17 @@ public:
 	bool SetSquadDeploymentPosition(FWSFSquadId SquadId, FVector2f NewWorldPos2D);
 	bool SetSquadFormation(FWSFSquadId SquadId, EWSFFormationType NewFormation);
 	bool IssueMacroCommand(FWSFFactionId FactionId, EWSFMacroCommandType Command, bool bIgnoreCooldown = false);
+	/** 仅查询阶段和类别，供沙盒筛选按钮。资源、冷却及次数在 CanCastHeroSkill 中另行判断。 */
+	bool IsSkillAllowedInPhase(const UWSFSkillDataAsset& Skill, EWSFBattlePhase Phase) const;
+
+	/** 动画通知只携带表现数据，按逻辑帧同步派发，不参与仿真判定。 */
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FSkillAnimation, FWSFHeroId, const FWSFSkillAnimTrackKey&);
+	FSkillAnimation OnSkillAnimation;
+
+	/** 处理器由宿主在开战前按结构类型注册。每次成功施放按载荷数组顺序调用一次，禁止递归施放。 */
+	using FPayloadHandler = void (*)(FWSFBattleSimulation&, FWSFHeroId, FVector2f, const FInstancedStruct&);
+	void RegisterSkillPayloadHandler(const UScriptStruct* Type, FPayloadHandler Handler);
+
 	bool CanCastHeroSkill(FWSFHeroId HeroId, int32 SkillSlotIndex, FString* OutFailReason = nullptr) const;
 	bool TryCastHeroSkill(FWSFHeroId HeroId, int32 SkillSlotIndex, FVector2f TargetWorldPos2D, FString* OutFailReason = nullptr);
 
@@ -361,7 +392,8 @@ public:
 	void SandboxSetTimeOfDayNormalized(float NewTimeOfDayNormalized);
 	void SandboxSetWeatherAndWind(FGameplayTag WeatherTag, FVector2f WindDir, float WindStrength, float Wetness, float Coldness);
 	FWSFSquadId SpawnSquad(const FWSFSquadSpawnSnapshot& Snapshot, const FWSFTroopTableRow& TroopRow);
-	void ApplySurfaceElementCircle(FVector2f Center2D, float Radius, EWSFBuiltinElementType Element, int32 DurationTicks);
+	void ApplySurfaceElementCircle(FVector2f Center2D, float Radius, EWSFBuiltinElementType Element, int32 DurationTicks,
+		FGameplayTag SourceTag = FGameplayTag());
 	void DeformTerrainCircle(FVector2f Center2D, float Radius, float HeightDelta);
 	void BreachObstacleRect(FVector2f WorldMin, FVector2f WorldMax);
 
@@ -396,7 +428,7 @@ public:
 	bool IsCellBlockedForGround(int32 CellX, int32 CellY) const;
 	FORCEINLINE const FWSFCellElementState& GetCellElement(int32 CellX, int32 CellY) const
 	{
-		return EnvironmentSimulator.GetCellElement(BattleField.GetCellIndex(CellX, CellY));
+		return EnvironmentSimulator.GetCellElement(BattleField.IsValidCell(CellX, CellY) ? BattleField.GetCellIndex(CellX, CellY) : INDEX_NONE);
 	}
 	FORCEINLINE const FWSFCellElementState& GetCellElement(FIntPoint CellCoord) const
 	{
@@ -404,7 +436,7 @@ public:
 	}
 	FORCEINLINE FWSFCellElementState& GetCellElementMutable(int32 CellX, int32 CellY)
 	{
-		return EnvironmentSimulator.GetCellElementMutable(BattleField.GetCellIndex(CellX, CellY));
+		return EnvironmentSimulator.GetCellElementMutable(BattleField.IsValidCell(CellX, CellY) ? BattleField.GetCellIndex(CellX, CellY) : INDEX_NONE);
 	}
 	/** 夜战固定光源按格计算，移动火把按世界厘米计算。战斗、地表和调试层读取同一份光照。 */
 	static constexpr float StaticLightRadiusCells = 6.0f;
@@ -416,6 +448,14 @@ public:
 	bool IsWorldPosIlluminated(FVector2f WorldPos2D, float LightSourceRadiusCells = StaticLightRadiusCells) const;
 	/** 阵营共享视野供军团决策、模型和铭牌使用。单兵发射时还要检查自身的视距与烟雾。 */
 	bool IsPositionVisibleToFaction(FVector2f Position, FWSFFactionId Observer) const;
+	/** 白昼光照与能见度分开计算。晴天不设上限，雾天按规则表缩短视距。 */
+	bool IsDayVisionLimited() const { return !Environment.IsNightBattle() && Environment.GlobalVisionMultiplier < 1.0f; }
+	float GetDayVisionRadius() const
+	{
+		const float Base = ActiveRuleConfig ? ActiveRuleConfig->DayVisionRadius : 3000.0f;
+		return FMath::Max(1.0f, Base) * FMath::Clamp(Environment.GlobalVisionMultiplier, 0.05f, 1.0f);
+	}
+
 	/** 无军团编制的主将保留独立近身夜视，但不向周围发光。 */
 	float GetHeroNightVisionRadius() const { return 900.0f * FMath::Max(0.1f, Environment.GlobalVisionMultiplier); }
 	float GetNightVisionRadius(const FWSFSquadRuntime& Squad) const
@@ -447,11 +487,18 @@ public:
 	void AnnounceBanner(const FText& Message, float DurationSeconds = 2.8f);
 
 private:
+	/** 战前布阵与变阵共用逐兵净空校验。任一槽位无效时保持原军团及所有单位状态。 */
+	bool TryDeploySquad(FWSFSquadRuntime& Squad, FVector2f Anchor, EWSFFormationType Formation);
+
 	// --- Sub-Pipeline 1: Environment Bridge (Simulation/WSFBattleSimulation.cpp) ---
 	void StepEnvironmentAutomata(float EnvDt);
+	void ResolveReactionEvents();
+	void ApplyEnvironmentImpact(int32 UnitIdx, float Damage, float MoraleLoss);
 	void RefreshVisibility(bool bForce = false);
 
 	// --- Sub-Pipeline 2: Skill Timelines (Skills/WSFBattleSkillExecutor.cpp) ---
+	/** 首次结算包含零时刻，后续只消费上次终点之后尚未执行的关键帧。 */
+	void AdvanceSkillTimeline(FWSFActiveSkillExecution& Exec, float DeltaSeconds);
 	void StepActiveSkillTimelines(float FixedDt);
 	void ExecuteSkillHitboxKey(const FWSFActiveSkillExecution& Exec, const FWSFSkillHitboxTrackKey& Key);
 	void ExecuteSkillEnvironmentKey(const FWSFActiveSkillExecution& Exec, const FWSFSkillEnvironmentTrackKey& Key);
@@ -484,6 +531,10 @@ private:
 	TArray<float> CellLight;
 	TArray<FVector2f> TorchPositions;
 	uint32 LightTerrainRevision = 0;
+	uint32 CachedLightSourceRevision = 0;
+
+	/** 同一批次每格最多一条即时反应，沿用地表遍历顺序，按格号二分查找。 */
+	TArray<FWSFElementReactionEvent> ReactionEvents;
 	bool bLightGridAtNight = false;
 	bool bInFixedTick = false;
 	TUniquePtr<IWSFBattleAIDirector> OpponentAIDirector;
@@ -496,6 +547,8 @@ private:
 	TArray<FWSFSquadRuntime> Squads;
 	TArray<FWSFHeroBattleRuntime> Heroes;
 	TArray<FWSFProjectileInstance> Projectiles;
+	TMap<FObjectKey, FPayloadHandler> PayloadHandlers;
+	bool bDispatchingSkill = false;
 	TArray<FWSFActiveSkillExecution> ActiveSkills;
 
 	FWSFSpatialHash2D SpatialHash;
@@ -504,6 +557,8 @@ private:
 	{
 		FGameplayTag MoveType;
 		float MaxClimb = 150.0f;
+		/** 与实体最终写入的半径完全一致。零半径仅用于默认调试流场。 */
+		float Radius = 0.0f;
 		TArray<float> PaletteCosts;
 		FWSFFlowField25D ToRight;
 		FWSFFlowField25D ToLeft;
@@ -511,7 +566,7 @@ private:
 	};
 	TArray<FNavigationGroup> NavigationGroups;
 	TArray<float> PaletteClimbScales;
-	int32 RegisterNavigationGroup(const FWSFTroopTableRow& TroopRow);
+	int32 RegisterNavigationGroup(FGameplayTag MoveType, float MaxClimb, float Radius);
 	void RefreshNavigationCosts();
 	FWSFNavTerrainCostProfile GetNavigationCosts(int32 GroupIndex) const;
 	FWSFMovementBodySpec GetMovementBody(int32 UnitIdx, FWSFNavTerrainCostProfile& Costs) const;

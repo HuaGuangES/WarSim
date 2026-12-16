@@ -14,15 +14,6 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 namespace WSFWeatherInternal
 {
-	static bool TagContainsKeyword(const FGameplayTag& Tag, const TCHAR* Keyword)
-	{
-		if (!Tag.IsValid() || Keyword == nullptr)
-		{
-			return false;
-		}
-		return Tag.GetTagName().ToString().Contains(Keyword, ESearchCase::IgnoreCase);
-	}
-
 	FORCEINLINE float GetStaticCellEmitterPeak(
 		int32 CellIdx,
 		TConstArrayView<FWSFCellElementState> ElementCells)
@@ -139,8 +130,37 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	// 1. Canonical WSFTags::Weather::* hierarchical match
-	if (NewWeatherTag.MatchesTag(WSFTags::Weather::Clear))
+	// 原生标签优先。宿主别名只在此处归类，后续温湿度、风力和视距复用相同规则。
+	// EnvState 保留调用方的标签，便于宿主读取自己的资源和表现配置。
+	FGameplayTag Semantic = NewWeatherTag;
+	if (!Semantic.MatchesTag(WSFTags::Weather::Clear) && !Semantic.MatchesTag(WSFTags::Weather::EastGale)
+		&& !Semantic.MatchesTag(WSFTags::Weather::HeavyRain) && !Semantic.MatchesTag(WSFTags::Weather::FreezingSnow)
+		&& !Semantic.MatchesTag(WSFTags::Weather::DenseFog))
+	{
+		const FString Name = NewWeatherTag.GetTagName().ToString();
+		if (Name.Contains(TEXT("Snow")) || Name.Contains(TEXT("Freez")) || Name.Contains(TEXT("Cold")))
+		{
+			Semantic = WSFTags::Weather::FreezingSnow;
+		}
+		else if (Name.Contains(TEXT("Rain")) || Name.Contains(TEXT("Storm")))
+		{
+			Semantic = WSFTags::Weather::HeavyRain;
+		}
+		else if (Name.Contains(TEXT("Fog")) || Name.Contains(TEXT("Mist")))
+		{
+			Semantic = WSFTags::Weather::DenseFog;
+		}
+		else if (Name.Contains(TEXT("Gale")) || Name.Contains(TEXT("Wind")))
+		{
+			Semantic = WSFTags::Weather::EastGale;
+		}
+		else if (Name.Contains(TEXT("Clear")))
+		{
+			Semantic = WSFTags::Weather::Clear;
+		}
+	}
+
+	if (Semantic.MatchesTag(WSFTags::Weather::Clear))
 	{
 		EnvState.AmbientWetness = 0.0f;
 		EnvState.AmbientColdness = 0.0f;
@@ -148,7 +168,7 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	if (NewWeatherTag.MatchesTag(WSFTags::Weather::EastGale))
+	if (Semantic.MatchesTag(WSFTags::Weather::EastGale))
 	{
 		EnvState.AmbientWetness = FMath::Min(EnvState.AmbientWetness, 0.15f);
 		EnvState.AmbientColdness = 0.0f;
@@ -161,7 +181,7 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	if (NewWeatherTag.MatchesTag(WSFTags::Weather::HeavyRain))
+	if (Semantic.MatchesTag(WSFTags::Weather::HeavyRain))
 	{
 		EnvState.AmbientWetness = FMath::Max(EnvState.AmbientWetness, 0.85f);
 		EnvState.AmbientColdness = FMath::Min(EnvState.AmbientColdness, 0.25f);
@@ -171,7 +191,7 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	if (NewWeatherTag.MatchesTag(WSFTags::Weather::FreezingSnow))
+	if (Semantic.MatchesTag(WSFTags::Weather::FreezingSnow))
 	{
 		EnvState.AmbientColdness = FMath::Max(EnvState.AmbientColdness, 0.85f);
 		EnvState.AmbientWetness = FMath::Min(EnvState.AmbientWetness, 0.25f);
@@ -181,45 +201,11 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	if (NewWeatherTag.MatchesTag(WSFTags::Weather::DenseFog))
+	if (Semantic.MatchesTag(WSFTags::Weather::DenseFog))
 	{
 		EnvState.GlobalVisionMultiplier = FMath::Min(
 			EnvState.GlobalVisionMultiplier,
 			EnvState.IsNightBattle() ? 0.35f : 0.50f);
-		return;
-	}
-
-	// 2. Fallback keyword mapping for custom downstream project weather tags
-	if (WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Rain"))
-		|| WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Storm")))
-	{
-		EnvState.AmbientWetness = FMath::Max(EnvState.AmbientWetness, 0.85f);
-	}
-	else if (WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Snow"))
-		|| WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Freez"))
-		|| WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Cold")))
-	{
-		EnvState.AmbientColdness = FMath::Max(EnvState.AmbientColdness, 0.85f);
-	}
-	else if (WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Fog"))
-		|| WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Mist")))
-	{
-		EnvState.GlobalVisionMultiplier = FMath::Min(EnvState.GlobalVisionMultiplier, 0.50f);
-	}
-	else if (WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Gale"))
-		|| WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Wind")))
-	{
-		if (EnvState.WindDirection.IsNearlyZero())
-		{
-			EnvState.WindDirection = FVector2f(1.0f, 0.0f);
-		}
-		EnvState.WindStrength = FMath::Max(EnvState.WindStrength, 0.85f);
-	}
-	else if (WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Clear")))
-	{
-		EnvState.AmbientWetness = 0.0f;
-		EnvState.AmbientColdness = 0.0f;
-		EnvState.GlobalVisionMultiplier = BaseTimeVision;
 	}
 }
 
@@ -386,7 +372,9 @@ bool FWSFWeatherSystem::IsSightBlockedBySmoke(
 	auto BlocksSight = [&](int32 X, int32 Y)
 	{
 		const FWSFCellElementState& Elem = ElementCells[Field.GetCellIndex(X, Y)];
-		return Elem.bObscuredBySmoke && Elem.ElementIndex != static_cast<uint8>(EWSFBuiltinElementType::Fire);
+		// 火焰本身不遮挡视线，叠加的独立烟幕仍按持续时间生效。
+		return Elem.SmokeOverlayTicks > 0
+			|| (Elem.bObscuredBySmoke && Elem.ElementIndex != static_cast<uint8>(EWSFBuiltinElementType::Fire));
 	};
 
 	// 用两轴距下一条格线的距离交叉相乘比较进入时刻，避免零方向除法。

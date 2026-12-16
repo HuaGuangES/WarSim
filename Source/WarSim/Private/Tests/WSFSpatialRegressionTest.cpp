@@ -7,11 +7,60 @@
 #include "BattleField/WSFObstacleField25D.h"
 #include "Navigation/WSFFlowField25D.h"
 #include "Navigation/WSFTacticalPathfinder25D.h"
+#include "SpatialHash/WSFSpatialHash2D.h"
+#include "WSFGridDimensions.h"
 
 namespace WSFSpatialRegression
 {
 	static constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext
 		| EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWSFGridDimensionsRegressionTest,
+	"WarSim.M1.SpatialRegression.GridDimensions",
+	WSFSpatialRegression::Flags)
+
+bool FWSFGridDimensionsRegressionTest::RunTest(const FString& Parameters)
+{
+	// 临界值只验证算术，不实际申请数十亿个格子。最后一种尺寸的原始格数合法，但外扩前缀和会溢出。
+	TestEqual(TEXT("线性索引允许的最大格数"), WSFGridDimensions::CheckedCellCount(MAX_int32, 1), MAX_int32);
+	TestEqual(TEXT("负负相乘也不能产生有效网格"), WSFGridDimensions::CheckedCellCount(-2, -3), 0);
+	TestEqual(TEXT("前缀和预留边界也必须可索引"), WSFGridDimensions::CheckedBattleCellCount(46340, 46340), 0);
+
+	FWSFSpatialHash2D Hash;
+	Hash.Initialize(FVector2f::ZeroVector, 100.0f, 2, 2);
+	const TArray<FVector2f> Points = { FVector2f(50.0f, 50.0f), FVector2f(150.0f, 150.0f) };
+	const TArray<float> Radii = { 30.0f, 120.0f };
+	Hash.RebuildWithRadii(Points, Radii);
+	TestEqual(TEXT("初始巨型层包含一个圆盘"), Hash.GetLargeTierAgentCount(), 1);
+	// 65536 的平方在 32 位下会回绕为零，旧逻辑可能把空桶数组判为已初始化。
+	Hash.Initialize(FVector2f::ZeroVector, 100.0f, 65536, 65536);
+	TestFalse(TEXT("溢出后哈希无效"), Hash.IsInitialized());
+	TestEqual(TEXT("不保留旧单位数"), Hash.GetIndexedAgentCount(), 0);
+	TestEqual(TEXT("不保留旧巨型层"), Hash.GetLargeTierAgentCount(), 0);
+	Hash.Initialize(FVector2f::ZeroVector, 100.0f, 2, 2);
+	Hash.RebuildWithRadii(Points, Radii);
+	TArray<int32> Hits;
+	Hash.QueryOverlappingDiscs(Points[0], Radii[0], Points, Radii, Hits);
+	TestEqual(TEXT("重新初始化后两层查询恢复"), Hits.Num(), 2);
+
+	FWSFBattleField25D Field;
+	Field.Initialize(65536, 65536);
+	TestFalse(TEXT("战场拒绝溢出尺寸"), Field.IsValidGrid());
+	Field.Initialize(1, 1);
+	Field.GridWidth = MAX_int32;
+	Field.GridHeight = MAX_int32;
+	TestFalse(TEXT("读档尺寸回绕为一格时仍拒绝"), Field.IsValidGrid());
+	FWSFFlowField25D Flow;
+	FWSFTacticalPathfinder25D Pathfinder;
+	Flow.ReserveForGrid(MAX_int32, 2);
+	Pathfinder.ReserveForGrid(MAX_int32, 2);
+	Field.Initialize(2, 2);
+	const TArray<FIntPoint> Goals = { FIntPoint(1, 1) };
+	Flow.GenerateFlowField(Field, Goals, {});
+	TestTrue(TEXT("非法预分配不妨碍后续有效流场生成"), Flow.IsCellReachable(0, 0));
+	return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(

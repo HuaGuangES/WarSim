@@ -1938,6 +1938,58 @@ bool FWSFM1CityGridAndCampaignGraphTest::RunTest(const FString& Parameters)
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWSFM1PointTerrainCorridorTest,
+	"WarSim.M1.PointTerrainCorridor",
+	WSFM1Tests::M1TestFlags)
+
+bool FWSFM1PointTerrainCorridorTest::RunTest(const FString& Parameters)
+{
+	FWSFBattleField25D Field;
+	Field.Initialize(4, 4, 100.0f, FVector2f::ZeroVector);
+	Field.GetCellMutable(1, 0).TerrainPaletteIndex = 1;
+	FWSFObstacleField25D Obstacles;
+	Obstacles.RebuildFromField(Field);
+
+	FWSFTacticalPathParams Params;
+	Params.BodySpec.Radius = 0.0f;
+	FWSFMovementBodySpec Probe = Params.BodySpec;
+	Probe.TerrainCostProfile = &Params.TerrainCosts;
+	const TArray<float> PaletteCosts = { 1.0f, 0.0f };
+	Params.TerrainCosts.PaletteTraversalCosts = PaletteCosts;
+
+	// 线段只在参数区间 [0.35, 0.475) 内穿过禁行格 (1, 0)。
+	// 半格等距采样与弦段中点求积都会漏掉该区间，不能据此放行直达或路径平滑。
+	const FVector2f Start(86.0f, 81.0f);
+	const FVector2f End(126.0f, 121.0f);
+	TestTrue(TEXT("点探针两端均合法"), Obstacles.IsFree(Field, Start, Probe) && Obstacles.IsFree(Field, End, Probe));
+	TestFalse(TEXT("正向穿过禁行格角必须阻断"), Obstacles.IsCorridorClear(Field, Start, End, Probe));
+	TestFalse(TEXT("反向穿过禁行格角同样阻断"), Obstacles.IsCorridorClear(Field, End, Start, Probe));
+	TestFalse(TEXT("经过公共顶点时禁止对角切入禁行格"),
+		Obstacles.IsCorridorClear(Field, FVector2f(50.0f, 50.0f), FVector2f(150.0f, 150.0f), Probe));
+	TestTrue(TEXT("从顶点另一侧合法绕行不受影响"),
+		Obstacles.IsCorridorClear(Field, FVector2f(81.0f, 86.0f), FVector2f(121.0f, 126.0f), Probe));
+
+	FWSFTacticalPathfinder25D Pathfinder;
+	FWSFTacticalRoute25D Route;
+	TestTrue(TEXT("零半径战术寻路可从空闲侧绕开格角"), Pathfinder.PlanRoute(Field, Obstacles, Start, End, Params, Route));
+	TestTrue(TEXT("路径平滑不得重新拉直穿过禁行格"), Route.Waypoints.Num() > 1);
+
+	Params.TerrainCosts.PaletteTraversalCosts = {};
+	TArray<float> Penalties;
+	Penalties.Init(0.0f, Field.GetNumCells());
+	Params.TerrainCosts.ExternalCellCostPenalties = Penalties;
+	Penalties[Field.GetCellIndex(1, 0)] = -1.0f;
+	TestFalse(TEXT("动态禁行同样阻断点探针"), Obstacles.IsCorridorClear(Field, Start, End, Probe));
+	Penalties[Field.GetCellIndex(1, 0)] = 1.0f;
+	TestTrue(TEXT("解除禁行后正代价只影响选路"), Obstacles.IsCorridorClear(Field, Start, End, Probe));
+	TestTrue(TEXT("沿最外列格心的轴向走廊可通行"),
+		Obstacles.IsCorridorClear(Field, FVector2f(350.0f, 350.0f), FVector2f(350.0f, 50.0f), Probe));
+	TestFalse(TEXT("点探针沿战场外框移动仍受硬屏障阻挡"),
+		Obstacles.IsCorridorClear(Field, FVector2f(400.0f, 400.0f), FVector2f(400.0f, 0.0f), Probe));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FWSFM1ObstacleShapesAndTacticalPathfinderTest,
 	"WarSim.M1.ObstacleShapesAndTacticalPathfinder",
 	WSFM1Tests::M1TestFlags)

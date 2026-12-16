@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "Rendering/IWSFSoldierRenderBackend.h"
+#include "Data/WSFUnitHandleTypes.h"
 #include "Templates/SharedPointer.h"
 #include "WSFBattleCrowdRendererActor.generated.h"
 
@@ -38,6 +39,7 @@ public:
 
 	/** Built-in ISM + Hero silhouette backend entry points invoked by the default backend. */
 	void InitializeBuiltinISMBackend();
+	void PlayBuiltinSkillAnimation(const FWSFHeroId& HeroId, float PlayRate);
 	void SyncBuiltinISMFrame(const FWSFBattleSimulation& Simulation, float InterpAlpha, float DeltaSeconds);
 	void ClearAllISMs();
 
@@ -115,6 +117,13 @@ private:
 	TArray<TObjectPtr<UMaterialInstanceDynamic>> ManagedMIDs;
 
 	TSharedPtr<IWSFSoldierRenderBackend> ActiveRenderBackend;
+	/** 内置实例网格无骨骼段落，只保留最近一次施放的起点和速率，驱动短促前倾。 */
+	struct FSkillPose
+	{
+		float StartSeconds;
+		float PlayRate;
+	};
+	TMap<FWSFHeroId, FSkillPose> SkillPoses;
 	float AnimClockSeconds = 0.0f;
 
 	// Reusable per-frame scratch buffers avoiding per-tick heap allocations

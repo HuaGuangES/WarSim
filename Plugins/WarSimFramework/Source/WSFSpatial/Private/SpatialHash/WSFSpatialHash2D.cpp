@@ -4,6 +4,7 @@
 
 #include "Determinism/WSFFloatDeterminism.h"
 #include "HAL/UnrealMemory.h"
+#include "WSFGridDimensions.h"
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
@@ -13,21 +14,24 @@ void FWSFSpatialHash2D::Initialize(
 	int32 InGridWidth,
 	int32 InGridHeight)
 {
+	const int32 TotalCells = WSFGridDimensions::CheckedCellCount(InGridWidth, InGridHeight);
+	if (TotalCells == 0)
+	{
+		// 重用索引时即使新尺寸非法，也不能让后续查询看到上一次重建的常规桶或巨型层。
+		Reset();
+		return;
+	}
 	Origin2D = InOrigin2D;
 	CellSize = FMath::Max(1.0f, InCellSize);
 	InvCellSize = 1.0f / CellSize;
-	GridWidth = FMath::Max(0, InGridWidth);
-	GridHeight = FMath::Max(0, InGridHeight);
+	GridWidth = InGridWidth;
+	GridHeight = InGridHeight;
 	IndexedAgentCount = 0;
 	MaxSmallTierRadius = 0.0f;
 
-	const int32 TotalCells = GridWidth * GridHeight;
 	CellHeads.SetNumUninitialized(TotalCells, EAllowShrinking::No);
-	if (TotalCells > 0)
-	{
-		static_assert(INDEX_NONE == -1, "Memset 0xFF assumes INDEX_NONE == -1");
-		FMemory::Memset(CellHeads.GetData(), 0xFF, sizeof(int32) * static_cast<SIZE_T>(TotalCells));
-	}
+	static_assert(INDEX_NONE == -1, "Memset 0xFF assumes INDEX_NONE == -1");
+	FMemory::Memset(CellHeads.GetData(), 0xFF, sizeof(int32) * static_cast<SIZE_T>(TotalCells));
 
 	NextAgentInCell.Reset();
 	LargeAgentIndices.Reset();

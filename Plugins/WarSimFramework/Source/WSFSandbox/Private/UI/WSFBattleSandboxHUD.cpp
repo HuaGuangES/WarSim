@@ -500,8 +500,8 @@ void AWSFBattleSandboxHUD::DrawFloatingSquadPlates(
 
 		const bool bIsLeft = (Squad.FactionId == LeftFaction);
 
-		// Midnight "Light = Vision": hide distant unilluminated enemy squad plates
-		if (bIsNight && !bIsLeft && !Squad.bVisibleToEnemy)
+		// 名牌与模型共用观察方可见性，避免白昼浓雾中只隐藏单位却泄露方阵位置。
+		if ((bIsNight || Simulation.IsDayVisionLimited()) && !bIsLeft && !Squad.bVisibleToEnemy)
 		{
 			continue;
 		}

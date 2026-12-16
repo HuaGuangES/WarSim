@@ -3,26 +3,119 @@
 #include "Simulation/WSFBattleSimulation.h"
 #include "Determinism/WSFFloatDeterminism.h"
 #include "Simulation/WSFBattleSimulationInternal.h"
+#include "Navigation/WSFTacticalPathfinder25D.h"
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
-
-int32 FWSFBattleSimulation::RegisterNavigationGroup(const FWSFTroopTableRow& TroopRow)
+namespace WSFBattleKinematicsInternal
 {
-	const float MaxClimb = TroopRow.MaxWalkableSlopeDegrees < 0.0f
-		? WSFBattleSimInternal::DefaultMaxClimbDelta
-		: FWSFNavTerrainCostProfile::SlopeDegreesToMaxClimbHeight(TroopRow.MaxWalkableSlopeDegrees, BattleField.CellSize);
+	/**
+	 * 地表突变后的单向脱困。每次运动求解在所有受困单位之间复用搜索缓冲，不把临时豁免写回共享导航组。
+	 *
+	 * 1. 只豁免脚下已重叠的禁行地形。洪水允许沿等深或较浅的水域寻找岸边，禁止借机进入更深水域。
+	 * 2. 用原始通行表验证完整圆盘能否落脚，墙体、岸坡和水工设施在搜索全程保持阻挡。
+	 * 3. 每帧只走向下一个路点，抵达合法区域后自动恢复常规裁剪，禁止沿惯性越过出口。
+	 */
+	struct FTerrainEscapeSearch
+	{
+		FWSFTacticalPathfinder25D Pathfinder;
+		TArray<float> TransitPenalties;
+
+		FVector2f ComputeStep(
+			const FWSFBattleField25D& Field,
+			const FWSFObstacleField25D& Obstacles,
+			const FWSFEnvironmentSimulator& Environment,
+			const FWSFMovementBodySpec& Body,
+			FVector2f Start,
+			float StepBudget)
+		{
+			const FWSFNavTerrainCostProfile& Original = *Body.TerrainCostProfile;
+			FWSFNavTerrainCostProfile Transit;
+			Transit.PaletteMaxClimbScales = Original.PaletteMaxClimbScales;
+			FWSFMovementBodySpec Probe = Body;
+			Probe.TerrainCostProfile = &Transit;
+			if (StepBudget <= 0.0f || !Obstacles.IsFree(Field, Start, Probe))
+			{
+				return FVector2f::ZeroVector;
+			}
+
+			const float HalfCell = 0.5f * Field.CellSize;
+			auto OverlapsStart = [&](int32 X, int32 Y)
+			{
+				const FVector2f Offset = Field.CellToWorldCenter(X, Y) - Start;
+				const float DX = FMath::Max(0.0f, FMath::Abs(Offset.X) - HalfCell);
+				const float DY = FMath::Max(0.0f, FMath::Abs(Offset.Y) - HalfCell);
+				return DX * DX + DY * DY < Body.Radius * Body.Radius;
+			};
+
+			const FIntPoint MinCell = Field.WorldToCell(Start - FVector2f(Body.Radius, Body.Radius));
+			const FIntPoint MaxCell = Field.WorldToCell(Start + FVector2f(Body.Radius, Body.Radius));
+			float MaxDepth = 0.0f;
+			for (int32 Y = FMath::Max(0, MinCell.Y); Y <= FMath::Min(Field.GridHeight - 1, MaxCell.Y); ++Y)
+			{
+				for (int32 X = FMath::Max(0, MinCell.X); X <= FMath::Min(Field.GridWidth - 1, MaxCell.X); ++X)
+				{
+					const int32 Idx = Field.GetCellIndex(X, Y);
+					if (OverlapsStart(X, Y) && Environment.IsCellDeepLiquidWater(Idx))
+					{
+						MaxDepth = FMath::Max(MaxDepth, Environment.GetWaterDepth(Idx));
+					}
+				}
+			}
+
+			// 地表索引可能被许多不相邻的格子复用。按格记录临时通行性，避免把整类禁行地表一并放开。
+			FWSFNavTerrainCostProfile StaticCosts = Original;
+			StaticCosts.ExternalCellCostPenalties = {};
+			TransitPenalties.SetNumUninitialized(Field.GetNumCells(), EAllowShrinking::No);
+			for (int32 Idx = 0; Idx < Field.GetNumCells(); ++Idx)
+			{
+				const bool bStaticAllowed = StaticCosts.IsCellPassable(Field, Idx)
+					|| OverlapsStart(Idx % Field.GridWidth, Idx / Field.GridWidth);
+				const bool bDynamicAllowed = !Original.ExternalCellCostPenalties.IsValidIndex(Idx)
+					|| Original.ExternalCellCostPenalties[Idx] >= 0.0f
+					|| (Environment.IsCellDeepLiquidWater(Idx)
+						&& Environment.GetWaterDepth(Idx) <= MaxDepth);
+				TransitPenalties[Idx] = bStaticAllowed && bDynamicAllowed && !Environment.GetCellElement(Idx).HasHydraulicStructure()
+					? 0.0f : -1.0f;
+			}
+			Transit.ExternalCellCostPenalties = TransitPenalties;
+			FWSFEscapePlan25D Plan;
+			if (Pathfinder.PlanEscapeToTargetField(Field, Obstacles, Obstacles, Start, Probe, {}, Plan, &Original)
+				!= EWSFEscapeOutcome::EscapeRouteFound)
+			{
+				return FVector2f::ZeroVector;
+			}
+
+			for (const FVector2f& Point : Plan.Route.Waypoints)
+			{
+				const FVector2f Delta = Point - Start;
+				const float Distance = FMath::Sqrt(Delta.SizeSquared());
+				if (Distance > KINDA_SMALL_NUMBER)
+				{
+					return Distance <= StepBudget ? Delta : Delta * (StepBudget / Distance);
+				}
+			}
+			return FVector2f::ZeroVector;
+		}
+	};
+}
+
+
+int32 FWSFBattleSimulation::RegisterNavigationGroup(FGameplayTag MoveType, float MaxClimb, float Radius)
+{
+	// 净空相切也允许通过。同一门洞可能只差极小的半径就会阻挡实体，因此分组不能近似合并。
 	for (int32 Idx = 0; Idx < NavigationGroups.Num(); ++Idx)
 	{
 		const FNavigationGroup& Group = NavigationGroups[Idx];
-		if (Group.MoveType == TroopRow.MovementTypeTag && Group.MaxClimb == MaxClimb)
+		if (Group.MoveType == MoveType && Group.MaxClimb == MaxClimb && Group.Radius == Radius)
 		{
 			return Idx;
 		}
 	}
 	const int32 Index = NavigationGroups.AddDefaulted();
-	NavigationGroups[Index].MoveType = TroopRow.MovementTypeTag;
+	NavigationGroups[Index].MoveType = MoveType;
 	NavigationGroups[Index].MaxClimb = MaxClimb;
+	NavigationGroups[Index].Radius = Radius;
 	RefreshNavigationCosts();
 	return Index;
 }
@@ -59,7 +152,9 @@ FWSFNavTerrainCostProfile FWSFBattleSimulation::GetNavigationCosts(int32 GroupIn
 FWSFMovementBodySpec FWSFBattleSimulation::GetMovementBody(int32 UnitIdx, FWSFNavTerrainCostProfile& Costs) const
 {
 	const int32 SquadIdx = Units.SquadIndex[UnitIdx];
-	const int32 GroupIdx = Squads.IsValidIndex(SquadIdx) ? Squads[SquadIdx].NavigationGroup : 0;
+	const int32 HeroIdx = Units.HeroRuntimeIndex[UnitIdx];
+	const int32 GroupIdx = Squads.IsValidIndex(SquadIdx) ? Squads[SquadIdx].NavigationGroup
+		: (Heroes.IsValidIndex(HeroIdx) ? Heroes[HeroIdx].NavigationGroup : 0);
 	Costs = GetNavigationCosts(GroupIdx);
 	FWSFMovementBodySpec Body;
 	Body.Radius = Units.Radius[UnitIdx];
@@ -88,12 +183,12 @@ void FWSFBattleSimulation::RebuildSideFlowFields()
 	}
 
 	RefreshNavigationCosts();
-	EnvironmentSimulator.RefreshHazardCosts(BattleField, WSFBattleSimInternal::DeepWaterImpassableDepth, 1.0f, false);
+	EnvironmentSimulator.RefreshHazardCosts(BattleField);
 
 	TArray<FIntPoint, TInlineAllocator<128>> RightSideGoals;
 	TArray<FIntPoint, TInlineAllocator<128>> LeftSideGoals;
 
-	// Seed squad anchors + frontline member samples as Dijkstra goal cells
+	// 军团锚点和前线成员共同作为反向搜索的目标种子，各通行组再按自身净空筛选。
 	for (const FWSFSquadRuntime& Squad : Squads)
 	{
 		if (Squad.AliveCount <= 0)
@@ -153,6 +248,7 @@ void FWSFBattleSimulation::RebuildSideFlowFields()
 		FWSFFlowFieldCostParams Params;
 		Params.TerrainCosts = GetNavigationCosts(Idx);
 		Params.MaxClimbHeightDelta = Group.MaxClimb;
+		Params.ObstacleProbeRadius = Group.Radius;
 		Params.ObstacleField = &ObstacleField;
 		Group.ToRight.GenerateFlowField(BattleField, RightSideGoals, Params);
 		Group.ToLeft.GenerateFlowField(BattleField, LeftSideGoals, Params);
@@ -296,8 +392,13 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 				continue;
 			}
 
-			// In night battles, ranged squads do not lock onto unilluminated distant enemies
+			// 白昼浓雾限制远程方阵自身的观察距离，夜间仍允许友军和光源提供视野。
 			const float DistSq = FVector2f::DistSquared(Squad.AnchorPos2D, Other.AnchorPos2D);
+			if (Squad.TrajectoryType != EWSFProjectileTrajectory::None && IsDayVisionLimited()
+				&& DistSq > FMath::Square(GetDayVisionRadius()))
+			{
+				continue;
+			}
 			if (Environment.IsNightBattle() && Squad.TrajectoryType != EWSFProjectileTrajectory::None && !Other.bVisibleToEnemy)
 			{
 				const float EffectiveVision = GetNightVisionRadius(Squad);
@@ -668,7 +769,9 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 					const float StopDist = Units.AttackRange[UnitIdx] * 0.72f;
 					if (!bHoldWithVanguard && BestTargetDistSq > (StopDist * StopDist))
 					{
-						const FWSFFlowField25D& Flow = NavigationGroups[0].Flow(bIsLeft);
+						const int32 HeroIdx = Units.HeroRuntimeIndex[UnitIdx];
+						const int32 GroupIdx = Heroes.IsValidIndex(HeroIdx) ? Heroes[HeroIdx].NavigationGroup : 0;
+						const FWSFFlowField25D& Flow = NavigationGroups[GroupIdx].Flow(bIsLeft);
 						const FVector2f FlowVec = Flow.IsValidForField(BattleField) ? Flow.SampleFlowVector(BattleField, CurPos) : FVector2f::ZeroVector;
 						const FVector2f DirectVec = (BestTargetPos - CurPos).GetSafeNormal();
 						DesiredDir = (!FlowVec.IsNearlyZero() && BestTargetDistSq > 160000.0f)
@@ -1277,6 +1380,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 	}
 
 	// 5. 将主动移动、击退与双向推挤的总位移一次性扫掠，禁止跳过薄墙或禁行格。
+	WSFBattleKinematicsInternal::FTerrainEscapeSearch EscapeSearch;
 	for (int32 UnitIdx = 0; UnitIdx < Units.NumUnits; ++UnitIdx)
 	{
 		if (!Units.bAlive[UnitIdx])
@@ -1289,12 +1393,11 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 		const FVector2f Delta = Units.Pos2D[UnitIdx] - Start;
 		if (!ObstacleField.IsFree(BattleField, Start, Body))
 		{
-			// 洪水、破冰或热改配表可能令原地失效。退出时仍保留边界、形状和坡度约束。
-			Costs.ExternalCellCostPenalties = {};
-			if (!ObstacleField.IsFree(BattleField, Start, Body))
-			{
-				Costs.PaletteTraversalCosts = {};
-			}
+			const FVector2f Step = EscapeSearch.ComputeStep(BattleField, ObstacleField, EnvironmentSimulator,
+				Body, Start, Units.MoveSpeed[UnitIdx] * FixedDt);
+			Units.Pos2D[UnitIdx] = Start + Step;
+			Units.Vel2D[UnitIdx] = FixedDt > 0.0f ? Step / FixedDt : FVector2f::ZeroVector;
+			continue;
 		}
 		const FVector2f Allowed = ObstacleField.ClipMotion(BattleField, Start, Delta, Body);
 		Units.Pos2D[UnitIdx] = Start + Allowed;

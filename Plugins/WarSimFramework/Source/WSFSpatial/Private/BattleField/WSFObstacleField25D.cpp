@@ -10,6 +10,61 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 namespace WSFObstacleGeometryInternal
 {
+	/**
+	 * 零半径走廊的禁行格检测。起终点已通过 IsFree，沿线按 DDA 逐格检查地表与外部动态代价。
+	 * 点探针没有可供侧翼扫掠的面积，即使只穿过格角极短一段也要检查该格。
+	 * 每步至少有一个轴向终格靠近，最坏步数为两端的曼哈顿格距，无临时分配。
+	 */
+	static bool IsPointTerrainCorridorClear(
+		const FWSFBattleField25D& Field,
+		const FWSFNavTerrainCostProfile& Costs,
+		FVector2f Start,
+		FVector2f End)
+	{
+		// 与 IsFree 保持一致，允许零半径探针恰好落在战场最外侧的网格线上。
+		auto ToCell = [&Field](FVector2f Pos)
+		{
+			const FIntPoint Cell = Field.WorldToCell(Pos);
+			return FIntPoint(FMath::Clamp(Cell.X, 0, Field.GridWidth - 1), FMath::Clamp(Cell.Y, 0, Field.GridHeight - 1));
+		};
+		FIntPoint Cell = ToCell(Start);
+		const FIntPoint Goal = ToCell(End);
+		const int32 StepX = Cell.X < Goal.X ? 1 : -1;
+		const int32 StepY = Cell.Y < Goal.Y ? 1 : -1;
+		const double AbsDX = FMath::Abs(static_cast<double>(End.X) - Start.X);
+		const double AbsDY = FMath::Abs(static_cast<double>(End.Y) - Start.Y);
+
+		while (Cell != Goal)
+		{
+			bool bStepX = Cell.X != Goal.X;
+			bool bStepY = Cell.Y != Goal.Y;
+			if (bStepX && bStepY)
+			{
+				// 直接从格线编号计算交点，交叉相乘比较两个轴的到达时间，避免长距离反复累加误差。
+				const double NextX = Field.Origin2D.X + static_cast<double>(Cell.X + (StepX > 0 ? 1 : 0)) * Field.CellSize;
+				const double NextY = Field.Origin2D.Y + static_cast<double>(Cell.Y + (StepY > 0 ? 1 : 0)) * Field.CellSize;
+				const double TimeX = FMath::Abs(NextX - Start.X) * AbsDY;
+				const double TimeY = FMath::Abs(NextY - Start.Y) * AbsDX;
+				bStepX = TimeX <= TimeY;
+				bStepY = TimeY <= TimeX;
+				// 精确穿越公共顶点时，与战术 A* 的对角步进一致，禁止从任一侧的禁行格切角。
+				if (bStepX && bStepY
+					&& (!Costs.IsCellPassable(Field, Field.GetCellIndex(Cell.X + StepX, Cell.Y))
+						|| !Costs.IsCellPassable(Field, Field.GetCellIndex(Cell.X, Cell.Y + StepY))))
+				{
+					return false;
+				}
+			}
+			Cell.X += bStepX ? StepX : 0;
+			Cell.Y += bStepY ? StepY : 0;
+			if (!Costs.IsCellPassable(Field, Field.GetCellIndex(Cell)))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
 	FORCEINLINE FVector2f NormalizeSafe2D(FVector2f Vec, FVector2f Fallback = FVector2f(1.0f, 0.0f))
 	{
 		const float LenSq = Vec.SizeSquared();
@@ -1000,6 +1055,14 @@ bool FWSFObstacleField25D::IsCorridorClear(
 		return false;
 	}
 
+	// 极短线段也可能跨过格角，点探针须先检查禁行格，再按几何容差处理近零位移。
+	const float SafeRadius = FMath::Max(0.0f, BodySpec.Radius);
+	if (SafeRadius == 0.0f && BodySpec.TerrainCostProfile
+		&& !WSFObstacleGeometryInternal::IsPointTerrainCorridorClear(Field, *BodySpec.TerrainCostProfile, Start2D, End2D))
+	{
+		return false;
+	}
+
 	const FVector2f Delta = End2D - Start2D;
 	const float DistSq = Delta.SizeSquared();
 	if (DistSq <= 1.0e-8f)
@@ -1007,7 +1070,6 @@ bool FWSFObstacleField25D::IsCorridorClear(
 		return true;
 	}
 
-	const float SafeRadius = FMath::Max(0.0f, BodySpec.Radius);
 	const float InvCell = 1.0f / Field.CellSize;
 
 	float MinGroundZ = FMath::Min(Field.SampleGroundHeight(Start2D), Field.SampleGroundHeight(End2D));
@@ -1031,7 +1093,7 @@ bool FWSFObstacleField25D::IsCorridorClear(
 			FMath::Clamp(FMath::FloorToInt((ProbePos.X - Field.Origin2D.X) * InvCell), 0, Field.GridWidth - 1),
 			FMath::Clamp(FMath::FloorToInt((ProbePos.Y - Field.Origin2D.Y) * InvCell), 0, Field.GridHeight - 1));
 
-		if (BodySpec.TerrainCostProfile && !BodySpec.TerrainCostProfile->IsCellPassable(Field, Field.GetCellIndex(CurrCell)))
+		if (SafeRadius > 0.0f && BodySpec.TerrainCostProfile && !BodySpec.TerrainCostProfile->IsCellPassable(Field, Field.GetCellIndex(CurrCell)))
 		{
 			return false;
 		}
@@ -1583,10 +1645,13 @@ bool FWSFObstacleField25D::IsCellStepBlockedByShapes(
 
 	if (IsSynchronizedWithField(Field))
 	{
-		const int32 X0 = FMath::Clamp(FMath::Min(FromX, ToX), 0, GridWidth - 1);
-		const int32 X1 = FMath::Clamp(FMath::Max(FromX, ToX), 0, GridWidth - 1);
-		const int32 Y0 = FMath::Clamp(FMath::Min(FromY, ToY), 0, GridHeight - 1);
-		const int32 Y1 = FMath::Clamp(FMath::Max(FromY, ToY), 0, GridHeight - 1);
+		// 两端格心均可站立时，宽体单位的扫掠侧翼仍可能擦到相邻桶中的短墙。
+		// 格心到本格边界已有半格净空，相切放行，仅为超出部分扩张查询范围。
+		const int32 ExtraCells = SafeRadius <= 0.5f * CellSize ? 0 : FMath::CeilToInt(SafeRadius / CellSize - 0.5f);
+		const int32 X0 = FMath::Max(0, FMath::Min(FromX, ToX) - ExtraCells);
+		const int32 X1 = FMath::Min(GridWidth - 1, FMath::Max(FromX, ToX) + ExtraCells);
+		const int32 Y0 = FMath::Max(0, FMath::Min(FromY, ToY) - ExtraCells);
+		const int32 Y1 = FMath::Min(GridHeight - 1, FMath::Max(FromY, ToY) + ExtraCells);
 
 		for (int32 Y = Y0; Y <= Y1; ++Y)
 		{

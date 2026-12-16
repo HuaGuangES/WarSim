@@ -10,52 +10,55 @@
 #include "WSFHydrologySolver.generated.h"
 
 /**
- * Tuning parameters for the 5Hz hydrostatic floodwater & ice-phase cellular automata sub-solver.
+ * 水文与冰面相变配置，按每秒 5 次环境步推进。
  */
 USTRUCT(BlueprintType)
 struct WSFENVIRONMENT_API FWSFHydrologyStepConfig
 {
 	GENERATED_BODY()
 
-	/** Number of mass-conserving Jacobi flood sub-iterations executed per 5Hz environment tick. */
+	/** 每刻的守恒扩散子步数。子步越多，单刻内水体传播越远。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Hydrology", meta = (ClampMin = "0", ClampMax = "16"))
 	int32 FloodSubSteps = 4;
 
-	/** Hydrostatic equalization relaxation factor per sub-step (clamped to <= 0.40 for stability). */
+	/** 每个子步的水面均衡系数，求解时限制在 [0, 0.40]。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Hydrology", meta = (ClampMin = "0.0", ClampMax = "0.4"))
 	float JacobiFlowRate = 0.36f;
 
-	/** Minimum AmbientColdness [0..1] required to freeze shallow/medium standing water into passable ice. */
+	/** 达到该寒冷度后，无活跃热源的浅水可结冰。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Hydrology", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float FreezingColdThreshold = 0.60f;
 
-	/** Maximum water column depth (cm) eligible to freeze solid under sub-zero ambient coldness. */
+	/** 允许结冰的水深上限（厘米），达到该深度时不再形成新冰。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Hydrology", meta = (ClampMin = "0.0"))
 	float MaxFreezableDepth = 140.0f;
 
-	/** Minimum water column depth (cm) that quenches active surface fire into dense steam. */
+	/** 自然降温、技能和反应矩阵共用开区间，水膜和深水均不生成新冰。 */
+	static bool CanFreezeDepth(float Depth, float UpperLimit)
+	{
+		return Depth > 5.0f && Depth < UpperLimit;
+	}
+
+	/** 水深严格超过此值（厘米）时灭火并生成蒸汽，即时点火和漫灌共用。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Hydrology", meta = (ClampMin = "0.0"))
 	float FireQuenchWaterDepth = 25.0f;
 
-	/** Minimum water depth (cm) beneath shattered ice required to report plunging/drowning hazard cells. */
+	/** 破冰后上报落水风险的最小水深（厘米）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Hydrology", meta = (ClampMin = "0.0"))
 	float IceShatterMinWaterDepth = 40.0f;
 };
 
 /**
- * Decoupled 5Hz hydrology & ice-surface sub-solver operating over FWSFBattleField25D and SoA ElementCells.
- * Maintains a reusable scratch buffer for zero per-step heap allocations.
+ * 水文求解器只读战场高程，水深和冰面状态分别保存在环境图层中。
+ * 复用水量差分数组，固定规模下各子步不产生额外堆分配。
  */
 class WSFENVIRONMENT_API FWSFHydrologySolver
 {
 public:
-	/** Pre-allocates the internal Jacobi water delta buffer for a grid with NumCells cells. */
+	/** 预分配水量差分缓冲，供全部水文子步复用。 */
 	void ReserveBuffers(int32 NumCells);
 
-	/**
-	 * Executes one mass-conserving Jacobi hydrostatic floodwater redistribution step across liquid water-passable 4-neighbors.
-	 * Operates purely over const FWSFBattleField25D ground heights + SoA WaterDepthCells & ElementCells.
-	 */
+	/** 对四邻域内连通的液态水做一次守恒扩散，统一提交水量差分。 */
 	static void StepWaterFloodAutomata(
 		const FWSFBattleField25D& Field,
 		TArrayView<float> WaterDepthCells,
@@ -63,9 +66,7 @@ public:
 		TArray<float>& ScratchWaterDeltaBuffer,
 		float FlowRate = 0.25f);
 
-	/**
-	 * Advances floodwater redistribution, sub-zero shallow-water freezing, and warm/fire-adjacent ice melting.
-	 */
+	/** 先漫灌再结冰或融冰。禁行线与寻路代价表共用同一水深阈值（厘米）。 */
 	void StepHydrology(
 		const FWSFBattleField25D& Field,
 		TArrayView<float> WaterDepthCells,
@@ -73,11 +74,12 @@ public:
 		const FWSFBattleEnvironmentState& EnvState,
 		const FWSFHydrologyStepConfig& Config,
 		bool& bOutVisualChanged,
-		bool& bOutTopologyChanged);
+		bool& bOutTopologyChanged,
+		float DeepWaterThreshold = 120.0f);
 
 	/**
-	 * Shatters bFrozenSurface = 0 on frozen water cells within Radius of Center2D whose WaterDepth >= MinWaterDepth,
-	 * outputting shattered cell coordinates so the combat layer can apply plunging/drowning damage.
+	 * 清除圆内冰面，输出达到指定水深的破冰格。
+	 * 返回值表示冰面是否发生变化。浅水也能破冰，此时风险格列表可为空。
 	 */
 	static bool ShatterFrozenIceCircle(
 		const FWSFBattleField25D& Field,
@@ -91,6 +93,6 @@ public:
 	const TArray<float>& GetScratchWaterDeltaBuffer() const { return ScratchWaterDeltaBuffer; }
 
 private:
-	/** Reusable delta buffer preventing heap allocations during 5Hz Jacobi flood sub-steps. */
+	/** 按格号累加流入与流出的净水量，每个子步开始前清零。 */
 	TArray<float> ScratchWaterDeltaBuffer;
 };

@@ -8,9 +8,7 @@
 #include "StructUtils/InstancedStruct.h"
 #include "WSFSkillDataAsset.generated.h"
 
-/**
- * 2.5D spatial projection shape used by skill hitboxes and environment mutations.
- */
+/** 技能判定及环境变化共用的 2.5D 投影形状。 */
 UENUM(BlueprintType)
 enum class EWSFSkillShape25D : uint8
 {
@@ -20,9 +18,7 @@ enum class EWSFSkillShape25D : uint8
 	GlobalField UMETA(DisplayName = "Global Field")
 };
 
-/**
- * Battlefield environment mutation operations triggered along a skill's environment track.
- */
+/** 环境轨可触发的战场变化。 */
 UENUM(BlueprintType)
 enum class EWSFEnvironmentMutationOp : uint8
 {
@@ -34,9 +30,7 @@ enum class EWSFEnvironmentMutationOp : uint8
 	ChangeWeather        UMETA(DisplayName = "Change Weather")
 };
 
-/**
- * Animation montage/section trigger key along a skill timeline.
- */
+/** 动画轨关键帧，指定蒙太奇段落或插槽。 */
 USTRUCT(BlueprintType)
 struct WSFUNIT_API FWSFSkillAnimTrackKey
 {
@@ -52,9 +46,7 @@ struct WSFUNIT_API FWSFSkillAnimTrackKey
 	float PlayRate = 1.0f;
 };
 
-/**
- * 2.5D combat hitbox impulse key along a skill timeline.
- */
+/** 判定轨关键帧，描述作用区域、属性加成与冲量。 */
 USTRUCT(BlueprintType)
 struct WSFUNIT_API FWSFSkillHitboxTrackKey
 {
@@ -69,12 +61,7 @@ struct WSFUNIT_API FWSFSkillHitboxTrackKey
 	UPROPERTY(EditAnywhere, Category = "WSF|Skill|Hitbox")
 	FVector2f LocalOffset2D = FVector2f::ZeroVector;
 
-	/**
-	 * Shape dimensions:
-	 * - Circle: X = Radius
-	 * - SectorCone: X = Radius, Y = HalfAngleDegrees
-	 * - OrientedBox: X = HalfExtentForward, Y = HalfExtentRight
-	 */
+	/** 圆形取 X 为半径，扇形另取 Y 为半角（度），有向矩形取前向和右向半长。 */
 	UPROPERTY(EditAnywhere, Category = "WSF|Skill|Hitbox")
 	FVector2f BoxExtentsOrRadiusAngle = FVector2f(300.0f, 90.0f);
 
@@ -97,9 +84,7 @@ struct WSFUNIT_API FWSFSkillHitboxTrackKey
 	FGameplayTag ElementTagToApply;
 };
 
-/**
- * Battlefield environment mutation key along a skill timeline.
- */
+/** 环境轨关键帧，按操作类型读取对应参数。 */
 USTRUCT(BlueprintType)
 struct WSFUNIT_API FWSFSkillEnvironmentTrackKey
 {
@@ -133,10 +118,7 @@ struct WSFUNIT_API FWSFSkillEnvironmentTrackKey
 	int32 DurationTicks = 50;
 };
 
-/**
- * In-place seamless battle presentation & game-feel key (hit-stop, dimming, camera zoom, shake)
- * without interrupting combat with black-screen cutscene cuts.
- */
+/** 反馈轨关键帧，控制顿帧、压暗、镜头缩放与震动。 */
 USTRUCT(BlueprintType)
 struct WSFUNIT_API FWSFSkillFeelTrackKey
 {
@@ -158,9 +140,7 @@ struct WSFUNIT_API FWSFSkillFeelTrackKey
 	float ShakeIntensity = 0.5f;
 };
 
-/**
- * Unified timeline-driven skill data asset supporting both Advisor Stratagems and Hero Active Skills.
- */
+/** 军师技与武将技共用的多轨时间轴资产。 */
 UCLASS(BlueprintType)
 class WSFUNIT_API UWSFSkillDataAsset : public UPrimaryDataAsset
 {
@@ -176,15 +156,15 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Skill|Identity", meta = (MultiLine = true))
 	FText Description;
 
-	/** Category tag distinguishing e.g. Skill.Category.AdvisorStratagem vs Skill.Category.HeroActive. */
+	/** 技能类别，由战斗规则决定各阶段允许的类别。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Skill|Identity")
 	FGameplayTag SkillCategoryTag;
 
-	/** Battle phase tags during which this skill is permitted (e.g. PreBattle, CombatActive). */
+	/** 允许施放的阶段。留空时由战斗规则决定。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Skill|Rules")
 	FGameplayTagContainer AllowedPhaseTags;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Skill|Timing", meta = (ClampMin = "0.05"))
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Skill|Timing", meta = (ClampMin = "0.0"))
 	float TotalDuration = 1.5f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Skill|Targeting", meta = (ClampMin = "0.0"))
@@ -193,15 +173,15 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Skill|Targeting")
 	bool bInfiniteCastRange = false;
 
-	/** Mana / Tactical Spirit cost. */
+	/** 法力消耗。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Skill|Cost", meta = (ClampMin = "0.0"))
 	float ManaCost = 30.0f;
 
-	/** Rage / Battle Momentum cost. */
+	/** 怒气消耗。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Skill|Cost", meta = (ClampMin = "0.0"))
 	float RageCost = 0.0f;
 
-	/** Maximum uses per battle (0 = unlimited as long as resources suffice, >0 = hard tactical cap). */
+	/** 每场战斗的使用次数上限，0 表示不限次数。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Skill|Cost", meta = (ClampMin = "0"))
 	int32 MaxUsesPerBattle = 0;
 
@@ -220,15 +200,22 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Skill|Timeline")
 	TArray<FWSFSkillFeelTrackKey> FeelTrack;
 
-	/** Extensible polymorphic payloads for game-specific or custom skill behaviors. */
+	/** 宿主扩展载荷，用于自定义技能行为。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Skill|Extensible")
 	TArray<FInstancedStruct> CustomPayloads;
 
 public:
-	/** Returns true if AllowedPhaseTags is empty or matches the supplied PhaseTag. */
+	/** 编辑器资产校验与运行时施放共用，避免负消耗或非有限数污染战斗状态。 */
+	bool HasValidCastParameters() const;
+
+#if WITH_EDITOR
+	virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
+#endif
+
+	/** 仅判断阶段标签。类别、资源和冷却由战斗层分别校验。 */
 	UFUNCTION(BlueprintPure, Category = "WSF|Skill|Rules")
 	bool IsAllowedInPhase(const FGameplayTag& PhaseTag) const;
 
-	/** Sorts all timeline tracks chronologically by TimeSeconds. */
+	/** 各轨独立按时间稳定排序，同刻关键帧保留策划编排顺序。 */
 	void SortTracksByTime();
 };

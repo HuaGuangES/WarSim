@@ -98,6 +98,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Rules|Environment", meta = (ClampMin = "1.0"))
 	float DownwindFireSpreadBoost = 2.5f;
 
+	/** 白昼能见度受限时的基础视距（厘米）。天气倍率达到 1 时恢复全场视野。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Rules|Environment", meta = (ClampMin = "1.0"))
+	float DayVisionRadius = 3000.0f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Rules|Environment", meta = (ClampMin = "0.0"))
 	float DownwindArcRangeBonus = 0.15f;
 
@@ -180,6 +184,14 @@ struct WSFBATTLE_API FWSFBattleInitContext
 	/** Indexed terrain palette referenced by compact uint8 terrain indices on grid cells. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Init")
 	TArray<TObjectPtr<UWSFTerrainProfile>> TerrainPalette;
+
+	/** 入战时的大地图累计时段数。武将属性在此刻取快照，不与战斗逻辑帧混算。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Init", meta = (ClampMin = "0"))
+	int64 CampaignTick = 0;
+
+	/** 宿主在入战前解析装备技能。独立仿真也可直接传入内存资产，无需依赖资产管理器。 */
+	UPROPERTY(Transient)
+	TMap<FPrimaryAssetId, TObjectPtr<UWSFSkillDataAsset>> ResolvedSkills;
 };
 
 /**

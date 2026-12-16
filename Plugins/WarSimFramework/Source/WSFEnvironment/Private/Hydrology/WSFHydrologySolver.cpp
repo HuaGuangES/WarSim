@@ -31,12 +31,12 @@ void FWSFHydrologySolver::ReserveBuffers(int32 NumCells)
 	}
 }
 
-void FWSFHydrologySolver::StepWaterFloodAutomata(
+static void StepWaterFloodInternal(
 	const FWSFBattleField25D& Field,
 	TArrayView<float> WaterDepthCells,
 	TConstArrayView<FWSFCellElementState> ElementCells,
 	TArray<float>& ScratchWaterDeltaBuffer,
-	float FlowRate)
+	float FlowRate, float DeepWaterThreshold, bool& bVisualChanged, bool& bTopologyChanged)
 {
 	if (!Field.IsValidGrid() || WaterDepthCells.Num() < Field.GetNumCells())
 	{
@@ -44,14 +44,9 @@ void FWSFHydrologySolver::StepWaterFloodAutomata(
 	}
 
 	const int32 NumCells = Field.GetNumCells();
-	if (ScratchWaterDeltaBuffer.Num() != NumCells)
-	{
-		ScratchWaterDeltaBuffer.SetNumZeroed(NumCells, EAllowShrinking::No);
-	}
-	else
-	{
-		FMemory::Memzero(ScratchWaterDeltaBuffer.GetData(), sizeof(float) * static_cast<SIZE_T>(NumCells));
-	}
+	// 改变数组长度不会清除原有前缀。每个子步从零累计，换图时也不沿用旧水量。
+	ScratchWaterDeltaBuffer.Reset(NumCells);
+	ScratchWaterDeltaBuffer.AddZeroed(NumCells);
 
 	const float ClampedFlowRate = FMath::Clamp(FlowRate, 0.0f, 0.4f);
 	if (ClampedFlowRate <= KINDA_SMALL_NUMBER)
@@ -135,9 +130,31 @@ void FWSFHydrologySolver::StepWaterFloodAutomata(
 		const float Delta = DeltaData[Index];
 		if (Delta != 0.0f)
 		{
-			WaterData[Index] = FMath::Max(0.0f, WaterData[Index] + Delta);
+			const float Before = WaterData[Index];
+			const float After = FMath::Max(0.0f, Before + Delta);
+			WaterData[Index] = After;
+
+			// 只有可流动的格子会产生差分。提交时直接比较禁行状态，避免由差值反推旧水深的舍入误差。
+			const bool bWasDeep = Before > KINDA_SMALL_NUMBER && Before >= DeepWaterThreshold;
+			const bool bIsDeep = After > KINDA_SMALL_NUMBER && After >= DeepWaterThreshold;
+			const float AbsDelta = FMath::Abs(Delta);
+			bVisualChanged |= AbsDelta > 0.02f;
+			bTopologyChanged |= bWasDeep != bIsDeep || AbsDelta > 1.0f;
 		}
 	}
+}
+
+void FWSFHydrologySolver::StepWaterFloodAutomata(
+	const FWSFBattleField25D& Field,
+	TArrayView<float> WaterDepthCells,
+	TConstArrayView<FWSFCellElementState> ElementCells,
+	TArray<float>& ScratchWaterDeltaBuffer,
+	float FlowRate)
+{
+	bool bVisualChanged = false;
+	bool bTopologyChanged = false;
+	StepWaterFloodInternal(Field, WaterDepthCells, ElementCells, ScratchWaterDeltaBuffer,
+		FlowRate, 120.0f, bVisualChanged, bTopologyChanged);
 }
 
 void FWSFHydrologySolver::StepHydrology(
@@ -147,7 +164,8 @@ void FWSFHydrologySolver::StepHydrology(
 	const FWSFBattleEnvironmentState& EnvState,
 	const FWSFHydrologyStepConfig& Config,
 	bool& bOutVisualChanged,
-	bool& bOutTopologyChanged)
+	bool& bOutTopologyChanged,
+	float DeepWaterThreshold)
 {
 	bOutVisualChanged = false;
 	bOutTopologyChanged = false;
@@ -158,28 +176,14 @@ void FWSFHydrologySolver::StepHydrology(
 	}
 
 	const int32 NumCells = Field.GetNumCells();
-	const int32 SubSteps = FMath::Max(0, Config.FloodSubSteps);
+	// 编辑器的 ClampMax 不约束运行时赋值。异常配置也不能在一刻内无限重复全图扩散。
+	const int32 SubSteps = FMath::Clamp(Config.FloodSubSteps, 0, 16);
 	const TConstArrayView<FWSFCellElementState> ConstElemView(ElementCells.GetData(), ElementCells.Num());
 
 	for (int32 SubStep = 0; SubStep < SubSteps; ++SubStep)
 	{
-		StepWaterFloodAutomata(Field, WaterDepthCells, ConstElemView, ScratchWaterDeltaBuffer, Config.JacobiFlowRate);
-		if (ScratchWaterDeltaBuffer.Num() == NumCells)
-		{
-			const float* RESTRICT WaterDeltas = ScratchWaterDeltaBuffer.GetData();
-			for (int32 CellIdx = 0; CellIdx < NumCells; ++CellIdx)
-			{
-				const float AbsDelta = FMath::Abs(WaterDeltas[CellIdx]);
-				if (AbsDelta > 0.02f)
-				{
-					bOutVisualChanged = true;
-					if (AbsDelta > 1.0f)
-					{
-						bOutTopologyChanged = true;
-					}
-				}
-			}
-		}
+		StepWaterFloodInternal(Field, WaterDepthCells, ConstElemView, ScratchWaterDeltaBuffer,
+			Config.JacobiFlowRate, DeepWaterThreshold, bOutVisualChanged, bOutTopologyChanged);
 	}
 
 	if (ElementCells.Num() < NumCells)
@@ -208,8 +212,7 @@ void FWSFHydrologySolver::StepHydrology(
 
 			if (bFreezingCold
 				&& !Elem.bFrozenSurface
-				&& Depth > 5.0f
-				&& Depth < Config.MaxFreezableDepth
+				&& FWSFHydrologyStepConfig::CanFreezeDepth(Depth, Config.MaxFreezableDepth)
 				&& !bCellHasActiveHeat)
 			{
 				Elem.bFrozenSurface = 1;
@@ -282,6 +285,7 @@ bool FWSFHydrologySolver::ShatterFrozenIceCircle(
 	const int32 ClampedMaxY = FMath::Clamp(MaxCell.Y, 0, Field.GridHeight - 1);
 
 	const float RadiusSq = Radius * Radius;
+	bool bShattered = false;
 	const float EffectiveMinDepth = FMath::Max(KINDA_SMALL_NUMBER, MinWaterDepth);
 
 	for (int32 CellY = ClampedMinY; CellY <= ClampedMaxY; ++CellY)
@@ -296,15 +300,19 @@ bool FWSFHydrologySolver::ShatterFrozenIceCircle(
 
 			const int32 CellIdx = RowOffset + CellX;
 			FWSFCellElementState& Elem = ElementCells[CellIdx];
-			if (Elem.bFrozenSurface && WaterDepthCells[CellIdx] >= EffectiveMinDepth)
+			if (Elem.bFrozenSurface)
 			{
 				Elem.bFrozenSurface = 0;
-				OutShatteredCells.Emplace(CellX, CellY);
+				bShattered = true;
+				if (WaterDepthCells[CellIdx] >= EffectiveMinDepth)
+				{
+					OutShatteredCells.Emplace(CellX, CellY);
+				}
 			}
 		}
 	}
 
-	return OutShatteredCells.Num() > 0;
+	return bShattered;
 }
 
 WSF_PRAGMA_END_DETERMINISTIC_FLOAT

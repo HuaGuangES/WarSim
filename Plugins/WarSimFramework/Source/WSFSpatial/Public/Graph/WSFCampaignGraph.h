@@ -149,8 +149,12 @@ struct WSFSPATIAL_API FWSFGraphPathParams
 	 */
 	TFunction<float(const FWSFGraphEdge&, FWSFGraphNodeId, FWSFGraphNodeId)> CustomEdgeCostScaleFn;
 
-	/** 当提供了可能返回 < 1.0f 加速因子的 CustomEdgeCostScaleFn 时，声明其最小正下界以保证 A* 启发函数 100% 可采纳（最优路不退化）。 */
-	float MinPossibleCustomCostScale = 1.0f;
+	/**
+	 * 动态回调对所有可通行方向返回的倍率下界。只有能保证该下界时才填写正数。
+	 * 绑定回调但未声明下界时，启发值归零，按 Dijkstra 搜索，避免低估道路加速收益。
+	 * 未绑定回调时忽略此字段，仍使用道路与地形代价推导的 A* 启发值。
+	 */
+	float MinPossibleCustomCostScale = 0.0f;
 };
 
 /**
@@ -161,16 +165,23 @@ struct WSFSPATIAL_API FWSFCampaignGraph
 {
 	GENERATED_BODY()
 
-public:
-	/** 拓扑图全部节点列表。 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|CampaignGraph")
+private:
+	/** 保留存档字段名。节点和边只读展示，防止等长替换绕过索引及启发距离下界的重建。 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, SaveGame, Category = "WSF|CampaignGraph", Meta = (AllowPrivateAccess = "true"))
 	TArray<FWSFGraphNode> Nodes;
 
-	/** 拓扑图全部连接边列表。 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|CampaignGraph")
+	/** 连接边的端点、方向、长度及固有代价均通过 AddOrUpdateEdge 更新。 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, SaveGame, Category = "WSF|CampaignGraph", Meta = (AllowPrivateAccess = "true"))
 	TArray<FWSFGraphEdge> Edges;
 
 public:
+	/** 非持有只读视图，仅在本次读阶段有效。修改图或读档后必须重新获取。 */
+	TConstArrayView<FWSFGraphNode> GetNodes() const { return Nodes; }
+	TConstArrayView<FWSFGraphEdge> GetEdges() const { return Edges; }
+
+	/** 反射读档会直接覆盖数组，必须在恢复并行只读查询之前同步派生数据。 */
+	void PostSerialize(const FArchive& Ar);
+
 	/** 清空所有节点、边及内部缓存的邻接索引表。 */
 	void Reset();
 
@@ -187,7 +198,6 @@ public:
 	bool SetNodeOwner(FWSFGraphNodeId NodeId, int32 NewOwnerGroupId);
 
 	const FWSFGraphNode* FindNode(FWSFGraphNodeId NodeId) const;
-	FWSFGraphNode* FindNodeMutable(FWSFGraphNodeId NodeId);
 	const FWSFGraphEdge* FindEdge(int32 EdgeId) const;
 
 	/** 获取边的有效正几何长度（优先采用显式配置的 Length，未配置时回退为两端点 2D 欧氏距离）。 */
@@ -206,7 +216,7 @@ public:
 	/**
 	 * 完整版多地形加权确定性 A* 最短路搜索：
 	 * - 支持按 RoadTerrainTag 区分不同地形行动代价与水陆禁行；
-	 * - 自动根据全局最小可能地形倍率动态缩放欧氏启发函数，100% 保证 A* 可采纳性（即使存在官道/顺流 <1.0 加速也绝不丢最优解）；
+	 * - 根据道路、地形和动态回调的已知倍率下界缩放欧氏距离，未知回调下界时使用零启发值；
 	 * - @param OutTotalCost 可选输出整条最短路径的总加权行动代价。
 	 */
 	bool FindShortestPathAStar(
@@ -262,4 +272,10 @@ private:
 	int32 CachedNodeCount = 0;
 	int32 CachedEdgeCount = 0;
 	bool bAdjacencyValid = false;
+};
+
+template <>
+struct TStructOpsTypeTraits<FWSFCampaignGraph> : TStructOpsTypeTraitsBase2<FWSFCampaignGraph>
+{
+	enum { WithPostSerialize = true };
 };

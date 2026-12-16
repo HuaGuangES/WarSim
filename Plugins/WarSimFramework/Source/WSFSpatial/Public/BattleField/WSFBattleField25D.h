@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Determinism/WSFChecksum.h"
+#include "WSFGridDimensions.h"
 #include "WSFBattleField25D.generated.h"
 
 /**
@@ -86,7 +87,9 @@ public:
 
 	FORCEINLINE bool IsValidGrid() const
 	{
-		return GridWidth > 0 && GridHeight > 0 && CellSize > KINDA_SMALL_NUMBER && Cells.Num() == (GridWidth * GridHeight);
+		// 反射或读档可绕过 Initialize，不能仅以回绕后的乘积匹配数组长度。
+		return !Cells.IsEmpty() && CellSize > KINDA_SMALL_NUMBER
+			&& Cells.Num() == WSFGridDimensions::CheckedBattleCellCount(GridWidth, GridHeight);
 	}
 
 	FORCEINLINE int32 GetNumCells() const

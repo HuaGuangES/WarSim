@@ -29,7 +29,7 @@ public:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
 	/** 在当前世界中初始化并启动一局新的战术单局会话。 */
-	void StartNewBattleSession(
+	bool StartNewBattleSession(
 		const FWSFBattleInitContext& InContext,
 		const FWSFBattleField25D& InField,
 		const TMap<FName, FWSFTroopTableRow>& InTroopTable,

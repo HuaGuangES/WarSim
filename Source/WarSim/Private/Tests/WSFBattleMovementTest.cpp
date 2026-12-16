@@ -49,6 +49,65 @@ namespace WSFBattleMovementTests
 	};
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFProjectileRadiusTest, "WarSim.M2.ProjectileRadiusCoverage", WSFBattleMovementTests::Flags)
+
+bool FWSFProjectileRadiusTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFBattleMovementTests;
+	/**
+	 * 固定投射物本帧末端到目标圆心的距离，分别覆盖平射线段、下落接触、落地单体和落地范围四个分支。
+	 * 每个分支都验证边缘内外两侧，既能发现候选漏检，也能防止误将粗筛包络直接用于伤害结算。
+	 */
+	struct FContactCase
+	{
+		const TCHAR* Name;
+		EWSFProjectileTrajectory Trajectory;
+		float Height;
+		float SplashRadius;
+		float Margin;
+	};
+	const FContactCase Cases[] = {
+		{ TEXT("平射"), EWSFProjectileTrajectory::DirectFlat, 90.0f, 0.0f, 10.0f },
+		{ TEXT("下落"), EWSFProjectileTrajectory::ParabolicArc, 90.0f, 0.0f, 12.0f },
+		{ TEXT("落地"), EWSFProjectileTrajectory::ParabolicArc, 0.0f, 0.0f, 18.0f },
+		{ TEXT("范围"), EWSFProjectileTrajectory::ParabolicArc, 0.0f, 100.0f, 100.0f }
+	};
+	for (const FContactCase& Case : Cases)
+	{
+		for (float Radius : { 66.0f, 150.0f })
+		{
+			for (bool bInside : { true, false })
+			{
+				FMovementScenario Scene;
+				Scene.Context.Environment.WindStrength = 0.0f;
+				Scene.AddUnit(Left, TEXT("Source"), -1100.0f, 30.0f);
+				Scene.AddUnit(Right, TEXT("Target"), 450.0f, Radius);
+				FWSFBattleSimulation Sim;
+				Scene.Start(Sim);
+				Sim.IssueMacroCommand(Left, EWSFMacroCommandType::HoldAndBrace, true);
+				const FVector2f Target = Sim.GetUnits().Pos2D[1];
+				const float Health = Sim.GetUnits().Health[1];
+				// 在非 const 的宿主测试实例上预置一帧输入，隔离索敌、散布和发射冷却。
+				// 只在测试内访问可写数组，正式仿真仍仅向表现层提供只读视图。
+				auto& Shots = const_cast<TArray<FWSFProjectileInstance>&>(Sim.GetProjectiles());
+				FWSFProjectileInstance& Shot = Shots.AddDefaulted_GetRef();
+				Shot.SourceFactionId = Left;
+				Shot.SourceUnitIndex = 0;
+				Shot.TrajectoryType = Case.Trajectory;
+				Shot.SplashRadius = Case.SplashRadius;
+				Shot.Damage = 40.0f;
+				const float Distance = Radius + Case.Margin + (bInside ? -0.5f : 0.5f);
+				Shot.Pos3D = FVector3f(Target.X - Distance - 10.0f, Target.Y, Case.Height);
+				Shot.Vel3D = FVector3f(300.0f, 0.0f, 0.0f);
+				Sim.StepFixedTick(Dt);
+				TestEqual(FString::Printf(TEXT("%s，半径 %.0f，距圆心 %.1f"), Case.Name, Radius, Distance),
+					Sim.GetUnits().Health[1] < Health, bInside);
+			}
+		}
+	}
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFMovementPushTest, "WarSim.M2.HeterogeneousPushOrder", WSFBattleMovementTests::Flags)
 
 bool FWSFMovementPushTest::RunTest(const FString& Parameters)
@@ -105,6 +164,64 @@ bool FWSFMovementTerrainTest::RunTest(const FString& Parameters)
 		}
 		const float X = Sim.GetUnits().Pos2D[0].X;
 		TestTrue(FString::Printf(TEXT("通行模式 %d，最终 X=%.2f"), Mode, X), Mode == 0 ? X > 100.0f : X <= -29.99f);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainEscapeTest, "WarSim.M2.OneWayTerrainEscape", WSFBattleMovementTests::Flags)
+
+bool FWSFTerrainEscapeTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFBattleMovementTests;
+	for (bool bSealBank : { false, true })
+	{
+		FMovementScenario Scene;
+		Scene.AddUnit(Left, TEXT("March"), -50.0f, 30.0f);
+		Scene.AddUnit(Right, TEXT("Enemy"), 950.0f, 30.0f);
+		FWSFBattleSimulation Sim;
+		Scene.Start(Sim);
+		Sim.IssueMacroCommand(Left, EWSFMacroCommandType::AllOutCharge, true);
+		const FVector2f Start = Sim.GetUnits().Pos2D[0];
+		const int32 X = Scene.Field.WorldToCell(Start).X;
+		FWSFEnvironmentSimulator& Env = Sim.GetEnvironmentSimulator();
+		// 先完成部署，再淹没脚下整列。冻结水文演进以隔离通行规则，右侧水更深，左侧是唯一可用的岸。
+		Env.Toggles.bEnableHydrology = false;
+		for (int32 Y = 0; Y < Scene.Field.GridHeight; ++Y)
+		{
+			Env.SetWaterDepth(Scene.Field, X, Y, 150.0f);
+			Env.SetWaterDepth(Scene.Field, X + 1, Y, 250.0f);
+		}
+		if (bSealBank)
+		{
+			const FVector2f First = Scene.Field.CellToWorldCenter(X - 1, 0);
+			const FVector2f Last = Scene.Field.CellToWorldCenter(X - 1, Scene.Field.GridHeight - 1);
+			TestTrue(TEXT("水坝封闭整列岸边"), Env.SetHydraulicWallRect(Scene.Field, First, Last, true));
+			TestTrue(TEXT("受困单位正后方已封坝"), Sim.GetCellElement(X - 1, Scene.Field.WorldToCell(Start).Y).HasHydraulicStructure());
+		}
+		Env.RefreshHazardCosts(Scene.Field, 120.0f, 1.0f, false);
+		bool bReachedBank = false;
+		for (int32 Tick = 0; Tick < 30; ++Tick)
+		{
+			const FVector2f Prev = Sim.GetUnits().Pos2D[0];
+			Sim.StepFixedTick(Dt);
+			const FVector2f Pos = Sim.GetUnits().Pos2D[0];
+			if (bSealBank)
+			{
+				TestTrue(TEXT("封岸后既不穿坝，也不借冲锋进入更深水域"), Pos == Start);
+			}
+			else
+			{
+				if (!bReachedBank)
+				{
+					TestTrue(TEXT("逐帧向岸边移动，位移不超过单帧行军预算"),
+						Pos.X <= Prev.X && FVector2f::Distance(Pos, Prev) <= Sim.GetUnits().MoveSpeed[0] * Dt + 0.01f);
+				}
+				const bool bClear = Pos.X + Sim.GetUnits().Radius[0] <= Scene.Field.Origin2D.X + X * Scene.Field.CellSize;
+				TestTrue(TEXT("圆盘完全上岸后不可重新进入深水"), !bReachedBank || bClear);
+				bReachedBank |= bClear;
+			}
+		}
+		TestTrue(TEXT("岸边开放时能在限时内脱困"), bSealBank || bReachedBank);
 	}
 	return true;
 }

@@ -16,8 +16,8 @@
 #include "WSFEnvironmentSimulator.generated.h"
 
 /**
- * Per-domain solver toggles allowing downstream games to disable hydrology, elements,
- * terrain deformation, or weather transitions cleanly at zero runtime cost.
+ * 按子域控制天气切换、地形形变、水文与元素演算。
+ * 关闭某个子域时保留已有状态。
  */
 USTRUCT(BlueprintType)
 struct WSFENVIRONMENT_API FWSFEnvironmentSolverToggles
@@ -38,19 +38,19 @@ struct WSFENVIRONMENT_API FWSFEnvironmentSolverToggles
 };
 
 /**
- * Change flags returned by a 5Hz environment simulation step to drive terrain mesh/overlay refreshes
- * and lazy 2.5D flow-field invalidation.
+ * 环境步的变化通知，供上层按需刷新表现和导航。
+ * 表现改动与通行变化分开记录，避免轻微水波触发整场重算。
  */
 USTRUCT(BlueprintType)
 struct WSFENVIRONMENT_API FWSFEnvironmentStepResult
 {
 	GENERATED_BODY()
 
-	/** True when water levels, ice, scorched state, or surface element visuals changed. */
+	/** 水面、冰面、焦土或地表元素的表现需要刷新。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Environment")
 	bool bVisualChanged = false;
 
-	/** True when traversal costs, blocked flags, water passability, or hazard zones changed. */
+	/** 通行状态、危险区域或显著涉水代价发生变化，需要刷新导航。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Environment")
 	bool bTopologyChanged = false;
 };
@@ -63,16 +63,16 @@ struct WSFENVIRONMENT_API FWSFEnvironmentStepResult
 class WSFENVIRONMENT_API FWSFEnvironmentSimulator
 {
 public:
-	/** Runtime toggles controlling which environmental sub-domains execute. */
+	/** 环境子域运行开关。 */
 	FWSFEnvironmentSolverToggles Toggles;
 
-	/** Default configuration for the 5Hz hydrology & ice phase sub-solver. */
+	/** 水文与冰面相变参数。 */
 	FWSFHydrologyStepConfig HydrologyConfig;
 
-	/** Default configuration for the 5Hz elemental surface automata sub-solver. */
+	/** 地表元素演算参数。 */
 	FWSFElementalStepParams ElementalParams;
 
-	/** Default pathing hazard penalty for cells with an active surface element (e.g. Fire / MudBog). */
+	/** 活跃地表元素的附加寻路代价。 */
 	float ActiveElementPathHazardPenalty = 10.0f;
 
 	/** 默认判定为深水禁行的液态水深阈值（单位 cm，汇总至 CellHazardCosts 时标记为 -1.0f 禁行）。 */
@@ -81,13 +81,22 @@ public:
 	/** 默认液态浅水涉水减速附加寻路代价倍率（汇总至 CellHazardCosts）。 */
 	float DefaultLiquidWadingCostScale = 1.0f;
 
-	/** Decoupled internal sub-solvers. */
+	/** 各子域独立持有可复用的工作缓冲。 */
 	FWSFTerrainDeformSolver TerrainDeformSolver;
 	FWSFHydrologySolver HydrologySolver;
 	FWSFWeatherSystem WeatherSystem;
 	FWSFElementalSurfaceSolver ElementalSolver;
 
 private:
+	/** 固定光源可独立于地形变动。版本只供照明缓存比对。 */
+	uint32 LightSourceRevision = 0;
+
+	/** 旧引用接口的越界写入只落到本实例的临时空格，不进入仿真图层或校验指纹。 */
+	FWSFCellElementState DiscardedCell;
+
+	/** 矩形按左闭右开裁剪。退化为线或点的轴使用所在格，兼容单格编辑。 */
+	bool SetHydraulicRect(const FWSFBattleField25D& Field, FVector2f A, FVector2f B, bool bEnabled, bool bDam);
+
 	/** SoA 单格积水/流水深度数组（单位 cm，与 FWSFBattleField25D::Cells 等长）。 */
 	TArray<float> WaterDepthCells;
 
@@ -127,14 +136,11 @@ public:
 		return Field.IsValidCell(CellX, CellY) ? GetWaterDepth(Field.GetCellIndex(CellX, CellY)) : 0.0f;
 	}
 
+	/** 格号只寻址已有图层。初始化请使用 ReserveBuffers 或带战场参数的重载，避免错误格号撑大整张图。 */
 	FORCEINLINE void SetWaterDepth(int32 CellIndex, float DepthCm)
 	{
-		if (CellIndex >= 0)
+		if (WaterDepthCells.IsValidIndex(CellIndex))
 		{
-			if (CellIndex >= WaterDepthCells.Num())
-			{
-				EnsureSized(CellIndex + 1);
-			}
 			WaterDepthCells[CellIndex] = FMath::Max(0.0f, DepthCm);
 		}
 	}
@@ -159,9 +165,10 @@ public:
 		return HasWater(CellIndex) && (GetCellElement(CellIndex).bFrozenSurface == 0);
 	}
 
-	FORCEINLINE bool IsCellDeepLiquidWater(int32 CellIndex, float DeepWaterThresholdCm = 120.0f) const
+	FORCEINLINE bool IsCellDeepLiquidWater(int32 CellIndex, float DeepWaterThresholdCm = -1.0f) const
 	{
-		return HasLiquidWater(CellIndex) && (GetWaterDepth(CellIndex) >= DeepWaterThresholdCm);
+		const float Threshold = DeepWaterThresholdCm >= 0.0f ? DeepWaterThresholdCm : DefaultDeepWaterThreshold;
+		return HasLiquidWater(CellIndex) && GetWaterDepth(CellIndex) >= Threshold;
 	}
 
 	FORCEINLINE const FWSFCellElementState& GetCellElement(int32 CellIndex) const
@@ -170,13 +177,21 @@ public:
 		return ElementCells.IsValidIndex(CellIndex) ? ElementCells[CellIndex] : DefaultEmptyState;
 	}
 
+	/** 输入来自外部时优先使用此入口，越界返回空指针，不改变任何图层的长度。 */
+	FORCEINLINE FWSFCellElementState* TryGetCellElementMutable(int32 CellIndex)
+	{
+		return ElementCells.IsValidIndex(CellIndex) ? &ElementCells[CellIndex] : nullptr;
+	}
+
+	/** 保留引用式编辑接口。越界结果只用于丢弃本次写入，不能跨调用保留引用。 */
 	FORCEINLINE FWSFCellElementState& GetCellElementMutable(int32 CellIndex)
 	{
-		if (CellIndex >= ElementCells.Num() && CellIndex >= 0)
+		if (FWSFCellElementState* Cell = TryGetCellElementMutable(CellIndex))
 		{
-			EnsureSized(CellIndex + 1);
+			return *Cell;
 		}
-		return ElementCells[CellIndex];
+		DiscardedCell = FWSFCellElementState();
+		return DiscardedCell;
 	}
 
 	/** 结合高度场 BaseHeight 与环境层 WaterDepth 双线性采样总表面高程（地表 + 水柱厚度）。 */
@@ -188,12 +203,21 @@ public:
 	/** 批量设置或清除矩形区域内的永久水文岸壁位（防止河道蓄水向外渗漏）。 */
 	bool SetHydraulicWallRect(const FWSFBattleField25D& Field, FVector2f WorldMin, FVector2f WorldMax, bool bWall);
 
+	uint32 GetLightSourceRevision() const { return LightSourceRevision; }
+
 	/** 在指定格点设置或取消固定篝火/烽火台夜战光源。 */
 	void SetStaticLightSource(const FWSFBattleField25D& Field, int32 CellX, int32 CellY, bool bEnabled);
 
-	/**
-	 * Executes one deterministic 5Hz natural physics & elemental automata tick across enabled sub-solvers.
-	 */
+	/** 即时点火和周期演算共用水文灭火线及元素配置中的蒸汽时长。 */
+	FWSFElementalStepParams GetElementalStepParams() const
+	{
+		FWSFElementalStepParams Params = ElementalParams;
+		Params.FireQuenchWaterDepth = HydrologyConfig.FireQuenchWaterDepth;
+		Params.MaxFreezableDepth = HydrologyConfig.MaxFreezableDepth;
+		return Params;
+	}
+
+	/** 按水文、元素、导航代价的顺序推进一刻（5Hz）。 */
 	FWSFEnvironmentStepResult Step5Hz(
 		const FWSFBattleField25D& Field,
 		const FWSFBattleEnvironmentState& EnvState,
