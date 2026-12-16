@@ -13,6 +13,11 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFBattlePawn)
 
+/**
+ * @file WSFBattlePawn.cpp
+ * @brief 横轴战场镜头的平移、缩放、跟随与反馈。
+ */
+
 AWSFBattlePawn::AWSFBattlePawn()
 {
 	PrimaryActorTick.bCanEverTick = true;
@@ -46,11 +51,39 @@ void AWSFBattlePawn::BeginPlay()
 	Super::BeginPlay();
 
 	const FVector InitLoc = GetActorLocation();
-	DesiredFocusPos2D = FVector2f(static_cast<float>(InitLoc.X), static_cast<float>(InitLoc.Y));
-	CurrentFocusPos2D = DesiredFocusPos2D;
+	if (!bPendingExplicitFocus)
+	{
+		DesiredFocusPos2D = FVector2f(InitLoc.X, InitLoc.Y);
+		CurrentFocusPos2D = DesiredFocusPos2D;
+	}
+
+	if (UWSFBattleWorldSubsystem* Subsystem = GetWorld()->GetSubsystem<UWSFBattleWorldSubsystem>())
+	{
+		Subsystem->OnBattlePhaseChanged.AddWeakLambda(this, [this](EWSFBattlePhase Phase)
+		{
+			if (Phase == EWSFBattlePhase::PreBattleDeployment)
+			{
+				// 新局可能复用相同的主将编号与地图，清理旧跟随并等待宿主指定初始焦点。
+				FollowedHeroId.Invalidate();
+				bHasAutoCenteredOnField = false;
+				bPendingExplicitFocus = false;
+				PendingPanInput = FVector2f::ZeroVector;
+			}
+		});
+	}
+
 	CurrentFocusGroundZ = static_cast<float>(InitLoc.Z);
 	CurrentArmLength = FMath::Clamp(DesiredArmLength, MinZoomArmLength, MaxZoomArmLength);
 	DesiredArmLength = CurrentArmLength;
+}
+
+void AWSFBattlePawn::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (UWSFBattleWorldSubsystem* Subsystem = GetWorld()->GetSubsystem<UWSFBattleWorldSubsystem>())
+	{
+		Subsystem->OnBattlePhaseChanged.RemoveAll(this);
+	}
+	Super::EndPlay(EndPlayReason);
 }
 
 void AWSFBattlePawn::AddBroadsidePanInput(float RightAxis, float UpAxis)
@@ -74,6 +107,13 @@ void AWSFBattlePawn::AddWorldDragOffset(const FVector2D& WorldDeltaXY)
 	}
 }
 
+void AWSFBattlePawn::DragGroundAnchor(const FVector& Anchor, const FVector& CursorPoint)
+{
+	// 偏差是当前镜头距离目标的剩余位移，叠加到上一帧目标会重复计算尚未完成的插值。
+	const FVector2f RemainingOffset(Anchor.X - CursorPoint.X, Anchor.Y - CursorPoint.Y);
+	FocusWorldPosition2D(CurrentFocusPos2D + RemainingOffset);
+}
+
 void AWSFBattlePawn::AddCameraZoomStep(float WheelDelta)
 {
 	if (!FMath::IsNearlyZero(WheelDelta))
@@ -88,6 +128,7 @@ void AWSFBattlePawn::AddCameraZoomStep(float WheelDelta)
 void AWSFBattlePawn::FocusWorldPosition2D(FVector2f TargetWorldPos2D, bool bInstantSnap)
 {
 	FollowedHeroId.Invalidate();
+	bPendingExplicitFocus = true;
 	DesiredFocusPos2D = TargetWorldPos2D;
 	if (bInstantSnap)
 	{
@@ -138,14 +179,14 @@ void AWSFBattlePawn::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
-	// Use real frame delta time so camera stays responsive during 0x Pause and 0.1x Tactical Bullet-Time
+	// 镜头采用真实帧间隔，战斗暂停和战术慢放期间仍可移动。
 	const float RealDt = FMath::Clamp(static_cast<float>(FApp::GetDeltaTime()), 0.0005f, 0.1f);
 	ShakePhaseTime += RealDt;
 
 	UWorld* CurrentWorld = GetWorld();
 	UWSFBattleWorldSubsystem* BattleSubsystem = CurrentWorld ? CurrentWorld->GetSubsystem<UWSFBattleWorldSubsystem>() : nullptr;
 
-	// Compute horizontal broadside axes directly from locked BroadsideYawDegrees (-90 deg -> Right = +X, Forward = -Y)
+	// 从横轴偏航角构造屏幕基向量，默认向右为世界正 X，向上为负 Y。
 	const FRotationMatrix YawMatrix(FRotator(0.0f, BroadsideYawDegrees, 0.0f));
 	const FVector CamForward3D = YawMatrix.GetScaledAxis(EAxis::X);
 	const FVector CamRight3D = YawMatrix.GetScaledAxis(EAxis::Y);
@@ -184,18 +225,12 @@ void AWSFBattlePawn::Tick(float DeltaTime)
 				static_cast<float>(Field.GridHeight) * Field.CellSize);
 			const FVector2f FieldMax = FieldMin + FieldSize;
 
-			if (!bHasAutoCenteredOnField
-				|| LastCenteredFieldWidth != static_cast<uint32>(Field.GridWidth)
-				|| LastCenteredFieldHeight != static_cast<uint32>(Field.GridHeight))
-			{
-				DesiredFocusPos2D = FieldMin + FieldSize * 0.5f;
-				CurrentFocusPos2D = DesiredFocusPos2D;
-				bHasAutoCenteredOnField = true;
-				LastCenteredFieldWidth = static_cast<uint32>(Field.GridWidth);
-				LastCenteredFieldHeight = static_cast<uint32>(Field.GridHeight);
-			}
+			const bool bNewField = !bHasAutoCenteredOnField || LastFieldOrigin != FieldMin || LastFieldSize != FieldSize;
+			LastFieldOrigin = FieldMin;
+			LastFieldSize = FieldSize;
+			bHasAutoCenteredOnField = true;
 
-			// Hero follow-lock tracking
+			// 跟随存活主将的插值位置，目标失效后解除锁定。
 			if (FollowedHeroId.IsValid())
 			{
 				bool bFoundAliveHero = false;
@@ -218,6 +253,14 @@ void AWSFBattlePawn::Tick(float DeltaTime)
 					FollowedHeroId.Invalidate();
 				}
 			}
+
+			// 首帧前的显式聚焦和有效跟随都优先于自动居中。
+			if (bNewField && !bPendingExplicitFocus && !FollowedHeroId.IsValid())
+			{
+				DesiredFocusPos2D = FieldMin + FieldSize * 0.5f;
+				CurrentFocusPos2D = DesiredFocusPos2D;
+			}
+			bPendingExplicitFocus = false;
 
 			constexpr float Margin = 400.0f;
 			DesiredFocusPos2D.X = FMath::Clamp(DesiredFocusPos2D.X, FieldMin.X - Margin, FieldMax.X + Margin);

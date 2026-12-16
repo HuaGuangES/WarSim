@@ -17,9 +17,9 @@ class UStaticMesh;
 class FWSFBattleSimulation;
 
 /**
- * High-throughput hybrid ISM crowd, towering Hero Commander, 3D dual-track projectile,
- * and wind-reactive Squad Banner renderer for 2,000+ units using zero /Game/ assets.
- * Routes frame synchronization through a pluggable IWSFSoldierRenderBackend seam.
+ * 统一协调士兵、主将、弹道和军旗的表现。
+ * 默认后端按外观分批复用实例，避免为每名士兵生成独立对象。
+ * 替换后端时先释放旧实例，再初始化新后端。
  */
 UCLASS(BlueprintType)
 class WSFBATTLEVIEW_API AWSFBattleCrowdRendererActor : public AActor
@@ -33,11 +33,11 @@ public:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaTime) override;
 
-	/** Replaces the active soldier/hero render backend at runtime (pass nullptr to restore built-in ISM backend). */
+	/** 运行时更换表现后端，传入空指针恢复内置实现。 */
 	void SetRenderBackend(TSharedPtr<IWSFSoldierRenderBackend> NewBackend);
 	TSharedPtr<IWSFSoldierRenderBackend> GetRenderBackend() const { return ActiveRenderBackend; }
 
-	/** Built-in ISM + Hero silhouette backend entry points invoked by the default backend. */
+	/** 以下接口供内置实例化网格后端调用。 */
 	void InitializeBuiltinISMBackend();
 	void PlayBuiltinSkillAnimation(const FWSFHeroId& HeroId, float PlayRate);
 	void SyncBuiltinISMFrame(const FWSFBattleSimulation& Simulation, float InterpAlpha, float DeltaSeconds);
@@ -103,7 +103,7 @@ private:
 	void EnsureDefaultRenderBackend();
 	void InitializeDynamicMaterials();
 	UMaterialInstanceDynamic* ApplyTintedMaterial(UInstancedStaticMeshComponent* TargetISM, const FLinearColor& ColorTint);
-	static void SyncISMTransforms(UInstancedStaticMeshComponent* TargetISM, const TArray<FTransform>& DesiredTransforms);
+	void SyncISMTransforms(UInstancedStaticMeshComponent* TargetISM, const TArray<FTransform>& DesiredTransforms);
 
 	void RenderUnitsAndHeroes(const FWSFBattleSimulation& Simulation, float InterpAlpha);
 	void RenderProjectiles(const FWSFBattleSimulation& Simulation, float InterpAlpha);
@@ -124,9 +124,27 @@ private:
 		float PlayRate;
 	};
 	TMap<FWSFHeroId, FSkillPose> SkillPoses;
-	float AnimClockSeconds = 0.0f;
 
-	// Reusable per-frame scratch buffers avoiding per-tick heap allocations
+	/** 火焰、旗帜和标识随渲染帧推进，允许在战斗暂停时继续播放。 */
+	float DecorationSeconds = 0.0f;
+
+	/** 技能姿态与攻击动作跟随已执行的逻辑步和步内插值，避免再次乘以战斗倍率。 */
+	float GetBattleAnimationSeconds() const;
+
+	/** 按军团索引缓存兵种标签解析结果，骑乘与远程能力独立更新。 */
+	struct FSquadStyle
+	{
+		FName CategoryName = NAME_None;
+		bool bRangedCategory = false;
+		bool bMounted = false;
+		bool bRanged = false;
+		bool bSpear = false;
+	};
+
+	TArray<FSquadStyle> SquadStyles;
+
+	/** 各实例批次串行追加时共用的尾部缓冲，保留历史容量。 */
+	TArray<FTransform> ScratchAppended;
 	TArray<FTransform> ScratchLeftInfantry;
 	TArray<FTransform> ScratchRightInfantry;
 	TArray<FTransform> ScratchLeftCavalryMount;

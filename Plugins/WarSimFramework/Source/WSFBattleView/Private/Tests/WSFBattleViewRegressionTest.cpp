@@ -1,0 +1,758 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include <limits>
+
+#include "Camera/WSFBattleGroundPicking.h"
+#include "Camera/WSFBattlePawn.h"
+#include "Camera/WSFBattlePlayerController.h"
+#include "Components/DynamicMeshComponent.h"
+#include "Components/InputComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "DynamicMesh/DynamicMesh3.h"
+#include "DynamicMesh/DynamicMeshAttributeSet.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerInput.h"
+#include "Misc/ScopeExit.h"
+#include "Rendering/IWSFSoldierRenderBackend.h"
+#include "Rendering/WSFBattleCrowdRendererActor.h"
+#include "Tags/WSFEnvironmentTags.h"
+#include "Tags/WSFUnitTags.h"
+#include "Terrain/WSFDynamicBattleTerrainActor.h"
+#include "Terrain/WSFTerrainProfile.h"
+#include "WSFBattleWorldSubsystem.h"
+
+/**
+ * @file WSFBattleViewRegressionTest.cpp
+ * @brief 在独立游戏世界验证表现层的重开、几何刷新、动作时钟和输入契约。
+ */
+
+namespace WSFBattleViewTests
+{
+	static constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext
+		| EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter;
+
+	/** 同一场景复用世界和表现对象，仅通过子系统替换战局，避免宿主主动重建掩盖缓存问题。 */
+	struct FScene
+	{
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+		UWSFBattleWorldSubsystem* Sub = World->GetSubsystem<UWSFBattleWorldSubsystem>();
+		FWSFBattleField25D Field;
+		FWSFBattleInitContext Context;
+		TMap<FName, FWSFHeroTableRow> Heroes;
+
+		FScene()
+		{
+			Field.Initialize(32, 16, 100.0f, FVector2f(-1600.0f, -800.0f));
+			Context.LeftSideFactionId = FWSFFactionId(1);
+			Context.RightSideFactionId = FWSFFactionId(2);
+			Context.Environment.FixedTimeOfDayNormalized = 0.0f;
+
+			FWSFHeroInstance& Hero = Context.ParticipatingHeroes.AddDefaulted_GetRef();
+			Hero.HeroId = FWSFHeroId(9);
+			Hero.FactionId = Context.LeftSideFactionId;
+			Hero.HeroRowName = TEXT("TestHero");
+			auto* Skill = NewObject<UWSFSkillDataAsset>();
+			Skill->ManaCost = 0.0f;
+			Skill->CooldownSeconds = 5.0f;
+			Heroes.FindOrAdd(Hero.HeroRowName).InitialSkills.Emplace(Skill);
+		}
+
+		~FScene()
+		{
+			World->DestroyWorld(false);
+		}
+
+		bool Reset()
+		{
+			return Sub && Sub->StartNewBattleSession(Context, Field, {}, Heroes);
+		}
+
+		/** 双方保持距离，避免首步直接结算或受击停顿干扰授时。 */
+		bool Fight()
+		{
+			Context.ParticipatingSquads.Add({ FWSFSquadId(11), Context.LeftSideFactionId,
+				TEXT("Troop"), 1, FVector2f(-1000.0f, 0.0f), 0.0f });
+			Context.ParticipatingSquads.Add({ FWSFSquadId(22), Context.RightSideFactionId,
+				TEXT("Troop"), 1, FVector2f(1000.0f, 0.0f), 180.0f });
+			TMap<FName, FWSFTroopTableRow> Troops;
+			Troops.Add(TEXT("Troop"), FWSFTroopTableRow());
+			return Sub && Sub->StartNewBattleSession(Context, Field, Troops, Heroes) && Sub->BeginCombatPhase();
+		}
+
+		/** 左侧固定一名观察者，右侧可调整队形纵深和阵心距离，排除主将近身视野的影响。 */
+		bool Deploy(const FWSFTroopTableRow& Left, const FWSFTroopTableRow& Right, int32 Count, float RightX)
+		{
+			Context.ParticipatingHeroes.Reset();
+			Context.ParticipatingSquads.Reset();
+			Context.ParticipatingSquads.Add({ FWSFSquadId(11), Context.LeftSideFactionId,
+				TEXT("Left"), 1, FVector2f(-400.0f, 0.0f), 0.0f });
+			Context.ParticipatingSquads.Add({ FWSFSquadId(22), Context.RightSideFactionId,
+				TEXT("Right"), Count, FVector2f(RightX, 0.0f), 180.0f });
+			TMap<FName, FWSFTroopTableRow> Rows;
+			Rows.Add(TEXT("Left"), Left);
+			Rows.Add(TEXT("Right"), Right);
+			return Sub && Sub->StartNewBattleSession(Context, Field, Rows, {});
+		}
+
+		template<typename T>
+		T* Spawn()
+		{
+			T* Actor = World->SpawnActor<T>();
+			Actor->DispatchBeginPlay();
+			return Actor;
+		}
+	};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewTerrainRestartTest,
+	"WarSim.M2.BattleView.TerrainRestart", WSFBattleViewTests::Flags)
+
+bool FWSFViewTerrainRestartTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	if (!TestTrue(TEXT("初始化战局"), Scene.Reset()))
+	{
+		return false;
+	}
+
+	auto* Terrain = Scene.Spawn<AWSFDynamicBattleTerrainActor>();
+	for (auto& Cell : Scene.Field.Cells)
+	{
+		Cell.BaseHeight = 400.0f;
+	}
+	Scene.Field.Origin2D.X += 100.0f;
+	if (!TestTrue(TEXT("相同网格尺寸重开"), Scene.Reset()))
+	{
+		return false;
+	}
+	Terrain->Tick(0.5f);
+	const FVector3d Vertex = Terrain->GetGroundMeshComponent()->GetMesh()->GetVertex(0);
+	TestEqual(TEXT("采用新局原点"), Vertex.X, -1500.0);
+	TestEqual(TEXT("采用新局高程"), Vertex.Z, 400.0);
+
+	// 使用与鼠标拾取相同的复杂碰撞通道，确认命中高度与可见网格一致。
+	FHitResult Hit;
+	FCollisionQueryParams Query;
+	Query.bTraceComplex = true;
+	const bool bHit = Scene.World->LineTraceSingleByChannel(Hit, FVector(25.0, 35.0, 800.0),
+		FVector(25.0, 35.0, -100.0), ECC_Visibility, Query);
+	TestTrue(TEXT("拾取命中新地面"), bHit && FMath::IsNearlyEqual(Hit.ImpactPoint.Z, 400.0, 0.01));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewWaterSnapshotTest,
+	"WarSim.M2.BattleView.WaterSnapshot", WSFBattleViewTests::Flags)
+
+bool FWSFViewWaterSnapshotTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	if (!TestTrue(TEXT("初始化战局"), Scene.Reset()))
+	{
+		return false;
+	}
+
+	auto* Terrain = Scene.Spawn<AWSFDynamicBattleTerrainActor>();
+	auto& Env = Scene.Sub->GetSimulation().GetEnvironmentSimulator();
+	auto SetDepth = [&](float Depth)
+	{
+		for (int32 Index = 0; Index < Scene.Field.Cells.Num(); ++Index)
+		{
+			Env.SetWaterDepth(Index, Depth);
+		}
+		Terrain->Tick(0.5f);
+	};
+	auto* Mesh = Terrain->GetWaterMeshComponent()->GetMesh();
+	SetDepth(40.0f);
+	SetDepth(40.25f);
+	TestEqual(TEXT("单次微小变化不更新顶点"), Mesh->GetVertex(0).Z, 40.0);
+	SetDepth(40.5f);
+	SetDepth(40.75f);
+	TestEqual(TEXT("累计超过容差后刷新"), Mesh->GetVertex(0).Z, 40.75);
+	SetDepth(0.9f);
+	SetDepth(1.1f);
+	TestTrue(TEXT("即使未超过容差，初次漫水也必须浮出地面"), Mesh->GetVertex(0).Z > 0.0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewBackendResetTest,
+	"WarSim.M2.BattleView.BackendReset", WSFBattleViewTests::Flags)
+
+bool FWSFViewBackendResetTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	if (!TestTrue(TEXT("初始化战局"), Scene.Reset()))
+	{
+		return false;
+	}
+
+	struct FBackend final : IWSFSoldierRenderBackend
+	{
+		int32 Resets = 0;
+
+		virtual void InitializeBackend(AActor*) override {}
+		virtual void SyncBattleFrame(const FWSFBattleSimulation&, float, float) override {}
+		virtual void ResetBackend() override { ++Resets; }
+	};
+
+	auto* Crowd = Scene.Spawn<AWSFBattleCrowdRendererActor>();
+	auto Backend = MakeShared<FBackend>();
+	Crowd->SetRenderBackend(Backend);
+	TestTrue(TEXT("重开布阵"), Scene.Reset());
+	TestEqual(TEXT("新局首帧之前清理一次"), Backend->Resets, 1);
+	Scene.Sub->BeginCombatPhase();
+	Crowd->Tick(0.01f);
+	TestEqual(TEXT("普通阶段变化不重复清理"), Backend->Resets, 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewHeroTorchTest,
+	"WarSim.M2.BattleView.HeroTorch", WSFBattleViewTests::Flags)
+
+bool FWSFViewHeroTorchTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	if (!TestTrue(TEXT("初始化战局"), Scene.Reset()))
+	{
+		return false;
+	}
+
+	auto* Crowd = Scene.Spawn<AWSFBattleCrowdRendererActor>();
+	Crowd->Tick(0.01f);
+	TestEqual(TEXT("主将正常显示"), Crowd->LeftHeroISM->GetInstanceCount(), 1);
+	TestEqual(TEXT("无持火标记的主将不生成火焰"), Crowd->TorchFlameISM->GetInstanceCount(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewAnimationClockTest,
+	"WarSim.M2.BattleView.AnimationClock", WSFBattleViewTests::Flags)
+
+bool FWSFViewAnimationClockTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	if (!TestTrue(TEXT("初始化战局"), Scene.Fight()))
+	{
+		return false;
+	}
+
+	auto* Crowd = Scene.Spawn<AWSFBattleCrowdRendererActor>();
+	Crowd->PlayBuiltinSkillAnimation(FWSFHeroId(9), 1.0f);
+	auto Advance = [&](float Seconds)
+	{
+		Scene.Sub->Tick(Seconds);
+		Crowd->Tick(Seconds);
+		FTransform Pose;
+		TestTrue(TEXT("读取主将姿态"), Crowd->LeftHeroISM->GetInstanceTransform(0, Pose));
+		return Pose.Rotator().Pitch;
+	};
+	Scene.Sub->SetBattleTimeScale(0.1f);
+	const double Pitch = Advance(0.1f);
+	TestTrue(TEXT("慢放只推进百分之一秒"), FMath::IsNearlyEqual(Pitch, -28.0 * FMath::Sin(UE_DOUBLE_PI / 35.0), 0.01));
+	Scene.Sub->SetBattlePaused(true);
+	TestTrue(TEXT("暂停时保留动作"), FMath::IsNearlyEqual(Advance(0.5f), Pitch, 0.001));
+	Scene.Sub->SetBattleTimeScale(4.0f, true);
+	TestTrue(TEXT("四倍速继续推进动作"), FMath::Abs(Advance(0.025f)) > 20.0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewAimMissTest,
+	"WarSim.M2.BattleView.AimMiss", WSFBattleViewTests::Flags)
+
+bool FWSFViewAimMissTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	if (!TestTrue(TEXT("初始化战局"), Scene.Fight()))
+	{
+		return false;
+	}
+
+	// 无本地视口时投影必定失败，走实际左键绑定，确认不会消费预览落点。
+	auto* PC = Scene.World->SpawnActor<AWSFBattlePlayerController>();
+	PC->PlayerInput = NewObject<UPlayerInput>(PC);
+	PC->SetupInputComponent();
+	auto* Input = PC->FindComponentByClass<UInputComponent>();
+	const FWSFHeroId Id(9);
+	if (!TestNotNull(TEXT("输入组件"), Input) || !TestTrue(TEXT("进入瞄准"), PC->ArmSkillAiming(Id, 0)))
+	{
+		return false;
+	}
+	bool bClicked = false;
+	for (const FInputKeyBinding& Binding : Input->KeyBindings)
+	{
+		if (Binding.Chord.Key == EKeys::LeftMouseButton && Binding.KeyEvent == IE_Pressed)
+		{
+			Binding.KeyDelegate.Execute(EKeys::LeftMouseButton);
+			bClicked = true;
+			break;
+		}
+	}
+	TestTrue(TEXT("触发左键"), bClicked);
+	TestTrue(TEXT("保留瞄准和慢放"), PC->IsSkillAiming() && Scene.Sub->IsTacticalAimingSlowMo());
+	TestTrue(TEXT("技能未进入冷却"), Scene.Sub->GetSimulation().CanCastHeroSkill(Id, 0));
+	PC->CancelSkillAiming();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewDragAnchorTest,
+	"WarSim.M2.BattleView.DragAnchor", WSFBattleViewTests::Flags)
+
+bool FWSFViewDragAnchorTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	if (!TestTrue(TEXT("初始化战局"), Scene.Reset()))
+	{
+		return false;
+	}
+
+	auto* Pawn = Scene.Spawn<AWSFBattlePawn>();
+	Pawn->Tick(0.01f);
+	const FVector Anchor(100.0, 0.0, 0.0);
+	Pawn->FocusInterpSpeed = 1.0f;
+	Pawn->DragGroundAnchor(Anchor, FVector::ZeroVector);
+	Pawn->Tick(0.01f);
+	const double PartialX = Pawn->GetActorLocation().X;
+	TestTrue(TEXT("镜头尚在插值"), PartialX > 0.0 && PartialX < 100.0);
+	// 鼠标保持静止，投影点只随相机平移。剩余位移不能再次加到上次目标上。
+	Pawn->DragGroundAnchor(Anchor, FVector(PartialX, 0.0, 0.0));
+	Pawn->FocusInterpSpeed = 3000.0f;
+	Pawn->Tick(0.01f);
+	TestTrue(TEXT("静止后仍对准原抓取点"), FMath::IsNearlyEqual(Pawn->GetActorLocation().X, 100.0, 0.001));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewCenterHeightTest,
+	"WarSim.M2.BattleView.CenterHeight", WSFBattleViewTests::Flags)
+
+bool FWSFViewCenterHeightTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	Scene.Field.GetCellMutable(16, 8).BaseHeight = 400.0f;
+	if (!TestTrue(TEXT("初始化单格隆起"), Scene.Reset()))
+	{
+		return false;
+	}
+
+	auto* Terrain = Scene.Spawn<AWSFDynamicBattleTerrainActor>();
+	const auto* Mesh = Terrain->GetGroundMeshComponent()->GetMesh();
+	TestEqual(TEXT("左下角补齐半格"), Mesh->GetVertex(0).X, -1600.0);
+	TestEqual(TEXT("右上角补齐半格"), Mesh->GetVertex((Scene.Field.GridWidth + 2) * (Scene.Field.GridHeight + 2) - 1).X, 1600.0);
+
+	FCollisionQueryParams Query;
+	Query.bTraceComplex = true;
+	for (double X : { 0.0, 50.0, 100.0, 1599.0 })
+	{
+		FHitResult Hit;
+		const bool bHit = Scene.World->LineTraceSingleByChannel(Hit, FVector(X, 50.0, 800.0),
+			FVector(X, 50.0, -100.0), ECC_Visibility, Query);
+		const double Height = Scene.Field.SampleGroundHeight(FVector2f(X, 50.0));
+		TestTrue(TEXT("格心、坡面及边缘的拾取高度与仿真一致"), bHit && FMath::IsNearlyEqual(Hit.ImpactPoint.Z, Height, 0.01));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewBannerVisibilityTest,
+	"WarSim.M2.BattleView.BannerVisibility", WSFBattleViewTests::Flags)
+
+bool FWSFViewBannerVisibilityTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	if (!TestTrue(TEXT("布置夜战方阵"), Scene.Deploy({}, {}, 36, 450.0f)))
+	{
+		return false;
+	}
+
+	auto* Crowd = Scene.Spawn<AWSFBattleCrowdRendererActor>();
+	Crowd->Tick(0.01f);
+	const auto& Sim = Scene.Sub->GetSimulation();
+	const auto& Enemy = Sim.GetSquads()[1];
+	TestTrue(TEXT("前排进入视野，阵心仍在暗处"), Enemy.bVisibleToEnemy
+		&& !Sim.IsPositionVisibleToFaction(Enemy.AnchorPos2D, Scene.Context.LeftSideFactionId));
+	TestTrue(TEXT("前排可见"), Crowd->RightInfantryISM->GetInstanceCount() > 0);
+	TestEqual(TEXT("不泄露阵心"), Crowd->RightBannerFlagISM->GetInstanceCount(), 0);
+	TestEqual(TEXT("只保留己方旗杆"), Crowd->BannerPoleISM->GetInstanceCount(), 1);
+
+	TestTrue(TEXT("敌军阵心进入视野"), Scene.Deploy({}, {}, 36, 250.0f));
+	Crowd->Tick(0.01f);
+	TestEqual(TEXT("阵心可见时恢复军旗"), Crowd->RightBannerFlagISM->GetInstanceCount(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewGroundPickingTest,
+	"WarSim.M2.BattleView.GroundPicking", WSFBattleViewTests::Flags)
+
+bool FWSFViewGroundPickingTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	if (!TestTrue(TEXT("初始化战局"), Scene.Reset()))
+	{
+		return false;
+	}
+
+	auto* Terrain = Scene.Spawn<AWSFDynamicBattleTerrainActor>();
+	FHitResult Hit;
+	Hit.bBlockingHit = true;
+	Hit.Component = Terrain->GetGroundMeshComponent();
+	Hit.ImpactPoint = FVector(-1600.0, -800.0, 0.0);
+	TestTrue(TEXT("起始边界属于网格"), WSFBattleGroundPicking::IsGroundHit(Scene.Field, Hit));
+	Hit.Component = Terrain->GetWaterMeshComponent();
+	TestFalse(TEXT("非地面组件不能提供施法落点"), WSFBattleGroundPicking::IsGroundHit(Scene.Field, Hit));
+	Hit.Component = Terrain->GetGroundMeshComponent();
+	for (const FVector& Point : { FVector(1600, 0, 0), FVector(-1601, 0, 0), FVector(0, 800, 0), FVector(0, -801, 0) })
+	{
+		Hit.ImpactPoint = Point;
+		TestFalse(TEXT("越界碰撞无效"), WSFBattleGroundPicking::IsGroundHit(Scene.Field, Hit));
+		TestFalse(TEXT("越界投影无效"), WSFBattleGroundPicking::IsInsideField(Scene.Field, Point));
+	}
+	FVector Invalid = FVector::ZeroVector;
+	Invalid.Z = std::numeric_limits<double>::quiet_NaN();
+	TestFalse(TEXT("拒绝非有限高度"), WSFBattleGroundPicking::IsInsideField(Scene.Field, Invalid));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewTorchCoverageTest,
+	"WarSim.M2.BattleView.TorchCoverage", WSFBattleViewTests::Flags)
+
+bool FWSFViewTorchCoverageTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	FWSFTroopTableRow Right;
+	Right.bCarriesTorchAtNight = true;
+	if (!TestTrue(TEXT("布置孤立的持火士兵"), Scene.Deploy({}, Right, 1, 1200.0f)))
+	{
+		return false;
+	}
+
+	auto* Crowd = Scene.Spawn<AWSFBattleCrowdRendererActor>();
+	Crowd->Tick(0.01f);
+	const auto& Sim = Scene.Sub->GetSimulation();
+	TestTrue(TEXT("编号为一的持火士兵照亮自身"), Sim.IsWorldPosIlluminated(Sim.GetUnits().Pos2D[1]));
+	TestEqual(TEXT("孤立光源不被抽样丢弃"), Crowd->TorchFlameISM->GetInstanceCount(), 1);
+	TestTrue(TEXT("改为整队持火"), Scene.Deploy({}, Right, 6, 800.0f));
+	Crowd->Tick(0.01f);
+	TestEqual(TEXT("每个可见持火单位都有火焰"), Crowd->TorchFlameISM->GetInstanceCount(), 6);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewSquadStyleTest,
+	"WarSim.M2.BattleView.SquadStyle", WSFBattleViewTests::Flags)
+
+bool FWSFViewSquadStyleTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	FWSFTroopTableRow Left;
+	Left.TroopCategoryTag = WSFTags::Troop::Infantry;
+	Left.UnitMass = 170.0f;
+	FWSFTroopTableRow Right;
+	Right.bIsMountedCavalry = true;
+	Right.TrajectoryType = EWSFProjectileTrajectory::ParabolicArc;
+	if (!TestTrue(TEXT("布置重步兵与远程骑兵"), Scene.Deploy(Left, Right, 1, 200.0f)))
+	{
+		return false;
+	}
+	auto* Crowd = Scene.Spawn<AWSFBattleCrowdRendererActor>();
+	Crowd->Tick(0.01f);
+	TestEqual(TEXT("重步兵仍为步行外观"), Crowd->LeftInfantryISM->GetInstanceCount(), 1);
+	TestEqual(TEXT("高质量不额外生成坐骑"), Crowd->LeftCavalryMountISM->GetInstanceCount(), 0);
+	TestEqual(TEXT("骑乘能力保留坐骑"), Crowd->RightCavalryMountISM->GetInstanceCount(), 1);
+	TestEqual(TEXT("远程骑手使用远程批次"), Crowd->RightRangedISM->GetInstanceCount(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewFocusPriorityTest,
+	"WarSim.M2.BattleView.FocusPriority", WSFBattleViewTests::Flags)
+
+bool FWSFViewFocusPriorityTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	if (!TestTrue(TEXT("初始化战局"), Scene.Reset()))
+	{
+		return false;
+	}
+	auto* Pawn = Scene.Spawn<AWSFBattlePawn>();
+	Pawn->FocusInterpSpeed = 3000.0f;
+	Pawn->FocusWorldPosition2D(FVector2f(500.0f, 0.0f), true);
+	Pawn->Tick(0.01f);
+	TestEqual(TEXT("首帧保留宿主焦点"), Pawn->GetActorLocation().X, 500.0);
+	TestTrue(TEXT("进入主将跟随"), Pawn->CycleFollowPlayerHero().IsValid());
+
+	Scene.Field.Origin2D.X += 1200.0f;
+	TestTrue(TEXT("相同尺寸改变原点"), Scene.Reset());
+	Pawn->Tick(0.01f);
+	TestFalse(TEXT("新局不继承旧主将编号"), Pawn->GetFollowedHeroId().IsValid());
+	TestEqual(TEXT("焦点跟随新战场中心"), Pawn->GetActorLocation().X, 1200.0);
+	Scene.Field.CellSize = 150.0f;
+	TestTrue(TEXT("改变格长"), Scene.Reset());
+	Pawn->Tick(0.01f);
+	TestEqual(TEXT("按世界尺寸重新居中"), Pawn->GetActorLocation().X, 2000.0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewPaletteOrderTest,
+	"WarSim.M2.BattleView.PaletteOrder", WSFBattleViewTests::Flags)
+
+bool FWSFViewPaletteOrderTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	if (!TestTrue(TEXT("初始化战局"), Scene.Reset()))
+	{
+		return false;
+	}
+	auto* Terrain = Scene.Spawn<AWSFDynamicBattleTerrainActor>();
+	auto* Plain = NewObject<UWSFTerrainProfile>();
+	Plain->bFlammable = true;
+	auto* Forest = NewObject<UWSFTerrainProfile>();
+	Forest->TerrainTag = WSFTags::Terrain::Forest;
+	Terrain->OptionalTerrainPalette = { Plain, Plain, Plain, Forest };
+	auto Sample = [&](uint8 Slot)
+	{
+		Scene.Sub->GetSimulation().GetBattleFieldMutable().GetCellMutable(0, 0).TerrainPaletteIndex = Slot;
+		Terrain->Tick(0.5f);
+		return Terrain->GetGroundMeshComponent()->GetMesh()->Attributes()->PrimaryColors()->GetElement(0);
+	};
+	const FVector4f Base = Sample(0);
+	TestTrue(TEXT("同一平地配置调至第一或第二号槽仍保持原色"), Sample(1) == Base && Sample(2) == Base);
+	TestTrue(TEXT("缺少配置时回退到通用地貌"), Sample(7) == Base);
+	TestTrue(TEXT("可燃平地与林地分开着色"), Sample(3) != Base);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewGeometryRefreshTest,
+	"WarSim.M2.BattleView.GeometryRefresh", WSFBattleViewTests::Flags)
+
+bool FWSFViewGeometryRefreshTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	if (!TestTrue(TEXT("初始化战局"), Scene.Reset()))
+	{
+		return false;
+	}
+	auto* Terrain = Scene.Spawn<AWSFDynamicBattleTerrainActor>();
+	auto* Ground = Terrain->GetGroundMeshComponent()->GetMesh();
+	auto* Water = Terrain->GetWaterMeshComponent()->GetMesh();
+	Ground->SetShapeChangeStampEnabled(true);
+	Water->SetShapeChangeStampEnabled(true);
+	const uint32 InitialGround = Ground->GetShapeChangeStamp();
+	const uint32 InitialWater = Water->GetShapeChangeStamp();
+	auto& Sim = Scene.Sub->GetSimulation();
+	Sim.ApplySurfaceElementCircle(FVector2f(50.0f, 50.0f), 120.0f, EWSFBuiltinElementType::Fire, 12);
+	Terrain->Tick(0.5f);
+	TestEqual(TEXT("元素更新不改写地面"), Ground->GetShapeChangeStamp(), InitialGround);
+	TestEqual(TEXT("元素更新不改写水面"), Water->GetShapeChangeStamp(), InitialWater);
+	Sim.GetEnvironmentSimulator().SetWaterDepth(0, 40.0f);
+	Terrain->Tick(0.5f);
+	TestTrue(TEXT("涨水只改写水面"), Water->GetShapeChangeStamp() != InitialWater
+		&& Ground->GetShapeChangeStamp() == InitialGround);
+	Sim.GetBattleFieldMutable().GetCellMutable(0, 0).BaseHeight += 50.0f;
+	Terrain->Tick(0.5f);
+	TestTrue(TEXT("地面形变刷新几何"), Ground->GetShapeChangeStamp() != InitialGround);
+	TestEqual(TEXT("河床抬升带动水面"), Water->GetVertex(0).Z, 90.0);
+
+	const uint32 RaisedWater = Water->GetShapeChangeStamp();
+	Sim.GetCellElementMutable(0, 0).bHydraulicWall = 1;
+	Terrain->Tick(0.5f);
+	TestEqual(TEXT("水工墙叠加独立的表现高度"), Ground->GetVertex(0).Z, 235.0);
+	TestEqual(TEXT("实体阻挡不抬高水面"), Water->GetShapeChangeStamp(), RaisedWater);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewInstanceGrowthTest,
+	"WarSim.M2.BattleView.InstanceGrowth", WSFBattleViewTests::Flags)
+
+bool FWSFViewInstanceGrowthTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	if (!TestTrue(TEXT("部署首支军团"), Scene.Deploy({}, {}, 1, 400.0f)))
+	{
+		return false;
+	}
+	auto* Crowd = Scene.Spawn<AWSFBattleCrowdRendererActor>();
+	Crowd->Tick(0.01f);
+	auto& Sim = Scene.Sub->GetSimulation();
+	for (int32 Index = 0; Index < 2; ++Index)
+	{
+		const FVector2f Center(-1000.0f, Index == 0 ? 400.0f : -400.0f);
+		const FWSFSquadId Id = Sim.SpawnSquad({ FWSFSquadId(30 + Index), Scene.Context.LeftSideFactionId,
+			TEXT("Left"), 2, Center, 0.0f }, FWSFTroopTableRow());
+		if (!TestTrue(TEXT("增援成功"), Id.IsValid()))
+		{
+			return false;
+		}
+		Crowd->Tick(0.01f);
+		TestEqual(TEXT("步兵批次保留前缀并追加尾部"), Crowd->LeftInfantryISM->GetInstanceCount(), 3 + Index * 2);
+		TestEqual(TEXT("军旗批次复用另一段尾部"), Crowd->LeftBannerFlagISM->GetInstanceCount(), 2 + Index);
+		FTransform First;
+		TestTrue(TEXT("首个实例未被尾部覆盖"), Crowd->LeftInfantryISM->GetInstanceTransform(0, First)
+			&& FMath::IsNearlyEqual(First.GetLocation().X, -400.0, 0.01));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewControllerExitTest,
+	"WarSim.M2.BattleView.ControllerExit", WSFBattleViewTests::Flags)
+
+bool FWSFViewControllerExitTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	if (!TestTrue(TEXT("初始化交战场景"), Scene.Fight()))
+	{
+		return false;
+	}
+
+	// 引擎仅对已完成初始化的对象派发 EndPlay。这里走真实世界的销毁路径，不直接调用清理函数。
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(Scene.World);
+	ON_SCOPE_EXIT
+	{
+		GEngine->DestroyWorldContext(Scene.World);
+	};
+	Scene.World->InitializeActorsForPlay(FURL());
+	Scene.Sub->SetBattleTimeScale(4.0f);
+	for (bool bManual : { false, true })
+	{
+		auto* PC = Scene.Spawn<AWSFBattlePlayerController>();
+		PC->PlayerInput = NewObject<UPlayerInput>(PC);
+		if (!TestTrue(TEXT("进入瞄准"), PC->ArmSkillAiming(FWSFHeroId(9), 0)))
+		{
+			return false;
+		}
+		Scene.Sub->SetManualSlowMo(bManual);
+		Scene.Sub->SetBattlePaused(bManual);
+		TestTrue(TEXT("交战中移除控制器"), PC->Destroy());
+		TestFalse(TEXT("世界不再持有瞄准请求"), Scene.Sub->IsTacticalAimingSlowMo());
+		TestEqual(TEXT("手动慢放独立保留"), Scene.Sub->IsSlowMoActive(), bManual);
+		TestEqual(TEXT("不改变暂停状态"), Scene.Sub->IsBattlePaused(), bManual);
+		Scene.Sub->SetBattlePaused(false);
+		Scene.Sub->SetManualSlowMo(false);
+		TestEqual(TEXT("恢复玩家原倍率"), Scene.Sub->GetEffectiveBattleTimeScale(), 4.0f);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewAimFactionTest,
+	"WarSim.M2.BattleView.AimFaction", WSFBattleViewTests::Flags)
+
+bool FWSFViewAimFactionTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	FWSFHeroInstance& Enemy = Scene.Context.ParticipatingHeroes.AddDefaulted_GetRef();
+	Enemy.HeroId = FWSFHeroId(10);
+	Enemy.HeroRowName = TEXT("TestHero");
+	Enemy.FactionId = Scene.Context.RightSideFactionId;
+	if (!TestTrue(TEXT("双方主将使用相同技能"), Scene.Fight()))
+	{
+		return false;
+	}
+
+	auto* PC = Scene.World->SpawnActor<AWSFBattlePlayerController>();
+	PC->PlayerInput = NewObject<UPlayerInput>(PC);
+	TestTrue(TEXT("仿真允许敌方自行施法"), Scene.Sub->GetSimulation().CanCastHeroSkill(Enemy.HeroId, 0));
+	TestFalse(TEXT("玩家不能代替敌军瞄准"), PC->ArmSkillAiming(Enemy.HeroId, 0));
+	TestFalse(TEXT("拒绝请求不触发慢放"), Scene.Sub->IsTacticalAimingSlowMo());
+	TestTrue(TEXT("己方仍可瞄准"), PC->ArmSkillAiming(FWSFHeroId(9), 0));
+	TestFalse(TEXT("不能切换到敌方技能"), PC->ArmSkillAiming(Enemy.HeroId, 0));
+	TestTrue(TEXT("保留有效的己方瞄准"), PC->IsSkillAiming() && PC->GetAimingHeroId() == FWSFHeroId(9));
+	PC->CancelSkillAiming();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewRestartPickingTest,
+	"WarSim.M2.BattleView.RestartPicking", WSFBattleViewTests::Flags)
+
+bool FWSFViewRestartPickingTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	if (!TestTrue(TEXT("初始化平地"), Scene.Reset()))
+	{
+		return false;
+	}
+
+	auto* Terrain = Scene.Spawn<AWSFDynamicBattleTerrainActor>();
+	FCollisionQueryParams Query;
+	Query.bTraceComplex = true;
+	auto Pick = [&](FHitResult& Hit)
+	{
+		return Scene.World->LineTraceSingleByChannel(Hit, FVector(50, 50, 800), FVector(50, 50, -100),
+			ECC_Visibility, Query);
+	};
+	FHitResult OldHit;
+	TestTrue(TEXT("旧局地面可拾取"), Pick(OldHit));
+	Scene.Field.GetCellMutable(16, 8).BaseHeight = 400.0f;
+	if (!TestTrue(TEXT("保持尺寸重开"), Scene.Reset()))
+	{
+		return false;
+	}
+
+	FHitResult Hit;
+	TestFalse(TEXT("首次更新前旧碰撞已退出查询"), Pick(Hit));
+	TestFalse(TEXT("不能复用旧命中结果"), WSFBattleGroundPicking::IsGroundHit(Scene.Field, OldHit));
+	const auto& Field = Scene.Sub->GetSimulation().GetBattleField();
+	TestEqual(TEXT("高度场已切换到新局"), Field.SampleGroundHeight(FVector2f(50, 50)), 400.0f);
+	Terrain->Tick(0.01f);
+	TestTrue(TEXT("首次更新后恢复新碰撞"), Pick(Hit) && WSFBattleGroundPicking::IsGroundHit(Field, Hit)
+		&& FMath::IsNearlyEqual(Hit.ImpactPoint.Z, 400.0, 0.01));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewAdaptiveGroundTest,
+	"WarSim.M2.BattleView.AdaptiveGround", WSFBattleViewTests::Flags)
+
+bool FWSFViewAdaptiveGroundTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	if (!TestTrue(TEXT("初始化平地"), Scene.Reset()))
+	{
+		return false;
+	}
+	auto* Terrain = Scene.Spawn<AWSFDynamicBattleTerrainActor>();
+	auto& Sim = Scene.Sub->GetSimulation();
+	const auto* Ground = Terrain->GetGroundMeshComponent()->GetMesh();
+	const auto* Water = Terrain->GetWaterMeshComponent()->GetMesh();
+	const int32 BaseVertices = (Scene.Field.GridWidth + 2) * (Scene.Field.GridHeight + 2);
+	TestEqual(TEXT("平地保持基础拓扑"), Ground->VertexCount(), BaseVertices);
+
+	// 依次覆盖三个档位和同档形变。边界只应包含地图外框，不允许在粗细交界处留下裂缝。
+	FCollisionQueryParams Query;
+	Query.bTraceComplex = true;
+	for (float Height : { 100.0f, 400.0f, 480.0f, 800.0f, -400.0f, 0.0f })
+	{
+		Sim.GetBattleFieldMutable().GetCellMutable(16, 8).BaseHeight = Height;
+		Terrain->Tick(0.5f);
+		TestEqual(TEXT("水面与地面共享拓扑"), Water->TriangleCount(), Ground->TriangleCount());
+		TestEqual(TEXT("局部隆起才增加顶点"), Ground->VertexCount() > BaseVertices, Height != 0.0f);
+		int32 BoundaryEdges = 0;
+		for (int32 Edge : Ground->BoundaryEdgeIndicesItr())
+		{
+			++BoundaryEdges;
+		}
+		TestEqual(TEXT("无内部断边"), BoundaryEdges, 2 * (Scene.Field.GridWidth + Scene.Field.GridHeight + 2));
+
+		double WorstError = 0.0;
+		for (int32 Y = 0; Y <= 8; ++Y)
+		{
+			for (int32 X = 0; X <= 8; ++X)
+			{
+				const FVector2f XY(50.0f + 12.5f * X, 50.0f + 12.5f * Y);
+				FHitResult Hit;
+				if (!Scene.World->LineTraceSingleByChannel(Hit, FVector(XY.X, XY.Y, 1200),
+					FVector(XY.X, XY.Y, -800), ECC_Visibility, Query))
+				{
+					AddError(TEXT("细分区射线未命中地面"));
+					return false;
+				}
+				const double Error = FMath::Abs(Hit.ImpactPoint.Z - Sim.GetBattleField().SampleGroundHeight(XY));
+				if (X == 4 && Y == 4)
+				{
+					TestTrue(TEXT("原对角线中点与仿真吻合"), Error < 0.01);
+				}
+				WorstError = FMath::Max(WorstError, Error);
+			}
+		}
+		TestTrue(TEXT("格内采样误差不超过十厘米"), WorstError <= 10.01);
+	}
+	return true;
+}
+
+#endif

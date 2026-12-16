@@ -1,7 +1,7 @@
 # WarSim & WarSimFramework — 研发进度与跨端交接看板
 
 > 最后更新：2026-12-16
-> 当前状态：`WSFCore`、`WSFSpatial`、`WSFEnvironment`、`WSFUnit` 和 `WSFBattle` 已正式封板。`WSFSandbox` 已完成封板前回归，当前评审 `WSFBattleView`。验收基线为 `codex/review-fixes-20261215` 工作区，UE 5.9 Win64 Development 独立副本项目模块编译通过，M1 共 20 项、M2 共 93 项无头测试全部通过，其中 Unit 和 Environment 专项各 20 项。
+> 当前状态：`WSFCore`、`WSFSpatial`、`WSFEnvironment`、`WSFUnit` 和 `WSFBattle` 已正式封板。`WSFSandbox` 已完成封板前回归，`WSFBattleView` 已通过封板前综合验收，待制作人确认。验收基线为 `codex/review-fixes-20261215` 工作区，UE 5.9 Win64 Development 独立副本项目模块编译通过，M1 共 20 项、M2 共 113 项无头测试全部通过，其中 BattleView 专项 20 项。
 
 ---
 
@@ -42,7 +42,7 @@
 
 ---
 
-## 2. 现有自动化测试回归基线（99 / 99 全绿）
+## 2. 现有自动化测试回归基线（133 / 133 全绿）
 
 2026-12-16 本地审查分支完成句柄反射、源码审计覆盖、跨场净空缓存、流场导向、正交通道、动态造障、异构推挤、兵种通行、冰封决堤、烟雾和火把视野、残局 AI 修复。战斗和环境分别使用确定性随机流，旧种子的具体战况可能变化。
 
@@ -160,6 +160,26 @@
 111. `WarSim.M2.Sandbox.SlowMotion`（手动减速、瞄准、暂停与常规倍率独立切换）
 112. `WarSim.M2.Sandbox.SkillLabels`（战前和战中按钮读取热改后的技能名称）
 113. `WarSim.M2.Sandbox.VisionBanner`（昼夜公告使用天气修正后的视野状态）
+114. `WarSim.M2.BattleView.TerrainRestart`（重开后地面网格和碰撞同步）
+115. `WarSim.M2.BattleView.WaterSnapshot`（微小水位变化累计与干湿切换）
+116. `WarSim.M2.BattleView.BackendReset`（新局首帧前清理后端）
+117. `WarSim.M2.BattleView.HeroTorch`（无持火标记的主将不显示火焰）
+118. `WarSim.M2.BattleView.AnimationClock`（动作跟随战斗倍率与暂停）
+119. `WarSim.M2.BattleView.AimMiss`（拾取失败不消费瞄准）
+120. `WarSim.M2.BattleView.DragAnchor`（拖拽锚点不随镜头插值漂移）
+121. `WarSim.M2.BattleView.CenterHeight`（格心隆起、轴向坡面和半格边界）
+122. `WarSim.M2.BattleView.BannerVisibility`（阵心未进入视野时隐藏军旗）
+123. `WarSim.M2.BattleView.GroundPicking`（排除非地面碰撞、越界和非有限落点）
+124. `WarSim.M2.BattleView.TorchCoverage`（孤立与成队持火单位逐人显示）
+125. `WarSim.M2.BattleView.SquadStyle`（重步兵与远程骑兵表现）
+126. `WarSim.M2.BattleView.FocusPriority`（宿主焦点、跟随清理和新局居中）
+127. `WarSim.M2.BattleView.PaletteOrder`（地貌语义独立于调色板编号和可燃性）
+128. `WarSim.M2.BattleView.GeometryRefresh`（元素、水位、形变与实体阻挡分别刷新）
+129. `WarSim.M2.BattleView.InstanceGrowth`（增援后多个实例批次前缀和尾部正确）
+130. `WarSim.M2.BattleView.ControllerExit`（销毁控制器时释放瞄准慢放，保留暂停、手动慢放和原倍率）
+131. `WarSim.M2.BattleView.AimFaction`（拒绝敌方主将，保留己方有效瞄准）
+132. `WarSim.M2.BattleView.RestartPicking`（重开立即停用旧碰撞，首次刷新恢复新地面拾取）
+133. `WarSim.M2.BattleView.AdaptiveGround`（局部细分、跨档形变、接缝和格间射线高度）
 
 长局测试使用小型战场，验证 2700 帧超时结算和人数守恒。无头命令额外传入 `-NullRHI -WSFTestGC` 时在第 1800 帧执行全量垃圾回收并验证资产存活。本次已启用。1600 人 Demo 仍使用独立的短时回归。
 
@@ -176,6 +196,19 @@
 5. 2026-12-16，`WSFEnvironment` 正式封板，遵循 [架构总蓝图 §3.2](Architecture.md)。
 6. 2026-12-16，`WSFUnit` 正式封板，遵循 [架构总蓝图 §3.3](Architecture.md)。
 7. 2026-12-16，`WSFBattle` 正式封板，遵循 [架构总蓝图 §3.4](Architecture.md)。三轮修复和封板前 6 组问题均已完成回归验收。
+
+### BattleView 封板前综合验收（2026-12-16）
+
+- 控制器退场释放瞄准请求，玩家瞄准与施法均核对己方阵营。重开时先停用旧地面碰撞，在新网格就绪前使用新局高度场拾取。
+- 以格间对角线中点偏差 10 cm 为细分阈值，最多三档。地面和水面共享剖分，外边保持完整，平地不增加顶点。细分设有上限，极端高差下不保证任意位置误差都低于阈值。
+- UE 5.9 独立副本编译及 133 项无头回归通过。隔离 PIE 复测控制器销毁、敌方瞄准和重开首帧。复制 Demo 基础高程，排除实体阻挡抬升，6,545 个格间中点射线全部命中，最大偏差 8.75 cm。地面顶点由 7,076 增至 7,390。未做有渲染的视觉验收。
+
+### BattleView 两轮评审（2026-12-16，已修复并完成回归）
+
+- 首轮修复战局重开、拾取失败、渐变水位、后端重置、主将火把、动作授时与镜头拖拽。第二轮修复格心高度、军旗视野、拾取范围、普通士兵火把、兵种外观、焦点优先级和调色板依赖。
+- 地面与水面独立比较实际顶点高度，地面几何变化时同步更新拾取碰撞。按军团缓存标签分类，实例扩容时以数组视图更新前缀并复用尾部缓冲。
+- UE 5.9 无头 PIE 对照中，单格隆起 400 cm 的格心拾取高度由 100 cm 修正为 400 cm。敌军仅前排 8 人可见时，阵心军旗从 1 面降为 0 面。孤立持火士兵、重步兵、首次聚焦和战场平移均已复测。
+- 格心与边界沿用 Spatial 高度样本，格间三角面为双线性曲面的近似。后续可在有渲染的 PIE 中观察坡面与水岸衔接、夜间照明和镜头操作。
 
 ### Sandbox 首轮评审（2026-12-16，已修复）
 

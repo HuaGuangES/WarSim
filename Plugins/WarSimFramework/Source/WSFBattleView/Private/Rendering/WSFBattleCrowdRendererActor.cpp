@@ -18,9 +18,14 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFBattleCrowdRendererActor)
 
+/**
+ * @file WSFBattleCrowdRendererActor.cpp
+ * @brief 群体表现后端的生命周期、动作采样与实例同步。
+ */
+
 namespace WSFCrowdColors
 {
-	// Left Faction: Historical Azure-Indigo | Right Faction: Historical Vermilion-Crimson
+	// 左右阵营分别采用靛蓝与朱红，便于远景辨识。
 	static constexpr FLinearColor LeftInfantryAzure(0.085f, 0.340f, 0.790f, 1.0f);
 	static constexpr FLinearColor RightInfantryVermilion(0.820f, 0.135f, 0.095f, 1.0f);
 
@@ -48,7 +53,7 @@ namespace WSFCrowdColors
 namespace
 {
 	/**
-	 * Default zero-asset built-in ISM + Hero silhouette render backend implementation.
+	 * 默认后端通过基础几何体和实例批次表现士兵与主将。
 	 */
 	class FWSFBuiltinISMCrowdRenderBackend final : public IWSFSoldierRenderBackend
 	{
@@ -89,70 +94,6 @@ namespace
 	private:
 		TWeakObjectPtr<AWSFBattleCrowdRendererActor> OwnerCrowdActor;
 	};
-
-	enum class EWSFVisualArchetype : uint8
-	{
-		Infantry,
-		SpearPhalanx,
-		Cavalry,
-		Ranged
-	};
-
-	EWSFVisualArchetype ClassifySquadArchetype(const FWSFSquadRuntime* Squad, const FWSFUnitSoA& Units, int32 UnitIdx)
-	{
-		if (Squad)
-		{
-			if (Squad->TrajectoryType != EWSFProjectileTrajectory::None
-				|| Squad->TroopCategoryTag.MatchesTag(WSFTags::Troop::Ranged))
-			{
-				return EWSFVisualArchetype::Ranged;
-			}
-
-			if (Squad->bIsMountedCavalry
-				|| Squad->TroopCategoryTag.MatchesTag(WSFTags::Troop::Cavalry)
-				|| Squad->MovementTypeTag.MatchesTag(WSFTags::MoveType::Cavalry))
-			{
-				return EWSFVisualArchetype::Cavalry;
-			}
-
-			if (Squad->TroopCategoryTag.MatchesTag(WSFTags::Troop::Spear))
-			{
-				return EWSFVisualArchetype::SpearPhalanx;
-			}
-
-			const FString CatStr = Squad->TroopCategoryTag.ToString();
-			const FString MoveStr = Squad->MovementTypeTag.ToString();
-			if (CatStr.Contains(TEXT("Cav"), ESearchCase::IgnoreCase)
-				|| MoveStr.Contains(TEXT("Cav"), ESearchCase::IgnoreCase)
-				|| MoveStr.Contains(TEXT("Mount"), ESearchCase::IgnoreCase))
-			{
-				return EWSFVisualArchetype::Cavalry;
-			}
-
-			if (CatStr.Contains(TEXT("Spear"), ESearchCase::IgnoreCase)
-				|| CatStr.Contains(TEXT("Pike"), ESearchCase::IgnoreCase)
-				|| CatStr.Contains(TEXT("Halberd"), ESearchCase::IgnoreCase))
-			{
-				return EWSFVisualArchetype::SpearPhalanx;
-			}
-		}
-
-		// Genre-agnostic physics fallback when GameplayTags are omitted
-		if (Units.AttackRange[UnitIdx] > 320.0f)
-		{
-			return EWSFVisualArchetype::Ranged;
-		}
-		if (Units.MoveSpeed[UnitIdx] >= 460.0f || Units.BaseMass[UnitIdx] >= 150.0f)
-		{
-			return EWSFVisualArchetype::Cavalry;
-		}
-		if (Units.BracingMassMult[UnitIdx] >= 2.35f)
-		{
-			return EWSFVisualArchetype::SpearPhalanx;
-		}
-
-		return EWSFVisualArchetype::Infantry;
-	}
 }
 
 AWSFBattleCrowdRendererActor::AWSFBattleCrowdRendererActor()
@@ -236,7 +177,11 @@ void AWSFBattleCrowdRendererActor::BeginPlay()
 		{
 			if (Phase == EWSFBattlePhase::PreBattleDeployment)
 			{
-				SkillPoses.Reset();
+				// 重开不会经过空闲帧。后端必须在新局复用单位编号之前释放旧实例和动作。
+				if (ActiveRenderBackend.IsValid())
+				{
+					ActiveRenderBackend->ResetBackend();
+				}
 			}
 		});
 	}
@@ -244,7 +189,20 @@ void AWSFBattleCrowdRendererActor::BeginPlay()
 
 void AWSFBattleCrowdRendererActor::PlayBuiltinSkillAnimation(const FWSFHeroId& HeroId, float PlayRate)
 {
-	SkillPoses.Add(HeroId, FSkillPose{ AnimClockSeconds, PlayRate });
+	// 一帧内可以推进多个逻辑步，通知到达时就要记录对应时刻。
+	SkillPoses.Add(HeroId, FSkillPose{ GetBattleAnimationSeconds(), PlayRate });
+}
+
+float AWSFBattleCrowdRendererActor::GetBattleAnimationSeconds() const
+{
+	const UWSFBattleWorldSubsystem* Subsystem = GetWorld()->GetSubsystem<UWSFBattleWorldSubsystem>();
+	if (!Subsystem)
+	{
+		return 0.0f;
+	}
+
+	const FWSFFixedStepAccumulator& Clock = Subsystem->GetStepAccumulator();
+	return static_cast<float>(Clock.GetElapsedLogicSeconds()) + Clock.GetRenderInterpolationAlpha() * Clock.FixedDeltaSeconds;
 }
 
 void AWSFBattleCrowdRendererActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -299,7 +257,7 @@ void AWSFBattleCrowdRendererActor::SyncBuiltinISMFrame(
 	float InterpAlpha,
 	float DeltaSeconds)
 {
-	AnimClockSeconds += DeltaSeconds;
+	DecorationSeconds += DeltaSeconds;
 	RenderUnitsAndHeroes(Simulation, InterpAlpha);
 	RenderProjectiles(Simulation, InterpAlpha);
 	RenderSquadBanners(Simulation);
@@ -393,7 +351,7 @@ void AWSFBattleCrowdRendererActor::SyncISMTransforms(
 
 	if (DesiredCount < ExistingCount)
 	{
-		// If count shrank drastically (e.g. battle reset), clear & rebuild cleanly; otherwise trim tail instances
+		// 大批实例消失时直接重建，小幅减员只移除尾部。
 		if (ExistingCount - DesiredCount > 64)
 		{
 			TargetISM->ClearInstances();
@@ -414,24 +372,24 @@ void AWSFBattleCrowdRendererActor::SyncISMTransforms(
 		return;
 	}
 
-	// DesiredCount > ExistingCount: batch-update existing prefix and append newly spawned tail
-	TArray<FTransform> PrefixSlice;
-	PrefixSlice.Append(DesiredTransforms.GetData(), ExistingCount);
+	// 复用已有实例并追加新增单位，避免整批重建。
 	TargetISM->BatchUpdateInstancesTransforms(
 		0,
-		PrefixSlice,
+		TConstArrayView<FTransform>(DesiredTransforms.GetData(), ExistingCount),
 		/*bWorldSpace=*/true,
 		/*bMarkRenderStateDirty=*/false,
 		/*bTeleport=*/true);
 
-	TArray<FTransform> AppendedSlice;
-	AppendedSlice.Append(DesiredTransforms.GetData() + ExistingCount, DesiredCount - ExistingCount);
-	TargetISM->AddInstances(AppendedSlice, /*bShouldReturnIndices=*/false, /*bWorldSpace=*/true);
+	// 引擎的追加接口要求连续数组。各批次串行提交，共享同一个保留容量的尾部缓冲。
+	ScratchAppended.Reset(DesiredCount - ExistingCount);
+	ScratchAppended.Append(DesiredTransforms.GetData() + ExistingCount, DesiredCount - ExistingCount);
+	TargetISM->AddInstances(ScratchAppended, /*bShouldReturnIndices=*/false, /*bWorldSpace=*/true);
 }
 
 void AWSFBattleCrowdRendererActor::ClearAllISMs()
 {
 	SkillPoses.Reset();
+	SquadStyles.Reset();
 	const TArray<FTransform> Empty;
 	SyncISMTransforms(LeftInfantryISM, Empty);
 	SyncISMTransforms(RightInfantryISM, Empty);
@@ -499,8 +457,30 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 	const TArray<FWSFSquadRuntime>& Squads = Simulation.GetSquads();
 	const FWSFFactionId LeftFaction = Simulation.GetLeftFactionId();
 	const bool bIsNight = Env.IsNightBattle();
+	const float BattleSeconds = GetBattleAnimationSeconds();
 	const bool bShowTorches = (bIsNight || Env.IsDuskWindow());
 
+	// 骑乘和弹道直接取仿真能力。只有兵种标签改变时才解析名称，避免逐兵逐帧分配字符串。
+	SquadStyles.SetNum(Squads.Num(), EAllowShrinking::No);
+	for (int32 Index = 0; Index < Squads.Num(); ++Index)
+	{
+		const FWSFSquadRuntime& Squad = Squads[Index];
+		FSquadStyle& Style = SquadStyles[Index];
+		const FGameplayTag& Category = Squad.TroopCategoryTag;
+		if (Style.CategoryName != Category.GetTagName())
+		{
+			// 兼容宿主自定义标签时只匹配完整叶名称，不按质量、移速或名称子串推断。
+			Style.CategoryName = Category.GetTagName();
+			const FName Leaf = Category.GetTagLeafName();
+			Style.bRangedCategory = Category.MatchesTag(WSFTags::Troop::Ranged)
+				|| Leaf == TEXT("Archer") || Leaf == TEXT("Ranged");
+			Style.bSpear = Category.MatchesTag(WSFTags::Troop::Spear) || Leaf == TEXT("Spear") || Leaf == TEXT("Pike");
+		}
+		Style.bMounted = Squad.bIsMountedCavalry;
+		Style.bRanged = Style.bRangedCategory || Squad.TrajectoryType != EWSFProjectileTrajectory::None;
+	}
+
+	const FSquadStyle DefaultStyle;
 	for (int32 UnitIdx = 0; UnitIdx < Units.NumUnits; ++UnitIdx)
 	{
 		if (Units.bAlive[UnitIdx] == 0 || Units.AnimState[UnitIdx] == EWSFUnitAnimState::Dead)
@@ -511,7 +491,6 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 		const FVector2f InterpPos2D = Units.GetInterpolatedPos2D(UnitIdx, InterpAlpha);
 		const bool bIsLeftSide = (Units.FactionId[UnitIdx] == LeftFaction);
 		const int32 SquadIdx = Units.SquadIndex[UnitIdx];
-		const FWSFSquadRuntime* ParentSquad = Squads.IsValidIndex(SquadIdx) ? &Squads[SquadIdx] : nullptr;
 
 		// 以当前逻辑位置查询夜间视野，插值只用于渲染，防止目标经过光照边缘时闪烁。
 		if ((bIsNight || Simulation.IsDayVisionLimited()) && !bIsLeftSide && !Simulation.IsPositionVisibleToFaction(Units.Pos2D[UnitIdx], LeftFaction))
@@ -528,7 +507,7 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 		const float HitFlash = Units.HitFlashTimer[UnitIdx];
 		const float FlashScaleBoost = (HitFlash > 0.0f) ? (1.0f + 0.20f * FMath::Clamp(HitFlash * 6.0f, 0.0f, 1.0f)) : 1.0f;
 
-		// --- Towering Hero Commander ---
+		// 主将单独计算动作与轮廓，硬直优先于技能姿态。
 		if (Units.bIsHero[UnitIdx] != 0)
 		{
 			float HeroPitch = 0.0f;
@@ -538,7 +517,7 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 			}
 			else if (State == EWSFUnitAnimState::Attack)
 			{
-				HeroPitch = -20.0f * (0.5f + 0.5f * FMath::Sin(AnimClockSeconds * 16.0f + static_cast<float>(UnitIdx)));
+				HeroPitch = -20.0f * (0.5f + 0.5f * FMath::Sin(BattleSeconds * 16.0f + static_cast<float>(UnitIdx)));
 			}
 			else if (State == EWSFUnitAnimState::Stagger)
 			{
@@ -548,7 +527,7 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 			const FWSFHeroId Id = Simulation.GetHeroes()[Units.HeroRuntimeIndex[UnitIdx]].HeroId;
 			if (const FSkillPose* Pose = SkillPoses.Find(Id))
 			{
-				const float Progress = (AnimClockSeconds - Pose->StartSeconds) * Pose->PlayRate / 0.35f;
+				const float Progress = (BattleSeconds - Pose->StartSeconds) * Pose->PlayRate / 0.35f;
 				if (Progress >= 1.0f)
 				{
 					SkillPoses.Remove(Id);
@@ -559,7 +538,7 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 				}
 			}
 
-			// Heroic Warhorse Base
+			// 主将坐骑仅跟随部分躯干俯仰。
 			const FVector MountScale(2.25f * FlashScaleBoost, 0.96f * FlashScaleBoost, 1.32f);
 			const FVector MountCenter(InterpPos2D.X, InterpPos2D.Y, GroundZ + 50.0f * MountScale.Z);
 			const FTransform MountTransform(FRotator(HeroPitch * 0.4f, FacingYawDeg, 0.0f), MountCenter, MountScale);
@@ -572,7 +551,7 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 				ScratchRightCavalryMount.Add(MountTransform);
 			}
 
-			// Towering Hero Commander Torso
+			// 抬高主将躯干，保持混战中的辨识度。
 			const FVector HeroScale(1.18f * FlashScaleBoost, 1.18f * FlashScaleBoost, 2.15f * FlashScaleBoost);
 			const FVector HeroCenter(InterpPos2D.X, InterpPos2D.Y, GroundZ + 95.0f + 50.0f * HeroScale.Z);
 			const FQuat HeroRot = FRotator(HeroPitch, FacingYawDeg, 0.0f).Quaternion();
@@ -587,18 +566,18 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 				ScratchRightHeroes.Add(HeroTransform);
 			}
 
-			// Hero Great-Halberd / Spear
+			// 主将手持长兵器。
 			const FVector SpearPos = HeroCenter + Forward2D * 85.0f + Right2D * 42.0f + FVector(0.0f, 0.0f, 18.0f);
 			ScratchWeapons.Add(FTransform(
 				FRotator(-74.0f + HeroPitch, FacingYawDeg, 0.0f),
 				SpearPos,
 				FVector(0.24f, 0.24f, 3.10f)));
 
-			// Soaring Golden Command Crest + Inverted Beacon Cone (unmistakable across 2,000 soldiers)
-			const float BobOffset = 16.0f * FMath::Sin(AnimClockSeconds * 3.4f + static_cast<float>(UnitIdx));
+			// 顶部标识采用独立的悬浮和旋转节奏。
+			const float BobOffset = 16.0f * FMath::Sin(DecorationSeconds * 3.4f + static_cast<float>(UnitIdx));
 			const FVector BeaconCenter(InterpPos2D.X, InterpPos2D.Y, GroundZ + 385.0f + BobOffset);
 			ScratchHeroBeacons.Add(FTransform(
-				FRotator(180.0f, AnimClockSeconds * 55.0f, 0.0f),
+				FRotator(180.0f, DecorationSeconds * 55.0f, 0.0f),
 				BeaconCenter,
 				FVector(0.88f, 0.88f, 1.45f)));
 
@@ -607,7 +586,7 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 				ScratchHitFlashes.Add(FTransform(HeroRot, HeroCenter, HeroScale * 1.12f));
 			}
 
-			if (bShowTorches)
+			if (bShowTorches && Units.bCarriesTorch[UnitIdx] != 0)
 			{
 				const FVector TorchPos = HeroCenter - Forward2D * 25.0f - Right2D * 45.0f + FVector(0.0f, 0.0f, 85.0f);
 				ScratchTorches.Add(FTransform(FRotator::ZeroRotator, TorchPos, FVector(0.55f, 0.55f, 0.72f)));
@@ -615,8 +594,8 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 			continue;
 		}
 
-		// --- Regular Troop Unit ---
-		const EWSFVisualArchetype Archetype = ClassifySquadArchetype(ParentSquad, Units, UnitIdx);
+		// 普通士兵按外观类型分批提交。
+		const FSquadStyle& Style = SquadStyles.IsValidIndex(SquadIdx) ? SquadStyles[SquadIdx] : DefaultStyle;
 
 		float LeanPitchDeg = 0.0f;
 		float WidthScaleMult = 1.0f;
@@ -631,7 +610,7 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 			LeanPitchDeg = -17.0f;
 			break;
 		case EWSFUnitAnimState::Attack:
-			LeanPitchDeg = -22.0f * (0.45f + 0.55f * FMath::Sin(AnimClockSeconds * 18.0f + static_cast<float>(UnitIdx * 7)));
+			LeanPitchDeg = -22.0f * (0.45f + 0.55f * FMath::Sin(BattleSeconds * 18.0f + static_cast<float>(UnitIdx * 7)));
 			break;
 		case EWSFUnitAnimState::Brace:
 			LeanPitchDeg = -6.0f;
@@ -651,9 +630,9 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 
 		const FRotator UnitRot(LeanPitchDeg, FacingYawDeg, 0.0f);
 
-		if (Archetype == EWSFVisualArchetype::Cavalry)
+		if (Style.bMounted)
 		{
-			// Elongated Warhorse Mount + Mounted Rider
+			// 骑兵的坐骑与骑手分别写入实例批次。
 			const FVector MountScale(1.52f * FlashScaleBoost, 0.62f * WidthScaleMult * FlashScaleBoost, 0.88f * HeightScaleMult);
 			const FVector MountPos(InterpPos2D.X, InterpPos2D.Y, GroundZ + 50.0f * MountScale.Z);
 			const FTransform MountTransform(FRotator(LeanPitchDeg * 0.45f, FacingYawDeg, 0.0f), MountPos, MountScale);
@@ -662,28 +641,25 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 			const FVector RiderPos(InterpPos2D.X, InterpPos2D.Y, GroundZ + 68.0f * HeightScaleMult + 50.0f * RiderScale.Z);
 			const FTransform RiderTransform(UnitRot, RiderPos, RiderScale);
 
-			if (bIsLeftSide)
+			(bIsLeftSide ? ScratchLeftCavalryMount : ScratchRightCavalryMount).Add(MountTransform);
+			if (Style.bRanged)
 			{
-				ScratchLeftCavalryMount.Add(MountTransform);
-				ScratchLeftInfantry.Add(RiderTransform);
+				(bIsLeftSide ? ScratchLeftRanged : ScratchRightRanged).Add(RiderTransform);
 			}
 			else
 			{
-				ScratchRightCavalryMount.Add(MountTransform);
-				ScratchRightInfantry.Add(RiderTransform);
+				(bIsLeftSide ? ScratchLeftInfantry : ScratchRightInfantry).Add(RiderTransform);
+				const float LancePitch = (State == EWSFUnitAnimState::Charge || State == EWSFUnitAnimState::Attack) ? -87.0f : -62.0f;
+				const FVector LancePos = RiderPos + Forward2D * 58.0f + Right2D * 24.0f;
+				ScratchWeapons.Add(FTransform(FRotator(LancePitch, FacingYawDeg, 0.0f), LancePos, FVector(0.14f, 0.14f, 2.15f)));
 			}
-
-			// Cavalry Lance leveled forward on Charge/Attack
-			const float LancePitch = (State == EWSFUnitAnimState::Charge || State == EWSFUnitAnimState::Attack) ? -87.0f : -62.0f;
-			const FVector LancePos = RiderPos + Forward2D * 58.0f + Right2D * 24.0f;
-			ScratchWeapons.Add(FTransform(FRotator(LancePitch, FacingYawDeg, 0.0f), LancePos, FVector(0.14f, 0.14f, 2.15f)));
 
 			if (HitFlash > 0.0f)
 			{
 				ScratchHitFlashes.Add(FTransform(UnitRot, RiderPos, RiderScale * 1.18f));
 			}
 		}
-		else if (Archetype == EWSFVisualArchetype::Ranged)
+		else if (Style.bRanged)
 		{
 			const FVector ArcherScale(
 				0.64f * WidthScaleMult * FlashScaleBoost,
@@ -708,7 +684,7 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 		}
 		else
 		{
-			// Infantry or Heavy Spear Phalanx
+			// 步兵与长枪方阵。
 			const FVector InfScale(
 				0.62f * WidthScaleMult * FlashScaleBoost,
 				0.62f * WidthScaleMult * FlashScaleBoost,
@@ -725,13 +701,13 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 				ScratchRightInfantry.Add(InfTransform);
 			}
 
-			if (Archetype == EWSFVisualArchetype::SpearPhalanx || State == EWSFUnitAnimState::Brace || State == EWSFUnitAnimState::Attack)
+			if (Style.bSpear || State == EWSFUnitAnimState::Brace || State == EWSFUnitAnimState::Attack)
 			{
-				const bool bLongPike = (Archetype == EWSFVisualArchetype::SpearPhalanx);
+				const bool bLongPike = Style.bSpear;
 				float PikePitch = bLongPike ? -55.0f : -45.0f;
 				if (State == EWSFUnitAnimState::Brace)
 				{
-					PikePitch = -76.0f; // Braced wall of pikes leveled toward oncoming cavalry!
+					PikePitch = -76.0f; // 驻定时压低长枪。
 				}
 				else if (State == EWSFUnitAnimState::Attack || State == EWSFUnitAnimState::Charge)
 				{
@@ -752,9 +728,9 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 			}
 		}
 
-		if (bShowTorches && Units.bCarriesTorch[UnitIdx] != 0 && (UnitIdx % 3 == 0))
+		if (bShowTorches && Units.bCarriesTorch[UnitIdx] != 0)
 		{
-			const float FlickerScale = 0.28f + 0.05f * FMath::Sin(AnimClockSeconds * 11.0f + static_cast<float>(UnitIdx));
+			const float FlickerScale = 0.28f + 0.05f * FMath::Sin(DecorationSeconds * 11.0f + static_cast<float>(UnitIdx));
 			const FVector TorchPos(InterpPos2D.X - Right2D.X * 22.0f, InterpPos2D.Y - Right2D.Y * 22.0f, GroundZ + 168.0f);
 			ScratchTorches.Add(FTransform(FRotator::ZeroRotator, TorchPos, FVector(FlickerScale, FlickerScale, FlickerScale * 1.35f)));
 		}
@@ -796,7 +772,7 @@ void AWSFBattleCrowdRendererActor::RenderProjectiles(const FWSFBattleSimulation&
 			VelDir = FVector::ForwardVector;
 		}
 
-		// Align Cone's local +Z tip directly along 3D flight velocity vector
+		// 将锥体局部正 Z 轴对齐三维飞行方向。
 		const FRotator ArrowRot = FRotationMatrix::MakeFromZ(VelDir).Rotator();
 
 		const bool bIsSiegeBoulder = (Proj.SplashRadius >= 80.0f || Proj.bBreaksFrozenIce);
@@ -848,7 +824,8 @@ void AWSFBattleCrowdRendererActor::RenderSquadBanners(const FWSFBattleSimulation
 		}
 
 		const bool bIsLeftSide = (Squad.FactionId == LeftFaction);
-		if ((bIsNight || Simulation.IsDayVisionLimited()) && !bIsLeftSide && !Squad.bVisibleToEnemy)
+		if ((bIsNight || Simulation.IsDayVisionLimited()) && !bIsLeftSide
+			&& !Simulation.IsPositionVisibleToFaction(Squad.AnchorPos2D, LeftFaction))
 		{
 			continue;
 		}
@@ -859,12 +836,12 @@ void AWSFBattleCrowdRendererActor::RenderSquadBanners(const FWSFBattleSimulation
 		const FVector PoleCenter(Squad.AnchorPos2D.X, Squad.AnchorPos2D.Y, GroundZ + PoleHeight * 0.5f);
 		ScratchBannerPoles.Add(FTransform(FRotator::ZeroRotator, PoleCenter, PoleScale));
 
-		// War Banner cloth near top of pole, streaming along active wind vector (or squad facing when calm)
+		// 旗面靠近旗杆顶部，随风向与风力摆动。
 		const float EffectiveFlagYaw = (WindVec.SizeSquared() > 0.002f)
 			? FlagYawDeg
 			: FMath::RadiansToDegrees(Squad.FacingRad) + 180.0f;
 		const float FlutterDeg = (4.0f + 12.0f * Env.WindStrength)
-			* FMath::Sin(AnimClockSeconds * (4.5f + 5.0f * Env.WindStrength) + static_cast<float>(SquadIdx * 2));
+			* FMath::Sin(DecorationSeconds * (4.5f + 5.0f * Env.WindStrength) + static_cast<float>(SquadIdx * 2));
 		const float FinalYaw = EffectiveFlagYaw + FlutterDeg;
 		const float FinalYawRad = FMath::DegreesToRadians(FinalYaw);
 

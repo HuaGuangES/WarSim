@@ -14,7 +14,7 @@ class UWSFSkillDataAsset;
 DECLARE_MULTICAST_DELEGATE(FOnWSFRequestRestartScenario);
 
 /**
- * Live F1~F5 tactical visual telemetry layer bitflags toggled via keyboard hotkeys or the Sandbox Drawer.
+ * 战场调试图层位标记，可组合开启。
  */
 UENUM(BlueprintType, Meta = (Bitflags, UseEnumValuesAsMaskValuesInEditor = "true"))
 enum class EWSFBattleDebugLayerFlags : uint8
@@ -34,9 +34,8 @@ enum class EWSFBattleDebugLayerFlags : uint8
 ENUM_CLASS_FLAGS(EWSFBattleDebugLayerFlags);
 
 /**
- * Tactical commander PlayerController handling cursor ground raycasting, PreBattle squad deployment,
- * 0.1x Bullet-Time Hero Skill aiming/casting, camera drag-panning, battle speed hotkeys,
- * and F1~F5 live visual telemetry toggles.
+ * 主帅输入控制器，负责地面拾取、战前部署、镜头操作与战斗倍率。
+ * 技能瞄准期间请求战术慢放，阶段切换时释放请求。
  */
 UCLASS(BlueprintType)
 class WSFBATTLEVIEW_API AWSFBattlePlayerController : public APlayerController
@@ -47,17 +46,18 @@ public:
 	AWSFBattlePlayerController();
 
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void SetupInputComponent() override;
 	virtual void PlayerTick(float DeltaTime) override;
 
-	/** Projects current mouse cursor onto the 2.5D battlefield terrain (ECC_Visibility mesh trace + heightfield fallback). */
+	/** 优先拾取地面碰撞，未命中时回退到高度场投影。 */
 	bool TraceCursorToBattleGround(FVector2f& OutWorldPos2D, FVector& OutWorldPos3D) const;
 
-	/** Enters 0.1x Tactical Bullet-Time aiming mode for the specified Hero skill slot. */
+	/** 为指定主将技能进入瞄准并请求战术慢放。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle|Control")
 	bool ArmSkillAiming(FWSFHeroId InHeroId, int32 InSkillSlotIndex);
 
-	/** Cancels active skill aiming and restores pre-aim battle speed. */
+	/** 取消瞄准并释放战术慢放请求。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle|Control")
 	void CancelSkillAiming();
 
@@ -89,11 +89,11 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle|Control")
 	void ApplyBattleTimeScale(float NewTimeScale);
 
-	/** Broadcasts OnRequestRestartScenario for Settlement replay. */
+	/** 向宿主广播重开请求。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle|Control")
 	void RequestRestartScenario();
 
-	// --- F1~F5 Live Tactical Visual Telemetry Controls ---
+	// 切换战场调试图层。
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle|Debug")
 	void ToggleDebugLayer(EWSFBattleDebugLayerFlags LayerFlag);
 
@@ -104,7 +104,7 @@ public:
 	uint8 GetActiveDebugLayerMask() const { return ActiveDebugLayerMask; }
 
 public:
-	/** Fired when the player clicks [再来一局] in the Settlement overlay. */
+	/** 结算界面点击再来一局时触发。 */
 	FOnWSFRequestRestartScenario OnRequestRestartScenario;
 
 private:
@@ -145,5 +145,5 @@ private:
 
 	bool bIsDragPanning = false;
 	float DragReferencePlaneZ = 0.0f;
-	FVector LastDragPlanePoint = FVector::ZeroVector;
+	FVector DragAnchor = FVector::ZeroVector;
 };

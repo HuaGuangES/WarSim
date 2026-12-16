@@ -1,0 +1,96 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#pragma once
+
+#include "BattleField/WSFBattleField25D.h"
+
+/**
+ * @file WSFBattleGroundPatch.h
+ * @brief 根据格心之间的双线性高度差选择局部三角剖分，四条外边保持完整。
+ */
+
+namespace WSFBattleGroundPatch
+{
+	/** 每档将允许的边长乘积缩小为上档的四分之一。限制极端形变下单格的几何开销。 */
+	constexpr int32 MaxLevel = 3;
+	constexpr double MidpointToleranceCm = 10.0;
+
+	/** 四角按左下、右下、左上、右上排列。双线性曲面与对角线中点的高差恰为混合差的四分之一。 */
+	inline uint8 ChooseLevel(const FWSFBattleField25D& Field, int32 X, int32 Y)
+	{
+		const double H00 = Field.GetCell(X, Y).BaseHeight;
+		const double H10 = Field.GetCell(X + 1, Y).BaseHeight;
+		const double H01 = Field.GetCell(X, Y + 1).BaseHeight;
+		const double H11 = Field.GetCell(X + 1, Y + 1).BaseHeight;
+		double Error = FMath::Abs(H00 + H11 - H10 - H01) * 0.25;
+		uint8 Level = 0;
+		while (Error > MidpointToleranceCm && Level < MaxLevel)
+		{
+			Error *= 0.25;
+			++Level;
+		}
+		return Level;
+	}
+
+	/** 同档格子共用只读模板。前四个点引用已有格心，后续点全部在格内，不产生跨格悬挂顶点。 */
+	struct FPattern
+	{
+		TArray<FVector2f> Points;
+		TArray<FIntVector> Triangles;
+
+		explicit FPattern(int32 Level)
+		{
+			Points = { FVector2f(0, 0), FVector2f(1, 0), FVector2f(0, 1), FVector2f(1, 1) };
+			TMap<FIntPoint, int32> Midpoints;
+			const float Limit = 1.0f / static_cast<float>(1 << (2 * Level));
+			Split(0, 3, 1, Limit, Midpoints);
+			Split(0, 2, 3, Limit, Midpoints);
+		}
+
+	private:
+		/** 边中点误差与 |Δu × Δv| 成正比。优先二分误差最大的边，水平和竖直边误差恒为零。 */
+		void Split(int32 A, int32 B, int32 C, float Limit, TMap<FIntPoint, int32>& Midpoints)
+		{
+			const int32 Corners[] = { A, B, C };
+			int32 Edge = INDEX_NONE;
+			float Largest = Limit;
+			for (int32 Index = 0; Index < 3; ++Index)
+			{
+				const FVector2f Delta = Points[Corners[Index]] - Points[Corners[(Index + 1) % 3]];
+				const float Weight = FMath::Abs(Delta.X * Delta.Y);
+				if (Weight > Largest)
+				{
+					Largest = Weight;
+					Edge = Index;
+				}
+			}
+
+			if (Edge == INDEX_NONE)
+			{
+				Triangles.Emplace(A, B, C);
+				return;
+			}
+
+			// 相邻三角形沿同一条边拆分时复用中点，循环置换顶点保持原始绕序。
+			const int32 From = Corners[Edge];
+			const int32 To = Corners[(Edge + 1) % 3];
+			const int32 Opposite = Corners[(Edge + 2) % 3];
+			const FIntPoint Key(FMath::Min(From, To), FMath::Max(From, To));
+			int32& Slot = Midpoints.FindOrAdd(Key, INDEX_NONE);
+			if (Slot == INDEX_NONE)
+			{
+				Slot = Points.Add((Points[From] + Points[To]) * 0.5f);
+			}
+			const int32 Middle = Slot;
+			Split(From, Middle, Opposite, Limit, Midpoints);
+			Split(Middle, To, Opposite, Limit, Midpoints);
+		}
+	};
+
+	inline const FPattern& GetPattern(uint8 Level)
+	{
+		static const FPattern Patterns[] = { FPattern(0), FPattern(1), FPattern(2), FPattern(3) };
+		static_assert(UE_ARRAY_COUNT(Patterns) == MaxLevel + 1);
+		return Patterns[Level];
+	}
+}

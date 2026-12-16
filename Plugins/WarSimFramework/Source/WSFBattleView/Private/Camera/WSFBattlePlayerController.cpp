@@ -4,6 +4,7 @@
 
 #include "BattleField/WSFBattleField25D.h"
 #include "Camera/WSFBattlePawn.h"
+#include "Camera/WSFBattleGroundPicking.h"
 #include "Components/InputComponent.h"
 #include "Engine/EngineTypes.h"
 #include "Engine/World.h"
@@ -13,6 +14,27 @@
 #include "WSFBattleWorldSubsystem.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFBattlePlayerController)
+
+/**
+ * @file WSFBattlePlayerController.cpp
+ * @brief 战场输入、战前部署和战术瞄准控制。
+ */
+
+namespace
+{
+	/** 玩家指令只接受己方主将。仿真层同时服务双方，不能用通用施法资格替代阵营判定。 */
+	bool IsPlayerHero(const FWSFBattleSimulation& Simulation, FWSFHeroId HeroId)
+	{
+		for (const FWSFHeroBattleRuntime& Hero : Simulation.GetHeroes())
+		{
+			if (Hero.HeroId == HeroId)
+			{
+				return Hero.FactionId == Simulation.GetLeftFactionId();
+			}
+		}
+		return false;
+	}
+}
 
 AWSFBattlePlayerController::AWSFBattlePlayerController()
 {
@@ -34,6 +56,13 @@ void AWSFBattlePlayerController::BeginPlay()
 	SetInputMode(InputMode);
 }
 
+void AWSFBattlePlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	// 控制器可在战局继续运行时退场。趁世界子系统仍可访问，解除阶段委托并释放瞄准慢放。
+	CancelSkillAiming();
+	Super::EndPlay(EndPlayReason);
+}
+
 void AWSFBattlePlayerController::SetupInputComponent()
 {
 	Super::SetupInputComponent();
@@ -50,7 +79,7 @@ void AWSFBattlePlayerController::SetupInputComponent()
 	InputComponent->BindKey(EKeys::Tab, IE_Pressed, this, &AWSFBattlePlayerController::HandleFocusNextHero).bExecuteWhenPaused = true;
 	InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &AWSFBattlePlayerController::CancelSkillAiming).bExecuteWhenPaused = true;
 
-	// F1~F5 Live Tactical Visual Telemetry Hotkeys
+	// 调试热键只切换图层标记，具体绘制由沙盒负责。
 	FInputKeyBinding& BindF1 = InputComponent->BindKey(EKeys::F1, IE_Pressed, this, &AWSFBattlePlayerController::HandleToggleDebugF1);
 	BindF1.bExecuteWhenPaused = true;
 	BindF1.bConsumeInput = true;
@@ -182,14 +211,8 @@ void AWSFBattlePlayerController::PlayerTick(float DeltaTime)
 				FVector CurrentPlaneHit = FVector::ZeroVector;
 				if (ProjectCursorOntoHorizontalPlane(DragReferencePlaneZ, CurrentPlaneHit))
 				{
-					// Move focus opposite to cursor world delta so grabbed ground stays locked beneath the cursor
-					const FVector2D DragDeltaXY(
-						LastDragPlanePoint.X - CurrentPlaneHit.X,
-						LastDragPlanePoint.Y - CurrentPlaneHit.Y);
-					BattlePawn->AddWorldDragOffset(DragDeltaXY);
-
-					// Re-sample reference point after focus shift setup
-					ProjectCursorOntoHorizontalPlane(DragReferencePlaneZ, LastDragPlanePoint);
+					// 始终以按下时抓住的地面点为锚，镜头插值引起的位移只修正剩余距离。
+					BattlePawn->DragGroundAnchor(DragAnchor, CurrentPlaneHit);
 				}
 			}
 		}
@@ -206,6 +229,7 @@ void AWSFBattlePlayerController::PlayerTick(float DeltaTime)
 
 		// 武将离场、规则热改或宿主直接切换阶段时，瞄准与实际施法使用同一份资格判定。
 		if (!BattleSubsystem->IsTacticalAimingSlowMo()
+			|| !IsPlayerHero(BattleSubsystem->GetSimulation(), AimingHeroId)
 			|| !BattleSubsystem->GetSimulation().CanCastHeroSkill(AimingHeroId, AimingSkillSlotIndex))
 		{
 			CancelSkillAiming();
@@ -248,39 +272,42 @@ bool AWSFBattlePlayerController::ProjectCursorOntoHorizontalPlane(float PlaneZ, 
 
 bool AWSFBattlePlayerController::TraceCursorToBattleGround(FVector2f& OutWorldPos2D, FVector& OutWorldPos3D) const
 {
-	// 1. Exact complex-mesh trace against AWSFDynamicBattleTerrainActor::GroundMeshComponent (ECC_Visibility)
-	FHitResult HitResult;
-	if (GetHitResultUnderCursor(ECC_Visibility, /*bTraceComplex=*/true, HitResult) && HitResult.bBlockingHit)
+	const UWSFBattleWorldSubsystem* Subsystem = GetBattleSubsystem();
+	if (!Subsystem || !Subsystem->IsBattleActive())
 	{
-		OutWorldPos3D = HitResult.ImpactPoint;
-		OutWorldPos2D = FVector2f(static_cast<float>(OutWorldPos3D.X), static_cast<float>(OutWorldPos3D.Y));
-		return true;
+		return false;
 	}
 
-	// 2. Iterative analytical heightfield ray fallback against FWSFBattleField25D
-	const UWSFBattleWorldSubsystem* BattleSubsystem = GetBattleSubsystem();
-	float ApproxPlaneZ = 0.0f;
-	const FWSFBattleField25D* FieldPtr = nullptr;
-	if (BattleSubsystem && BattleSubsystem->IsBattleActive() && BattleSubsystem->GetSimulation().GetBattleField().IsValidGrid())
+	const FWSFBattleField25D& Field = Subsystem->GetSimulation().GetBattleField();
+	FHitResult Hit;
+	if (GetHitResultUnderCursor(ECC_Visibility, /*bTraceComplex=*/true, Hit) && Hit.bBlockingHit)
 	{
-		FieldPtr = &BattleSubsystem->GetSimulation().GetBattleField();
-	}
-
-	FVector HitPoint = FVector::ZeroVector;
-	for (int32 Iter = 0; Iter < 3; ++Iter)
-	{
-		if (!ProjectCursorOntoHorizontalPlane(ApproxPlaneZ, HitPoint))
+		if (!WSFBattleGroundPicking::IsGroundHit(Field, Hit))
 		{
 			return false;
 		}
-		if (!FieldPtr)
+		OutWorldPos3D = Hit.ImpactPoint;
+		OutWorldPos2D = FVector2f(Hit.ImpactPoint.X, Hit.ImpactPoint.Y);
+		return true;
+	}
+
+	// 碰撞尚未就绪时迭代估算地面高度，最终交点必须落在战场内。
+	float ApproxPlaneZ = 0.0f;
+	FVector HitPoint = FVector::ZeroVector;
+	for (int32 Iter = 0; Iter < 3; ++Iter)
+	{
+		if (!ProjectCursorOntoHorizontalPlane(ApproxPlaneZ, HitPoint) || HitPoint.ContainsNaN())
 		{
-			break;
+			return false;
 		}
-		ApproxPlaneZ = FieldPtr->SampleGroundHeight(FVector2f(static_cast<float>(HitPoint.X), static_cast<float>(HitPoint.Y)));
+		ApproxPlaneZ = Field.SampleGroundHeight(FVector2f(HitPoint.X, HitPoint.Y));
 	}
 
 	HitPoint.Z = ApproxPlaneZ;
+	if (!WSFBattleGroundPicking::IsInsideField(Field, HitPoint))
+	{
+		return false;
+	}
 	OutWorldPos3D = HitPoint;
 	OutWorldPos2D = FVector2f(static_cast<float>(HitPoint.X), static_cast<float>(HitPoint.Y));
 	return true;
@@ -317,14 +344,19 @@ bool AWSFBattlePlayerController::ArmSkillAiming(FWSFHeroId InHeroId, int32 InSki
 		return false;
 	}
 
-	// Clicking an already-armed skill toggles aiming off cleanly
+	FWSFBattleSimulation& Sim = BattleSubsystem->GetSimulation();
+	if (!IsPlayerHero(Sim, InHeroId))
+	{
+		return false;
+	}
+
+	// 再次点击同一技能时退出瞄准。
 	if (bIsSkillAiming && AimingHeroId == InHeroId && AimingSkillSlotIndex == InSkillSlotIndex)
 	{
 		CancelSkillAiming();
 		return false;
 	}
 
-	FWSFBattleSimulation& Sim = BattleSubsystem->GetSimulation();
 	FString FailReason;
 	if (!Sim.CanCastHeroSkill(InHeroId, InSkillSlotIndex, &FailReason))
 	{
@@ -394,18 +426,25 @@ void AWSFBattlePlayerController::HandleLeftMousePressed()
 	}
 
 	FWSFBattleSimulation& Sim = BattleSubsystem->GetSimulation();
+	// 输入回调可能先于本帧的资格刷新，提交前再次核对阵营。
+	if (bIsSkillAiming && !IsPlayerHero(Sim, AimingHeroId))
+	{
+		CancelSkillAiming();
+		return;
+	}
+
 	FVector2f GroundPos2D = FVector2f::ZeroVector;
 	FVector GroundPos3D = FVector::ZeroVector;
-	const bool bHitGround = TraceCursorToBattleGround(GroundPos2D, GroundPos3D);
+	// 预览位置可能来自上一帧或默认朝向。点击未命中时保留瞄准，不提交旧落点。
+	if (!TraceCursorToBattleGround(GroundPos2D, GroundPos3D))
+	{
+		return;
+	}
 
-	// 1. Execute armed Hero Skill / Advisor Stratagem and exit 0.1x Tactical Bullet-Time
 	if (bIsSkillAiming)
 	{
-		if (bHitGround)
-		{
-			AimWorldPos2D = GroundPos2D;
-			AimWorldPos3D = GroundPos3D;
-		}
+		AimWorldPos2D = GroundPos2D;
+		AimWorldPos3D = GroundPos3D;
 
 		// 由战斗执行器统一裁剪落点，控制器不再将超距点击额外缩短到射程的 98%。
 		const FWSFHeroId CastHero = AimingHeroId;
@@ -413,7 +452,7 @@ void AWSFBattlePlayerController::HandleLeftMousePressed()
 		FString FailReason;
 		const bool bCastSucceeded = Sim.TryCastHeroSkill(CastHero, CastSlot, AimWorldPos2D, &FailReason);
 
-		// Restore normal battle speed upon casting
+		// 提交后退出瞄准，恢复玩家先前选择的战斗倍率。
 		CancelSkillAiming();
 
 		if (!bCastSucceeded && !FailReason.IsEmpty())
@@ -423,15 +462,10 @@ void AWSFBattlePlayerController::HandleLeftMousePressed()
 		return;
 	}
 
-	if (!bHitGround)
-	{
-		return;
-	}
-
 	const FWSFFactionId LeftFaction = Sim.GetLeftFactionId();
 	const TArray<FWSFSquadRuntime>& Squads = Sim.GetSquads();
 
-	// Find nearest alive player squad to click point
+	// 查找离点击位置最近的己方存活军团。
 	FWSFSquadId NearestPlayerSquadId;
 	float NearestDistSq = TNumericLimits<float>::Max();
 	for (const FWSFSquadRuntime& Squad : Squads)
@@ -447,7 +481,7 @@ void AWSFBattlePlayerController::HandleLeftMousePressed()
 		}
 	}
 
-	// 2. Pre-Battle Deployment: click squad to select, or click inside Left deployment zone to reposition
+	// 布阵时点击军团切换选中，点击己方部署区空地调整位置。
 	if (Sim.GetPhase() == EWSFBattlePhase::PreBattleDeployment)
 	{
 		constexpr float DirectSelectRadiusSq = 280.0f * 280.0f;
@@ -472,7 +506,7 @@ void AWSFBattlePlayerController::HandleLeftMousePressed()
 		return;
 	}
 
-	// 3. CombatActive: allow selecting player squad for HUD inspection highlight
+	// 交战期间仅切换查看对象，不下达局部移动指令。
 	if (NearestPlayerSquadId.IsValid() && NearestDistSq <= 420.0f * 420.0f)
 	{
 		SelectedSquadId = NearestPlayerSquadId;
@@ -505,7 +539,7 @@ void AWSFBattlePlayerController::HandleMiddleMousePressed()
 	if (TraceCursorToBattleGround(Ground2D, Ground3D))
 	{
 		DragReferencePlaneZ = static_cast<float>(Ground3D.Z);
-		if (ProjectCursorOntoHorizontalPlane(DragReferencePlaneZ, LastDragPlanePoint))
+		if (ProjectCursorOntoHorizontalPlane(DragReferencePlaneZ, DragAnchor))
 		{
 			bIsDragPanning = true;
 		}
