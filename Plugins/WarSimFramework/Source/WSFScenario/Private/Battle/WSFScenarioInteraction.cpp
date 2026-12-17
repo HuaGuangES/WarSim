@@ -118,6 +118,17 @@ FWSFMarchProgress AWSFBattleScenario::GetMarchProgress(FWSFSquadId SquadId) cons
 
 void AWSFBattleScenario::HandleStep()
 {
+	// 使用推挤、视野更新完成后的同一帧坐标。即使途中改令，也按真实接触判定，不依赖预设终点。
+	if (IsReady() && UsesAutomaticContact())
+	{
+		auto& Sim = GetBattle()->GetSimulation();
+		if (Sim.GetPhase() == EWSFBattlePhase::PreBattleDeployment
+			&& Sim.HasEnemyContact(PrimarySquad, ActivePreset->TacticalContactDistance))
+		{
+			StartScenarioCombat(false);
+			return;
+		}
+	}
 	ObserveMarches(true);
 }
 
@@ -137,7 +148,8 @@ void AWSFBattleScenario::ObserveMarches(bool bCountFrame)
 	}
 	auto* Battle = GetBattle();
 	const auto& Sim = Battle->GetSimulation();
-	if (Sim.GetPhase() != EWSFBattlePhase::PreBattleDeployment && StatusBySquad.IsEmpty())
+	ObserveLeaders();
+	if (Sim.GetPhase() != EWSFBattlePhase::PreBattleDeployment && StatusBySquad.IsEmpty() && !Sim.HasMarchOrders())
 	{
 		DispatchNotifications();
 		return;
@@ -176,10 +188,14 @@ void AWSFBattleScenario::ObserveMarches(bool bCountFrame)
 			Event.Status = Progress.Status;
 		}
 	}
-	if (bAny && bComplete && bNewArrival && ActivePreset->bPauseOnArrival)
+	if (bAny && bComplete && bNewArrival)
 	{
-		Battle->SetBattlePaused(true);
-		LastMessage = TEXT("全员到达，可指定新目标");
+		if (ActivePreset->bPauseOnArrival)
+		{
+			Battle->SetBattlePaused(true);
+		}
+		LastMessage = Sim.GetPhase() == EWSFBattlePhase::CombatActive
+			? TEXT("全员到达，恢复自主交战") : TEXT("全员到达，可指定新目标");
 	}
 	DispatchNotifications();
 }

@@ -16,8 +16,18 @@ namespace WSFMarchSandbox
 {
 	enum class EAction : uint8
 	{
-		March, Step, Reset, Troop, Radius, Slope, Narrow, Cost, Ground, Flow, Speed, ChooseTroop, ToggleGate
+		March, Step, Reset, Troop, Radius, Slope, Narrow, Cost, Ground, Flow, Speed, ChooseTroop, ToggleGate,
+		FewerMembers, MoreMembers, DefaultMembers,
+		Inspect, Observe, Formation, ToggleLeader, NextLeader, Capability, Focus, Combat
 	};
+
+	/** 面板宽度连同两侧留白。全景镜头与 HUD 使用同一可用区域，调试时仍能点击远端目标。 */
+	inline constexpr float InspectorWidth = 350.0f;
+
+	inline float ViewScale(float Width, float Height)
+	{
+		return FMath::Min(Width / 1280.0f, Height / 720.0f);
+	}
 
 	struct FReadout;
 }
@@ -36,11 +46,18 @@ public:
 	virtual void PlayerTick(float DeltaSeconds) override;
 	AWSFBattleScenario* GetScenario() const { return Scenario.Get(); }
 	bool ShowFlow() const { return bFlow; }
-	bool AwaitingDestination() const;
+	bool IsTracking() const { return bTracking; }
+	bool ShowInspector() const { return bInspector; }
+	int32 GetObservedMember() const;
+
+	/** 只允许撤销本地按钮在当前战局添加的禁用层，不替装备、技能或蓝图恢复能力。 */
+	bool IsSuppressed(FGameplayTag Capability) const;
 	const FString& GetFeedback() const;
 
 private:
-	void FitView();
+	void FitView(float DeltaSeconds = 0.0f);
+	void ResetView();
+	bool ExecuteTactic(WSFMarchSandbox::EAction Action, int32 Index, AWSFBattleScenario& Entry);
 	void RecordInput(const FString& Command, int64 InputFrame, bool bAccepted);
 
 	/** 局部提示只在下一次场景反馈前有效，蓝图触发的到达或拒绝仍可直接显示。 */
@@ -54,7 +71,15 @@ private:
 	uint64 LastSession = 0;
 	double GroundBase = 0.0;
 	double GroundRange = 0.0;
+	/** 观察对象记录原始编制下标。换兵重开时旧会话中的选择自动失效，面板显隐保留。 */
+	bool bInspector = true;
+	uint64 ObservedSession = 0;
+	int32 ObservedMember = INDEX_NONE;
+	/** 战术跟拍只调整镜头。手动平移或滚轮接管时保留当前位置，重置时恢复全景。 */
+	bool bTracking = false;
 	bool bFlow = false;
+	uint64 CapabilitySession = 0;
+	TSet<FGameplayTag> Suppressed;
 	float Zoom = 1.0f;
 	FVector Offset = FVector::ZeroVector;
 };
@@ -71,11 +96,17 @@ public:
 
 private:
 	void DrawField(const WSFMarchSandbox::FReadout& Readout, bool bFlow);
+	void DrawTactics(const WSFMarchSandbox::FReadout& Readout);
+	void DrawInspector(const WSFMarchSandbox::FReadout& Readout);
 	void DrawPanel(const WSFMarchSandbox::FReadout& Readout, bool bFlow);
 	void Label(const FString& Text, float X, float Y, float Height, FLinearColor Tint, bool bCenter = false,
 		float MaxWidth = 0.0f);
 	/** 翻页只改变列表，直到点选具体兵种才执行重开。 */
 	FName LastSelectedTroop;
+	static constexpr int32 MembersPerPage = 6;
+	uint64 MemberSession = 0;
+	int32 MemberPage = 0;
+	int32 MemberPageCount = 1;
 	int32 TroopPage = 0;
 	int32 PageCount = 1;
 	float Scale = 1.0f;

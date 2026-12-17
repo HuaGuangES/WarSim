@@ -22,7 +22,7 @@ namespace WSFMarchTests
 	bool FWSFNavigationGateTest::RunTest(const FString& Parameters)
 	{
 		FTestScene Lab;
-		if (!TestTrue(TEXT("读取通用模式、预设和多门场景"), Lab.Initialize()))
+		if (!TestTrue(TEXT("读取通用模式、预设和多门场景"), Lab.Initialize(true)))
 		{
 			return false;
 		}
@@ -59,7 +59,25 @@ namespace WSFMarchTests
 		{
 			Lab.Scene->StepOnce();
 		}
-		TestTrue(TEXT("等待时不穿墙或抖动"), Lab.Members()[0].Position == Start);
+		// 开局从部署队列收拢到领袖周围，成员间的真实推挤允许领袖小幅让位。
+		// 成阵后再逐帧检查全员，避免只看领袖的起终点而漏掉跟随者原地来回抖动。
+		const auto Settled = Lab.Sim().GetUnits().Pos2D;
+		TestTrue(TEXT("无路时全队留在起点附近"), !Lab.Members().ContainsByPredicate([&](const FWSFMarchMember& Member)
+		{
+			return !Member.Position.Equals(Start, 400.0f);
+		}));
+		for (int32 I = 0; I < 60; ++I)
+		{
+			Lab.Scene->StepOnce();
+			if (!TestTrue(TEXT("关门等待期间全员保持稳定"), Lab.Progress().Stranded == Count
+				&& !Lab.Members().ContainsByPredicate([&](const FWSFMarchMember& Member)
+				{
+					return !Member.Position.Equals(Settled[Member.UnitIndex], 0.1f);
+				})))
+			{
+				return false;
+			}
+		}
 		TestTrue(TEXT("重开主门"), Lab.ToggleGate(0));
 		TestTrue(TEXT("无需重发目标即可继续"), Lab.FinishMarch(0));
 		Lab.Scene->RestartScenario({});
@@ -77,7 +95,7 @@ namespace WSFMarchTests
 	bool FWSFNavigationBodyTest::RunTest(const FString& Parameters)
 	{
 		FTestScene Lab;
-		if (!Lab.Initialize())
+		if (!Lab.Initialize(true))
 		{
 			return false;
 		}
@@ -133,7 +151,7 @@ namespace WSFMarchTests
 	bool FWSFNavigationInputTest::RunTest(const FString& Parameters)
 	{
 		FTestScene Lab;
-		if (!TestTrue(TEXT("地图使用通用模式并正确装配"), Lab.Initialize()))
+		if (!TestTrue(TEXT("地图使用通用模式并正确装配"), Lab.Initialize(true)))
 		{
 			return false;
 		}
@@ -182,7 +200,7 @@ namespace WSFMarchTests
 	bool FWSFNavigationTerrainTest::RunTest(const FString& Parameters)
 	{
 		FTestScene Lab;
-		if (!Lab.Initialize())
+		if (!Lab.Initialize(true))
 		{
 			return false;
 		}
@@ -254,7 +272,7 @@ namespace WSFMarchTests
 	bool FWSFNavigationPushTest::RunTest(const FString& Parameters)
 	{
 		FTestScene Lab;
-		if (!Lab.Initialize())
+		if (!Lab.Initialize(true))
 		{
 			return false;
 		}
@@ -302,7 +320,7 @@ namespace WSFMarchTests
 	bool FWSFMarchOverlayTest::RunTest(const FString& Parameters)
 	{
 		FTestScene Lab;
-		if (!TestTrue(TEXT("读取行军对照场"), Lab.Initialize()))
+		if (!TestTrue(TEXT("读取行军对照场"), Lab.Initialize(true)))
 		{
 			return false;
 		}
@@ -364,7 +382,7 @@ namespace WSFMarchTests
 	bool FWSFNavigationVariantTest::RunTest(const FString& Parameters)
 	{
 		FTestScene Lab;
-		if (!TestTrue(TEXT("读取行军对照场"), Lab.Initialize()))
+		if (!TestTrue(TEXT("读取行军对照场"), Lab.Initialize(true)))
 		{
 			return false;
 		}

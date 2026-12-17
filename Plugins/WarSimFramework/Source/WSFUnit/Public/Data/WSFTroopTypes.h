@@ -39,6 +39,16 @@ public:
 	float MeshScale = 1.0f;
 };
 
+/**
+ * 兵种表只声明行为资产的引用边界。具体规则、战术意图及相容性校验由战斗模块实现，
+ * 避免单位数据层为保存资产引用而反向依赖战斗仿真。
+ */
+UCLASS(Abstract, BlueprintType)
+class WSFUNIT_API UWSFTroopBehaviorAsset : public UDataAsset
+{
+	GENERATED_BODY()
+};
+
 /** 兵种数据表行，统一定义战斗、物理及阵型参数。 */
 USTRUCT(BlueprintType)
 struct WSFUNIT_API FWSFTroopTableRow : public FTableRowBase
@@ -127,6 +137,18 @@ struct WSFUNIT_API FWSFTroopTableRow : public FTableRowBase
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Visual")
 	TSoftObjectPtr<UWSFTroopVisualAsset> VisualAsset;
+
+	/** 开启后仅授予显式列出的特有能力。未开启的旧表按弹道和物理属性推导，并保留额外授权。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Capability")
+	bool bOverrideCapabilities = false;
+
+	/** 兵种的额外授权。共有能力由仿真统一授予，临时授予和封禁不改写此表。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Capability")
+	FGameplayTagContainer Capabilities;
+
+	/** 本兵种固定使用的行为模式。多个兵种可复用同一资产，战斗模块在装配时按弹道和能力检查相容性。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Troop|Behavior")
+	TObjectPtr<UWSFTroopBehaviorAsset> BehaviorProfile;
 
 	/** 导表和动态增援使用同一组数值边界。只有越界或非有限字段才会被修正。 */
 	void NormalizeParameters(TArray<FString>* OutInvalidFields = nullptr);

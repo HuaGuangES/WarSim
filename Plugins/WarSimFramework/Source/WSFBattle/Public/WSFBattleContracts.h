@@ -91,6 +91,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Rules|Surround", meta = (ClampMin = "1.0"))
 	float SurroundStaggerVulnerabilityMax = 1.75f;
 
+	/** 主动举盾时正面一百二十度内的普通攻击伤害倍率。盾牌不提供架枪反冲或额外质量。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Rules|Defense", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float ShieldFrontDamageScale = 0.6f;
+
 	/** 侧面受击时的士气冲击倍率。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Rules|Morale", meta = (ClampMin = "0.0"))
 	float FlankMoraleShockMultiplier = 1.5f;

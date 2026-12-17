@@ -1,5 +1,5 @@
 # Copyright WarSim Team. All Rights Reserved.
-"""制作六件微缩人物范例。由 Blender 5.3 后台执行，-- 后只需传入目标目录。
+"""制作七件微缩人物范例。由 Blender 5.3 后台执行，-- 后只需传入目标目录。
 
 坐标约定为米、X 向前、Z 向上，人物左右沿 Y 轴对称。低模采用硬边分件着色，
 同一个顶点序列供预览网格、蒙皮、顶点动画采样共用。此脚本无需下载任何外部素材。
@@ -154,6 +154,60 @@ def horse(f):
                      (.419, x+bend*.63, y, .062, .057), (.631, x+bend, y, .084, .076)],
                     [IVORY, LEATHER, HORSE], 6)
             f.rings([(0, x+.034, y, .134, .093), (.118, x, y, .092, .078)], HAIR, 6)
+def wooden_dummy(f):
+    """木傀儡用榫接的四肢、外露销钉和前后靶心突出练习用途，沿用步行关节与六段动作。"""
+    oak, edge, grain, end = '#bf7638', '#f0b766', '#8a4824', '#ffcf87'
+    band, pin = '#493334', '#daad68'
+
+    def axle(x, y, z, width, radius):
+        # 穿过两片木料的横销，两端保留一圈深色垫片。
+        f.rings([(y + k*width, z, x, r*radius, r*radius)
+                 for k, r in [(-.6, .63), (-.5, 1), (.5, 1), (.6, .63)]],
+                [pin, band, pin], axis='Y')
+
+    f.joint('Hips', 'Root', (0, 0, .91))
+    f.box((0, 0, .87), (.33, .46, .2), grain)
+    f.box((0, 0, .91), (.345, .48, .08), TEAM)
+    f.joint('Chest', 'Hips', (0, 0, .96))
+    # 桶形躯干上收紧两道箍，靶心在俯视时也能从背面认出。
+    f.rings([(.92, 0, 0, .14, .2), (1.04, 0, 0, .19, .27),
+             (1.4, 0, 0, .22, .31), (1.5, 0, 0, .16, .23)],
+            [grain, oak, edge], 10)
+    for h, w, d in [(1.035, .206, .293), (1.406, .236, .33)]:
+        f.rings([(h-.035, 0, 0, w, d), (h+.035, 0, 0, w, d)], band, 10)
+    for s in (-1, 1):
+        for i, (radius, color) in enumerate([(.2, grain), (.179, IVORY), (.132, TEAM), (.087, IVORY), (.049, TEAM)]):
+            x = s*(.222 + .012*i)
+            f.rings([(x-.013, 0, 1.23, radius, radius), (x+.013, 0, 1.23, radius, radius)],
+                    color, 12, axis='X')
+    f.joint('Head', 'Chest', (0, 0, 1.48))
+    f.rings([(1.44, 0, 0, .105, .105), (1.55, 0, 0, .105, .105),
+             (1.6, 0, 0, .187, .19), (1.804, 0, 0, .187, .19),
+             (1.861, 0, 0, .15, .15)], [band, grain, edge, end])
+    f.rings([(1.735, 0, 0, .202, .204), (1.806, 0, 0, .202, .204)], TEAM)
+    f.box((0, 0, 1.864), (.215, .018, .012), grain)
+    for s, side in ((1, 'L'), (-1, 'R')):
+        f.box((.173, s*.068, 1.67), (.027, .042, .064), band)
+        f.joint('Thigh'+side, 'Hips', (0, s*.142, .826))
+        f.box((0, s*.142, .64), (.17, .155, .38), oak)
+        f.box((.086, s*.142, .64), (.012, .03, .27), edge)
+        f.joint('Shin'+side, 'Thigh'+side, (0, s*.142, .455))
+        axle(0, s*.142, .455, .193, .116)
+        f.box((0, s*.142, .29), (.152, .16, .32), edge)
+        f.box((0, s*.142, .207), (.169, .178, .06), grain)
+        f.joint('Foot'+side, 'Shin'+side, (0, s*.142, .126))
+        f.box((.046, s*.142, .074), (.32, .197, .148), grain)
+        f.box((.105, s*.142, .092), (.086, .207, .143), band)
+        f.joint('Arm'+side, 'Chest', (0, s*.334, 1.38))
+        axle(0, s*.34, 1.38, .242, .142)
+        f.box((0, s*.352, 1.212), (.163, .157, .29), oak)
+        f.joint('Forearm'+side, 'Arm'+side, (0, s*.352, 1.05))
+        axle(0, s*.352, 1.05, .166, .096)
+        f.rings([(.01, s*.352, 1.049, .07, .077), (.23, s*.352, 1.002, .093, .092),
+                 (.27, s*.352, 1, .102, .1), (.395, s*.352, 1, .102, .1),
+                 (.429, s*.352, 1, .08, .078)], [edge, band, TEAM, grain], axis='X')
+
+
 def body(f, kind):
     mounted = kind == 'Cavalry'
     guard = kind == 'Guard'
@@ -295,7 +349,9 @@ def make(name):
     f = Figure(name)
     if name in ('Mount', 'Cavalry'):
         horse(f)
-    if name != 'Mount':
+    if name == 'WoodenDummy':
+        wooden_dummy(f)
+    elif name != 'Mount':
         body(f, name)
     return f
 
@@ -542,7 +598,7 @@ def studio(scene):
     scene.camera = bpy.context.object
     scene.camera.rotation_euler = (V((0, 0, 145))-scene.camera.location).to_track_quat('-Z', 'Y').to_euler()
     scene.camera.data.type = 'ORTHO'
-    scene.camera.data.ortho_scale = 1200
+    scene.camera.data.ortho_scale = 1370
     scene.camera.data.clip_end = 10000
     bpy.ops.object.light_add(type='SUN', location=(500, -600, 1100))
     key = bpy.context.object
@@ -588,9 +644,9 @@ def main(output):
     for i, clip in enumerate(CLIPS):
         scene.timeline_markers.new(clip, frame=i*SAMPLES+1)
     palette = vertex_paint()
-    for kind, y, angle in [('Infantry', -523, 24), ('Guard', -370, 38),
-                           ('Archer', -236, 36), ('Hero', -82, 27),
-                           ('Cavalry', 112, 54), ('Mount', 404, 64)]:
+    for kind, y, angle in [('WoodenDummy', -605, 28), ('Infantry', -461, 24), ('Guard', -309, 38),
+                           ('Archer', -174, 36), ('Hero', -19, 27),
+                           ('Cavalry', 175, 54), ('Mount', 467, 64)]:
         f = make(kind)
         samples = bake(f, output)
         obj, rig = build_armature(f, samples, palette)

@@ -2,7 +2,10 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "AssetDefinitionRegistry.h"
+#include "Assets/WSFAssetDefinitions.h"
 #include "Battle/WSFScenarioAssets.h"
+#include "Scenario/WSFFormationAuthoring.h"
 #include "Data/WSFTroopTypes.h"
 #include "Engine/StaticMesh.h"
 #include "Misc/AutomationTest.h"
@@ -55,6 +58,76 @@ bool FWSFEditorScenarioVisualTest::RunTest(const FString&)
 	const auto Issues = WSFAssetValidation::Check(MakeArrayView(Selection));
 	TestTrue(TEXT("剧本预检包含候选兵种与具体字段"), Issues.NumErrors == 1
 		&& Issues.Issues[0].Message.Contains(TEXT("Reserve")) && Issues.Issues[0].Message.Contains(TEXT("VATMaterial")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFEditorFormationTest, "WarSim.M2.Editor.Formation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFEditorFormationTest::RunTest(const FString&)
+{
+	using namespace WSFFormationAuthoring;
+	// 编辑器注册与内容浏览器创建共用正式资产，不需要测试地图或者预先导入范例。
+	auto* Registry = UAssetDefinitionRegistry::Get();
+	TestNotNull(TEXT("阵型创建入口"), Cast<UAssetDefinition_WSFFormation>(
+		Registry->GetAssetDefinitionForClass(UWSFFormationProfile::StaticClass())));
+	TestNotNull(TEXT("行为创建入口"), Cast<UAssetDefinition_WSFBehavior>(
+		Registry->GetAssetDefinitionForClass(UWSFBehaviorProfile::StaticClass())));
+	TestNotNull(TEXT("编组创建入口"), Cast<UAssetDefinition_WSFGroup>(
+		Registry->GetAssetDefinitionForClass(UWSFGroupDefinition::StaticClass())));
+
+	auto* Formation = CastChecked<UWSFFormationProfile>(NewObject<UWSFFormationFactory>()->FactoryCreateNew(
+		UWSFFormationProfile::StaticClass(), GetTransientPackage(), NAME_None, RF_Transient, nullptr, GWarn));
+	auto* Behavior = CastChecked<UWSFBehaviorProfile>(NewObject<UWSFBehaviorFactory>()->FactoryCreateNew(
+		UWSFBehaviorProfile::StaticClass(), GetTransientPackage(), NAME_None, RF_Transient, nullptr, GWarn));
+	auto* Group = CastChecked<UWSFGroupDefinition>(NewObject<UWSFGroupFactory>()->FactoryCreateNew(
+		UWSFGroupDefinition::StaticClass(), GetTransientPackage(), NAME_None, RF_Transient, nullptr, GWarn));
+	auto& Member = Group->Squads.AddDefaulted_GetRef();
+	Member.SquadNumber = 3;
+	Member.Formation = Formation;
+	Group->LeaderSquadNumber = 3;
+	FPreview View;
+	View.Leader = 2;
+	TArray<FVector2f> Before, After;
+	if (!TestTrue(TEXT("预览保留领袖槽位，生成自定义阵型后位置不变"), View.Build(*Formation, Before)
+		&& Before.Num() == 6 && Before[2].IsNearlyZero() && View.Apply(*Formation, EEdit::Bake, FVector2D::ZeroVector, 1)
+		&& Formation->CustomSlots.Num() == 5 && View.Build(*Formation, After) && Before == After))
+	{
+		return false;
+	}
+	View.Count = 4;
+	TestTrue(TEXT("预览减员不改写配置"), View.Build(*Formation, After) && After.Num() == 4 && Formation->CustomSlots.Num() == 5);
+	const FVector2D NewSlot(380, 200);
+	const FVector2D Shift(120, -140);
+	TestTrue(TEXT("布点时为领袖留空并拒绝重复中心"), !View.Apply(*Formation, EEdit::Add, FVector2D::ZeroVector, 1)
+		&& View.Apply(*Formation, EEdit::Add, NewSlot, 1) && !View.Apply(*Formation, EEdit::Add, NewSlot, 1));
+	TestTrue(TEXT("移动领袖时所有相对位置反向平移"), View.Apply(*Formation, EEdit::MoveLeader, Shift, 1)
+		&& Formation->CustomSlots.Last() == NewSlot - Shift && View.Count == 7);
+	TestTrue(TEXT("按当前拾取半径删除最近槽位"), !View.Apply(*Formation, EEdit::Remove, NewSlot, 1)
+		&& View.Apply(*Formation, EEdit::Remove, NewSlot - Shift + FVector2D(1, 0), 2)
+		&& Formation->CustomSlots.Num() == 5);
+
+	UObject* Assets[] = { Formation, Behavior, Group };
+	const auto Report = WSFAssetValidation::Check(MakeArrayView(Assets));
+	TestTrue(TEXT("编组、阵型和行为均进入原生校验"), Report.NumChecked == 3 && Report.NumErrors == 0);
+	// 同一份突击行为可复用于多行。校验应逐行比较实际能力，不能复用上一行的相容性结果。
+	auto* Table = NewObject<UDataTable>();
+	Table->RowStruct = FWSFTroopTableRow::StaticStruct();
+	Behavior->SetupAssault();
+	FWSFTroopTableRow Row;
+	Row.BehaviorProfile = Behavior;
+	Row.bIsMountedCavalry = true;
+	Table->AddRow(TEXT("Mounted"), Row);
+	Row.bOverrideCapabilities = true;
+	Row.Capabilities.AddTag(WSFTags::Capability::Melee);
+	Table->AddRow(TEXT("Restricted"), Row);
+	Table->AddRow(TEXT("Legacy"), FWSFTroopTableRow());
+	UObject* Selection[] = { Table };
+	const auto Issues = WSFAssetValidation::Check(MakeArrayView(Selection));
+	TestTrue(TEXT("仅缺少冲锋授权的兵种报告准确字段"), Issues.NumErrors == 1 && Issues.Issues.Num() == 1
+		&& Issues.Issues[0].Location == TEXT("Restricted.BehaviorProfile"));
+	Formation->CustomSlots.Reset();
+	TestEqual(TEXT("空槽位同时报告阵型和引用编组错误"), WSFAssetValidation::Check(MakeArrayView(Assets)).NumErrors, 2);
 	return true;
 }
 

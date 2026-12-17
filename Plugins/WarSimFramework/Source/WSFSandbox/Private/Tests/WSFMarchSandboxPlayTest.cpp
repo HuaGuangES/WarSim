@@ -42,7 +42,7 @@ namespace WSFMarchTests
 				Test.AddError(TEXT("导航实验未进入可交互状态"));
 				return true;
 			}
-			const auto* Battle = Scene->GetBattle();
+			auto* Battle = Scene->GetBattle();
 			const auto Names = Scene->GetTroopNames();
 			const auto& Gates = Scene->GetGates();
 			const auto& Field = Battle->GetSimulation().GetBattleField();
@@ -76,7 +76,7 @@ namespace WSFMarchTests
 				Test.TestTrue(TEXT("模型与兵种一致"), Groups.ContainsByPredicate([&](const auto* Group)
 				{
 					return Group->GetStaticMesh() == Visual->VATStaticMesh.Get()
-						&& Group->GetInstanceCount() == Progress.Total && Progress.Total > 0;
+						&& Group->GetInstanceCount() >= Progress.Total && Progress.Total > 0;
 				}));
 			};
 			auto Capture = [](const FString& Name)
@@ -99,9 +99,17 @@ namespace WSFMarchTests
 			case 1:
 				FAssetCompilingManager::Get().FinishAllCompilation();
 				break;
+			case 12:
+				Test.TestFalse(TEXT("场地与战术同局自动行进"), Battle->IsBattlePaused());
+				Battle->SetBattlePaused(true);
+				break;
 			case 16:
-				Test.TestTrue(TEXT("启动后等待自主下令"), Battle->IsBattlePaused() && Battle->GetStepAccumulator().CurrentTickIndex == 0);
+				Test.TestTrue(TEXT("手动暂停可查看地表与编队"), Battle->IsBattlePaused() && Player->ShowInspector());
 				Capture(TEXT("Navigation.png"));
+				break;
+			case 18:
+				// 临时收起侧栏，以便点选被面板覆盖的地表并检查整张流场。
+				Player->ExecuteAction(WSFMarchSandbox::EAction::Inspect);
 				break;
 			case 21:
 				Key(EKeys::SpaceBar, IE_Pressed);
@@ -142,8 +150,20 @@ namespace WSFMarchTests
 			case 61:
 				Key(EKeys::R, IE_Released);
 				break;
+			case 62:
+				Battle->SetBattlePaused(true);
+				break;
+			case 63:
+				// 兵种按钮正下方也是有效地面，右键不能穿透面板发令或选兵。
+				Player->SetMouseLocation(FMath::RoundToInt(130 * Scale), FMath::RoundToInt(59 * Scale));
+				Key(EKeys::RightMouseButton, IE_Pressed);
+				break;
+			case 64:
+				Key(EKeys::RightMouseButton, IE_Released);
+				break;
 			case 65:
 			{
+				Test.TestTrue(TEXT("右键点面板不切兵也不改令"), Scene->Revision == 1 && Scene->GetTroopName() == Names[0]);
 				const auto Point = FMath::Lerp(Progress.Goal, Scene->Preset->TerrainSamples[0], 0.2);
 				const auto Cell = Field.WorldToCell(FVector2f(Point));
 				const auto Center = Field.CellToWorldCenter(Cell.X, Cell.Y);
@@ -151,15 +171,22 @@ namespace WSFMarchTests
 				if (Test.TestTrue(TEXT("世界坐标投影到视口"), Player->ProjectWorldLocationToScreen(
 					FVector(Center.X, Center.Y, Field.SampleGroundHeight(Center)), Screen)))
 				{
-					Player->PickDestination(Screen);
-					Test.TestTrue(TEXT("场地点击与格心一致"),
-						Scene->GetMarchProgress(Scene->GetPrimarySquad()).Goal.Equals(FVector2D(Center)));
+					Click(Screen);
+					Test.TestTrue(TEXT("左键点地不改目标，重置后仍等待下令"), Battle->IsBattlePaused()
+						&& !Gates[0].bClosed && !Gates[1].bClosed
+						&& Scene->GetMarchProgress(Scene->GetPrimarySquad()).Goal == Progress.Goal);
+					ExpectedGoal = FVector2D(Center);
+					Player->SetMouseLocation(FMath::RoundToInt(Screen.X), FMath::RoundToInt(Screen.Y));
+					Key(EKeys::RightMouseButton, IE_Pressed);
 				}
 				break;
 			}
 			case 66:
-				Test.TestTrue(TEXT("重置后回到起始状态"), Battle->GetStepAccumulator().CurrentTickIndex == 0 && Battle->IsBattlePaused()
-					&& !Gates[0].bClosed && !Gates[1].bClosed && Progress.Stranded == 0);
+				Key(EKeys::RightMouseButton, IE_Released);
+				break;
+			case 68:
+				Test.TestTrue(TEXT("右键按实际格心发令，自动开始行军"),
+					Progress.Goal.Equals(ExpectedGoal) && !Battle->IsBattlePaused() && Progress.Stranded == 0);
 				Test.TestTrue(TEXT("坡顶投影"), [&]()
 				{
 					FVector2D Screen;
@@ -171,7 +198,7 @@ namespace WSFMarchTests
 				}());
 				Key(EKeys::T, IE_Pressed);
 				break;
-			case 67:
+			case 69:
 				Key(EKeys::T, IE_Released);
 				break;
 			case 71:
@@ -201,6 +228,8 @@ namespace WSFMarchTests
 				// 仅派生 PIE 世界中的运行时副本，临时加入第五个可选兵种，验证翻页和点击使用全表下标。
 				OriginalPreset.Reset(Scene->Preset.Get());
 				auto* Variant = DuplicateObject(Scene->Preset.Get(), Scene);
+				// 在同一编队上隔离自动开战，检查全员入槽后时钟是否仍继续推进。
+				Variant->TacticalContactDistance = 0.0f;
 				Variant->TroopTable = DuplicateObject(Scene->Preset->TroopTable.Get(), Variant);
 				const auto* Row = Scene->Preset->TroopTable->FindRow<FWSFTroopTableRow>(Names[0], TEXT("MarchPIE"));
 				if (!Row)
@@ -224,20 +253,22 @@ namespace WSFMarchTests
 			case 96:
 			{
 				CheckTroop(ExtraTroop);
-				for (int32 I = 0; I < 1800 && !Player->AwaitingDestination(); ++I)
+				// 单步会主动暂停。这里让世界时钟连续运行，检查到达前后的真实暂停状态与下一道军令。
+				const auto Squad = Scene->GetPrimarySquad();
+				const float Dt = Battle->GetStepAccumulator().FixedDeltaSeconds;
+				Battle->SetBattlePaused(false);
+				for (int32 I = 0; I < 1800 && Scene->GetMarchProgress(Squad).Status != EWSFMarchStatus::Arrived; ++I)
 				{
-					if (!Scene->StepOnce())
-					{
-						break;
-					}
+					Battle->Tick(Dt);
 				}
-				Test.TestTrue(TEXT("全员到达后等待新目标"), Player->AwaitingDestination());
 				const int64 ArrivedFrame = Battle->GetStepAccumulator().CurrentTickIndex;
-				Player->ExecuteAction(WSFMarchSandbox::EAction::March);
-				Player->ExecuteAction(WSFMarchSandbox::EAction::Step);
-				Test.TestTrue(TEXT("到达后行军与单步均提示改目标且不推进"),
-					Player->GetFeedback().Contains(TEXT("新目标")) && Battle->IsBattlePaused()
-					&& Battle->GetStepAccumulator().CurrentTickIndex == ArrivedFrame);
+				Battle->Tick(Dt);
+				Test.TestTrue(TEXT("到达后时钟继续，没有自动暂停"), Scene->GetMarchProgress(Squad).Status == EWSFMarchStatus::Arrived
+					&& !Battle->IsBattlePaused() && Battle->GetStepAccumulator().CurrentTickIndex > ArrivedFrame);
+				Test.TestTrue(TEXT("直接指定第二个目标"), Scene->RequestMarch(Squad, ExpectedGoal));
+				Battle->Tick(Dt);
+				Test.TestTrue(TEXT("不按空格继续行军"), !Battle->IsBattlePaused()
+					&& Scene->GetMarchProgress(Squad).Status == EWSFMarchStatus::Marching);
 
 				// 使用本用例派生的剧本，抬升场地及墙体绝对高程。仅重开战局，不调整视口尺寸。
 				OriginalEyeZ = Player->GetViewTarget()->GetActorLocation().Z;
@@ -266,8 +297,62 @@ namespace WSFMarchTests
 				}
 				Scene->Preset = OriginalPreset.Get();
 				Test.TestTrue(TEXT("恢复对照场原始剧本与地表"), Scene->RestartScenario({}));
-				return true;
+				Battle->SetBattlePaused(true);
+				PanSession = Battle->GetSessionRevision();
+				Key(EKeys::H, IE_Pressed);
+				break;
 			}
+			case 101:
+				Key(EKeys::H, IE_Released);
+				break;
+			case 105:
+				Test.TestTrue(TEXT("在暂停的战局中跟拍领袖"), Player->IsTracking());
+				PreviousEye = Player->GetViewTarget()->GetActorLocation();
+				Key(EKeys::W, IE_Pressed);
+				Key(EKeys::D, IE_Pressed);
+				break;
+			case 110:
+			{
+				Key(EKeys::W, IE_Released);
+				Key(EKeys::D, IE_Released);
+				const FVector Eye = Player->GetViewTarget()->GetActorLocation();
+				Test.TestTrue(TEXT("手动接管跟拍，向右上平移且保留倍率"), !Player->IsTracking()
+					&& Eye.X > PreviousEye.X && Eye.Y < PreviousEye.Y && FMath::IsNearlyEqual(Eye.Z, PreviousEye.Z, 0.01));
+				PreviousEye = Eye;
+				Key(EKeys::S, IE_Pressed);
+				Key(EKeys::A, IE_Pressed);
+				break;
+			}
+			case 115:
+			{
+				Key(EKeys::S, IE_Released);
+				Key(EKeys::A, IE_Released);
+				const FVector Eye = Player->GetViewTarget()->GetActorLocation();
+				Test.TestTrue(TEXT("镜头按屏幕方向反向平移"), Eye.X < PreviousEye.X && Eye.Y > PreviousEye.Y);
+				Test.TestTrue(TEXT("WASD 不改动军令、坡度、门宽和战局时钟"), Battle->GetSessionRevision() == PanSession
+					&& Battle->IsBattlePaused() && Battle->GetStepAccumulator().CurrentTickIndex == 0
+					&& Scene->Revision == 1 && Scene->Options.GateWidth < 0 && Scene->Options.MaxSlopeDegrees < 0);
+				PreviousEye = Eye;
+				break;
+			}
+			case 119:
+				Test.TestTrue(TEXT("松开方向按键后镜头静止"), Player->GetViewTarget()->GetActorLocation().Equals(PreviousEye, 0.01));
+				Key(EKeys::E, IE_Pressed);
+				break;
+			case 120:
+				Key(EKeys::E, IE_Released);
+				break;
+			case 123:
+				Test.TestTrue(TEXT("E 切换门宽"), Scene->Options.GateWidth > 0 && Scene->Options.MaxSlopeDegrees < 0);
+				Key(EKeys::X, IE_Pressed);
+				break;
+			case 124:
+				Key(EKeys::X, IE_Released);
+				break;
+			case 127:
+				Test.TestTrue(TEXT("X 切换坡度上限，不撤销门宽设置"), Scene->Options.MaxSlopeDegrees > 0 && Scene->Options.GateWidth > 0);
+				Test.TestTrue(TEXT("恢复默认参数"), Scene->RestartScenario({}));
+				return true;
 			}
 			return false;
 		}
@@ -278,7 +363,10 @@ namespace WSFMarchTests
 		static constexpr float Lift = 4500.0f;
 		TStrongObjectPtr<UWSFBattleScenarioAsset> OriginalPreset;
 		double OriginalEyeZ = 0.0;
+		FVector PreviousEye = FVector::ZeroVector;
+		uint64 PanSession = 0;
 		int32 WaitForMarch = 0;
+		FVector2D ExpectedGoal = FVector2D::ZeroVector;
 		int32 Frame = 0;
 	};
 

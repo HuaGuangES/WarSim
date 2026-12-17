@@ -48,7 +48,8 @@ namespace WSFAssetValidation
 		}
 		return Asset->IsA<UWSFSkillDataAsset>() || Asset->IsA<UWSFBattleRuleConfig>()
 			|| Asset->IsA<UWSFTroopVisualAsset>() || Asset->IsA<UWSFHeroVisualAsset>()
-			|| Asset->IsA<UWSFBattleFieldAsset>() || Asset->IsA<UWSFBattleScenarioAsset>();
+			|| Asset->IsA<UWSFBattleFieldAsset>() || Asset->IsA<UWSFBattleScenarioAsset>()
+			|| Asset->IsA<UWSFBehaviorProfile>() || Asset->IsA<UWSFFormationProfile>() || Asset->IsA<UWSFGroupDefinition>();
 	}
 
 	/** 按字段声明检查浮点与整型边界。轨道时间由执行窗口单独处理，负时间只警告。 */
@@ -231,6 +232,12 @@ namespace WSFAssetValidation
 					{
 						Report.Add(Table, Row + TEXT(".") + Field, TEXT("兵种参数超出导表边界"));
 					}
+					// 兵种表可供未编组军团使用。只有场景预检掌握实际摆放，单表校验只检查已填写的行为。
+					FString Error;
+					if (!WSFScenarioValidation::CheckBehavior(Copy, false, Error))
+					{
+						Report.Add(Table, Row + TEXT(".BehaviorProfile"), Error);
+					}
 					CheckLink(Copy.VisualAsset, Table, Row + TEXT(".VisualAsset"));
 				}
 				else
@@ -313,6 +320,27 @@ namespace WSFAssetValidation
 				if (!Preset->ValidatePreset(Error))
 				{
 					Batch.Report.Add(*Preset, TEXT("剧本"), Error);
+				}
+			}
+			else if (const auto* Group = Cast<UWSFGroupDefinition>(Asset))
+			{
+				if (!Group->Validate(Error))
+				{
+					Batch.Report.Add(*Group, TEXT("战术编组"), Error);
+				}
+			}
+			else if (const auto* Behavior = Cast<UWSFBehaviorProfile>(Asset))
+			{
+				if (!Behavior->Validate(Error))
+				{
+					Batch.Report.Add(*Behavior, TEXT("行为模式"), Error);
+				}
+			}
+			else if (const auto* Formation = Cast<UWSFFormationProfile>(Asset))
+			{
+				if (!Formation->Validate(Error))
+				{
+					Batch.Report.Add(*Formation, TEXT("阵型"), Error);
 				}
 			}
 			else if (const auto* Table = Cast<UDataTable>(Asset))

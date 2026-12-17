@@ -156,6 +156,12 @@ void AWSFBattleScenario::DispatchNotifications()
 		case ENotification::March:
 			OnMarchChanged.Broadcast(Event.Squad, Event.Status);
 			break;
+		case ENotification::Tactics:
+			OnTacticsChanged.Broadcast(Event.Squad, Event.Tactic, Event.Member);
+			break;
+		case ENotification::LeaderState:
+			OnLeaderStateChanged.Broadcast(Event.Squad, Event.LeaderState);
+			break;
 		case ENotification::Gate:
 			OnGateChanged.Broadcast(Event.Gate, Event.bClosed);
 			break;
@@ -303,6 +309,7 @@ void AWSFBattleScenario::DetachSession()
 	GateHandles.Reset();
 	GateStates.Reset();
 	StatusBySquad.Reset();
+	LeaderBySquad.Reset();
 	PrimarySquad.Invalidate();
 	PrimaryTroop = NAME_None;
 	Revision = PushFrames = 0;
@@ -338,7 +345,10 @@ bool AWSFBattleScenario::RestartScenario(FWSFScenarioOptions NewOptions)
 
 	FWSFScenarioPlan Plan;
 	FString Error;
-	if (!Assemble(NewOptions, Plan, Error))
+	// 编组或调整人数时要重新核对部署净空、领袖编号和编队目标。预检失败保留原局供继续操作。
+	const bool bCheckRoster = NewOptions.PrimarySquadSize > 0 || Options.PrimarySquadSize > 0;
+	if (!Assemble(NewOptions, Plan, Error)
+		|| (IsReady() && (bCheckRoster || !Plan.Groups.IsEmpty()) && !Plan.Preview(*Preset, Error)))
 	{
 		return Reject(MoveTemp(Error));
 	}
@@ -392,7 +402,7 @@ bool AWSFBattleScenario::RestartScenario(FWSFScenarioOptions NewOptions)
 
 	Options = NewOptions;
 	Revision = 1;
-	Battle->SetBattlePaused(ActivePreset->bStartPaused);
+	Battle->SetBattlePaused(ActivePreset->bStartPaused && !UsesAutomaticContact());
 	Battle->OnBattleStep.AddUObject(this, &AWSFBattleScenario::HandleStep);
 	Battle->OnBattleFinished.AddUObject(this, &AWSFBattleScenario::HandleFinish);
 	if (auto* Player = Cast<AWSFBattlePlayerController>(GetWorld()->GetFirstPlayerController()))

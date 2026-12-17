@@ -132,10 +132,17 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		if (!AttackDir.IsNearlyZero())
 		{
 			const int32 TargetSq = Units.SquadIndex[TargetIdx];
-			const float RefFacing = Squads.IsValidIndex(TargetSq) ? Squads[TargetSq].FacingRad : Units.FacingRad[TargetIdx];
+			const float RefFacing = Squads.IsValidIndex(TargetSq) && !IsTacticalUnit(TargetIdx)
+				? Squads[TargetSq].FacingRad : Units.FacingRad[TargetIdx];
 			const FVector2f TargetFacingVec(WSFFloatMath::CosRad(RefFacing), WSFFloatMath::SinRad(RefFacing));
 			const float DirDot = FVector2f::DotProduct(AttackDir, TargetFacingVec);
-			if (DirDot > 0.65f)
+			if (DirDot <= -0.5f && IsUnitShielding(TargetIdx))
+			{
+				// 盾牌只遮护正面，不能借举盾获得长柄武器的冲锋反制。实际朝向取受击者自身。
+				const float Scale = ActiveRuleConfig ? ActiveRuleConfig->ShieldFrontDamageScale : 0.6f;
+				DirectionalDmgMult = FMath::IsFinite(Scale) ? FMath::Clamp(Scale, 0.0f, 1.0f) : 0.6f;
+			}
+			else if (DirDot > 0.65f)
 			{
 				// 夹角超过约 130 度时计入背面受击。
 				DirectionalDmgMult = 1.25f;
@@ -267,12 +274,13 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		}
 
 		const int32 SqIdx = Units.SquadIndex[UnitIdx];
-		if (Squads.IsValidIndex(SqIdx) && Squads[SqIdx].bIsRouting)
+		if ((Squads.IsValidIndex(SqIdx) && Squads[SqIdx].bIsRouting) || !CanUnitAttack(UnitIdx))
 		{
 			Units.LastTargetUnitIndex[UnitIdx] = INDEX_NONE;
 			continue;
 		}
 
+		const int32 Preferred = IsTacticalUnit(UnitIdx) ? TacticalUnits[UnitIdx].Target : INDEX_NONE;
 		const FVector2f AttackerPos = Units.Pos2D[UnitIdx];
 		const FIntPoint AttackerCellCoord = BattleField.WorldToCell(AttackerPos);
 		const FWSFBattleCell AttackerCell = BattleField.IsValidCell(AttackerCellCoord)
@@ -350,7 +358,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					}
 				}
 
-				if (DistSq < PrimaryDistSq)
+				if (CandidateIdx == Preferred || (PrimaryTarget != Preferred && DistSq < PrimaryDistSq) || PrimaryTarget == INDEX_NONE)
 				{
 					PrimaryDistSq = DistSq;
 					PrimaryTarget = CandidateIdx;
@@ -368,6 +376,14 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				}
 				Units.AnimState[UnitIdx] = EWSFUnitAnimState::Attack;
 				Units.AttackCooldown[UnitIdx] = Units.AttackInterval[UnitIdx];
+
+				// 只在实际出手时记录主目标。即使目标随后阵亡，调试快照也能解释本步攻击。
+				if (IsTacticalUnit(UnitIdx))
+				{
+					auto& Execution = TacticalUnits[UnitIdx].Execution;
+					Execution.Attack = EWSFBehaviorAttack::Melee;
+					Execution.Target = PrimaryTarget;
+				}
 
 				// 每个命中目标分别计算高差与兵种克制，避免相邻单位沿用主目标的修正。
 				auto ComputeMeleeDamageAgainst = [&](int32 VictimIdx, float CleaveScale) -> float
@@ -477,7 +493,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					BaseRange, Trajectory, AttackerCell.BaseHeight - TargetBaseHeight, CandidatePos - AttackerPos,
 					HighGroundRangePerCliff, WindDirNorm, Environment.WindStrength, DownwindArcBonus);
 
-				if (DistSq <= (EffectiveRange * EffectiveRange) && DistSq < ChosenTargetDistSq
+				if (DistSq <= (EffectiveRange * EffectiveRange) && (ChosenTarget == INDEX_NONE || (ChosenTarget != Preferred && DistSq < ChosenTargetDistSq))
 					&& CanSeeRangedTarget(UnitIdx, CandidateIdx, DistSq))
 				{
 					ChosenTargetDistSq = DistSq;
@@ -510,7 +526,11 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				}
 			};
 
-			if (Squads.IsValidIndex(AttackerSquad.TargetEnemySquadIndex))
+			if (Preferred != INDEX_NONE)
+			{
+				TryAcceptRangedCandidate(Preferred);
+			}
+			if (ChosenTarget == INDEX_NONE && Squads.IsValidIndex(AttackerSquad.TargetEnemySquadIndex))
 			{
 				SampleSquadForTarget(Squads[AttackerSquad.TargetEnemySquadIndex]);
 			}
@@ -652,6 +672,12 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				}
 
 				Projectiles.Add(Proj);
+				if (IsTacticalUnit(UnitIdx))
+				{
+					auto& Execution = TacticalUnits[UnitIdx].Execution;
+					Execution.Attack = EWSFBehaviorAttack::Ranged;
+					Execution.Target = ChosenTarget;
+				}
 			}
 		}
 	}
@@ -787,8 +813,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			if (HitEnemyIdx != INDEX_NONE)
 			{
 				float FlatBoltDamage = Proj.Damage;
-				const int32 HitSq = Units.SquadIndex[HitEnemyIdx];
-				const bool bHitUnitBracing = Squads.IsValidIndex(HitSq) && Squads[HitSq].bIsBracing && !Squads[HitSq].bIsRouting;
+				const bool bHitUnitBracing = IsUnitBracing(HitEnemyIdx);
 				if (bHitUnitBracing)
 				{
 					// 驻定结阵时减免四成平射伤害。

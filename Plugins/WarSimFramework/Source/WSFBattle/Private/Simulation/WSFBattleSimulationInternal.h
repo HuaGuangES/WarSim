@@ -28,6 +28,9 @@ namespace WSFBattleSimInternal
 	/** 连续高打低战术优势的基准高差单位（每高出 200cm 折算为 1 档连续高地加成）。 */
 	inline constexpr float HighGroundElevationUnitCm = 200.0f;
 
+	/** 发生近战冲击所需的最小闭合速度（厘米/秒）。带速接敌与碰撞结算使用同一阈值。 */
+	inline constexpr float MinImpactSpeed = 85.0f;
+
 	/** 抛射轨迹竖直加速度的绝对值（厘米/秒²）。 */
 	inline constexpr float ProjectileGravityZ = 980.0f;
 

@@ -103,6 +103,18 @@ FWSFBattleSimulation::FWSFBattleSimulation()
 
 void FWSFBattleSimulation::AddReferencedObjects(FReferenceCollector& Collector)
 {
+	for (auto& Group : TacticalGroups)
+	{
+		for (auto& Member : Group.Members)
+		{
+			Collector.AddReferencedObject(Member.Formation);
+		}
+	}
+	// 先生成军团再装配编组，中途也可能触发垃圾回收。由实际拥有行为的军团上报资产。
+	for (auto& Squad : Squads)
+	{
+		Collector.AddReferencedObject(Squad.BehaviorProfile);
+	}
 	Collector.AddReferencedObject(ActiveRuleConfig);
 	Collector.AddReferencedObject(ReactionMatrix);
 	Collector.AddReferencedObjects(TerrainPalette);
@@ -120,7 +132,9 @@ void FWSFBattleSimulation::ReleaseSession()
 {
 	CurrentPhase = EWSFBattlePhase::None;
 	MarchSession.Reset();
-	DeploymentMarches.Reset();
+	MarchOrders.Reset();
+	CombatMarchUnits.Reset();
+	ResetTactics();
 	bMovedDuringDeployment = false;
 	bDeploymentTerrainDirty = false;
 	ActiveRuleConfig = nullptr;
@@ -152,6 +166,26 @@ void FWSFBattleSimulation::ReleaseSession()
 void FWSFBattleSimulation::SetOpponentAIDirector(TUniquePtr<IWSFBattleAIDirector> InAIDirector)
 {
 	OpponentAIDirector = MoveTemp(InAIDirector);
+}
+
+namespace WSFBattleSimInternal
+{
+	/** 未配置行为的旧兵种仍可独立参战。已绑定的兵种必须在修改旧局或分配增援编号之前验证。 */
+	static bool ValidateTroopBehavior(const FWSFTroopTableRow& Row)
+	{
+		if (!Row.BehaviorProfile)
+		{
+			return true;
+		}
+		const auto* Profile = Cast<UWSFBehaviorProfile>(Row.BehaviorProfile.Get());
+		FString Error;
+		if (!IsValid(Profile) || !Profile->ValidateForTroop(Row, Error))
+		{
+			UE_LOG(LogWSFBattle, Verbose, TEXT("兵种行为配置无效，%s"), *Error);
+			return false;
+		}
+		return true;
+	}
 }
 
 bool FWSFBattleSimulation::InitializeBattle(
@@ -193,9 +227,13 @@ bool FWSFBattleSimulation::InitializeBattle(
 		{
 			return false;
 		}
+		const auto* Row = InTroopTable.Find(Snapshot.TroopRowName);
+		if (Row && !WSFBattleSimInternal::ValidateTroopBehavior(*Row))
+		{
+			return false;
+		}
 		if (InContext.bStrictDeployment)
 		{
-			const auto* Row = InTroopTable.Find(Snapshot.TroopRowName);
 			if (!Row || !PrepareInitialSlots(InField, Snapshot, *Row, InitialSlots.AddDefaulted_GetRef()))
 			{
 				return false;
@@ -232,7 +270,9 @@ bool FWSFBattleSimulation::InitializeBattle(
 	int32 NextHeroId = 1;
 	// 只有通过全部初始化校验的战局才更换会话标识。失败重开时仍可继续上一局。
 	MarchSession = MakeShared<FWSFSquadMarch::FSession>();
-	DeploymentMarches.Reset();
+	MarchOrders.Reset();
+	CombatMarchUnits.Reset();
+	ResetTactics();
 	bMovedDuringDeployment = false;
 	bDeploymentTerrainDirty = false;
 	CurrentPhase = EWSFBattlePhase::EnvironmentSetup;
@@ -743,7 +783,7 @@ bool FWSFBattleSimulation::StartCombat()
 	}
 
 	// 行军目标是布阵期的暂存值。开战时以实际重心接管，避免未达终点的后撤令影响全军推进。
-	if (bMovedDuringDeployment || !DeploymentMarches.IsEmpty())
+	if (bMovedDuringDeployment || !MarchOrders.IsEmpty())
 	{
 		for (auto& Squad : Squads)
 		{
@@ -754,9 +794,14 @@ bool FWSFBattleSimulation::StartCombat()
 			Units.Vel2D[I] = FVector2f::ZeroVector;
 		}
 	}
-	DeploymentMarches.Reset();
+	MarchOrders.Reset();
+	CombatMarchUnits.Reset();
 	RefreshVisibility(true);
 	CurrentPhase = EWSFBattlePhase::CombatActive;
+	if (!TacticalGroups.IsEmpty())
+	{
+		UpdateTacticalOrders(0.0f, true);
+	}
 	ElapsedCombatSeconds = 0.0f;
 	PursuitElapsedSeconds = 0.0f;
 	bFlowFieldsDirty = true;
@@ -808,13 +853,13 @@ void FWSFBattleSimulation::AdvanceFixedTick(float FixedDt)
 
 	if (CurrentPhase == EWSFBattlePhase::PreBattleDeployment || CurrentPhase == EWSFBattlePhase::EnvironmentSetup)
 	{
-		if (!DeploymentMarches.IsEmpty())
+		if (!MarchOrders.IsEmpty() || !TacticalGroups.IsEmpty())
 		{
 			UpdateOwnedMarches();
-			if (!DeploymentMarches.IsEmpty())
+			if (!MarchOrders.IsEmpty() || !TacticalGroups.IsEmpty())
 			{
 				// 本步起点已由统一管线保存。所有军团一起求解位移，再发布最终可见性和动作。
-				AdvanceDeploymentMarches(DeploymentMarches, FixedDt);
+				AdvanceMarches(MarchOrders, FixedDt);
 				RefreshVisibility();
 				return;
 			}
@@ -888,14 +933,32 @@ void FWSFBattleSimulation::AdvanceFixedTick(float FixedDt)
 		bFlowFieldsDirty = false;
 	}
 
-	// 先确定军团士气、阵型与目标锚点。
+	// 到达结果保留一个完整逻辑步供场景读取。下一步恢复自主索敌，避免军团反复被旧目标拉回。
+	CombatMarchUnits.Reset();
+	MarchOrders.RemoveAll([](const FWSFSquadMarch& Order)
+	{
+		return !Order.Members.ContainsByPredicate([](const auto& Member) { return !Member.IsArrived(); });
+	});
 	StepSquadTacticsAndMorale(FixedDt);
+	if (!MarchOrders.IsEmpty())
+	{
+		UpdateOwnedMarches();
+	}
 
-	// 再按槽位、地形与包围状态推进单兵，完成推挤和位移裁剪。
-	StepUnitMovementAndSC2Collision(FixedDt);
-
-	// 推挤可能使单位跨越分桶边界，索敌前必须按最终位置重建空间索引。
-	SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
+	// 一个逻辑步只求解一次全场推挤。即使只有一支军团改令，其余单位的追击、硬直和攻击仍正常计时。
+	if (!MarchOrders.IsEmpty())
+	{
+		AdvanceMarches(MarchOrders, FixedDt);
+	}
+	else
+	{
+		if (!TacticalGroups.IsEmpty())
+		{
+			UpdateTacticalOrders(FixedDt, true);
+		}
+		StepUnitMovementAndSC2Collision(FixedDt);
+		SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
+	}
 
 	// 先按移动后的坐标索敌，战斗结算后立即剔除死亡持炬者，使表现和下一帧 AI 看到相同的光照。
 	RefreshVisibility();
@@ -907,6 +970,11 @@ void FWSFBattleSimulation::AdvanceFixedTick(float FixedDt)
 
 	// 本步全部伤亡落定后，再判定追击、超时与终局。
 	EvaluatePhaseTransitions(FixedDt);
+	if (CurrentPhase != EWSFBattlePhase::CombatActive)
+	{
+		MarchOrders.Reset();
+		CombatMarchUnits.Reset();
+	}
 }
 
 void FWSFBattleSimulation::StepEnvironmentAutomata(float EnvDt)
@@ -1096,6 +1164,15 @@ bool FWSFBattleSimulation::IssueMacroCommand(FWSFFactionId FactionId, EWSFMacroC
 		CooldownRef = ActiveRuleConfig ? ActiveRuleConfig->MacroCommandGlobalCooldown : 3.0f;
 	}
 
+	// 全军撤退优先于尚未执行完的定点移动，随后恢复进攻也不能重新拾起旧目标。
+	if (Command == EWSFMacroCommandType::SoundRetreat && CurrentPhase == EWSFBattlePhase::CombatActive)
+	{
+		MarchOrders.RemoveAll([this, FactionId](const FWSFSquadMarch& Order)
+		{
+			return Units.FactionId[Order.Members[0].UnitIndex] == FactionId;
+		});
+	}
+
 	// 溃逃优先于军令。驻守时锁定下令瞬间的重心，后续推挤不会移动目标锚点。
 	for (FWSFSquadRuntime& Squad : Squads)
 	{
@@ -1148,6 +1225,19 @@ void FWSFBattleSimulation::SandboxSetWeatherAndWind(
 
 FWSFSquadId FWSFBattleSimulation::SpawnSquad(const FWSFSquadSpawnSnapshot& Snapshot, const FWSFTroopTableRow& InTroopRow)
 {
+	if (!WSFBattleSimInternal::ValidateTroopBehavior(InTroopRow))
+	{
+		return FWSFSquadId::Invalid();
+	}
+	// 同局增援不能用同一行名传入另一份行为。无行名的匿名增援按各自的兵种配置校验。
+	if (!Snapshot.TroopRowName.IsNone() && Squads.ContainsByPredicate([&](const FWSFSquadRuntime& Existing)
+	{
+		return Existing.TroopRowName == Snapshot.TroopRowName
+			&& Existing.BehaviorProfile.Get() != InTroopRow.BehaviorProfile.Get();
+	}))
+	{
+		return FWSFSquadId::Invalid();
+	}
 	return SpawnPreparedSquad(Snapshot, InTroopRow, {});
 }
 
@@ -1195,6 +1285,9 @@ FWSFSquadId FWSFBattleSimulation::SpawnPreparedSquad(const FWSFSquadSpawnSnapsho
 	Candidate.DisplayName = TroopRow.DisplayName.IsEmpty()
 		? FText::FromName(Snapshot.TroopRowName.IsNone() ? FName(TEXT("Squad")) : Snapshot.TroopRowName)
 		: TroopRow.DisplayName;
+	Candidate.BehaviorProfile = Cast<UWSFBehaviorProfile>(TroopRow.BehaviorProfile.Get());
+	Candidate.BaseCapabilities.Initialize(TroopRow);
+	Candidate.bExplicitCapabilities = TroopRow.bOverrideCapabilities;
 	Candidate.TroopCategoryTag = TroopRow.TroopCategoryTag;
 	Candidate.MovementTypeTag = TroopRow.MovementTypeTag;
 	Candidate.Formation = Snapshot.InitialFormation;

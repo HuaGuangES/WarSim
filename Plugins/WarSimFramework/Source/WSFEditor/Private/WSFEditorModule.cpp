@@ -7,6 +7,7 @@
 #include "Modules/ModuleManager.h"
 #include "ToolMenus.h"
 #include "Scenario/WSFFieldAuthoring.h"
+#include "Scenario/WSFFormationAuthoring.h"
 #include "UI/SWSFValidationPanel.h"
 #include "Widgets/Docking/SDockTab.h"
 
@@ -38,6 +39,7 @@ void FWSFEditorModule::StartupModule()
 		return;
 	}
 	WSFFieldAuthoring::Register();
+	WSFFormationAuthoring::Register();
 	FGlobalTabmanager::Get()->RegisterNomadTabSpawner(WSFEditor::ValidationTab,
 		FOnSpawnTab::CreateStatic(&WSFEditor::SpawnValidationTab))
 		.SetDisplayName(NSLOCTEXT("WSFEditor", "Validation", "WSF 配表校验台"))
@@ -64,6 +66,7 @@ void FWSFEditorModule::ShutdownModule()
 	{
 		return;
 	}
+	WSFFormationAuthoring::Unregister();
 	WSFFieldAuthoring::Unregister();
 	UToolMenus::UnRegisterStartupCallback(this);
 	UToolMenus::UnregisterOwner(this);

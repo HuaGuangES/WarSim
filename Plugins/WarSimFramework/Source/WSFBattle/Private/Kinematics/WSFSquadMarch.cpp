@@ -9,7 +9,7 @@
 
 /**
  * @file WSFSquadMarch.cpp
- * @brief 布阵期定点行军。路径层提供下一路点，所有位移统一交给战局运动学求解。
+ * @brief 布阵与交战共用的整队行军。路径层提供下一路点，所有位移统一交给战局运动学求解。
  *        受挤偏离路线后只重算受影响的成员，不在每帧重铺军团流场。
  */
 
@@ -95,9 +95,9 @@ bool FWSFBattleSimulation::RequestSquadMarch(FWSFSquadId Id, FVector2f Goal, FSt
 	{
 		OutFailReason->Reset();
 	}
-	if (CurrentPhase != EWSFBattlePhase::PreBattleDeployment || bInFixedTick || bDispatchingSkill)
+	if (!CanChangeTactics())
 	{
-		return Reject(OutFailReason, TEXT("只能在布阵阶段的逻辑步之间下达行军指令"));
+		return Reject(OutFailReason, TEXT("仅能在布阵或交战的逻辑步之间下达行军指令"));
 	}
 	auto* Squad = Squads.FindByPredicate([Id](const FWSFSquadRuntime& Item) { return Item.SquadId == Id; });
 	if (!Squad)
@@ -105,20 +105,42 @@ bool FWSFBattleSimulation::RequestSquadMarch(FWSFSquadId Id, FVector2f Goal, FSt
 		return Reject(OutFailReason, TEXT("军团不存在或已失效"));
 	}
 
+	if (Squad->bIsRouting || (CurrentPhase == EWSFBattlePhase::CombatActive
+		&& GetFactionMacroCommand(Squad->FactionId) == EWSFMacroCommandType::SoundRetreat))
+	{
+		return Reject(OutFailReason, TEXT("溃逃或全军撤退期间无法整队移动"));
+	}
+
+	if (Squad->TacticalGroup != INDEX_NONE)
+	{
+		const auto& Group = TacticalGroups[Squad->TacticalGroup];
+		if (Group.Leader != INDEX_NONE && Units.bAlive[Group.Leader])
+		{
+			for (const auto& Member : Group.Members)
+			{
+				const auto Other = Squads[Member.Index].SquadId;
+				if (Other != Id && GetSquadMarch(Other))
+				{
+					return Reject(OutFailReason, TEXT("同一领袖只能执行一个集结目标，请先取消其他军团的行军令"));
+				}
+			}
+		}
+	}
+
 	// 先验证新目标，成功后才替换旧路线。重复改令复用同一支军团的流场与寻路器。
 	RefreshDeploymentSlots(*Squad);
 	PrepareMarchNavigation();
-	auto* March = DeploymentMarches.FindByPredicate([Id](const FWSFSquadMarch& Item) { return Item.SquadId == Id; });
+	auto* March = MarchOrders.FindByPredicate([Id](const FWSFSquadMarch& Item) { return Item.SquadId == Id; });
 	const bool bNew = !March;
 	if (bNew)
 	{
-		March = &DeploymentMarches.AddDefaulted_GetRef();
+		March = &MarchOrders.AddDefaulted_GetRef();
 	}
 	if (!BuildSquadMarch(*Squad, Goal, *March, true, OutFailReason))
 	{
 		if (bNew)
 		{
-			DeploymentMarches.Pop(EAllowShrinking::No);
+			MarchOrders.Pop(EAllowShrinking::No);
 		}
 		return false;
 	}
@@ -128,29 +150,29 @@ bool FWSFBattleSimulation::RequestSquadMarch(FWSFSquadId Id, FVector2f Goal, FSt
 
 const FWSFSquadMarch* FWSFBattleSimulation::GetSquadMarch(FWSFSquadId Id) const
 {
-	return DeploymentMarches.FindByPredicate([Id](const FWSFSquadMarch& March) { return March.SquadId == Id; });
+	return MarchOrders.FindByPredicate([Id](const FWSFSquadMarch& March) { return March.SquadId == Id; });
 }
 
 bool FWSFBattleSimulation::CancelSquadMarch(FWSFSquadId Id)
 {
-	const int32 Index = DeploymentMarches.IndexOfByPredicate([Id](const FWSFSquadMarch& Item) { return Item.SquadId == Id; });
+	const int32 Index = MarchOrders.IndexOfByPredicate([Id](const FWSFSquadMarch& Item) { return Item.SquadId == Id; });
 	if (Index == INDEX_NONE || bInFixedTick || bDispatchingSkill)
 	{
 		return false;
 	}
-	const auto& March = DeploymentMarches[Index];
+	const auto& March = MarchOrders[Index];
 	auto& Squad = Squads[Units.SquadIndex[March.Members[0].UnitIndex]];
 	Squad.TargetAnchorPos2D = Squad.AnchorPos2D;
 	for (const auto& Member : March.Members)
 	{
-		if (Units.bAlive[Member.UnitIndex])
+		if (CurrentPhase == EWSFBattlePhase::PreBattleDeployment && Units.bAlive[Member.UnitIndex])
 		{
 			Units.Vel2D[Member.UnitIndex] = FVector2f::ZeroVector;
 			Units.AnimState[Member.UnitIndex] = Squad.bIsBracing ? EWSFUnitAnimState::Brace : EWSFUnitAnimState::Idle;
 		}
 	}
-	DeploymentMarches.RemoveAt(Index, 1, EAllowShrinking::No);
-	if (!bManagedByWorld && DeploymentMarches.IsEmpty())
+	MarchOrders.RemoveAt(Index, 1, EAllowShrinking::No);
+	if (!bManagedByWorld && MarchOrders.IsEmpty())
 	{
 		// 自动步进也能推走未下令的军团。交还手动控制时，所有外部预览都要从最新位置重新规划。
 		MarchSession = MakeShared<FWSFSquadMarch::FSession>();
@@ -204,16 +226,25 @@ void FWSFBattleSimulation::UpdateMarchRoutes(TArrayView<FWSFSquadMarch> Marches)
 
 void FWSFBattleSimulation::UpdateOwnedMarches()
 {
-	// 战前减员也影响没有军令的军团。槽位版本改变后只让对应军团重算路线。
-	for (auto& Squad : Squads)
+	// 战前减员也影响没有军令的军团。交战中未受令的军团继续使用原有的士气、重心和编队更新。
+	if (CurrentPhase == EWSFBattlePhase::PreBattleDeployment)
 	{
-		RefreshDeploymentSlots(Squad);
+		for (auto& Squad : Squads)
+		{
+			RefreshDeploymentSlots(Squad);
+		}
 	}
-	DeploymentMarches.RemoveAll([this](const FWSFSquadMarch& March)
+	MarchOrders.RemoveAll([this](const FWSFSquadMarch& March)
 	{
-		return Squads[Units.SquadIndex[March.Members[0].UnitIndex]].AliveCount <= 0;
+		auto& Squad = Squads[Units.SquadIndex[March.Members[0].UnitIndex]];
+		if (Squad.AliveCount <= 0 || Squad.bIsRouting)
+		{
+			return true;
+		}
+		RefreshDeploymentSlots(Squad);
+		return false;
 	});
-	UpdateMarchRoutes(DeploymentMarches);
+	UpdateMarchRoutes(MarchOrders);
 }
 
 bool FWSFBattleSimulation::RefreshDeploymentMarches()
@@ -299,6 +330,43 @@ bool FWSFBattleSimulation::BuildSquadMarch(const FWSFSquadRuntime& Squad, FVecto
 		{
 			return Reject(OutFailReason, TEXT("目标不在可站立区域"));
 		}
+		if (Squad.TacticalGroup != INDEX_NONE)
+		{
+			const auto& Group = TacticalGroups[Squad.TacticalGroup];
+			const int32 Leader = Group.Leader;
+			if (Leader != INDEX_NONE && Units.bAlive[Leader])
+			{
+				// 预览和发令都检查上层军团槽位。相同编组中骑兵和步兵仍使用各自的地形与体型契约。
+				const int32 Source = Units.SquadIndex[Leader];
+				const auto* Owner = FindGroupMember(Squad.SquadId);
+				const FVector2f Anchor = Owner->Index == Source ? Goal
+					: Goal - WSFBattleSimInternal::RotateVector2D(Owner->Offset, Cos, Sin);
+				FWSFNavTerrainCostProfile LeaderCosts;
+				if (!ObstacleField.IsFree(BattleField, Anchor, GetMovementBody(Leader, LeaderCosts)))
+				{
+					return Reject(OutFailReason, TEXT("领袖无法在目标阵型中站立"));
+				}
+				for (const auto& Item : Group.Members)
+				{
+					if (Item.Index == Owner->Index)
+					{
+						continue;
+					}
+					const auto& Wing = Squads[Item.Index];
+					FWSFNavTerrainCostProfile WingCosts;
+					const auto WingBody = GetSquadMovementBody(Wing.SquadId, WingCosts);
+					const auto Outer = Item.Index == Source ? FVector2f::ZeroVector : Item.Offset;
+					for (const auto& Inner : Wing.LocalSlotOffsets)
+					{
+						if (!ObstacleField.IsFree(BattleField, Anchor
+							+ WSFBattleSimInternal::RotateVector2D(Outer + Inner, Cos, Sin), WingBody))
+						{
+							return Reject(OutFailReason, TEXT("目标附近无法容纳其他友军槽位"));
+						}
+					}
+				}
+			}
+		}
 		for (int32 I = 0; I < Squad.AliveCount; ++I)
 		{
 			const FVector2f Destination = Goal + WSFBattleSimInternal::RotateVector2D(Squad.LocalSlotOffsets[I], Cos, Sin);
@@ -352,7 +420,7 @@ bool FWSFBattleSimulation::BuildSquadMarch(const FWSFSquadRuntime& Squad, FVecto
 bool FWSFBattleSimulation::StepDeploymentMarch(TArrayView<FWSFSquadMarch> Marches, float FixedDt)
 {
 	if (CurrentPhase != EWSFBattlePhase::PreBattleDeployment || bInFixedTick || bDispatchingSkill
-		|| bManagedByWorld || !DeploymentMarches.IsEmpty() || Marches.IsEmpty()
+		|| bManagedByWorld || !MarchOrders.IsEmpty() || Marches.IsEmpty()
 		|| !FMath::IsFinite(FixedDt) || FixedDt <= 0.0f)
 	{
 		return false;
@@ -383,7 +451,7 @@ bool FWSFBattleSimulation::StepDeploymentMarch(TArrayView<FWSFSquadMarch> Marche
 	TGuardValue<bool> Guard(bInFixedTick, true);
 	Units.PrevPos2D = Units.Pos2D;
 	UpdateMarchRoutes(Marches);
-	AdvanceDeploymentMarches(Marches, FixedDt);
+	AdvanceMarches(Marches, FixedDt);
 	RefreshVisibility();
 	return true;
 }
@@ -463,9 +531,17 @@ FVector2f FWSFBattleSimulation::FindMarchYieldOffset(int32 UnitIndex)
 	return FVector2f::ZeroVector;
 }
 
-void FWSFBattleSimulation::AdvanceDeploymentMarches(TArrayView<FWSFSquadMarch> Marches, float FixedDt)
+void FWSFBattleSimulation::AdvanceMarches(TArrayView<FWSFSquadMarch> Marches, float FixedDt)
 {
-	bMovedDuringDeployment = true;
+	const bool bCombat = CurrentPhase == EWSFBattlePhase::CombatActive;
+	if (bCombat)
+	{
+		CombatMarchUnits.Init(false, Units.NumUnits);
+	}
+	else
+	{
+		bMovedDuringDeployment = true;
+	}
 	MarchScratch.Reset(Units.NumUnits);
 	MarchScratch.AddZeroed(Units.NumUnits);
 	for (auto& March : Marches)
@@ -474,6 +550,10 @@ void FWSFBattleSimulation::AdvanceDeploymentMarches(TArrayView<FWSFSquadMarch> M
 		Params.BodySpec = GetSquadMovementBody(March.SquadId, Params.TerrainCosts);
 		for (auto& Member : March.Members)
 		{
+			if (bCombat)
+			{
+				CombatMarchUnits[Member.UnitIndex] = true;
+			}
 			const FVector2f Position = Units.Pos2D[Member.UnitIndex];
 			const FVector2f Destination = March.Goal + Member.Offset;
 			// 脚下突然禁行时运动学会执行脱困步。重新进入可站立区域时只重算刚脱困的成员。
@@ -526,6 +606,11 @@ void FWSFBattleSimulation::AdvanceDeploymentMarches(TArrayView<FWSFSquadMarch> M
 		}
 	}
 
+	// 已下达的静态军令保留整条路线。动态跟随只替换本步目标，受阻后可继续沿原路线通过瓶颈。
+	if (!TacticalGroups.IsEmpty())
+	{
+		UpdateTacticalOrders(FixedDt, bCombat, Marches);
+	}
 	StepUnitMovementAndSC2Collision(FixedDt, MarchScratch);
 	SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
 
@@ -579,6 +664,12 @@ void FWSFBattleSimulation::AdvanceDeploymentMarches(TArrayView<FWSFSquadMarch> M
 		}
 		auto& Squad = Squads[Units.SquadIndex[March.Members[0].UnitIndex]];
 		Squad.TargetAnchorPos2D = March.Goal;
+	}
+
+	// 交战中的重心平滑和士气由战术步骤统一维护，不能在推挤后用瞬时重心覆盖。
+	if (bCombat)
+	{
+		return;
 	}
 
 	// 整个战场共同完成推挤。没有收到军令的军团也可能移动，选军和照明都必须使用最终重心。

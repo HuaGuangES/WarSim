@@ -448,6 +448,195 @@ namespace WSFScenarioTests
 		return true;
 	}
 
+	/** 军团按摆放编号入组。两个兵种各自拥有固定的战术行为，切换表行后自动重新装配。 */
+	struct FTacticalScene : FScene
+	{
+		UWSFGroupDefinition* Group = NewObject<UWSFGroupDefinition>(Entry);
+		UWSFBehaviorProfile* Escort = NewObject<UWSFBehaviorProfile>(Entry);
+		UWSFBehaviorProfile* Assault = NewObject<UWSFBehaviorProfile>(Entry);
+		UWSFFormationProfile* Ring = NewObject<UWSFFormationProfile>(Entry);
+		UWSFFormationProfile* Column = NewObject<UWSFFormationProfile>(Entry);
+		AWSFSquadSpawner* Opponent = World->SpawnActor<AWSFSquadSpawner>();
+
+		FTacticalScene()
+		{
+			Spawn->Count = 4;
+			Target->SetActorLocation(FVector(-550, 200, 0));
+			Opponent->SetActorLocation(FVector(1350, 0, 0));
+			Opponent->SquadNumber = 7;
+			Opponent->TroopRow = Spawn->TroopRow;
+			Opponent->bRightSide = true;
+
+			Escort->SetupEscort();
+			Assault->SetupAssault();
+			FWSFTroopTableRow Foot;
+			Foot.FormationSlotSpacing = 210;
+			Foot.BehaviorProfile = Escort;
+			Entry->Preset->TroopTable->AddRow(Spawn->TroopRow, Foot);
+			FWSFTroopTableRow Mounted;
+			Mounted.FormationSlotSpacing = 210;
+			Mounted.bIsMountedCavalry = true;
+			Mounted.BehaviorProfile = Assault;
+			Entry->Preset->TroopTable->AddRow(TEXT("Mounted"), Mounted);
+
+			Column->Layout = EWSFSlotLayout::Column;
+			Group->LeaderSquadNumber = Spawn->SquadNumber;
+			Group->LeaderMember = 0;
+			auto& Member = Group->Squads.AddDefaulted_GetRef();
+			Member.SquadNumber = Spawn->SquadNumber;
+			Member.Formation = Ring;
+			Entry->Preset->Groups = { Group };
+			Entry->Preset->FormationChoices = { Ring, Column };
+		}
+	};
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FScenarioTacticalValidation, "WarSim.M2.Scenario.TacticalValidation", Flags)
+
+	bool FScenarioTacticalValidation::RunTest(const FString&)
+	{
+		FTacticalScene Scene;
+		auto& Entry = *Scene.Entry;
+		FString Error;
+		if (!TestTrue(TEXT("剧本编组直接生效"), Entry.ValidateScenario(Error) && Entry.RestartScenario({})))
+		{
+			AddError(Error.IsEmpty() ? Entry.LastMessage : Error);
+			return false;
+		}
+		const auto Initial = Entry.GetPrimarySquad();
+		TestTrue(TEXT("不入组的对手保留普通战斗规则"), Entry.GetSquadByNumber(7).IsValid()
+			&& Entry.GetBehaviorProfile(Initial) == Scene.Escort && !Entry.GetFormationProfile(Entry.GetSquadByNumber(7)));
+		Scene.Group->LeaderMember = Scene.Spawn->Count;
+		TestTrue(TEXT("编制外领袖在重开前即报告，保留旧局"), !Entry.ValidateScenario(Error)
+			&& !Entry.RestartScenario({}) && Entry.GetPrimarySquad() == Initial && Entry.IsReady());
+		Scene.Group->LeaderMember = 0;
+		Entry.Preset->Groups.Add(DuplicateObject<UWSFGroupDefinition>(Scene.Group, &Entry));
+		TestTrue(TEXT("同一军团不得跨组复用"), !Entry.Preset->ValidatePreset(Error) && Error.Contains(TEXT("多个编组")));
+		Entry.Preset->Groups.Pop();
+		Entry.Preset->FormationChoices.Add(Scene.Ring);
+		TestTrue(TEXT("候选去重并报告数组下标"), !Entry.Preset->ValidatePreset(Error) && Error.Contains(TEXT("FormationChoices[2]")));
+		Entry.Preset->FormationChoices.Pop();
+		Scene.Column->RowSpacing = 0;
+		TestFalse(TEXT("尚未采用的阵型也须合法"), Entry.ValidateScenario(Error));
+		Scene.Column->RowSpacing = 210;
+		Scene.Spawn->InitialTarget = TEXT("Missing");
+		TestTrue(TEXT("缺少初始目标不影响原局"), !Entry.ValidateScenario(Error)
+			&& !Entry.RestartScenario({}) && Entry.GetPrimarySquad() == Initial);
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FScenarioTroopBehavior, "WarSim.M2.Scenario.TroopBehavior", Flags)
+
+	bool FScenarioTroopBehavior::RunTest(const FString&)
+	{
+		FTacticalScene Scene;
+		auto& Entry = *Scene.Entry;
+		FWSFScenarioOptions Options;
+		Options.CollisionRadius = 88;
+		Options.GateWidth = 130;
+		if (!TestTrue(TEXT("窄门和大半径允许编组部署"), Entry.RestartScenario(Options)))
+		{
+			AddError(Entry.LastMessage);
+			return false;
+		}
+		const auto Initial = Entry.GetPrimarySquad();
+		Options.TroopRow = TEXT("Mounted");
+		auto* Table = Entry.Preset->TroopTable.Get();
+		const auto Mounted = *Table->FindRow<FWSFTroopTableRow>(Options.TroopRow, TEXT("TroopBehavior"));
+		FString Error;
+		auto Invalid = Mounted;
+		Invalid.BehaviorProfile = nullptr;
+		Table->AddRow(Options.TroopRow, Invalid);
+		TestTrue(TEXT("入组候选缺少行为时预检和换兵种均拒绝"), !Entry.ValidateScenario(Error)
+			&& Error.Contains(TEXT("Mounted.BehaviorProfile")) && !Entry.RestartScenario(Options)
+			&& Entry.GetPrimarySquad() == Initial && Entry.GetBehaviorProfile(Initial) == Scene.Escort);
+		Invalid = Mounted;
+		Invalid.bOverrideCapabilities = true;
+		Invalid.Capabilities.AddTag(WSFTags::Capability::Melee);
+		Table->AddRow(Options.TroopRow, Invalid);
+		TestTrue(TEXT("坐骑不能替代显式撤去的冲锋能力"), !Entry.Preset->ValidatePreset(Error)
+			&& Error.Contains(TEXT("Mounted.BehaviorProfile")) && !Entry.RestartScenario(Options)
+			&& Entry.GetPrimarySquad() == Initial);
+		Table->AddRow(Options.TroopRow, Mounted);
+		TestTrue(TEXT("换兵种时随表行重新绑定行为，阵型独立"), Entry.RestartScenario(Options)
+			&& Entry.GetBehaviorProfile(Entry.GetPrimarySquad()) == Scene.Assault
+			&& Entry.GetFormationProfile(Entry.GetPrimarySquad()) == Scene.Ring && !Entry.GetBehaviorProfile(Initial));
+
+		// 同一行先供较小编号的非编组军团使用，不能令后续入组军团漏检缺失引用。
+		Scene.Group->LeaderSquadNumber = Scene.Group->Squads[0].SquadNumber = Scene.Opponent->SquadNumber;
+		Table->AddRow(Scene.Spawn->TroopRow, FWSFTroopTableRow());
+		TestTrue(TEXT("同一行用于普通和编组军团时仍要求行为"), !Entry.RestartScenario({})
+			&& Entry.LastMessage.Contains(TEXT("Column.BehaviorProfile")));
+		Entry.Preset->Groups.Reset();
+		TestTrue(TEXT("移除编组后允许不配置行为"), Entry.RestartScenario({}) && !Entry.GetFormationProfile(Entry.GetPrimarySquad()));
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FScenarioAutomaticContact, "WarSim.M2.Scenario.AutomaticContact", Flags)
+
+	bool FScenarioAutomaticContact::RunTest(const FString&)
+	{
+		FTacticalScene Scene;
+		auto& Entry = *Scene.Entry;
+		Scene.Opponent->SetActorLocation(FVector(-1500, 0, 0));
+		Entry.Preset->TacticalContactDistance = 1000;
+		TestTrue(TEXT("配置接敌距离后开局即行进"), Entry.RestartScenario({}) && !Entry.GetBattle()->IsBattlePaused());
+		TestTrue(TEXT("主军团实际接敌后自动进入交战，单步仍保持暂停"), Entry.StepOnce()
+			&& Entry.GetBattle()->GetSimulation().GetPhase() == EWSFBattlePhase::CombatActive && Entry.GetBattle()->IsBattlePaused());
+		Entry.Preset->Groups.Reset();
+		TestTrue(TEXT("无编组时保持普通布阵暂停和手动开战"), Entry.RestartScenario({}) && Entry.GetBattle()->IsBattlePaused()
+			&& Entry.StepOnce() && Entry.GetBattle()->GetSimulation().GetPhase() == EWSFBattlePhase::PreBattleDeployment);
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FScenarioTacticalControl, "WarSim.M2.Scenario.TacticalControl", Flags)
+
+	bool FScenarioTacticalControl::RunTest(const FString&)
+	{
+		FTacticalScene Scene;
+		auto& Entry = *Scene.Entry;
+		auto* Observer = NewObject<UWSFScenarioTestObserver>(&Entry);
+		Observer->Listen(Entry);
+		if (!TestTrue(TEXT("战术编组部署"), Entry.RestartScenario({})))
+		{
+			AddError(Entry.LastMessage);
+			return false;
+		}
+		const auto Squad = Entry.GetPrimarySquad();
+		FWSFTacticalStatus Status;
+		TestTrue(TEXT("剧本摆放决定对手和行军目标"), Entry.GetSquadByNumber(7).IsValid()
+			&& Entry.GetMarchProgress(Squad).Goal == FVector2D(-550, 200));
+		TestTrue(TEXT("以初始编制内成员为领袖"), Entry.GetTacticalStatus(Squad, 0, Status) && Status.bLeaderSelf
+			&& Entry.GetBehaviorProfile(Squad) == Scene.Escort && Entry.GetFormationProfile(Squad) == Scene.Ring);
+		TestTrue(TEXT("暂停下解除并更换领袖"), Entry.SetLeader(Squad, INDEX_NONE)
+			&& Entry.GetTacticalStatus(Squad, 1, Status) && Status.Leader == EWSFLeaderState::Unassigned
+			&& Entry.SetLeader(Squad, 2) && Entry.GetTacticalStatus(Squad, 2, Status) && Status.bLeaderSelf);
+		TestTrue(TEXT("无效成员与非候选资产不生效"), !Entry.SetLeader(Squad, 99) && !Entry.SetHeroLeader(Squad, FWSFHeroId(17))
+			&& !Entry.SetFormationProfile(Squad, NewObject<UWSFFormationProfile>()));
+		TestTrue(TEXT("调整阵型时保持兵种原有行为"), Entry.SetFormationProfile(Squad, Scene.Column)
+			&& Entry.GetBehaviorProfile(Squad) == Scene.Escort
+			&& Entry.GetFormationProfile(Squad) == Scene.Column && Entry.GetTroopName() == Scene.Spawn->TroopRow);
+		const FGameplayTag Shield = WSFTags::Capability::Shield;
+		TestTrue(TEXT("临时能力只授予指定成员，封禁和撤销独立"), !Entry.IsCapabilityEnabled(Squad, 1, Shield)
+			&& Entry.ChangeCapability(Squad, 1, Shield, EWSFCapabilityChange::Grant)
+			&& Entry.IsCapabilityEnabled(Squad, 1, Shield) && !Entry.IsCapabilityEnabled(Squad, 0, Shield)
+			&& Entry.ChangeCapability(Squad, 1, Shield, EWSFCapabilityChange::Disable)
+			&& Entry.HasCapability(Squad, 1, Shield) && !Entry.IsCapabilityEnabled(Squad, 1, Shield)
+			&& Entry.ChangeCapability(Squad, 1, Shield, EWSFCapabilityChange::Enable)
+			&& Entry.ChangeCapability(Squad, 1, Shield, EWSFCapabilityChange::Revoke)
+			&& !Entry.IsCapabilityEnabled(Squad, 1, Shield));
+		TestTrue(TEXT("只为成功指令派发一次事件"), Observer->Tactics.Num() == 7
+			&& Observer->Tactics[2] == EWSFScenarioTacticChange::Formation && Observer->Leaders.Num() == 2
+			&& Observer->Leaders[0] == EWSFLeaderState::Unassigned && Observer->Leaders[1] == EWSFLeaderState::Active);
+		TestTrue(TEXT("开战解除暂停并清空行军，重复开战失败"), Entry.BeginCombat() && !Entry.GetBattle()->IsBattlePaused()
+			&& Entry.GetMarchProgress(Squad).Status == EWSFMarchStatus::Idle && !Entry.BeginCombat() && Entry.StepOnce()
+			&& Entry.GetBehaviorProfile(Squad) == Scene.Escort);
+		TestTrue(TEXT("重开恢复原始配置，旧军团句柄不能改写新局"), Entry.RestartScenario({})
+			&& !Entry.SetLeader(Squad, 1) && !Entry.GetTacticalStatus(Squad, 0, Status)
+			&& !Entry.ChangeCapability(Squad, 1, Shield, EWSFCapabilityChange::Grant)
+			&& Entry.GetBehaviorProfile(Entry.GetPrimarySquad()) == Scene.Escort);
+		return true;
+	}
+
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FScenarioBlueprintSurface, "WarSim.M2.Scenario.Blueprint", Flags)
 
 	bool FScenarioBlueprintSurface::RunTest(const FString&)
@@ -455,13 +644,17 @@ namespace WSFScenarioTests
 		const UClass* Type = AWSFBattleScenario::StaticClass();
 		for (const FName Name : { FName(TEXT("RestartScenario")), FName(TEXT("RequestMarch")), FName(TEXT("SetGateClosed")),
 			FName(TEXT("GetMarchProgress")), FName(TEXT("StepOnce")), FName(TEXT("StopScenario")),
-			FName(TEXT("GetActivePreset")), FName(TEXT("GetSquadByNumber")) })
+			FName(TEXT("GetActivePreset")), FName(TEXT("GetSquadByNumber")), FName(TEXT("BeginCombat")),
+			FName(TEXT("SetLeader")), FName(TEXT("SetHeroLeader")), FName(TEXT("SetFormationProfile")),
+			FName(TEXT("ChangeCapability")), FName(TEXT("HasCapability")), FName(TEXT("IsCapabilityEnabled")), FName(TEXT("GetTacticalStatus")),
+			FName(TEXT("GetBehaviorProfile")), FName(TEXT("GetFormationProfile")) })
 		{
 			const auto* Function = Type->FindFunctionByName(Name);
 			TestTrue(*Name.ToString(), Function && Function->HasAnyFunctionFlags(FUNC_BlueprintCallable));
 		}
 		for (const FName Name : { FName(TEXT("OnReady")), FName(TEXT("OnRejected")), FName(TEXT("OnGateChanged")),
-			FName(TEXT("OnMarchChanged")), FName(TEXT("OnFinished")) })
+			FName(TEXT("OnMarchChanged")), FName(TEXT("OnFinished")), FName(TEXT("OnTacticsChanged")),
+			FName(TEXT("OnLeaderStateChanged")) })
 		{
 			const auto* Delegate = FindFProperty<FMulticastDelegateProperty>(Type, Name);
 			TestTrue(*Name.ToString(), Delegate && Delegate->HasAnyPropertyFlags(CPF_BlueprintAssignable));

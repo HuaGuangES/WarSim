@@ -20,6 +20,8 @@ public:
 		Entry.OnMarchChanged.AddDynamic(this, &UWSFScenarioTestObserver::RecordMarch);
 		Entry.OnRejected.AddDynamic(this, &UWSFScenarioTestObserver::RecordRejection);
 		Entry.OnGateChanged.AddDynamic(this, &UWSFScenarioTestObserver::RecordGate);
+		Entry.OnTacticsChanged.AddDynamic(this, &UWSFScenarioTestObserver::RecordTactic);
+		Entry.OnLeaderStateChanged.AddDynamic(this, &UWSFScenarioTestObserver::RecordLeader);
 	}
 
 	UFUNCTION()
@@ -52,6 +54,20 @@ public:
 		Gates.Add(bClosed);
 	}
 
+	UFUNCTION()
+	void RecordTactic(FWSFSquadId Squad, EWSFScenarioTacticChange Change, int32 Member)
+	{
+		Tactics.Add(Change);
+	}
+
+	UFUNCTION()
+	void RecordLeader(FWSFSquadId Squad, EWSFLeaderState State)
+	{
+		Leaders.Add(State);
+	}
+
+	TArray<EWSFScenarioTacticChange> Tactics;
+	TArray<EWSFLeaderState> Leaders;
 	bool bAccepted = false;
 	bool bReopen = false;
 	TArray<EWSFMarchStatus> Statuses;

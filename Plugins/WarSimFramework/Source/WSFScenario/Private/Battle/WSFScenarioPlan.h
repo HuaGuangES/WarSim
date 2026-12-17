@@ -38,10 +38,15 @@ struct FWSFScenarioPlan
 	TMap<FName, FWSFTroopTableRow> Troops;
 	TMap<FName, FWSFHeroTableRow> Heroes;
 	TArray<FDeployment> Deployments;
+	TArray<UWSFGroupDefinition*> Groups;
+
+	/** 只有关卡摆放能确定主军团是否入组，供预检判断其全部候选兵种是否都需要行为资产。 */
+	bool bPrimaryGrouped = false;
 	TArray<FBarrier> Walls;
 	TArray<FWSFScenarioGateState> Gates;
 	TArray<FWSFObstacleId> GateHandles;
 
 	bool AddBarrier(AWSFScenarioBarrier& Actor, const FWSFBattleField25D& Field, float FirstWidth, FString& Error);
 	bool Deploy(FWSFBattleSimulation& Sim, FString& Error);
+	bool Preview(const UWSFBattleScenarioAsset& Preset, FString& Error);
 };

@@ -48,6 +48,26 @@ namespace WSFScenarioValidation
 		}
 	}
 
+	bool CheckBehavior(const FWSFTroopTableRow& Row, bool bRequired, FString& OutError)
+	{
+		if (!Row.BehaviorProfile && !bRequired)
+		{
+			return true;
+		}
+		const auto* Profile = Cast<UWSFBehaviorProfile>(Row.BehaviorProfile.Get());
+		if (!IsValid(Profile))
+		{
+			OutError = TEXT("战术编组成员需要有效的战斗行为资产");
+			return false;
+		}
+		if (!Profile->ValidateForTroop(Row, OutError))
+		{
+			OutError = FString::Printf(TEXT("%s 与该兵种不兼容，%s"), *Profile->GetPathName(), *OutError);
+			return false;
+		}
+		return true;
+	}
+
 	void CheckVisual(const UWSFTroopVisualAsset& Visual, FReportIssue Report)
 	{
 		if (!FMath::IsFinite(Visual.MeshScale) || Visual.MeshScale < 0.01f)
@@ -187,8 +207,14 @@ TArray<FName> UWSFBattleScenarioAsset::CollectTroopNames() const
 	return Names;
 }
 
-bool UWSFBattleScenarioAsset::ValidateTroop(FName Name, const FWSFTroopTableRow& Row, bool bOverrideCost, FString& OutError) const
+bool UWSFBattleScenarioAsset::ValidateTroop(FName Name, const FWSFTroopTableRow& Row, bool bOverrideCost, bool bGrouped,
+	FString& OutError) const
 {
+	if (!WSFScenarioValidation::CheckBehavior(Row, bGrouped, OutError))
+	{
+		OutError = FString::Printf(TEXT("%s 行 %s.BehaviorProfile，%s"), *TroopTable->GetPathName(), *Name.ToString(), *OutError);
+		return false;
+	}
 	// 地表以有效移动标签为键。普通剧本可沿用默认代价，请求覆盖时须有实际可命中的键。
 	if (bOverrideCost && !Row.MovementTypeTag.IsValid())
 	{
@@ -214,7 +240,7 @@ bool UWSFBattleScenarioAsset::ValidateHero(FName Name, const FWSFHeroTableRow& R
 	return WSFScenarioValidation::CheckRowVisual(*HeroTable, Name, Row.VisualAsset, bAllowFallbackVisuals, OutError);
 }
 
-bool UWSFBattleScenarioAsset::ValidateCandidates(const FWSFScenarioOptions& Settings, FString& OutError) const
+bool UWSFBattleScenarioAsset::ValidateCandidates(const FWSFScenarioOptions& Settings, bool bPrimaryGrouped, FString& OutError) const
 {
 	// 切换兵种时主军团保留实验参数。候选行使用相同的半径和地表代价覆盖，原始表行保持不变。
 	for (const FName Name : CollectTroopNames())
@@ -230,7 +256,7 @@ bool UWSFBattleScenarioAsset::ValidateCandidates(const FWSFScenarioOptions& Sett
 		{
 			Row.CollisionRadius = Settings.CollisionRadius;
 		}
-		if (!ValidateTroop(Name, Row, Settings.TerrainCost > 0, OutError))
+		if (!ValidateTroop(Name, Row, Settings.TerrainCost > 0, bPrimaryGrouped, OutError))
 		{
 			return false;
 		}
@@ -238,9 +264,59 @@ bool UWSFBattleScenarioAsset::ValidateCandidates(const FWSFScenarioOptions& Sett
 	return true;
 }
 
+bool UWSFBattleScenarioAsset::ValidateTactics(TSet<int32>& GroupedSquads, FString& OutError) const
+{
+	GroupedSquads.Reset();
+	if (!FMath::IsFinite(TacticalContactDistance) || TacticalContactDistance < 0.0f)
+	{
+		OutError = TEXT("TacticalContactDistance 必须是非负的有限距离");
+		return false;
+	}
+	// 资产阶段没有关卡起点，只检查资源本身与跨组冲突。阵营、领袖编号及实际槽位由部署时的战局核对。
+	const auto CheckList = [&](const auto& Assets, const TCHAR* Label)
+	{
+		TSet<const UObject*> Seen;
+		for (int32 I = 0; I < Assets.Num(); ++I)
+		{
+			const auto* Asset = Assets[I].Get();
+			if (!IsValid(Asset) || Seen.Contains(Asset))
+			{
+				OutError = FString::Printf(TEXT("%s[%d] 为空或重复"), Label, I);
+				return false;
+			}
+			if (!Asset->Validate(OutError))
+			{
+				OutError = FString::Printf(TEXT("%s[%d] %s 无效，%s"), Label, I, *Asset->GetName(), *OutError);
+				return false;
+			}
+			Seen.Add(Asset);
+		}
+		return true;
+	};
+	if (!CheckList(Groups, TEXT("Groups")) || !CheckList(FormationChoices, TEXT("FormationChoices")))
+	{
+		return false;
+	}
+	for (const auto& Group : Groups)
+	{
+		for (const auto& Squad : Group->Squads)
+		{
+			if (GroupedSquads.Contains(Squad.SquadNumber))
+			{
+				OutError = FString::Printf(TEXT("军团 %d 被多个编组引用"), Squad.SquadNumber);
+				return false;
+			}
+			GroupedSquads.Add(Squad.SquadNumber);
+		}
+	}
+	return true;
+}
+
 bool UWSFBattleScenarioAsset::ValidatePreset(FString& OutError) const
 {
-	if (!ValidateReferences(OutError) || !ValidateCandidates({}, OutError))
+	// 独立剧本没有摆放对象，不能断言主军团是否入组。已填写的行为仍须与兵种能力匹配。
+	TSet<int32> GroupedSquads;
+	if (!ValidateReferences(OutError) || !ValidateCandidates({}, false, OutError) || !ValidateTactics(GroupedSquads, OutError))
 	{
 		return false;
 	}

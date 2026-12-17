@@ -15,11 +15,11 @@
 01 由[战术场地](../Plugins/WarSimFramework/Content/Examples/Data/DA_Field_01_Navigation.uasset)、[战术剧本](../Plugins/WarSimFramework/Content/Examples/Data/DA_Scenario_01_Navigation.uasset)和[关卡摆放](../Plugins/WarSimFramework/Content/Examples/Maps/L_01_Navigation.umap)组成。[制作与接入](Examples.md#用现有能力搭建战术场景)说明了如何替换这些数据。
 
 - **制作与启动**由[场地编辑工具](../Plugins/WarSimFramework/Source/WSFEditor/Private/Scenario/WSFFieldDetails.cpp)或[批量布局导入](../Plugins/WarSimFramework/Source/WSFEditor/Private/Examples/WSFExampleScenario.cpp)生成相同的公开数据。[场景装配](../Plugins/WarSimFramework/Source/WSFScenario/Private/Battle/WSFScenarioPlan.cpp)按编号收集摆放对象，校验表行、表现资源、部署和目标。高度场与地表索引表共同保存在场地资产中，网格只负责显示。
-- **命令与时钟**由[战局子系统](../Plugins/WarSimFramework/Source/WSFBattle/Private/WSFBattleWorldSubsystem.cpp)统一调度。[军团行军](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFSquadMarch.cpp)在战局内部持有目标、流场、各槽位的 A* 路径和成员快照。布阵行军使用 30 Hz 逻辑步，暂停和单步显示当前快照，继续后恢复插值。独立仿真可手动步进。世界托管贯穿所有阶段，不论有无行军令都必须通过子系统时钟或 `StepPausedBattle` 推进。开战清理布阵意图，保留交战军令和自动索敌。
+- **命令与时钟**由[战局子系统](../Plugins/WarSimFramework/Source/WSFBattle/Private/WSFBattleWorldSubsystem.cpp)统一调度。[军团行军](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFSquadMarch.cpp)在战局内部持有目标、流场、各槽位的 A* 路径和成员快照。布阵与交战中的整队行军共用 30 Hz 逻辑步，暂停和单步显示当前快照，继续后恢复插值。独立仿真可手动步进。世界托管贯穿所有阶段，不论有无行军令都必须通过子系统时钟或 `StepPausedBattle` 推进。开战清理布阵意图，交战阶段仍可由同一入口重新下令。
 - **运动与失效**复用[战斗运动学](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFBattleKinematicsSystem.cpp)的地表、上下坡倍率、速度响应、连续障碍裁剪、空间哈希、双向质量推挤与二次裁剪。未下令的军团也参与碰撞。实际入槽才算到达。无效目标保留旧令，临时无路保留新意图，开门后恢复。占门拒绝关闭。换阵、地表、环境代价及障碍变化会触发重新规划。独立预览和正式下令使用同一套通行数据。只读查询不能重建缓存，发现待刷新数据时拒绝预览并保留原目标。
-- **部署与让行**由 Battle 按最终阵型和朝向生成槽位。Scenario 启用严格部署，直接检查原始槽位与身体半径，旧宿主保留原边界修正。战前减员后，按编制顺序重新分配连续槽号。两支友军迎面推挤且连续八个逻辑步几乎未移动时，按军团和槽位编号选择让行方，用原通行规则检查侧向净空。持续三十步无进展会报告受阻，原目标保留。
-- **会话与事件**由[场景入口](../Plugins/WarSimFramework/Source/WSFScenario/Private/Battle/WSFBattleScenario.cpp)持有本局预设快照，军团保留摆放编号并附加会话世代。子系统完成部署才广播首个阶段，技能派发和固定步中的停止请求在安全退出后兑现。宿主结束或接管时解绑旧输入，恢复原地面并移除旧表现。正式控制器通过可解绑委托向场景提交行军，蓝图和沙盒使用同一入口。回调内的行军与门状态变化按提交顺序派发，暂停时也能收到。
-- **表现与反馈**由[场景入口](../Plugins/WarSimFramework/Source/WSFScenario/Public/Battle/WSFBattleScenario.h)绑定 BattleView 批量表现和武将资源。[行军实验](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/WSFMarchSandbox.cpp)提供可复用的对照操作。F3 展示当前军团布阵流场和成员路线，交战时使用战斗导航。推挤统计比较主动移动裁剪后与最终的位置，速度由相邻逻辑帧的实际位移求得。调试显示只读。正式场景控制器、蓝图和沙盒共用[场地拾取](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Camera/WSFBattleTerrainPicking.cpp)，沿格心分界逐段求双线性地表的第一个交点。
+- **部署与让行**由 Battle 按最终阵型和朝向生成槽位。Scenario 从摆放对象读取人数，`FWSFScenarioOptions.PrimarySquadSize` 可以只覆盖主军团的人数。重开时先用独立仿真核对新编制、领袖与目标，无效时保留原战局。Scenario 启用严格部署，直接检查原始槽位与身体半径，旧宿主保留原边界修正。减员后，按编制顺序重新分配连续槽号。两支友军迎面推挤且连续八个逻辑步几乎未移动时，按军团和槽位编号选择让行方，用原通行规则检查侧向净空。持续三十步无进展会报告受阻，原目标保留。
+- **会话与事件**由[场景入口](../Plugins/WarSimFramework/Source/WSFScenario/Private/Battle/WSFBattleScenario.cpp)持有本局预设快照，军团保留摆放编号并附加会话世代。子系统完成部署才广播首个阶段，技能派发和固定步中的停止请求在安全退出后兑现。宿主结束或接管时解绑旧输入，恢复原地面并移除旧表现。正式控制器通过可解绑委托向场景提交行军，蓝图和沙盒使用同一入口。回调内的行军与门状态变化按提交顺序派发，暂停时也能收到。启用编组并将 `TacticalContactDistance` 设为正数时，场景直接行进，在每个逻辑步后按主军团成员与可见敌人的实际距离和局部通行性判定接敌。单步跨入交战时保持暂停。
+- **表现与反馈**由[场景入口](../Plugins/WarSimFramework/Source/WSFScenario/Public/Battle/WSFBattleScenario.h)绑定 BattleView 批量表现和武将资源。[行军实验](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/WSFMarchSandbox.cpp)提供可复用的对照操作。F3 优先展示当前军团的集结流场和成员路线，无军令时使用战斗导航。推挤统计比较主动移动裁剪后与最终的位置，速度由相邻逻辑帧的实际位移求得。调试显示只读。正式场景控制器、蓝图和沙盒共用[场地拾取](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Camera/WSFBattleTerrainPicking.cpp)，沿格心分界逐段求双线性地表的第一个交点。
 
 ### 首批代理资产与宿主试验（2026-12-16）
 
@@ -186,9 +186,33 @@ flowchart TD
 
 **扩展载荷**。宿主通过 `RegisterSkillPayloadHandler` 按结构类型向仿真实例注册确定性函数，传入空函数解除注册。处理器随仿真实例保留，成功施放后、零时刻关键帧之前按数组顺序调用一次。未注册类型报告警告并跳过。处理器不得递归施放、推进或重建战局。
 
-### 3.4 `WSFBattle`（从单文件巨石拆解为 6 个高内聚子系统）
+### 3.4 `WSFBattle`（战局仿真与可选战术编组）
 
 > **2026-12-16 正式封板**。沿用 §3.1 的封板约定，冻结战局输入输出、固定步长仿真、军令、技能执行与结算的公开接口和数据契约。玩法参数继续通过规则配置调校。表现层与调试沙盒独立验收。
+
+#### 0.3.0 领袖、编组与行为
+
+| 接入位置 | 契约 |
+| --- | --- |
+| [兵种与能力](../Plugins/WarSimFramework/Source/WSFUnit/Public/Data/WSFCapabilities.h) | 兵种行保存初始授权。内置动作通过位集检查，共有能力与特有能力独立。临时授予、禁用各有一个 Core 标签计数账本。共有的移动、转向、选敌、跟随也能暂时禁用。[兵种行](../Plugins/WarSimFramework/Source/WSFUnit/Public/Data/WSFTroopTypes.h) 通过抽象资产引用固定行为模式。规则实现在 Battle，Unit 无需反向依赖 |
+| [编组与阵型](../Plugins/WarSimFramework/Source/WSFBattle/Public/Organization/WSFGroupDefinition.h) | 保留同兵种军团，外层用编组描述多个军团的相对位置。领袖可选军团内的在场成员或独立武将。领袖角色不新增结算单位。编组配置军团、领袖和阵型。行为从兵种读取，换帅和变阵沿用原模式 |
+| [规则求值](../Plugins/WarSimFramework/Source/WSFBattle/Public/Behavior/WSFBehaviorProfile.h) | 共享资产描述规则，成员各自保存命中规则和起始帧。过滤器、优先级、最短持续帧、打断和能力门禁共同给出移动、朝向、选敌和战斗意图。动态禁用优先于持续时间 |
+| [战术执行](../Plugins/WarSimFramework/Source/WSFBattle/Private/Organization/WSFTacticalOrders.cpp) | 在布阵和交战共用 30 Hz 逻辑步内刷新槽位，通常每三帧按单位下标错开决策。领袖变化、授权变化、失去目标等情况使旧决策失效。直达受阻时优先沿用现有行军路线，必要时共享寻路器并缓存路点。运动学和战斗负责最终裁剪、推挤、射程、视野、弹道与伤害 |
+| [接敌与冲击](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFBattleKinematicsSystem.cpp) | 近战优先保留已接敌者的实际位置，后到者按稳定索引选择可用接触点。领袖转身攻击时保持行军阵型朝向。冲锋须以有效速度主动跑过自身直径，首次接触敌人即消耗冲势。上次接触的敌人阵亡或双方拉开至近战范围以外一个身位后，可以重新助跑。行为规则和实际执行动作分别记录 |
+| [场景入口](../Plugins/WarSimFramework/Source/WSFScenario/Public/Battle/WSFBattleScenario.h) | 编组在军团、武将、地形和障碍全部就绪后统一校验，随后下达初始行军令。蓝图可变阵、换帅和调整能力，行为模式仅供查询。正式场景、沙盒和自动化共用入口 |
+| [编辑器预览](../Plugins/WarSimFramework/Source/WSFEditor/Private/Scenario/WSFFormationDetails.cpp) | 直接调用运行时阵型生成器，允许旋转预览、模拟减员和编辑自定义槽位。校验器分别检查行为、阵型、编组以及剧本引用 |
+
+**兵种与行为。** 多个兵种可以共享同一模式。编辑器校验、场景重开与战局初始化均检查模式的必需能力和兵种弹道。编组使用的候选兵种必须有有效绑定。运行时增援须与已部署的同名兵种一致。没有编组的旧兵种表可以保留空引用。临时授权和封禁只影响规则可用性，不更换模式。
+
+**决策与执行。** `GetTacticalStatus` 提供只读快照。行为求值保存决策帧、命中规则、进入或维持条件以及首个满足的 Any 下标。运动学和战斗分别记录本步执行的移动、防御、实际攻击及其目标。[沙盒面板](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/WSFMarchSandboxHUD.cpp) 从快照和规则资产生成说明，不重复运行项目条件。受推发生位移、攻击冷却和军令覆盖可与原意图对照。
+
+**身份和生命周期。** 资产用军团摆放编号，场景解析到本次战局。公开调用使用带会话世代的完整军团句柄和从零开始的原始编制下标。该下标在本局不复用。独立武将沿用武将句柄。紧凑槽号仅服务当前布局。主动卸任、在任、暂时脱队和阵亡分别对应 Unassigned、Active、Separated 和 Fallen。脱队按成员到自己应在槽位的误差判断，内外两个阈值避免频繁切换。阵亡后可手动指定继任者。战局通过 AddReferencedObjects 保持当前阵型和行为资产，重开时清空编组、临时授权和决策记忆。
+
+**行军和交战。** 一组共用一位在任领袖，只接收一个集结点。将受令军团的外层偏移从目标扣除得到领袖终点，成员槽位由领袖位置叠加旋转后的两层偏移得到。普通领袖所在军团的外层偏移视为零，领袖自身保留原点。布阵期允许领袖减速等待、局部槽位临时收拢，最终按真实位置判断入槽。原始军团部署和旧式换阵入口拒绝改写已编组军团，应通过场景换阵。接敌开战时清除布阵目标，保留编组。交战中的新目标只覆盖受令队伍的移动方向，保留攻击冷却与硬直，敌我全场仍每步统一推挤。到达快照保留一个逻辑步，下一步恢复自主行为。溃逃、鸣金和进入追击或结算均解除战时行军。军令、撤退、溃逃和硬直仍受正式战斗规则约束。举盾按自身朝向抵御正面普通攻击，架枪使用驻定质量与冲锋反制。两项授权独立。未启用编组且使用旧兵种表的场景沿用原战斗流程。
+
+**项目扩展。** 首选[场景配置和蓝图](Examples.md#配置领袖与队伍)。需要新的原子条件或动作时，项目模块可通过 `Simulation.GetBehaviorExtensions().RegisterCondition` 和 `RegisterAction` 注册本项目标签、所需能力和只读函数。动作回调只输出意图，返回 false 时继续尝试其他规则，仍经过内置通道授权。扩展表属于仿真实例，重开复用，项目卸载前传入空函数指针注销。不要在回调里直接修改仿真、访问真实时间或使用非确定性随机源。示例见[项目扩展测试](../Plugins/WarSimFramework/Source/WSFBattle/Private/Tests/WSFBehaviorProfileTest.cpp)。阵营 AI 继续负责宏观军令。当前战略军队与战果契约保持 0.2.0 的编制粒度。
+
+#### 原有战斗管线
 
 - **`Rules/`（`WSFBattleContracts.h`）**：`UWSFBattleRuleConfig` 可热调软规则资产与单局输入/输出契约。
 - **`Formation/`** 负责方阵、锋矢和疏阵的槽位排布。战前拖动军团或切换阵型时，先按实际碰撞半径逐兵校验候选位置，全部合法后才提交。战中变阵由单位逐步归位。增援、部署和变阵均检查队内槽距。初始快照保留宿主布局，`GetInitialOverlapCount()` 统计初始化时相交的单位对。战前提交新位置后立即刷新光照和视野。

@@ -12,6 +12,7 @@
 #include "Determinism/WSFDeterministicRng.h"
 #include "Navigation/WSFFlowField25D.h"
 #include "Misc/TVariant.h"
+#include "Organization/WSFGroupDefinition.h"
 #include "Simulation/WSFSquadMarch.h"
 #include "Skills/WSFSkillDataAsset.h"
 #include "SpatialHash/WSFSpatialHash2D.h"
@@ -266,6 +267,18 @@ struct WSFBATTLE_API FWSFSquadRuntime
 	/** 普通攻击可获得克制加成的目标类别。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	FGameplayTagContainer CounterBonusTargets;
+
+	/** 同兵种共享固有能力。临时授权只为实际发生变化的成员分配副本。 */
+	FWSFCapabilitySet BaseCapabilities;
+
+	/** 在军团创建时从兵种行锁定。编组只提供阵型与领袖，不能覆盖该引用。 */
+	TObjectPtr<UWSFBehaviorProfile> BehaviorProfile;
+
+	/** 显式覆盖的兵种表即使未组队也须遵守武器授权。旧表未开启此项时保留原有军令行为。 */
+	bool bExplicitCapabilities = false;
+
+	/** 战术编组在本局数组中的下标。沿用传统军令的军团不分配行为状态。 */
+	int32 TacticalGroup = INDEX_NONE;
 
 	/** 成员在单位数组中的全局索引，离场后仍保留结算关联。 */
 	TArray<int32> MemberUnitIndices;
@@ -546,20 +559,26 @@ public:
 	/** 环境准备或布阵时移动军团，整队通过部署校验后才提交。 */
 	bool SetSquadDeploymentPosition(FWSFSquadId SquadId, FVector2f NewWorldPos2D);
 
-	/** 向战局提交布阵行军。校验整队落点后替换旧令，暂时无路的成员保留目标并等待通行条件变化。 */
+	/** 布阵与交战均可整队移动。校验全队落点后才替换旧令，交战时到位即交还自主决策。 */
 	bool RequestSquadMarch(FWSFSquadId Id, FVector2f Goal, FString* OutFailReason = nullptr);
 
-	/** 包括已到达军团的路线与本步状态。返回值仅供即时读取，重新下令、换阵或切换阶段后需重新查询。 */
+	/** 布阵时保留到达快照，战时到达快照仅保留到下一步。返回值仅供即时读取，重新下令、换阵或切换阶段后需重新查询。 */
 	const FWSFSquadMarch* GetSquadMarch(FWSFSquadId Id) const;
+
+	/** 场景在没有行军状态变化时可直接跳过逐队采样。 */
+	bool HasMarchOrders() const { return !MarchOrders.IsEmpty(); }
 
 	/** 无当前军令或通行条件变化后，调试层应等待重规划完成再展示行军流场。 */
 	bool IsSquadMarchDirty(FWSFSquadId Id) const;
 
-	/** 取消军令并在当前重心停下。军团仍然参与以后各步的碰撞。 */
+	/** 取消军令。布阵时在当前重心停下，交战时下一步恢复自主行动。 */
 	bool CancelSquadMarch(FWSFSquadId Id);
 
 	/** 布阵编辑完成后即时同步导航和视野，适用于暂停期间的一批地形或障碍变更。不消耗逻辑帧。 */
 	bool RefreshDeploymentMarches();
+
+	/** 查询指定军团是否有在场成员接近可见敌军。隔墙或隔崖不算接敌，距离单位为厘米。 */
+	bool HasEnemyContact(FWSFSquadId Id, float Distance);
 
 	/** 仅按指定障碍的物理通道和高度区间检查占用。周围地形或其他障碍不会导致误判。 */
 	bool IsDeploymentObstacleOccupied(FWSFObstacleId ObstacleId) const;
@@ -833,11 +852,156 @@ public:
 	/** 统计指定阵营在场与已撤出的存活士兵总数，不含武将。 */
 	int32 GetTotalAliveSoldiers(FWSFFactionId FactionId) const;
 
+	/** 开局将资产编号解析到本局。所有军团和候选槽位通过检查后才提交整个编组。 */
+	bool ConfigureGroup(const UWSFGroupDefinition& Definition, FString& OutError);
+
+	/** 只在逻辑步之间交接。Member 为原编制下标，INDEX_NONE 主动解除领袖。 */
+	bool SetGroupLeader(FWSFSquadId Squad, int32 Member);
+	bool SetGroupHero(FWSFSquadId Squad, FWSFHeroId Hero);
+	bool SetSquadLayout(FWSFSquadId Squad, UWSFFormationProfile* Formation);
+	UWSFBehaviorProfile* GetSquadBehavior(FWSFSquadId Squad) const;
+	UWSFFormationProfile* GetSquadLayout(FWSFSquadId Squad) const;
+
+	/** 一次全队授权按原编制逐人检查。任一成员不能撤销时整条请求失败，不留下半队变更。 */
+	bool ChangeCapability(FWSFSquadId Squad, int32 Member, FGameplayTag Capability, EWSFCapabilityChange Change);
+	bool IsCapabilityEnabled(FWSFSquadId Squad, int32 Member, FGameplayTag Capability) const;
+	bool HasCapability(FWSFSquadId Squad, int32 Member, FGameplayTag Capability) const;
+
+	/** 返回编制成员的最新决策快照，不触发寻路、决策或缓存更新。 */
+	bool GetTacticalStatus(FWSFSquadId Squad, int32 Member, FWSFTacticalStatus& Out) const;
+
+	/** 扩展表由仿真实例持有，跨该实例的会话复用。项目卸载处理器前须显式注销。 */
+	FWSFBehaviorExtensions& GetBehaviorExtensions() { return BehaviorExtensions; }
+
 	/** 更新表现层公告及其显示时长（秒）。 */
 	void AnnounceBanner(const FText& Message, float DurationSeconds = 2.8f);
 
 private:
 	friend class UWSFBattleWorldSubsystem;
+
+	/** 上层槽位与军团一一对应，所有索引在本局有效。资产引用通过 AddReferencedObjects 上报。 */
+	struct FTacticalSquad
+	{
+		int32 Index = INDEX_NONE;
+		FVector2f Offset = FVector2f::ZeroVector;
+		TObjectPtr<UWSFFormationProfile> Formation;
+	};
+
+	struct FTacticalGroup
+	{
+		TArray<FTacticalSquad> Members;
+		int32 Leader = INDEX_NONE;
+		float Heading = 0.0f;
+		float SeparationDistance = 0.0f;
+		float RegroupDistance = 0.0f;
+		float GuardRadius = 0.0f;
+		int32 Threat = INDEX_NONE;
+
+		/** 由全组共用的一次威胁采样确定，避免每名护卫分别向领袖做净空查询。 */
+		bool bLeaderInMelee = false;
+		bool bWait = false;
+	};
+
+	/** 移动与战斗各自在实际采用动作的位置写入。新逻辑步清零，暂停时修改配置不重复产生攻击。 */
+	struct FTacticalExecution
+	{
+		int32 Target = INDEX_NONE;
+		EWSFBehaviorMove Move = EWSFBehaviorMove::Hold;
+		EWSFBehaviorAttack Attack = EWSFBehaviorAttack::None;
+		bool bOrdered = false;
+		bool bStaggered = false;
+	};
+
+	/** 内部状态按单位索引直取。跨帧保留的目标仅在原会话内使用，离场后不复用下标。 */
+	struct FTacticalUnit
+	{
+		FWSFBehaviorMemory Memory;
+		FWSFBehaviorIntent Intent;
+		FTacticalExecution Execution;
+
+		/** 求值与移动不一定同帧。记录当时参与比较的距离，避免用新位置解释上一次决策。 */
+		int64 DecisionFrame = 0;
+		float TargetDistance = -1.0f;
+		float AttackRange = 0.0f;
+		float SlotDistance = 0.0f;
+		FVector2f Slot = FVector2f::ZeroVector;
+
+		/** 仅缓存寻路成功后得到的路点。失败时仍保留下次规划帧，惯性和推挤不会生成反向目标。 */
+		TOptional<FVector2f> Approach;
+		int64 NextPlan = 0;
+		EWSFLeaderState Leader = EWSFLeaderState::Unassigned;
+		int32 Target = INDEX_NONE;
+		float Pace = 1.0f;
+		bool bDirty = true;
+		bool bCompressed = false;
+		bool bCombat = false;
+	};
+
+	/** 每名单位独立记录助跑和上次接触的敌人。按实际位移蓄势，切换索敌目标不会刷新冲击资格。 */
+	struct FChargeRun
+	{
+		enum class EPhase : uint8
+		{
+			Ready,
+			RunUp,
+			Charging,
+			Melee
+		};
+
+		EPhase Phase = EPhase::Ready;
+		float Distance = 0.0f;
+		int32 Opponent = INDEX_NONE;
+
+		/** 双方第一次相碰即结束本次助跑。同一逻辑步后续碰撞和二次推挤不能重复结算。 */
+		void Engage(int32 Other)
+		{
+			Phase = EPhase::Melee;
+			Distance = 0.0f;
+			Opponent = Other;
+		}
+	};
+
+	/** 接敌点只在当前步内使用。以目标索引为表头、进攻者索引为链节，避免为每个目标另建容器。 */
+	struct FMeleeContact
+	{
+		int32 First = INDEX_NONE;
+		int32 Next = INDEX_NONE;
+		FVector2f Point = FVector2f::ZeroVector;
+	};
+
+	TArray<FChargeRun> ChargeRuns;
+	TArray<FMeleeContact> MeleeContacts;
+	void PrepareMeleeContacts();
+	void ReserveMeleeContact(int32 Index, int32 Target, FVector2f Point);
+	bool IsMeleeContactFree(int32 Index, int32 Target, FVector2f Point) const;
+
+	TArray<FTacticalGroup> TacticalGroups;
+	TArray<FTacticalUnit> TacticalUnits;
+	TMap<int32, FWSFCapabilitySet> CapabilityOverrides;
+	FWSFBehaviorExtensions BehaviorExtensions;
+	int64 TacticalFrame = 0;
+
+	void ResetTactics();
+	bool CanChangeTactics() const;
+	int32 FindTacticalSquad(FWSFSquadId Id) const;
+	const FTacticalSquad* FindGroupMember(FWSFSquadId Id) const;
+	const FWSFCapabilitySet& UnitCapabilities(int32 Index) const;
+	bool ApplyGroup(FTacticalGroup Candidate, int32 GroupIndex, FString& OutError);
+	/** 不为每名士兵常驻一张寻路网格。直达受阻时共享一次搜索的工作区，仅保留下一路点。 */
+	FWSFTacticalPathfinder25D FollowPlanner;
+	FWSFTacticalRoute25D FollowRoute;
+	void RebuildTacticalSlots(FWSFSquadRuntime& Squad);
+	FVector2f FollowWaypoint(int32 Unit, FVector2f Goal, FVector2f Fallback, float Contact = 0.0f);
+	void UpdateTacticalOrders(float FixedDt, bool bCombat, TArrayView<FWSFSquadMarch> Marches = {});
+	void EvaluateTactics(int32 Index, const FTacticalSquad& Member, const FTacticalGroup& Group, bool bCombat);
+	int32 FindTacticalTarget(int32 Index, FVector2f Origin, float Range, int32 Protect, bool bCheckContact = false,
+		int32 Previous = INDEX_NONE);
+	void ApplyTacticalMovement(int32 Index, FVector2f& Direction, float& Speed, bool& bBrace);
+	bool IsTacticalUnit(int32 Index) const;
+	bool IsUnitBracing(int32 Index) const;
+	bool IsUnitShielding(int32 Index) const;
+	bool CanCharge(int32 Index) const;
+	bool CanUnitAttack(int32 Index) const;
 
 	/** 世界统一调度战局时，不允许其他调用者单独推进正在执行的军令。 */
 	void AdvanceFixedTick(float FixedDt);
@@ -911,14 +1075,15 @@ private:
 	bool IsMarchRouteDirty(const FWSFSquadMarch& March) const;
 	void UpdateMarchRoutes(TArrayView<FWSFSquadMarch> Marches);
 	void UpdateOwnedMarches();
-	void AdvanceDeploymentMarches(TArrayView<FWSFSquadMarch> Marches, float FixedDt);
+	/** 两个阶段共用寻路和到达判定。战时只替换受令单位的移动输入，其余单位继续自主行动。 */
+	void AdvanceMarches(TArrayView<FWSFSquadMarch> Marches, float FixedDt);
 
 	/** 只在对向接触持续抵消位移时检查侧向净空，下一步仍由共用运动学求解。 */
 	FVector2f FindMarchYieldOffset(int32 UnitIndex);
 
 	/** 每次成功启动生成独立标识，区分重复使用同一军团编号的不同战局。 */
 	TSharedPtr<FWSFSquadMarch::FSession> MarchSession;
-	TArray<FWSFSquadMarch> DeploymentMarches;
+	TArray<FWSFSquadMarch> MarchOrders;
 	uint64 PaletteRevision = 0;
 	bool bDeploymentTerrainDirty = false;
 	bool bManagedByWorld = false;
@@ -929,6 +1094,10 @@ private:
 
 	/** 按单位索引复用行军剩余位移，零向量表示本步无主动移动。 */
 	TArray<FVector2f> MarchScratch;
+
+	/** 本步受战时军令约束的成员，含跟随领袖的侧翼。零位移也可能是等待入槽，不能用方向推断。 */
+	TBitArray<> CombatMarchUnits;
+	bool IsCombatMarching(int32 Index) const { return CombatMarchUnits.IsValidIndex(Index) && CombatMarchUnits[Index]; }
 
 	/** 使用移动后的空间索引结算普通攻击与在途投射物。 */
 	void StepUnitCombatAndProjectiles(float FixedDt);

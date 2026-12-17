@@ -91,7 +91,7 @@ namespace WSFMarchTests
 			World->DestroyWorld(false);
 		}
 
-		bool Initialize()
+		bool Initialize(bool bMeasureNavigation = false)
 		{
 			UWorld* Map = FindMap();
 			if (!Map)
@@ -122,6 +122,13 @@ namespace WSFMarchTests
 				}
 			}
 			Scene = AWSFBattleScenario::Find(World);
+			if (Scene && Scene->Preset && bMeasureNavigation)
+			{
+				// 仅为测量完整行军路径关闭接敌切相，保留关卡中的双方、编组、阵型与能力。
+				Scene->Preset = DuplicateObject(Scene->Preset.Get(), Scene);
+				Scene->Preset->TacticalContactDistance = 0.0f;
+				Scene->Preset->bStartPaused = true;
+			}
 			if (!Scene || !Scene->RestartScenario(Scene->Options))
 			{
 				UE_LOG(LogWSFSandbox, Error, TEXT("行军试验场启动失败，%s"), Scene ? *Scene->LastMessage : TEXT("缺少入口"));

@@ -54,10 +54,10 @@ namespace WSFMarchTests
 				return true;
 			}
 
-			auto Pan = [&](EInputEvent Event)
+			auto Input = [&](EInputEvent Event, FKey Key = EKeys::D)
 			{
 				PC->InputKey(FInputKeyEventArgs(nullptr, FInputDeviceId::CreateFromInternalId(0),
-					EKeys::D, Event, FPlatformTime::Cycles64()));
+					Key, Event, FPlatformTime::Cycles64()));
 			};
 			FRotator Rotation;
 			switch (++Frame)
@@ -78,12 +78,12 @@ namespace WSFMarchTests
 				Test.TestTrue(TEXT("范例自动相机与出生点同址"), bHasOverview);
 				Test.TestTrue(TEXT("正式视角已交回战场镜头"), PC->GetViewTarget() == Pawn);
 				PC->GetPlayerViewPoint(BeforePan, Rotation);
-				Pan(IE_Pressed);
+				Input(IE_Pressed);
 				break;
 			}
 			case 22:
 			{
-				Pan(IE_Released);
+				Input(IE_Released);
 				FVector AfterPan;
 				PC->GetPlayerViewPoint(AfterPan, Rotation);
 				Test.TestTrue(TEXT("D 键确实改变玩家看到的视角"), AfterPan.X > BeforePan.X + 0.01);
@@ -147,9 +147,70 @@ namespace WSFMarchTests
 				PC->SetViewTarget(Custom);
 				Test.TestTrue(TEXT("重开不接管主动指定的镜头"), Scene->RestartScenario(Scene->Options) && PC->GetViewTarget() == Custom);
 				PC->SetViewTarget(Pawn);
+				// 上一段平移和重开后的居中可能仍在插值。先将同一块平地移入视口，再投影并发令。
+				// ProjectWorldLocationToScreen 返回成功只表示目标在镜头前方，并不保证像素在窗口内。
+				Pawn->FocusWorldPosition2D(FVector2f(-1900, 0), true);
+				Scene->GetBattle()->SetBattlePaused(true);
 				Custom->Destroy();
-				return true;
+				break;
 			}
+			case 33:
+			{
+				// 用屏幕中心附近的平地发令。正式镜头右键还承担拖动，必须先区分按下和松开。
+				const auto& Field = Scene->GetBattle()->GetSimulation().GetBattleField();
+				const FVector2f Point(-1900, 0);
+				FVector2D Screen;
+				if (!Test.TestTrue(TEXT("正式镜头可以投影军团落点"), PC->ProjectWorldLocationToScreen(
+					FVector(Point.X, Point.Y, Field.SampleGroundHeight(Point)), Screen)))
+				{
+					return true;
+				}
+				int32 W = 0, H = 0;
+				PC->GetViewportSize(W, H);
+				if (!Test.TestTrue(TEXT("点击落点与右拖行程均在视口内"), Screen.X >= 1 && Screen.X + 81 < W
+					&& Screen.Y >= 1 && Screen.Y + 1 < H))
+				{
+					return true;
+				}
+				DragStart = FIntPoint(FMath::RoundToInt(Screen.X), FMath::RoundToInt(Screen.Y));
+				PC->SetMouseLocation(DragStart.X, DragStart.Y);
+				break;
+			}
+			case 35:
+				// 等视口处理完鼠标定位事件，再按下右键，避免合并的移动事件被识别为拖动。
+				Input(IE_Pressed, EKeys::RightMouseButton);
+				break;
+			case 36:
+				// 回到平地时镜头高度仍在平滑调整。同一像素跨帧对应的世界坐标会变化，
+				// 用松开时场景入口的独立拾取结果核对控制器实际提交的目标。
+				if (!Test.TestTrue(TEXT("松开时点击位置仍在地表"), Scene->PickGround(PC, FVector2D(DragStart), ExpectedGoal)))
+				{
+					return true;
+				}
+				Input(IE_Released, EKeys::RightMouseButton);
+				break;
+			case 39:
+			{
+				const auto Progress = Scene->GetMarchProgress(Scene->GetPrimarySquad());
+				Test.TestTrue(TEXT("正式右键提交一次并开始移动"), Scene->Revision == 2
+					&& Progress.Goal.Equals(ExpectedGoal, 0.1) && !Scene->GetBattle()->IsBattlePaused());
+				PC->SetMouseLocation(DragStart.X, DragStart.Y);
+				Input(IE_Pressed, EKeys::RightMouseButton);
+				break;
+			}
+			case 41:
+				PC->SetMouseLocation(DragStart.X + 80, DragStart.Y);
+				break;
+			case 44:
+				// 拖回起点再松开，专门覆盖只比较按下与松开位置所导致的误发令。
+				PC->SetMouseLocation(DragStart.X, DragStart.Y);
+				break;
+			case 46:
+				Input(IE_Released, EKeys::RightMouseButton);
+				break;
+			case 49:
+				Test.TestTrue(TEXT("右键拖动镜头不补发军令"), Scene->Revision == 2);
+				return true;
 			}
 			return false;
 		}
@@ -160,6 +221,8 @@ namespace WSFMarchTests
 		TWeakObjectPtr<AActor> Cover;
 		FVector BeforePan = FVector::ZeroVector;
 		FVector Probe = FVector::ZeroVector;
+		FIntPoint DragStart = FIntPoint::ZeroValue;
+		FVector2D ExpectedGoal = FVector2D::ZeroVector;
 		int32 Frame = 0;
 	};
 

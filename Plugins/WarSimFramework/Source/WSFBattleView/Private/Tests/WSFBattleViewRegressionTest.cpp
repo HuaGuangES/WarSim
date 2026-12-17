@@ -339,7 +339,9 @@ bool FWSFViewDeploymentMarchTest::RunTest(const FString& Parameters)
 	}
 	PC->SetSelectedSquadId(First);
 	TestTrue(TEXT("切入交战"), Scene.Sub->BeginCombatPhase());
-	TestFalse(TEXT("交战禁止局部移动"), PC->SubmitDeploymentTarget(Start));
+	TestTrue(TEXT("交战允许己方整队移动"), PC->SubmitDeploymentTarget(Start) && Sim.GetSquadMarch(First));
+	PC->SetDeploymentMarchEnabled(false);
+	TestFalse(TEXT("关闭行军时战中不能瞬移"), PC->SubmitDeploymentTarget(Start));
 	return true;
 }
 
@@ -385,8 +387,8 @@ bool FWSFViewScenarioMarchTest::RunTest(const FString& Parameters)
 
 	PC->OnSubmitScenarioMarch.BindLambda(Submit);
 	TestTrue(TEXT("切入交战"), Scene.Sub->BeginCombatPhase());
-	TestFalse(TEXT("交战后禁止行军"), PC->SubmitDeploymentTarget(Goal));
-	TestEqual(TEXT("交战时不向场景转发"), Calls, 2);
+	TestTrue(TEXT("交战也由场景接管军令"), PC->SubmitDeploymentTarget(Goal));
+	TestTrue(TEXT("交战只转发一次，不绕过场景"), Calls == 3 && !Sim.GetSquadMarch(First));
 	PC->OnSubmitScenarioMarch.Unbind();
 	return true;
 }

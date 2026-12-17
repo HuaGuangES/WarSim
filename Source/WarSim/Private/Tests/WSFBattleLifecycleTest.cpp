@@ -551,20 +551,53 @@ bool FWSFBattleEffectiveRageTest::RunTest(const FString& Parameters)
 		Units.AttackDamage[0] = 10000.0f;
 		if (bCollision)
 		{
-			// 仅第一帧产生碰撞，普通攻击仍在冷却，排除两条结算路径相互掩盖。
+			// 留出超过一个直径的助跑距离，缩短武器触及范围以保证主动撞上目标。
+			// 双方普攻仍在冷却，只让本次冲击结算伤害与怒气。
+			Units.Pos2D[0] = FVector2f(-185.0f, 0.0f);
 			Units.BaseMass[0] = 5000.0f;
-			Units.StaggerTimer[0] = 0.2f;
-			Units.Vel2D[0] = FVector2f(1550.0f, 0.0f);
+			Units.MoveSpeed[0] = 640.0f;
+			Units.AttackRange[0] = 10.0f;
 		}
 		else
 		{
 			Units.AttackCooldown[0] = 0.0f;
 		}
-		Sim.StepFixedTick(FixedDt);
+		for (int32 Step = 0; Step < (bCollision ? 30 : 1) && Units.bAlive[Victim]; ++Step)
+		{
+			Sim.StepFixedTick(FixedDt);
+		}
 		TestEqual(TEXT("只结算一次击杀"), Sim.GetSquads()[0].KillCount, 1);
 		TestEqual(TEXT("进攻怒气按一点实际伤害折算"), Sim.GetHeroes()[0].CurrentRage, bCollision ? 0.03f : 0.022f);
 		TestEqual(TEXT("受击怒气不计溢出"), Sim.GetHeroes()[1].CurrentRage, bCollision ? 0.035f : 0.025f);
 	}
+	return true;
+}
+
+/** 硬直期间保留击退速度。即使重型单位撞上敌人，也只处理身体分离，不能替它触发一次主动践踏。 */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWSFBattlePassiveImpactTest,
+	"WarSim.M2.Battle.PassiveImpact",
+	WSFBattleLifecycleTests::Flags)
+
+bool FWSFBattlePassiveImpactTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFBattleLifecycleTests;
+	FWSFBattleSimulation Sim;
+	StartCombatScene(Sim);
+	auto& Units = const_cast<FWSFUnitSoA&>(Sim.GetUnits());
+	const int32 Victim = Sim.GetSquads()[1].MemberUnitIndices[0];
+	Units.Pos2D[0] = FVector2f(-40.0f, 0.0f);
+	Units.Pos2D[Victim] = FVector2f(40.0f, 0.0f);
+	Units.BaseMass[0] = 5000.0f;
+	Units.AttackDamage[0] = 10000.0f;
+	Units.StaggerTimer[0] = 0.2f;
+	Units.Vel2D[0] = FVector2f(1550.0f, 0.0f);
+	const float Health = Units.Health[Victim];
+	Sim.StepFixedTick(FixedDt);
+	TestTrue(TEXT("实际发生了被动推挤"), Units.Pos2D[Victim].X > 40.0f);
+	TestEqual(TEXT("被推挤者没有受到践踏伤害"), Units.Health[Victim], Health);
+	TestEqual(TEXT("被动碰撞不产生进攻怒气"), Sim.GetHeroes()[0].CurrentRage, 0.0f);
+	TestEqual(TEXT("被动碰撞不产生受击怒气"), Sim.GetHeroes()[1].CurrentRage, 0.0f);
 	return true;
 }
 

@@ -47,6 +47,11 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		Error = TEXT("场景须有唯一入口");
 		return false;
 	}
+	if (Settings.PrimarySquadSize != -1 && Settings.PrimarySquadSize < 1)
+	{
+		Error = TEXT("主军团人数须为正数，或用 -1 沿用摆放人数");
+		return false;
+	}
 	auto ValidOverride = [](float Value, float Minimum)
 	{
 		return Value == -1 || (FMath::IsFinite(Value) && Value >= Minimum);
@@ -110,6 +115,18 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		return false;
 	}
 
+	// 编组引用在旧局退出前保活。衔接部署时只向仿真传入编号，世代由本局实际军团决定。
+	TSet<int32> GroupedSquads;
+	if (!Preset->ValidateTactics(GroupedSquads, Error))
+	{
+		return false;
+	}
+	for (const auto& Group : Preset->Groups)
+	{
+		Plan.Retain(Group.Get());
+		Plan.Groups.Add(Group.Get());
+	}
+
 	TArray<AWSFSquadSpawner*> Spawns;
 	for (TActorIterator<AWSFSquadSpawner> It(GetWorld()); It; ++It)
 	{
@@ -121,6 +138,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		Error = TEXT("未放置军团起点");
 		return false;
 	}
+	Plan.bPrimaryGrouped = GroupedSquads.Contains(Spawns[0]->SquadNumber);
 	const FName Primary = Settings.TroopRow.IsNone() ? Spawns[0]->TroopRow : Settings.TroopRow;
 	if (!Settings.TroopRow.IsNone() && !Preset->TroopChoices.IsEmpty() && !Preset->TroopChoices.Contains(Primary))
 	{
@@ -164,8 +182,10 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 			Row.FormationSlotSpacing = Spawn->SlotSpacing;
 		}
 		const auto* Existing = Plan.Troops.Find(Name);
-		// 同一行的多个起点共用移动参数和表现，覆盖完成后只检查一次。无初始目标也要支持第一次发令。
-		if (!Existing && !Preset->ValidateTroop(Name, Row, Name == Primary && Settings.TerrainCost > 0, Error))
+		// 同一行可供不同军团共用。若先部署了非编组军团，后续入组时仍须检查该行是否具备行为。
+		const bool bGrouped = GroupedSquads.Contains(Spawn->SquadNumber);
+		if ((!Existing || (bGrouped && !Row.BehaviorProfile))
+			&& !Preset->ValidateTroop(Name, Row, Name == Primary && Settings.TerrainCost > 0, bGrouped, Error))
 		{
 			return false;
 		}
@@ -176,9 +196,12 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		}
 		Plan.Troops.Add(Name, Row);
 		Plan.Retain(Row.VisualAsset.Get());
+		Plan.Retain(Row.BehaviorProfile.Get());
 		const FWSFSquadId Id(Spawn->SquadNumber);
+		// 人数属于这次入场的军团快照。兵种表、敌方编制与关卡中的原始人数均保持不变。
+		const int32 Count = Spawn == Spawns[0] && Settings.PrimarySquadSize > 0 ? Settings.PrimarySquadSize : Spawn->Count;
 		Context.ParticipatingSquads.Add({Id, Spawn->bRightSide ? Context.RightSideFactionId : Context.LeftSideFactionId,
-			Name, Spawn->Count, FVector2f(Position), Facing, Spawn->Formation});
+			Name, Count, FVector2f(Position), Facing, Spawn->Formation});
 		auto& Deployment = Plan.Deployments.Add_GetRef({Id, {}});
 		if (!Spawn->InitialTarget.IsNone())
 		{
@@ -314,6 +337,15 @@ bool FWSFScenarioPlan::Deploy(FWSFBattleSimulation& Sim, FString& Error)
 		Error = TEXT("部署位置存在重叠，请检查军团起点、阵型槽距与武将位置");
 		return false;
 	}
+	// 等到全部军团、武将和障碍就绪，再以运行时阵型规划初始行军。独立预检也走同一条路径。
+	for (const auto* Group : Groups)
+	{
+		if (!Sim.ConfigureGroup(*Group, Error))
+		{
+			Error = FString::Printf(TEXT("无法部署编组 %s，%s"), *Group->GetName(), *Error);
+			return false;
+		}
+	}
 	for (const auto& Item : Deployments)
 	{
 		if (Item.Goal && !Sim.RequestSquadMarch(Item.Squad, Item.Goal.GetValue(), &Error))
@@ -325,18 +357,20 @@ bool FWSFScenarioPlan::Deploy(FWSFBattleSimulation& Sim, FString& Error)
 	return Sim.RefreshDeploymentMarches();
 }
 
+bool FWSFScenarioPlan::Preview(const UWSFBattleScenarioAsset& Preset, FString& Error)
+{
+	FWSFBattleSimulation Simulation;
+	if (!Simulation.InitializeBattle(Context, Preset.FieldAsset->Field, Troops, Heroes, Preset.ReactionMatrix))
+	{
+		Error = TEXT("战局初始化失败，请检查阵营、编制和武将配置");
+		return false;
+	}
+	return Deploy(Simulation, Error);
+}
+
 bool AWSFBattleScenario::ValidateScenario(FString& OutError) const
 {
 	FWSFScenarioPlan Plan;
-	if (!Assemble(Options, Plan, OutError) || !Preset->ValidateCandidates(Options, OutError))
-	{
-		return false;
-	}
-	FWSFBattleSimulation Preview;
-	if (!Preview.InitializeBattle(Plan.Context, Preset->FieldAsset->Field, Plan.Troops, Plan.Heroes, Preset->ReactionMatrix))
-	{
-		OutError = TEXT("战局初始化失败，请检查阵营、编制和武将配置");
-		return false;
-	}
-	return Plan.Deploy(Preview, OutError);
+	return Assemble(Options, Plan, OutError) && Preset->ValidateCandidates(Options, Plan.bPrimaryGrouped, OutError)
+		&& Plan.Preview(*Preset, OutError);
 }

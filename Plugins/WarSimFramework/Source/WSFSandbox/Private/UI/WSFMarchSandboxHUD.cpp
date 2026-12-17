@@ -95,13 +95,32 @@ void AWSFMarchSandboxHUD::DrawField(const WSFMarchSandbox::FReadout& Lab, bool b
 		}
 	}
 
+	const bool bDeploying = Lab.Battle.GetSimulation().GetPhase() == EWSFBattlePhase::PreBattleDeployment;
+	const auto& Gates = Lab.Scenario.GetGates();
+	auto GateLabel = [&](const auto& Gate)
+	{
+		return Screen(FVector2f(Gate.Center) - FVector2f(Gate.Axis) * (Gate.Width * 0.5f + Field.CellSize * 0.85f));
+	};
 	if (!bFlow)
 	{
 		// 标记取自玩家实际能点到的格子，切换兵种、调节代价或缩放后不保留旧读数。
 		auto TerrainLabel = [&](FVector2f Point, bool bSlope)
 		{
-			const FVector2D P = Screen(Point);
-			if (P.Y < 102 * Scale || P.Y > Canvas->SizeY - 160 * Scale)
+			FVector2D P = Screen(Point);
+			// 全景给调试栏留出空间后，地表采样标注可能挨着门控按钮。只让开文字，取样仍使用原坐标。
+			if (bDeploying)
+			{
+				for (const auto& Gate : Gates)
+				{
+					const auto Button = GateLabel(Gate);
+					const double Gap = 100 * Scale;
+					if (FMath::Abs(P.Y - Button.Y) < 28 * Scale && FMath::Abs(P.X - Button.X) < Gap)
+					{
+						P.X = Button.X + (P.X < Button.X ? -Gap : Gap);
+					}
+				}
+			}
+			if (P.X < 45 * Scale || P.X > Canvas->SizeX - 45 * Scale || P.Y < 102 * Scale || P.Y > Canvas->SizeY - 160 * Scale)
 			{
 				return;
 			}
@@ -148,8 +167,16 @@ void AWSFMarchSandboxHUD::DrawField(const WSFMarchSandbox::FReadout& Lab, bool b
 		Ring(Goal, Field.CellSize * 0.4f, Gold);
 	}
 
+	if (Lab.Tactics.Profile)
+	{
+		DrawTactics(Lab);
+	}
+	if (!bDeploying)
+	{
+		return;
+	}
+
 	// 任何数量和朝向的门都使用场景返回的实际开口。点击标注与快捷键走同一命令。
-	const auto& Gates = Lab.Scenario.GetGates();
 	for (int32 I = 0; I < Gates.Num(); ++I)
 	{
 		const auto& Gate = Gates[I];
@@ -158,7 +185,7 @@ void AWSFMarchSandboxHUD::DrawField(const WSFMarchSandbox::FReadout& Lab, bool b
 		const FVector2f Side = Axis * Gate.Width * 0.5f;
 		const auto Color = Gate.bClosed ? Coral : Jade;
 		Line(Screen(Center - Side), Screen(Center + Side), Color, 3);
-		const auto P = Screen(Center - Side - Axis * Field.CellSize * 0.85f);
+		const auto P = GateLabel(Gate);
 		if (P.Y < 97 * Scale || P.Y > Canvas->SizeY - 158 * Scale)
 		{
 			continue;
@@ -170,6 +197,265 @@ void AWSFMarchSandboxHUD::DrawField(const WSFMarchSandbox::FReadout& Lab, bool b
 			+ (Gate.Label.IsEmpty() ? Gate.Key.ToString() : Gate.Label.ToString());
 		Label(Name + (Gate.bClosed ? TEXT("  关") : TEXT("  开")), P.X, P.Y, 16 * Scale, Color, true, 98 * Scale);
 	}
+}
+
+void AWSFMarchSandboxHUD::DrawTactics(const WSFMarchSandbox::FReadout& Lab)
+{
+	using namespace WSFMarchUI;
+	const auto& Team = Lab.Tactics;
+	const auto* Focus = Team.Focus();
+	if (!Focus)
+	{
+		return;
+	}
+
+	const auto& Units = Lab.Battle.GetSimulation().GetUnits();
+	const float Alpha = Lab.Battle.GetRenderInterpolationAlpha();
+	auto Screen = [&](FVector2f Point)
+	{
+		return FVector2D(Project(FVector(Point.X, Point.Y, Lab.Field.SampleGroundHeight(Point) + 8)));
+	};
+	auto UnitPoint = [&](int32 Index)
+	{
+		return Screen(Units.GetInterpolatedPos2D(Index, Alpha));
+	};
+	auto Line = [&](FVector2D A, FVector2D B, FLinearColor Color, float Width)
+	{
+		DrawLine(A.X, A.Y, B.X, B.Y, Color, Width * Scale);
+	};
+	auto Diamond = [&](FVector2D Center, float Width, FLinearColor Color)
+	{
+		// 屏幕恒定大小的菱形标出期望槽位。标记不会随地形坡度拉长，也不暗示碰撞半径。
+		const FVector2D Side(Width * Scale, 0);
+		const FVector2D Up(0, Width * Scale * 0.75f);
+		for (float Sign : { -1.0f, 1.0f })
+		{
+			const FVector2D End = Center + Side * Sign;
+			Line(Center + Up, End, Ink, 3);
+			Line(Center - Up, End, Ink, 3);
+			Line(Center + Up, End, Color, 1.6f);
+			Line(Center - Up, End, Color, 1.6f);
+		}
+	};
+
+	TArray<FVector2D, TInlineAllocator<7>> Feet;
+	for (const auto& Member : Team.Members)
+	{
+		const FVector2D From = UnitPoint(Team.Squad->MemberUnitIndices[Member.Member]);
+		if (Member.Member / MembersPerPage == MemberPage || Member.Member == Focus->Member)
+		{
+			Feet.Add(From);
+		}
+		if (!Member.bLeaderSelf)
+		{
+			const FVector2D To = Screen(FVector2f(Member.Slot));
+			if (!From.Equals(To, 5 * Scale))
+			{
+				Line(From, To, FLinearColor(0.0f, 0.14f, 0.13f, 0.8f), 2);
+				Line(From, To, Jade, 1);
+			}
+			Diamond(To, 5, Jade);
+		}
+	}
+
+	// 只连接观察成员的当前敌人，避免混战时大量重叠的索敌线遮挡模型和归队路线。
+	const auto Source = UnitPoint(Team.Squad->MemberUnitIndices[Focus->Member]);
+	const auto* Player = CastChecked<AWSFMarchSandboxController>(PlayerOwner);
+	const int32 Enemy = Focus->ExecutedTarget == INDEX_NONE ? Focus->TargetUnit : Focus->ExecutedTarget;
+	if (Units.bAlive.IsValidIndex(Enemy) && Units.bAlive[Enemy])
+	{
+		const auto Target = UnitPoint(Enemy);
+		Line(Source, Target, Ink, 3);
+		Line(Source, Target, Coral, 1.5f);
+		Diamond(Target, 9, Coral);
+		if (Player->ShowInspector())
+		{
+			DrawRect(Ink, Target.X + 13 * Scale, Target.Y - 10 * Scale, 36 * Scale, 20 * Scale);
+			Label(FString::Printf(TEXT("#%d"), Enemy + 1), Target.X + 31 * Scale, Target.Y, 14 * Scale, Coral, true, 34 * Scale);
+		}
+	}
+	if (Player->ShowInspector())
+	{
+		// 将当前页编号沿队伍外缘排开。先让选中成员占位，近距离推挤时其他编号逐层外移。
+		const auto Anchor = Screen(Team.Squad->AnchorPos2D);
+		TArray<FVector2D, TInlineAllocator<7>> Placed;
+		auto Mark = [&](const FWSFTacticalStatus& Member)
+		{
+			const auto Point = UnitPoint(Team.Squad->MemberUnitIndices[Member.Member]);
+			const auto Direction = Member.bLeaderSelf ? FVector2D(0, -1)
+				: (Point - Anchor).GetSafeNormal();
+			const auto Out = Direction.IsNearlyZero() ? FVector2D(0, 1) : Direction;
+			FVector2D At = Point + Out * (Out.Y < -0.1 ? 40 : 24) * Scale;
+			for (int32 Attempt = 0; Attempt < 6; ++Attempt)
+			{
+				const bool bOverlap = Placed.ContainsByPredicate([&](const auto& Other) { return Other.Equals(At, 24 * Scale); });
+				if (!bOverlap && !Feet.ContainsByPredicate([&](const auto& Foot)
+				{
+					return FMath::Abs(At.X - Foot.X) < 18 * Scale && At.Y > Foot.Y - 33 * Scale && At.Y < Foot.Y + 12 * Scale;
+				}))
+				{
+					break;
+				}
+				At += Out * (26 * Scale);
+			}
+			Placed.Add(At);
+			const bool bSelected = Member.Member == Focus->Member;
+			const auto Color = Member.bLeaderSelf ? Gold : Jade;
+			Line(Point, At, Ink, 2);
+			Line(Point, At, Color, 1);
+			DrawRect(bSelected ? Color : Ink, At.X - 12 * Scale, At.Y - 10 * Scale, 24 * Scale, 20 * Scale);
+			Label(FString::Printf(TEXT("%02d"), Member.Member + 1), At.X, At.Y, 14 * Scale, bSelected ? Ink : Color, true, 22 * Scale);
+		};
+		Mark(*Focus);
+		for (const auto& Member : Team.Members)
+		{
+			if (Member.Member != Focus->Member && Member.Member / MembersPerPage == MemberPage)
+			{
+				Mark(Member);
+			}
+		}
+	}
+	else if (!Focus->bLeaderSelf)
+	{
+		DrawRect(Ink, Source.X - 12 * Scale, Source.Y + 5 * Scale, 24 * Scale, 19 * Scale);
+		Label(FString::FromInt(Focus->Member + 1), Source.X, Source.Y + 14 * Scale, 14 * Scale, Jade, true, 22 * Scale);
+	}
+	if (Focus->Leader == EWSFLeaderState::Active || Focus->Leader == EWSFLeaderState::Separated)
+	{
+		const FVector2D Center = Team.Leader == INDEX_NONE ? Screen(FVector2f(Focus->LeaderPosition))
+			: UnitPoint(Team.Squad->MemberUnitIndices[Team.Members[Team.Leader].Member]);
+		Diamond(Center, 9, Gold);
+		if (Player->ShowInspector() && Team.Leader != INDEX_NONE)
+		{
+			return;
+		}
+		const FVector2D P = Center + FVector2D(41, -52) * Scale;
+		Line(Center, P, Ink, 3);
+		Line(Center, P, Gold, 1);
+		DrawRect(Ink, P.X - 6 * Scale, P.Y - 11 * Scale, 91 * Scale, 22 * Scale);
+		Label(Team.LeaderLabel(), P.X + 39 * Scale, P.Y, 15 * Scale, Gold, true, 85 * Scale);
+	}
+}
+
+void AWSFMarchSandboxHUD::DrawInspector(const WSFMarchSandbox::FReadout& Lab)
+{
+	using namespace WSFMarchUI;
+	const auto& Team = Lab.Tactics;
+	const auto* Focus = Team.Focus();
+	const auto& Units = Lab.Battle.GetSimulation().GetUnits();
+	const float U = Scale;
+	const float W = Canvas->SizeX;
+	const float Left = W - (WSFMarchSandbox::InspectorWidth - 12) * U;
+	const float Width = 326 * U;
+	const float Top = 92 * U;
+	const float Height = 475 * U;
+	// 背板挡住下方的地面右键和门标注，列表行与翻页热区优先级更高。
+	AddHitBox(FVector2D(Left, Top), FVector2D(Width, Height), TEXT("Inspector"), true, 15);
+	DrawRect(FLinearColor(Ink.R, Ink.G, Ink.B, 0.96f), Left, Top, Width, Height);
+	DrawRect(Jade, Left, Top, Width, 2 * U);
+	auto Text = [&](const FString& Caption, float X, float Y, float Span, FLinearColor Tint, float Size = 15)
+	{
+		Label(Caption, Left + X * U, Y * U, Size * U, Tint, false, Span * U);
+	};
+	auto Tool = [&](FName Name, const TCHAR* Caption, float X, float Span)
+	{
+		AddHitBox(FVector2D(Left + X * U, 99 * U), FVector2D(Span, 24) * U, Name, true, 20);
+		DrawRect(Tile, Left + X * U, 99 * U, Span * U, 24 * U);
+		Label(Caption, Left + (X + Span * 0.5f) * U, 111 * U, 14 * U, Muted, true, (Span - 3) * U);
+	};
+	const int32 Count = Team.Squad ? Team.Squad->MemberUnitIndices.Num() : 0;
+	// 换编制或重开后，旧页码及所指成员均属于上一局。
+	if (MemberSession != Lab.Battle.GetSessionRevision())
+	{
+		MemberSession = Lab.Battle.GetSessionRevision();
+		MemberPage = 0;
+	}
+	MemberPageCount = FMath::Max(1, FMath::DivideAndRoundUp(Count, MembersPerPage));
+	MemberPage = FMath::Min(MemberPage, MemberPageCount - 1);
+	const FString Profile = Team.Profile->DisplayName.IsEmpty() ? Team.Profile->GetName() : Team.Profile->DisplayName.ToString();
+	Text(TEXT("队伍调试  ·  ") + Profile, 13, 111, 158, Paper, 17);
+	if (MemberPageCount > 1)
+	{
+		Tool(TEXT("PreviousMembers"), TEXT("<"), 174, 21);
+		Text(FString::Printf(TEXT("%d/%d"), MemberPage + 1, MemberPageCount), 200, 111, 29, Muted, 14);
+		Tool(TEXT("NextMembers"), TEXT(">"), 232, 21);
+	}
+	Tool(TEXT("CollapseInspector"), TEXT("Q 收起"), 258, 57);
+	Text(TEXT("编号"), 13, 137, 34, Muted, 14);
+	Text(TEXT("命中规则"), 57, 137, 83, Muted, 14);
+	Text(TEXT("本步执行"), 151, 137, 102, Muted, 14);
+	Text(TEXT("目标"), 273, 137, 43, Muted, 14);
+
+	// 以入场时的编制号排版。离场者保留灰色记录，补位或换帅都不应使同一行指向另一名士兵。
+	for (int32 Row = 0; Row < MembersPerPage; ++Row)
+	{
+		const int32 Number = MemberPage * MembersPerPage + Row;
+		if (Number >= Count)
+		{
+			break;
+		}
+		const auto* Status = Team.Members.FindByPredicate([Number](const auto& Item) { return Item.Member == Number; });
+		const float Y = 163 + 27 * Row;
+		const bool bSelected = Status && Status == Focus;
+		const FLinearColor Accent = Status && Status->bLeaderSelf ? Gold : Jade;
+		DrawRect(bSelected ? FLinearColor(0.04f, 0.16f, 0.16f) : Tile, Left + 8 * U, (Y - 12) * U, Width - 16 * U, 24 * U);
+		if (bSelected)
+		{
+			DrawRect(Accent, Left + 8 * U, (Y - 12) * U, 3 * U, 24 * U);
+		}
+		Text(FString::Printf(TEXT("%02d"), Number + 1), 18, Y, 33, Status ? Accent : Muted);
+		if (!Status)
+		{
+			const bool bWithdrawn = Units.bWithdrawn[Team.Squad->MemberUnitIndices[Number]] != 0;
+			Text(bWithdrawn ? TEXT("已撤出") : TEXT("已阵亡"), 57, Y, 83, Muted);
+			continue;
+		}
+		AddHitBox(FVector2D(Left + 8 * U, (Y - 12) * U), FVector2D(310, 24) * U,
+			FName(*FString::Printf(TEXT("Member%d"), Number)), true, 20);
+		Text(Status->Rule.IsNone() ? TEXT("待决策") : Status->Rule.ToString(), 57, Y, 84, Paper);
+		Text(Team.ExecutionLabel(*Status), 151, Y, 111, bSelected ? Jade : Paper);
+		const int32 Enemy = Status->ExecutedTarget != INDEX_NONE ? Status->ExecutedTarget : Status->TargetUnit;
+		Text(Enemy == INDEX_NONE ? TEXT("—") : FString::Printf(TEXT("#%d"), Enemy + 1),
+			276, Y, 37, Enemy == INDEX_NONE ? Muted : Coral);
+	}
+
+	DrawRect(Tile, Left + 12 * U, 317 * U, Width - 24 * U, U);
+	if (!Focus)
+	{
+		Text(TEXT("主队已离场"), 13, 342, 294, Muted);
+		return;
+	}
+
+	const FString Rule = Focus->Rule.IsNone() ? TEXT("待决策") : Focus->Rule.ToString();
+	Text(FString::Printf(TEXT("%02d 号  ·  %s"), Focus->Member + 1, *Rule), 13, 335, 148, Jade, 16);
+	Text(FString::Printf(TEXT("起始 %lld    求值 %lld"), Focus->SinceFrame, Focus->DecisionFrame),
+		171, 335, 142, Muted, 14);
+	auto Detail = [&](const TCHAR* Key, const FString& Value, float Y, FLinearColor Tint)
+	{
+		Text(Key, 13, Y, 56, Muted, 14);
+		Text(Value, 76, Y, 238, Tint);
+	};
+	FString All, Any;
+	Team.DescribeConditions(All, Any);
+	Detail(Focus->bUsedSustain ? TEXT("持续全部") : TEXT("进入全部"), All.IsEmpty() ? TEXT("不限制") : All, 361, Paper);
+	Detail(TEXT("任一命中"), Any.IsEmpty() ? TEXT("无候选条件") : Any, 385, Any.IsEmpty() ? Muted : Paper);
+	Detail(TEXT("行为意图"), Team.IntentLabel(), 409, Paper);
+	const auto Command = Lab.Battle.GetSimulation().GetFactionMacroCommand(Team.Squad->FactionId);
+	const FString Override = Focus->bStaggered ? TEXT("硬直") : Focus->bRouting ? TEXT("溃逃")
+		: Focus->bMarchOrdered ? TEXT("军令") : Command == EWSFMacroCommandType::HoldAndBrace ? TEXT("全军驻守")
+		: Command == EWSFMacroCommandType::SoundRetreat ? TEXT("全军撤退") : TEXT("自主");
+	const FString Result = Focus->ExecutedTarget != INDEX_NONE
+		? FString::Printf(TEXT(" → #%d"), Focus->ExecutedTarget + 1) : FString();
+	Detail(TEXT("本步执行"), Override + TEXT(" · ") + Team.ExecutionLabel() + Result, 433, Jade);
+	const FString Target = Focus->TargetDistance < 0 || Focus->TargetUnit == INDEX_NONE
+		? TEXT("无目标") : FString::Printf(TEXT("#%d  %.1f m"), Focus->TargetUnit + 1, Focus->TargetDistance * 0.01f);
+	Detail(TEXT("目标距离"), Target + FString::Printf(TEXT("    射程 %.1f m"), Focus->AttackRange * 0.01f), 457, Paper);
+	Detail(TEXT("攻击冷却"), FString::Printf(TEXT("%.2f s    离槽 %.1f m    %s"), Focus->AttackCooldown,
+		Focus->SlotDistance * 0.01f, Focus->bMoving ? TEXT("有位移") : TEXT("静止")), 481, Paper);
+	Detail(TEXT("编队状态"), Team.LeaderLabel() + (Focus->bCompressed ? TEXT(" · 收阵") : TEXT(""))
+		+ (Focus->bReturning ? TEXT(" · 归队中") : TEXT("")), 505, Gold);
+	DrawRect(Tile, Left + 12 * U, 524 * U, Width - 24 * U, U);
+	Text(TEXT("点击成员行查看条件    ·    N 单步    H 跟拍"), 13, 545, 302, Muted, 14);
 }
 
 void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool bFlow)
@@ -184,12 +470,43 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 	auto* Player = CastChecked<AWSFMarchSandboxController>(PlayerOwner);
 	const auto Progress = Scene.GetMarchProgress(Scene.GetPrimarySquad());
 	const auto& Preset = *Scene.GetActivePreset();
+	const bool bTactics = Lab.Tactics.Profile != nullptr;
+	const auto Phase = Lab.Battle.GetSimulation().GetPhase();
+	const bool bDeployment = Phase == EWSFBattlePhase::PreBattleDeployment;
+	const bool bFinished = Phase == EWSFBattlePhase::Settlement;
+	const bool bCanAdjust = bDeployment || Phase == EWSFBattlePhase::CombatActive;
+	const auto Primary = Scene.GetPrimarySquad();
+	const auto* Focus = Lab.Tactics.Focus();
+	const auto& Team = Lab.Tactics;
 	DrawRect(Ink, 0, 0, W, 82 * U);
 	DrawRect(Jade, 24 * U, 15 * U, 4 * U, 23 * U);
-	Label(Preset.Title.IsEmpty() ? TEXT("行军实验") : Preset.Title.ToString(), 42 * U, 26 * U, 22 * U, Paper, false, 255 * U);
-	Label(FString::Printf(TEXT("帧 %04lld     路线 %02d     到达 %d / %d     受阻 %d     推挤 %d 帧"),
-		Lab.Battle.GetStepAccumulator().CurrentTickIndex, Scene.Revision, Progress.Arrived, Progress.Total,
-		Progress.Stranded, Scene.PushFrames), W * 0.5f, 25 * U, 17 * U, Progress.Stranded ? Gold : Paper, true, 580 * U);
+	Label(Preset.Title.IsEmpty() ? TEXT("行军实验") : Preset.Title.ToString(), 42 * U, 26 * U, 22 * U, Paper, false, 151 * U);
+
+	// 人数和兵种分开调整。中间的数字恢复关卡原始编制，所有操作复用参数重开的校验入口。
+	using WSFMarchSandbox::EAction;
+	const int32 Roster = WSFMarchSandbox::InitialMemberCount(Scene);
+	auto SizeButton = [&](EAction Action, float X, float Width, const FString& Title, FLinearColor Tint)
+	{
+		const FName Id(*FString::FromInt(1 + static_cast<int32>(Action)));
+		AddHitBox(FVector2D(X, 10) * U, FVector2D(Width, 29) * U, Id, true, 10);
+		DrawRect(Tile, X * U, 10 * U, Width * U, 29 * U);
+		Label(Title, (X + Width * 0.5f) * U, 24 * U, 17 * U, Tint, true, (Width - 4) * U);
+	};
+	SizeButton(EAction::FewerMembers, 197, 31, TEXT("−"), Roster > 1 ? Jade : Muted);
+	SizeButton(EAction::DefaultMembers, 231, 68, FString::Printf(TEXT("%d 人"), Roster), Options.PrimarySquadSize > 0 ? Gold : Paper);
+	SizeButton(EAction::MoreMembers, 302, 31, TEXT("+"), Jade);
+	const int64 Frame = Lab.Battle.GetStepAccumulator().CurrentTickIndex;
+	const bool bAutoCombat = bTactics && Preset.TacticalContactDistance > 0.0f;
+	const TCHAR* PhaseText = bDeployment ? (bAutoCombat ? TEXT("接敌前行军") : TEXT("战术布阵"))
+		: bFinished ? TEXT("战斗结束") : Phase == EWSFBattlePhase::Pursuit ? TEXT("追击")
+		: Progress.Status == EWSFMarchStatus::Blocked ? TEXT("移动受阻")
+		: Progress.Status == EWSFMarchStatus::Marching ? TEXT("交战中移动") : TEXT("自主交战");
+	const FString Summary = bTactics
+		? FString::Printf(TEXT("%s    帧 %04lld    %s    在场 %d / %d"), PhaseText, Frame, *Team.LeaderLabel(),
+			Team.Members.Num(), Team.Squad ? Team.Squad->InitialCount : 0)
+		: FString::Printf(TEXT("帧 %04lld     路线 %02d     到达 %d / %d     受阻 %d     推挤 %d 帧"),
+			Frame, Scene.Revision, Progress.Arrived, Progress.Total, Progress.Stranded, Scene.PushFrames);
+	Label(Summary, W * 0.5f, 25 * U, 17 * U, Progress.Stranded ? Gold : Paper, true, 580 * U);
 	Label(Player->GetFeedback(), W - 174 * U, 25 * U, 16 * U, Gold, true, 320 * U);
 
 	// 每页四个兵种。翻页不触发部署，键盘轮换或外部改令时跟随当前选项。
@@ -226,7 +543,72 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 	}
 
 	const auto& Field = Lab.Field;
-	if (View.March && !View.March->GetMembers().IsEmpty())
+	int32 FirstCapability = INDEX_NONE;
+	const auto Capabilities = WSFMarchSandbox::CombatCapabilities();
+	if (bTactics)
+	{
+		// 状态变化时保留行军、推挤和地表读数。行为详情由独立面板展示，收起后仍可观察脚下地形。
+		FString Detail = Progress.Total > 0
+			? FString::Printf(TEXT("到达 %d / %d    受阻 %d    "), Progress.Arrived, Progress.Total, Progress.Stranded)
+			: FString();
+		Detail += FString::Printf(TEXT("推挤 %d 帧"), Scene.PushFrames);
+		if (Focus)
+		{
+			const auto& Units = Lab.Battle.GetSimulation().GetUnits();
+			const int32 Unit = Team.Squad->MemberUnitIndices[Focus->Member];
+			const auto Point = Units.Pos2D[Unit];
+			const auto Cell = Field.WorldToCell(Point);
+			if (Field.IsValidCell(Cell))
+			{
+				Detail += FString::Printf(TEXT("    %d 号  %s ×%.1f    坡 %.0f°    %.2f m/s"),
+					Focus->Member + 1, *Lab.GroundName(Cell), Lab.GroundCost(Cell),
+					Lab.SlopeDegrees(Point), Units.Vel2D[Unit].Size() * 0.01f);
+			}
+		}
+		Label(Detail, W * 0.5f, 59 * U, 16 * U, Paper, true, 580 * U);
+		// 观察成员的内置战斗能力逐个列出。编号始终相对于完整能力表，隐藏项目不会改变按钮所指的标签。
+		TArray<int32, TInlineAllocator<6>> Visible;
+		for (int32 I = 0; Focus && I < Capabilities.Num(); ++I)
+		{
+			if (Player->IsSuppressed(Capabilities[I].Tag) || Scene.HasCapability(Primary, Focus->Member, Capabilities[I].Tag))
+			{
+				Visible.Add(I);
+			}
+		}
+		if (!Visible.IsEmpty())
+		{
+			const float Width = FMath::Min(85.0f, 252.0f / Visible.Num()) * U;
+			float X = W - 23 * U - Visible.Num() * Width;
+			Label(TEXT("能力"), X - 26 * U, 59 * U, 15 * U, Muted, true, 42 * U);
+			for (int32 I : Visible)
+			{
+				const bool bDisabled = Player->IsSuppressed(Capabilities[I].Tag);
+				const bool bEnabled = Scene.IsCapabilityEnabled(Primary, Focus->Member, Capabilities[I].Tag);
+				// 其他系统暂时封禁的能力仍可见，只有本实验施加的禁用可以从这里解除。
+				if (bDisabled || bEnabled)
+				{
+					if (FirstCapability == INDEX_NONE)
+					{
+						FirstCapability = I;
+					}
+					if (bCanAdjust)
+					{
+						const FName Id(*FString::Printf(TEXT("Ability%d"), I));
+						AddHitBox(FVector2D(X, 45 * U), FVector2D(Width - 4 * U, 29 * U), Id, true, 10);
+					}
+				}
+				DrawRect(Tile, X, 45 * U, Width - 4 * U, 29 * U);
+				Label(Capabilities[I].Name, X + Width * 0.5f - 2 * U, 59 * U, 16 * U,
+					bDisabled ? Coral : bEnabled ? Jade : Muted, true, Width - 6 * U);
+				if (bDisabled)
+				{
+					DrawRect(Coral, X + 4 * U, 59 * U, Width - 12 * U, 1.5f * U);
+				}
+				X += Width;
+			}
+		}
+	}
+	else if (View.March && !View.March->GetMembers().IsEmpty())
 	{
 		const auto& Lead = View.March->GetMembers()[0];
 		const auto Current = Field.WorldToCell(Lead.Position);
@@ -237,7 +619,7 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 				Lab.SlopeDegrees(Lead.Position), Lead.ActualSpeed * 0.01f), W * 0.5f, 59 * U, 16 * U, Paper, true, 580 * U);
 		}
 	}
-	if (!Preset.SlopeSamples.IsEmpty())
+	if (!bTactics && !Preset.SlopeSamples.IsEmpty())
 	{
 		const FVector2f Probe(Preset.SlopeSamples[0]);
 		const bool bClimb = Lab.CanClimb(Probe);
@@ -251,10 +633,17 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 	const FString Legend = View.bPending ? TEXT("流场待刷新，仅显示禁行格")
 		: View.March ? TEXT("箭头 集结流场    青线 槽位路线") : TEXT("箭头 交战流场");
 	FString Hint = bFlow ? TEXT("F3    红格 禁行     黄格 无路     圆环 净空    ") + Legend
-		: TEXT("点击场地改目标    ·    滚轮缩放    ·    金圈提示推挤    ·    点击门标记切换通行");
+		: TEXT("右键移动    ·    滚轮缩放    ·    金圈提示推挤    ·    点击门标记切换通行");
 	FIntPoint Cell;
 	float PointerX, PointerY;
+	if (bTactics && !bFlow)
+	{
+		Hint = TEXT("金标 领袖    青框 槽位    红线 索敌    ·    点右上角能力禁用或恢复    ·    ");
+		Hint += !bCanAdjust ? TEXT("R 重置") : !bDeployment ? TEXT("右键整队移动，到位后自主交战")
+			: bAutoCombat ? TEXT("右键整队移动，接敌自动开战") : TEXT("右键整队移动，回车开战");
+	}
 	if (Player->GetMousePosition(PointerX, PointerY) && PointerY > 82 * U && PointerY < Top
+		&& (!bTactics || !Player->ShowInspector() || PointerX < W - WSFMarchSandbox::InspectorWidth * U)
 		&& Player->ResolveCell(FVector2D(PointerX, PointerY), Cell))
 	{
 		using namespace WSFSandboxNavigation;
@@ -264,40 +653,43 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 			: State == ECellState::Blocked ? TEXT("禁行") : State == ECellState::Unknown ? TEXT("等待流场") : TEXT("可站立，无路可达");
 		Hint = FString::Printf(TEXT("格 (%d, %d)    %s ×%.1f    高 %.1f m    坡 %.0f°    %s    |    %s"),
 			Cell.X, Cell.Y, *Lab.GroundName(Cell), Lab.GroundCost(Cell), Field.GetCell(Cell).BaseHeight * 0.01f,
-			Lab.SlopeDegrees(Field.CellToWorldCenter(Cell.X, Cell.Y)), *Cost, bFlow ? *Legend : TEXT("滚轮缩放    金圈 推挤"));
+			Lab.SlopeDegrees(Field.CellToWorldCenter(Cell.X, Cell.Y)), *Cost, bFlow ? *Legend : TEXT("右键移动    滚轮缩放    金圈 推挤"));
 	}
-	Label(Hint, 24 * U, Top + 21 * U, 15 * U, Muted, false, W - 270 * U);
-	Label(TEXT("切换兵种或参数会重新部署"), W - 226 * U, Top + 21 * U, 15 * U, Muted);
+	Label(TEXT("WASD 平移    ·    ") + Hint, 24 * U, Top + 21 * U, 15 * U, Muted, false, W - 270 * U);
+	Label(TEXT("改人数、兵种或参数会重开"), W - 226 * U, Top + 21 * U, 15 * U, Muted);
 
 	const auto& Gates = Scene.GetGates();
-	const int32 QuickGates = FMath::Min(Gates.Num(), 9);
+	const int32 QuickGates = bDeployment ? FMath::Min(Gates.Num(), 9) : 0;
 	const int32 CostIndex = Preset.CostPaletteIndex;
 	const bool bWithCost = View.Costs.PaletteTraversalCosts.IsValidIndex(CostIndex);
 	const float Gap = 7 * U;
 	const float Left = 22 * U;
 	int32 Col = 0;
-	using WSFMarchSandbox::EAction;
-	auto Button = [&](EAction Action, int32 Row, const FString& Text, FLinearColor Tint, int32 Gate = INDEX_NONE)
+	const int32 LowerColumns = (bTactics ? 7 : 4) + !Gates.IsEmpty() + bWithCost;
+	auto Button = [&](EAction Action, int32 Row, const FString& Text, FLinearColor Tint, int32 Gate = INDEX_NONE, bool bEnabled = true)
 	{
-		const int32 Columns = Row == 0 ? 5 + QuickGates : 4 + !Gates.IsEmpty() + bWithCost;
+		const int32 Columns = Row == 0 ? 5 + QuickGates + (bTactics ? 2 : 0) : LowerColumns;
 		const float Width = (W - 2 * Left + Gap) / Columns - Gap;
 		const float X = Left + Col++ * (Width + Gap);
 		const float Y = Top + (40 + Row * 47) * U;
 		const float Height = 39 * U;
-		const bool bAccent = Action == EAction::March;
+		const bool bAccent = bEnabled && Action == EAction::March;
 		const FName Id = Gate >= 0 ? FName(*FString::Printf(TEXT("Quick%d"), Gate))
 			: FName(*FString::FromInt(1 + static_cast<int32>(Action)));
-		AddHitBox(FVector2D(X, Y), FVector2D(Width, Height), Id, true, 10);
+		if (bEnabled)
+		{
+			AddHitBox(FVector2D(X, Y), FVector2D(Width, Height), Id, true, 10);
+		}
 		float MouseX, MouseY;
-		const bool bHover = PlayerOwner->GetMousePosition(MouseX, MouseY)
+		const bool bHover = bEnabled && PlayerOwner->GetMousePosition(MouseX, MouseY)
 			&& MouseX >= X && MouseX < X + Width && MouseY >= Y && MouseY < Y + Height;
 		DrawRect(bAccent ? Jade : bHover ? FLinearColor(0.07f, 0.15f, 0.19f) : Tile, X, Y, Width, Height);
-		Label(Text, X + Width * 0.5f, Y + Height * 0.5f, 17 * U, bAccent ? Ink : Tint, true, Width - 8 * U);
+		Label(Text, X + Width * 0.5f, Y + Height * 0.5f, 17 * U, bAccent ? Ink : bEnabled ? Tint : Muted, true, Width - 8 * U);
 	};
 
-	const bool bArrived = Progress.Status == EWSFMarchStatus::Arrived && Player->AwaitingDestination();
-	Button(EAction::March, 0, bArrived ? TEXT("已到达  请改目标")
-		: Lab.Battle.IsBattlePaused() ? TEXT("空格  行军") : TEXT("空格  暂停"), Paper);
+	Button(EAction::March, 0, bFinished ? TEXT("战斗结束")
+		: !Lab.Battle.IsBattlePaused() ? TEXT("空格  暂停") : bDeployment ? TEXT("空格  行军") : TEXT("空格  继续"),
+		Paper, INDEX_NONE, !bFinished);
 	for (int32 I = 0; I < QuickGates; ++I)
 	{
 		const auto& Gate = Gates[I];
@@ -306,19 +698,48 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 			Gate.bClosed ? TEXT("开") : TEXT("关"), *Name), Paper, I);
 	}
 	Button(EAction::Flow, 0, bFlow ? TEXT("F3  隐藏流场") : TEXT("F3  查看流场"), bFlow ? Jade : Paper);
-	Button(EAction::Step, 0, TEXT("N  单步"), bArrived ? Muted : Paper);
+	Button(EAction::Step, 0, TEXT("N  单步"), Paper, INDEX_NONE, !bFinished);
 	Button(EAction::Speed, 0, FString::Printf(TEXT("V  %.1f 倍速"), Lab.Battle.GetUserBattleTimeScale()), Paper);
 	Button(EAction::Reset, 0, TEXT("R  重置"), Gold);
+	if (bTactics)
+	{
+		Button(EAction::Focus, 0, Player->IsTracking() ? TEXT("H  恢复全景") : TEXT("H  跟拍编队"), Jade);
+		Button(EAction::Inspect, 0, Player->ShowInspector() ? TEXT("Q  收起调试") : TEXT("Q  查看队伍"), Jade);
+	}
 
+	if (bCanAdjust && Preset.bAllowMarch)
+	{
+		AddHitBox(FVector2D(0, 82 * U), FVector2D(W, Top - 82 * U), TEXT("Field"), true);
+	}
 	Col = 0;
-	Button(EAction::Troop, 1, FString::Printf(TEXT("T  切换兵种  ·  %s"), *Lab.TroopLabel(Scene.GetTroopName())), Jade);
+	if (bTactics)
+	{
+		const auto* Layout = Scene.GetFormationProfile(Primary);
+		const FString LayoutName = Layout ? (Layout->DisplayName.IsEmpty() ? Layout->GetName() : Layout->DisplayName.ToString())
+			: TEXT("未配置");
+		const bool bActive = Focus && bCanAdjust;
+		const bool bLeader = Focus && (Focus->Leader == EWSFLeaderState::Active || Focus->Leader == EWSFLeaderState::Separated);
+		Button(EAction::Formation, 1, TEXT("F  ") + LayoutName, Jade,
+			INDEX_NONE, bActive && !Preset.FormationChoices.IsEmpty());
+		Button(EAction::ToggleLeader, 1, bLeader ? TEXT("L  卸任领袖") : TEXT("L  任命领袖"), Gold, INDEX_NONE, bActive);
+		Button(EAction::NextLeader, 1, TEXT("K  轮换领袖"), Paper, INDEX_NONE, bActive && (!bLeader || Team.Members.Num() > 1));
+		const bool bSwitch = Capabilities.IsValidIndex(FirstCapability);
+		const bool bRestore = bSwitch && Player->IsSuppressed(Capabilities[FirstCapability].Tag);
+		const FString Toggle = bSwitch ? FString::Printf(TEXT("J  %s%s"), bRestore ? TEXT("恢复") : TEXT("禁用"),
+			Capabilities[FirstCapability].Name) : TEXT("暂无能力");
+		Button(EAction::Capability, 1, Toggle, bRestore ? Coral : Paper, INDEX_NONE, bActive && bSwitch);
+	}
+	else
+	{
+		Button(EAction::Troop, 1, FString::Printf(TEXT("T  切换兵种  ·  %s"), *Lab.TroopLabel(Scene.GetTroopName())), Jade);
+	}
 	Button(EAction::Radius, 1, FString::Printf(TEXT("B  半径 %.0f cm"), View.Body.Radius), Options.CollisionRadius >= 0 ? Gold : Paper);
-	const FString Slope = View.Body.MaxClimbHeightDelta < 0 ? TEXT("S  爬坡不限")
-		: FString::Printf(TEXT("S  爬坡上限 %.0f°"), FMath::RadiansToDegrees(FMath::Atan(View.Body.MaxClimbHeightDelta / Field.CellSize)));
+	const FString Slope = View.Body.MaxClimbHeightDelta < 0 ? TEXT("X  爬坡不限")
+		: FString::Printf(TEXT("X  爬坡上限 %.0f°"), FMath::RadiansToDegrees(FMath::Atan(View.Body.MaxClimbHeightDelta / Field.CellSize)));
 	Button(EAction::Slope, 1, Slope, Options.MaxSlopeDegrees >= 0 ? Gold : Paper);
 	if (!Gates.IsEmpty())
 	{
-		Button(EAction::Narrow, 1, FString::Printf(TEXT("W  门宽 %.1f m"), Gates[0].Width * 0.01f), Options.GateWidth >= 0 ? Gold : Paper);
+		Button(EAction::Narrow, 1, FString::Printf(TEXT("E  门宽 %.1f m"), Gates[0].Width * 0.01f), Options.GateWidth >= 0 ? Gold : Paper);
 	}
 	if (bWithCost)
 	{
@@ -327,7 +748,6 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 	}
 	Button(EAction::Ground, 1, Options.bUniformCost ? TEXT("G  统一代价 ×1") : TEXT("G  地表代价开启"),
 		Options.bUniformCost ? Gold : Paper);
-	AddHitBox(FVector2D(0, 82 * U), FVector2D(W, Top - 82 * U), TEXT("Field"), true);
 }
 
 void AWSFMarchSandboxHUD::DrawHUD()
@@ -338,7 +758,7 @@ void AWSFMarchSandboxHUD::DrawHUD()
 	{
 		return;
 	}
-	Scale = FMath::Min(Canvas->SizeX / 1280.0f, Canvas->SizeY / 720.0f);
+	Scale = WSFMarchSandbox::ViewScale(Canvas->SizeX, Canvas->SizeY);
 	const auto* Player = Cast<AWSFMarchSandboxController>(PlayerOwner);
 	const auto* Scene = Player ? Player->GetScenario() : nullptr;
 	if (!Scene || !Scene->IsReady())
@@ -348,8 +768,12 @@ void AWSFMarchSandboxHUD::DrawHUD()
 			Coral, true, Canvas->SizeX * 0.95f);
 		return;
 	}
-	const WSFMarchSandbox::FReadout Readout(*Scene);
+	const WSFMarchSandbox::FReadout Readout(*Scene, Player->GetObservedMember());
 	DrawField(Readout, Player->ShowFlow());
+	if (Player->ShowInspector() && Readout.Tactics.Profile)
+	{
+		DrawInspector(Readout);
+	}
 	DrawPanel(Readout, Player->ShowFlow());
 }
 
@@ -366,19 +790,33 @@ void AWSFMarchSandboxHUD::NotifyHitBoxClick(FName BoxName)
 		TroopPage = (TroopPage + (BoxName == TEXT("NextPage") ? 1 : PageCount - 1)) % PageCount;
 		return;
 	}
-	if (BoxName == TEXT("Field"))
+	// 左键只操作面板和门。地面由控制器单独处理右键，避免一次点击同时触发两条输入路径。
+	if (BoxName == TEXT("PreviousMembers") || BoxName == TEXT("NextMembers"))
 	{
-		float X, Y;
-		if (Player->GetMousePosition(X, Y))
-		{
-			Player->PickDestination(FVector2D(X, Y));
-		}
+		MemberPage = (MemberPage + (BoxName == TEXT("NextMembers") ? 1 : MemberPageCount - 1)) % MemberPageCount;
+		return;
+	}
+	if (BoxName == TEXT("CollapseInspector"))
+	{
+		Player->ExecuteAction(EAction::Inspect);
+		return;
+	}
+	if (BoxName == TEXT("Field") || BoxName == TEXT("Inspector"))
+	{
 		return;
 	}
 	FString Id = BoxName.ToString();
 	if (Id.RemoveFromStart(TEXT("Gate")) || Id.RemoveFromStart(TEXT("Quick")))
 	{
 		Player->ExecuteAction(EAction::ToggleGate, FCString::Atoi(*Id));
+	}
+	else if (Id.RemoveFromStart(TEXT("Member")))
+	{
+		Player->ExecuteAction(EAction::Observe, FCString::Atoi(*Id));
+	}
+	else if (Id.RemoveFromStart(TEXT("Ability")))
+	{
+		Player->ExecuteAction(EAction::Capability, FCString::Atoi(*Id));
 	}
 	else if (Id.RemoveFromStart(TEXT("Troop")))
 	{
@@ -387,7 +825,7 @@ void AWSFMarchSandboxHUD::NotifyHitBoxClick(FName BoxName)
 	else
 	{
 		const int32 Value = FCString::Atoi(*Id) - 1;
-		if (Value >= 0 && Value <= static_cast<int32>(EAction::Speed))
+		if (Value >= 0 && Value <= static_cast<int32>(EAction::Combat))
 		{
 			Player->ExecuteAction(static_cast<EAction>(Value));
 		}

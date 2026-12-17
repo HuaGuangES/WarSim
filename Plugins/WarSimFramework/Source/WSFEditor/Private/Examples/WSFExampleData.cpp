@@ -3,6 +3,7 @@
 #include "Examples/WSFExampleBuilder.h"
 
 #include "Animation/AnimBlueprint.h"
+#include "Behavior/WSFBehaviorProfile.h"
 #include "Data/WSFHeroTypes.h"
 #include "Data/WSFTroopTypes.h"
 #include "Elements/WSFElementReactionMatrix.h"
@@ -90,6 +91,21 @@ namespace WSFExamples
 	static bool BuildTroops(UDataTable& Troops)
 	{
 		using namespace WSFTags;
+		// 行为与兵种表一起生产。多个兵种可以引用同一份规则，场景只负责决定编制和阵型。
+		auto* Escort = Create<UWSFBehaviorProfile>(TEXT("Examples/Data/Tactics/DA_Behavior_Escort"));
+		auto* Assault = Create<UWSFBehaviorProfile>(TEXT("Examples/Data/Tactics/DA_Behavior_Assault"));
+		auto* Ranged = Create<UWSFBehaviorProfile>(TEXT("Examples/Data/Tactics/DA_Behavior_Ranged"));
+		if (!Escort || !Assault || !Ranged)
+		{
+			return false;
+		}
+		Escort->SetupEscort();
+		Assault->SetupAssault();
+		Ranged->SetupRanged();
+		if (!Save(Escort) || !Save(Assault) || !Save(Ranged))
+		{
+			return false;
+		}
 		Troops.RowStruct = FWSFTroopTableRow::StaticStruct();
 		auto AddTroop = [&Troops](const TCHAR* Name, FWSFTroopTableRow& Row)
 		{
@@ -109,12 +125,16 @@ namespace WSFExamples
 		};
 
 		FWSFTroopTableRow Infantry;
+		Infantry.BehaviorProfile = Escort;
 		Infantry.DisplayName = LOCTEXT("Infantry", "步兵");
 		Infantry.TroopCategoryTag = Troop::Infantry;
 		Infantry.MaxWalkableSlopeDegrees = 40.0f;
 		Infantry.bCarriesTorchAtNight = true;
+		// 步兵额外具备举盾能力，卫队、弓手和骑兵沿用长枪、弹道与骑乘属性提供的默认能力。
+		Infantry.Capabilities.AddTag(Capability::Shield);
 
 		FWSFTroopTableRow Guard;
+		Guard.BehaviorProfile = Escort;
 		Guard.DisplayName = LOCTEXT("Guard", "卫队");
 		Guard.TroopCategoryTag = Troop::Spear;
 		Guard.MaxHealth = 135.0f;
@@ -125,6 +145,7 @@ namespace WSFExamples
 		Guard.CounterBonusTargets.AddTag(Troop::Cavalry);
 
 		FWSFTroopTableRow Archer;
+		Archer.BehaviorProfile = Ranged;
 		Archer.DisplayName = LOCTEXT("Archer", "弓手");
 		Archer.TroopCategoryTag = Troop::Ranged;
 		Archer.MaxHealth = 75.0f;
@@ -135,6 +156,7 @@ namespace WSFExamples
 		Archer.MaxWalkableSlopeDegrees = 40.0f;
 
 		FWSFTroopTableRow Cavalry;
+		Cavalry.BehaviorProfile = Assault;
 		Cavalry.DisplayName = LOCTEXT("Cavalry", "骑兵");
 		Cavalry.TroopCategoryTag = Troop::Cavalry;
 		Cavalry.bIsMountedCavalry = true;
@@ -148,8 +170,23 @@ namespace WSFExamples
 		Cavalry.FormationSlotSpacing = 210.0f;
 		Cavalry.DefaultSquadSize = 30;
 
+		// 木傀儡只用于交互测试。保留寻敌、普通近战、受击与士气结算，使用独立表行和表现，
+		// 以低频轻击和高耐久延长观察时间，不借用玩家兵种的装备或改变通用战斗规则。
+		FWSFTroopTableRow WoodenDummy;
+		WoodenDummy.BehaviorProfile = Escort;
+		WoodenDummy.DisplayName = LOCTEXT("WoodenDummy", "木傀儡");
+		WoodenDummy.TroopCategoryTag = Troop::Infantry;
+		WoodenDummy.MaxWalkableSlopeDegrees = 40.0f;
+		WoodenDummy.MaxHealth = 3000.0f;
+		WoodenDummy.BaseMorale = 1000.0f;
+		WoodenDummy.UnitMass = 165.0f;
+		WoodenDummy.MoveSpeed = 310.0f;
+		WoodenDummy.AttackDamage = 1.0f;
+		WoodenDummy.AttackInterval = 3.5f;
+
 		return AddTroop(TEXT("Infantry"), Infantry) && AddTroop(TEXT("Guard"), Guard)
-			&& AddTroop(TEXT("Archer"), Archer) && AddTroop(TEXT("Cavalry"), Cavalry);
+			&& AddTroop(TEXT("Archer"), Archer) && AddTroop(TEXT("Cavalry"), Cavalry)
+			&& AddTroop(TEXT("WoodenDummy"), WoodenDummy);
 	}
 
 	/** 初始技能顺序即仿真槽位顺序。技能标识沿用主资产名，不在编辑器模块注册运行时标签。 */

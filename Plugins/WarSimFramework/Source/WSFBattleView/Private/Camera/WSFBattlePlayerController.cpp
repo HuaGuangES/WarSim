@@ -201,7 +201,11 @@ void AWSFBattlePlayerController::PlayerTick(float DeltaTime)
 			BattlePawn->AddBroadsidePanInput(RightPan, UpPan);
 		}
 
-		if (bIsDragPanning)
+		if (PendingMarchClick.IsSet() && (!IsInputKeyDown(EKeys::RightMouseButton) || !IsMarchClick()))
+		{
+			PendingMarchClick.Reset();
+		}
+		if (bIsDragPanning && !PendingMarchClick.IsSet())
 		{
 			if (!IsInputKeyDown(EKeys::MiddleMouseButton) && !IsInputKeyDown(EKeys::RightMouseButton))
 			{
@@ -424,7 +428,8 @@ bool AWSFBattlePlayerController::SubmitDeploymentTarget(FVector2f GroundPos2D)
 	}
 
 	auto& Sim = Subsystem->GetSimulation();
-	if (Sim.GetPhase() != EWSFBattlePhase::PreBattleDeployment
+	if ((Sim.GetPhase() != EWSFBattlePhase::PreBattleDeployment
+			&& !(bDeploymentMarchEnabled && Sim.GetPhase() == EWSFBattlePhase::CombatActive))
 		|| !Sim.GetSquads().ContainsByPredicate([this, &Sim](const FWSFSquadRuntime& Squad)
 		{
 			return Squad.SquadId == SelectedSquadId && Squad.FactionId == Sim.GetLeftFactionId() && Squad.AliveCount > 0;
@@ -517,8 +522,8 @@ void AWSFBattlePlayerController::HandleLeftMousePressed()
 		}
 	}
 
-	// 布阵时优先选中点击的友军，空地点选按场景设置提交部署或行军。
-	if (Sim.GetPhase() == EWSFBattlePhase::PreBattleDeployment)
+	// 未启用行军时保留原有的左键即时布阵。启用后左键仅选军，移动统一由右键发出。
+	if (!bDeploymentMarchEnabled && Sim.GetPhase() == EWSFBattlePhase::PreBattleDeployment)
 	{
 		constexpr float DirectSelectRadiusSq = 280.0f * 280.0f;
 		if (NearestPlayerSquadId.IsValid() && NearestDistSq <= DirectSelectRadiusSq && NearestPlayerSquadId != SelectedSquadId)
@@ -528,9 +533,8 @@ void AWSFBattlePlayerController::HandleLeftMousePressed()
 		}
 
 		EnsureDefaultSelectedSquad();
-		if (SelectedSquadId.IsValid() && (SubmitDeploymentTarget(GroundPos2D) || bDeploymentMarchEnabled))
+		if (SelectedSquadId.IsValid() && SubmitDeploymentTarget(GroundPos2D))
 		{
-			// 行军目标被拒绝时保持原选择与原军令，不误选落点附近的军团。
 			return;
 		}
 
@@ -541,26 +545,59 @@ void AWSFBattlePlayerController::HandleLeftMousePressed()
 		return;
 	}
 
-	// 交战期间仅切换查看对象，不下达局部移动指令。
+	// 点击空地不清除当前选军，便于连续改令。
 	if (NearestPlayerSquadId.IsValid() && NearestDistSq <= 420.0f * 420.0f)
 	{
 		SelectedSquadId = NearestPlayerSquadId;
 	}
 }
 
+bool AWSFBattlePlayerController::IsMarchClick() const
+{
+	FVector2D Screen;
+	return PendingMarchClick.IsSet() && GetMousePosition(Screen.X, Screen.Y)
+		&& FVector2D::DistSquared(Screen, PendingMarchClick.GetValue()) <= 25.0;
+}
+
 void AWSFBattlePlayerController::HandleRightMousePressed()
 {
+	PendingMarchClick.Reset();
 	if (bIsSkillAiming)
 	{
 		CancelSkillAiming();
 		return;
 	}
 
+	// 右键按下时记录抓地锚点，移动超过五像素后才拖动镜头。瞄准取消和中键拖动都不发令。
 	HandleMiddleMousePressed();
+	FVector2D Screen;
+	if (bDeploymentMarchEnabled && !IsInputKeyDown(EKeys::MiddleMouseButton) && bIsDragPanning
+		&& GetMousePosition(Screen.X, Screen.Y))
+	{
+		PendingMarchClick = Screen;
+	}
 }
 
 void AWSFBattlePlayerController::HandleRightMouseReleased()
 {
+	const bool bSubmit = bDeploymentMarchEnabled && !bIsSkillAiming && !IsInputKeyDown(EKeys::MiddleMouseButton)
+		&& IsMarchClick();
+	PendingMarchClick.Reset();
+	if (bSubmit)
+	{
+		FVector2f Point;
+		FVector Hit;
+		auto* Battle = GetBattleSubsystem();
+		if (Battle && TraceCursorToBattleGround(Point, Hit))
+		{
+			EnsureDefaultSelectedSquad();
+			const uint64 Session = Battle->GetSessionRevision();
+			if (SubmitDeploymentTarget(Point) && Battle->IsBattleActive() && Battle->GetSessionRevision() == Session)
+			{
+				Battle->SetBattlePaused(false);
+			}
+		}
+	}
 	if (!IsInputKeyDown(EKeys::MiddleMouseButton))
 	{
 		bIsDragPanning = false;
@@ -569,6 +606,7 @@ void AWSFBattlePlayerController::HandleRightMouseReleased()
 
 void AWSFBattlePlayerController::HandleMiddleMousePressed()
 {
+	PendingMarchClick.Reset();
 	FVector2f Ground2D = FVector2f::ZeroVector;
 	FVector Ground3D = FVector::ZeroVector;
 	if (TraceCursorToBattleGround(Ground2D, Ground3D))

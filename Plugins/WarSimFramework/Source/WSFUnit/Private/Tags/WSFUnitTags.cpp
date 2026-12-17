@@ -14,6 +14,20 @@ namespace WSFTags::MoveType
 	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Siege,    "WSF.MoveType.Siege",    "重型攻城器械移动介质：大体积低转向，受斜坡与窄口通行半径严格约束");
 }
 
+namespace WSFTags::Capability
+{
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Move, "WSF.Capability.Movement.Move", "主动移动");
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Turn, "WSF.Capability.Movement.Turn", "转向");
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Target, "WSF.Capability.Targeting.Select", "选择目标");
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Follow, "WSF.Capability.Movement.Follow", "跟随与返回阵型槽位");
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Melee, "WSF.Capability.Combat.Melee", "近战攻击");
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Ranged, "WSF.Capability.Combat.Ranged", "远程攻击");
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(MovingFire, "WSF.Capability.Combat.MovingFire", "移动射击，需同时具备远程攻击能力");
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Charge, "WSF.Capability.Movement.Charge", "冲锋接敌");
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Brace, "WSF.Capability.Defense.Brace", "驻定架枪");
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Shield, "WSF.Capability.Defense.RaiseShield", "举盾防御");
+}
+
 namespace WSFTags::Troop
 {
 	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Infantry, "WSF.Troop.Infantry", "常规近战步兵（刀盾/重甲步兵）");

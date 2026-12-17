@@ -13,7 +13,7 @@ class UWSFSkillDataAsset;
 
 DECLARE_MULTICAST_DELEGATE(FOnWSFRequestRestartScenario);
 
-/** 场景入口接管布阵行军，返回本次军令是否受理。坐标使用战场的世界平面厘米值。 */
+/** 场景入口接管整队行军，返回本次军令是否受理。坐标使用战场的世界平面厘米值。 */
 DECLARE_DELEGATE_RetVal_TwoParams(bool, FWSFSubmitScenarioMarch, FWSFSquadId, FVector2D);
 
 /**
@@ -59,7 +59,7 @@ public:
 	/** 从视口像素坐标拾取，鼠标和自定义输入使用相同的遮挡规则。 */
 	bool TraceScreenToBattleGround(FVector2D Screen, FVector2f& OutWorldPos2D, FVector& OutWorldPos3D) const;
 
-	/** 仅影响布阵阶段的空地点选。默认瞬时部署，开启后提交整队行军，交战时仍只允许宏观军令。 */
+	/** 默认左键即时布阵。开启后左键选军，右键在布阵和交战时下达整队行军指令。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle|Control")
 	void SetDeploymentMarchEnabled(bool bEnabled) { bDeploymentMarchEnabled = bEnabled; }
 
@@ -166,6 +166,10 @@ private:
 	FVector AimWorldPos3D = FVector::ZeroVector;
 
 	bool bIsDragPanning = false;
+
+	/** 右键超过拖动阈值后清除候选，即使拖回原位也不在松手时补发军令。 */
+	TOptional<FVector2D> PendingMarchClick;
+	bool IsMarchClick() const;
 	float DragReferencePlaneZ = 0.0f;
 	FVector DragAnchor = FVector::ZeroVector;
 };

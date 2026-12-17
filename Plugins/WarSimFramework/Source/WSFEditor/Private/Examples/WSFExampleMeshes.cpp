@@ -272,7 +272,7 @@ namespace WSFExamples
 				return false;
 			}
 		}
-		for (const FString Name : { TEXT("Infantry"), TEXT("Guard"), TEXT("Archer"), TEXT("Cavalry"), TEXT("Mount"), TEXT("Hero") })
+		for (const FString Name : { TEXT("Infantry"), TEXT("Guard"), TEXT("Archer"), TEXT("Cavalry"), TEXT("WoodenDummy"), TEXT("Mount"), TEXT("Hero") })
 		{
 			if (!BuildOne(Input / TEXT("Figures"), TEXT("Units"), Name, Name != TEXT("Mount") && Name != TEXT("Hero")))
 			{

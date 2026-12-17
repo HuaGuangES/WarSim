@@ -5,6 +5,7 @@
 #include "Battle/WSFBattleScenario.h"
 #include "Data/WSFTroopTypes.h"
 #include "Debug/WSFSandboxNavigation.h"
+#include "Tags/WSFUnitTags.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "WSFBattleWorldSubsystem.h"
 
@@ -14,18 +15,140 @@
  */
 namespace WSFMarchSandbox
 {
+	/** 仅给内置战斗动作提供中文短名。是否显示及能否开关，以战局对当前成员的实际授权为准。 */
+	struct FCapability
+	{
+		FGameplayTag Tag;
+		const TCHAR* Name;
+	};
+
+	/** 调整人数从开局编制算起，伤亡和撤离不能悄悄改变下一局的对照条件。 */
+	inline int32 InitialMemberCount(const AWSFBattleScenario& Scene)
+	{
+		const auto Id = Scene.GetPrimarySquad();
+		const auto& Squads = Scene.GetBattle()->GetSimulation().GetSquads();
+		const auto* Squad = Squads.FindByPredicate([Id](const auto& Item) { return Item.SquadId == Id; });
+		return Squad ? Squad->InitialCount : 0;
+	}
+
+	inline TConstArrayView<FCapability> CombatCapabilities()
+	{
+		using namespace WSFTags::Capability;
+		static const FCapability Choices[] = {
+			{ MovingFire, TEXT("移动射击") }, { Ranged, TEXT("射击") }, { Charge, TEXT("冲锋") },
+			{ Brace, TEXT("架枪") }, { Shield, TEXT("举盾") }, { Melee, TEXT("近战") }
+		};
+		return MakeArrayView(Choices);
+	}
+
+	/**
+	 * 从主军团收集在场成员与其本次命中规则。成员号始终使用编制下标，不能把伤亡后紧凑的显示序号传给战局。
+	 * 主面板优先观察普通士兵，便于换帅时对照跟随、独立行动及索敌。全队只有领袖时仍能观察本人。
+	 */
+	struct FTacticalView
+	{
+		const FWSFSquadRuntime* Squad = nullptr;
+		const UWSFBehaviorProfile* Profile = nullptr;
+		TArray<FWSFTacticalStatus, TInlineAllocator<8>> Members;
+		int32 Leader = INDEX_NONE;
+		int32 Observer = INDEX_NONE;
+
+		explicit FTacticalView(const AWSFBattleScenario& Scene, int32 ObservedMember = INDEX_NONE)
+		{
+			const auto Id = Scene.GetPrimarySquad();
+			Profile = Scene.GetBehaviorProfile(Id);
+			if (!Profile)
+			{
+				return;
+			}
+			const auto& Sim = Scene.GetBattle()->GetSimulation();
+			Squad = Sim.GetSquads().FindByPredicate([Id](const auto& Item) { return Item.SquadId == Id; });
+			if (!Squad)
+			{
+				return;
+			}
+			const auto& Units = Sim.GetUnits();
+			Members.Reserve(Squad->AliveCount);
+			int32 Requested = INDEX_NONE;
+			for (int32 I = 0; I < Squad->MemberUnitIndices.Num(); ++I)
+			{
+				const int32 Unit = Squad->MemberUnitIndices[I];
+				FWSFTacticalStatus Status;
+				if (!Units.bAlive[Unit] || !Scene.GetTacticalStatus(Id, I, Status))
+				{
+					continue;
+				}
+				const int32 At = Members.Add(Status);
+				if (I == ObservedMember)
+				{
+					Requested = At;
+				}
+				if (Status.bLeaderSelf)
+				{
+					Leader = At;
+				}
+				if (Observer == INDEX_NONE || (!Status.bLeaderSelf && Members[Observer].bLeaderSelf))
+				{
+					Observer = At;
+				}
+			}
+			if (Requested != INDEX_NONE)
+			{
+				Observer = Requested;
+			}
+		}
+
+		const FWSFTacticalStatus* Focus() const
+		{
+			return Members.IsValidIndex(Observer) ? &Members[Observer] : nullptr;
+		}
+
+		int32 NextLeader() const
+		{
+			return Members.IsEmpty() ? INDEX_NONE : Members[(Leader + 1) % Members.Num()].Member;
+		}
+
+		FString LeaderLabel() const
+		{
+			if (!Focus())
+			{
+				return TEXT("无人留场");
+			}
+			switch (Focus()->Leader)
+			{
+			case EWSFLeaderState::Unassigned: return TEXT("无领袖");
+			case EWSFLeaderState::Fallen: return TEXT("领袖阵亡");
+			case EWSFLeaderState::Separated: return TEXT("领袖失联");
+			default:
+				return Leader == INDEX_NONE ? TEXT("外队领袖")
+					: FString::Printf(TEXT("领袖 %d 号"), Members[Leader].Member + 1);
+			}
+		}
+
+		/** 区分求值时给出的意图和本步实际动作，尤其是战中收到整队行军令期间。 */
+		FString IntentLabel() const;
+		FString ExecutionLabel() const;
+		static FString ExecutionLabel(const FWSFTacticalStatus& Status);
+
+		/** 从原始条件表和上次决策命中序号读取，显示层不再次调用条件处理器。 */
+		FString ConditionLabel() const;
+		void DescribeConditions(FString& All, FString& Any) const;
+	};
+
 	struct FReadout
 	{
 		const AWSFBattleScenario& Scenario;
 		const UWSFBattleWorldSubsystem& Battle;
 		const FWSFBattleField25D& Field;
 		WSFSandboxNavigation::FFlowView Navigation;
+		FTacticalView Tactics;
 
-		explicit FReadout(const AWSFBattleScenario& InScenario)
+		explicit FReadout(const AWSFBattleScenario& InScenario, int32 ObservedMember = INDEX_NONE)
 			: Scenario(InScenario)
 			, Battle(*InScenario.GetBattle())
 			, Field(Battle.GetSimulation().GetBattleField())
 			, Navigation(Battle.GetSimulation(), InScenario.GetPrimarySquad())
+			, Tactics(InScenario, ObservedMember)
 		{
 		}
 

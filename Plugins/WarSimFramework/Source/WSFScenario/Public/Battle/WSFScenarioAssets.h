@@ -6,6 +6,7 @@
 #include "BattleField/WSFBattleField25D.h"
 #include "Engine/DataAsset.h"
 #include "Engine/DataTable.h"
+#include "Organization/WSFGroupDefinition.h"
 #include "WSFBattleContracts.h"
 #include "WSFScenarioAssets.generated.h"
 
@@ -25,6 +26,9 @@ struct FWSFScenarioOptions;
 namespace WSFScenarioValidation
 {
 	using FReportIssue = TFunctionRef<void(const TCHAR* Field, const FString& Reason)>;
+
+	/** 兵种表与剧本共用的战术行为校验。仅当军团编入战术组时强制要求填写行为。 */
+	WSFSCENARIO_API bool CheckBehavior(const FWSFTroopTableRow& Row, bool bRequired, FString& OutError);
 
 	WSFSCENARIO_API void CheckVisual(const UWSFTroopVisualAsset& Visual, FReportIssue Report);
 	WSFSCENARIO_API void CheckVisual(const UWSFHeroVisualAsset& Visual, FReportIssue Report);
@@ -94,6 +98,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
 	int32 RandomSeed = 12345;
 
+	/** 按场景摆放编号装配战术编组。成员行为固定取自兵种行，未编组军团沿用原有行军与作战规则。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Tactics")
+	TArray<TObjectPtr<UWSFGroupDefinition>> Groups;
+
+	/** 阵型可独立于兵种切换，同一份资产可以被多支军团采用。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Tactics")
+	TArray<TObjectPtr<UWSFFormationProfile>> FormationChoices;
+
 	/** 动态地表跟随形变。带 WSF.ScenarioGround 标签的静态地面在此模式下自动隐藏。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Presentation")
 	bool bDynamicTerrain = true;
@@ -109,7 +121,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Interaction")
 	bool bPauseOnArrival = false;
 
-	/** 允许用户通过场景入口发出布阵行军命令。正式交战不开放局部移动。 */
+	/** 配置战术编组时的自动接敌距离（厘米）。正值表示直接行进，主军团接敌后自动开战。
+	 *  填零沿用场景原有的启动暂停设置，由调用方决定开战时机。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Interaction", meta = (ClampMin = "0", Units = "cm"))
+	float TacticalContactDistance = 0.0f;
+
+	/** 布阵和交战时允许整队移动，追击和结算阶段不再受理。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Interaction")
 	bool bAllowMarch = true;
 
@@ -133,8 +150,9 @@ private:
 	/** 运行时只解析本局实际部署的表现，编辑器预检再检查候选列表，避免每次重开加载整表。 */
 	TArray<FName> CollectTroopNames() const;
 	bool ValidateReferences(FString& OutError) const;
-	bool ValidateCandidates(const FWSFScenarioOptions& Settings, FString& OutError) const;
-	bool ValidateTroop(FName Name, const FWSFTroopTableRow& Row, bool bOverrideCost, FString& OutError) const;
+	bool ValidateTactics(TSet<int32>& GroupedSquads, FString& OutError) const;
+	bool ValidateCandidates(const FWSFScenarioOptions& Settings, bool bPrimaryGrouped, FString& OutError) const;
+	bool ValidateTroop(FName Name, const FWSFTroopTableRow& Row, bool bOverrideCost, bool bGrouped, FString& OutError) const;
 	bool ValidateHero(FName Name, const FWSFHeroTableRow& Row, FString& OutError) const;
 };
 
@@ -165,4 +183,8 @@ struct WSFSCENARIO_API FWSFScenarioOptions
 	/** 沿用摆放顺序，调整第一扇门的完整开口宽度，单位为厘米。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
 	float GateWidth = -1;
+
+	/** 主军团的入场人数（含军团内领袖）。-1 沿用摆放对象，正数只覆盖本次部署，不更改同兵种的其他军团。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario", meta = (ClampMin = "-1"))
+	int32 PrimarySquadSize = -1;
 };

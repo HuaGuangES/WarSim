@@ -450,6 +450,47 @@ bool FWSFDeploymentTransitionTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+/** 检查自动接敌的物理边界，以及没有战术编组的普通军团能否在交战中按令行动。 */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFCombatMarchOrderTest,
+	"WarSim.M2.Battle.CombatMarchOrder", WSFDeploymentOrderTests::Flags)
+
+bool FWSFCombatMarchOrderTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFDeploymentOrderTests;
+	FDeployment Scene;
+	Scene.Context.Environment.FixedTimeOfDayNormalized = 0.5f;
+	Scene.Context.ParticipatingSquads[0].DeployOffset2D = FVector2f(-300, 0);
+	Scene.Context.ParticipatingSquads.Add({ Scene.Second, Scene.Context.RightSideFactionId, Scene.RowName, 1, FVector2f(300, 0), 180 });
+	FWSFBattleSimulation Sim;
+	if (!Scene.Initialize(Sim))
+	{
+		return false;
+	}
+	const auto& Field = Sim.GetBattleField();
+	const auto Wall = FWSFObstacleShape25D::MakeGroundRelativeBox(Field, FVector2f::ZeroVector,
+		FVector2f(40, 1250), 0, -100, 300);
+	const auto Handle = Sim.GetObstacleFieldMutable().AddObstacle(Field, Wall);
+	Sim.StepFixedTick(Dt);
+	TestFalse(TEXT("隔墙不触发接敌"), Sim.HasEnemyContact(Scene.First, 800));
+	TestTrue(TEXT("开门"), Sim.SetDeploymentObstacleEnabled(Handle, false));
+	TestFalse(TEXT("距离不足不触发"), Sim.HasEnemyContact(Scene.First, 599));
+	TestTrue(TEXT("通路内按成员实际距离接敌"), Sim.HasEnemyContact(Scene.First, 601));
+	if (!TestTrue(TEXT("交战接受军团目标"), Sim.StartCombat() && Sim.RequestSquadMarch(Scene.First, Scene.Start)))
+	{
+		return false;
+	}
+	for (int32 Step = 0; Step < 15; ++Step)
+	{
+		Sim.StepFixedTick(Dt);
+	}
+	const auto& Units = Sim.GetUnits();
+	TestTrue(TEXT("受令军团后撤，对面仍自主推进"), Units.Pos2D[0].X < -330 && Units.Pos2D[1].X < 270);
+	TestTrue(TEXT("鸣金撤销尚未完成的军令"), Sim.IssueMacroCommand(Scene.Context.LeftSideFactionId,
+		EWSFMacroCommandType::SoundRetreat, true) && !Sim.GetSquadMarch(Scene.First));
+	TestFalse(TEXT("撤退时不能反向改令"), Sim.RequestSquadMarch(Scene.First, Scene.Goal));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFInitialFormationTest,
 	"WarSim.M2.Battle.DeploymentFormation", WSFDeploymentOrderTests::Flags)
 

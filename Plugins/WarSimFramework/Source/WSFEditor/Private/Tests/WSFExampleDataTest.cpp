@@ -4,6 +4,8 @@
 
 #include "Misc/AutomationTest.h"
 
+#include "Behavior/WSFBehaviorProfile.h"
+#include "Data/WSFCapabilities.h"
 #include "Data/WSFHeroTypes.h"
 #include "Data/WSFTroopTypes.h"
 #include "Elements/WSFElementReactionMatrix.h"
@@ -45,7 +47,7 @@ bool FWSFExampleDataTest::RunTest(const FString& Parameters)
 
 	// 校验器允许宿主省略软引用，范例则要求每一行都有真实可用的表现资源。
 	TMap<FName, FWSFTroopTableRow> Rows;
-	for (const TCHAR* Name : { TEXT("Infantry"), TEXT("Guard"), TEXT("Archer"), TEXT("Cavalry") })
+	for (const TCHAR* Name : { TEXT("Infantry"), TEXT("Guard"), TEXT("Archer"), TEXT("Cavalry"), TEXT("WoodenDummy") })
 	{
 		const auto* Row = Troops->FindRow<FWSFTroopTableRow>(FName(Name), TEXT("WSFExamples"));
 		const auto* Visual = Row ? Row->VisualAsset.LoadSynchronous() : nullptr;
@@ -56,6 +58,33 @@ bool FWSFExampleDataTest::RunTest(const FString& Parameters)
 		}
 		Rows.Add(FName(Name), *Row);
 	}
+	// 共享护卫规则不会改变兵种的基础能力，木傀儡没有步兵和卫队的专属装备。
+	const auto* Escort = Load<UWSFBehaviorProfile>(TEXT("Examples/Data/Tactics/DA_Behavior_Escort"));
+	const auto* Assault = Load<UWSFBehaviorProfile>(TEXT("Examples/Data/Tactics/DA_Behavior_Assault"));
+	const auto* Ranged = Load<UWSFBehaviorProfile>(TEXT("Examples/Data/Tactics/DA_Behavior_Ranged"));
+	TestTrue(TEXT("兵种表持有三份共享战术行为"), Escort && Assault && Ranged
+		&& Rows.FindChecked(TEXT("Infantry")).BehaviorProfile.Get() == Escort
+		&& Rows.FindChecked(TEXT("Guard")).BehaviorProfile.Get() == Escort
+		&& Rows.FindChecked(TEXT("WoodenDummy")).BehaviorProfile.Get() == Escort
+		&& Rows.FindChecked(TEXT("Cavalry")).BehaviorProfile.Get() == Assault
+		&& Rows.FindChecked(TEXT("Archer")).BehaviorProfile.Get() == Ranged);
+
+	FWSFCapabilitySet Abilities;
+	const auto& Dummy = Rows.FindChecked(TEXT("WoodenDummy"));
+	Abilities.Initialize(Dummy);
+	TestTrue(TEXT("测试兵种有独立表现，仅使用低频普通近战"), Dummy.VisualAsset != Rows.FindChecked(TEXT("Infantry")).VisualAsset
+		&& Dummy.MaxHealth >= 1000.0f && Dummy.AttackInterval >= 3.0f && Dummy.AttackDamage > 0.0f && Dummy.AttackDamage <= 1.0f
+		&& Abilities.Has(WSFTags::Capability::Melee) && !Abilities.Has(WSFTags::Capability::Shield)
+		&& !Abilities.Has(WSFTags::Capability::Brace) && !Abilities.Has(WSFTags::Capability::Charge));
+	Abilities.Initialize(Rows.FindChecked(TEXT("Infantry")));
+	TestTrue(TEXT("步兵额外拥有举盾能力"), Abilities.Has(WSFTags::Capability::Shield) && !Abilities.Has(WSFTags::Capability::Brace));
+	Abilities.Initialize(Rows.FindChecked(TEXT("Guard")));
+	TestTrue(TEXT("卫队可驻定架枪"), Abilities.Has(WSFTags::Capability::Brace) && !Abilities.Has(WSFTags::Capability::Shield));
+	Abilities.Initialize(Rows.FindChecked(TEXT("Archer")));
+	TestTrue(TEXT("弓手可以远程攻击"), Abilities.Has(WSFTags::Capability::Ranged) && !Abilities.Has(WSFTags::Capability::Charge));
+	Abilities.Initialize(Rows.FindChecked(TEXT("Cavalry")));
+	TestTrue(TEXT("骑兵可发起冲锋"), Abilities.Has(WSFTags::Capability::Charge) && !Abilities.Has(WSFTags::Capability::Ranged));
+
 	const FName Commander(TEXT("Commander"));
 	const auto* Template = Heroes->FindRow<FWSFHeroTableRow>(Commander, TEXT("WSFExamples"));
 	const auto* HeroVisual = Template ? Template->VisualAsset.LoadSynchronous() : nullptr;

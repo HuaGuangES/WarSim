@@ -327,15 +327,31 @@ def navigation():
     b.scenario = {
         "mode": "/Script/WSFSandbox.WSFMarchSandboxMode",
         "title": "01   地形与寻路", "tags": ["WSF.MarchComparison"],
-        "seed": 101, "dynamicTerrain": False, "startPaused": True, "pauseOnArrival": True,
+        "seed": 101, "dynamicTerrain": False, "startPaused": False, "pauseOnArrival": False,
+        "tacticalContactDistance": 800,
         "troops": "Examples/Data/DT_Troops", "heroes": "Examples/Data/DT_Heroes",
         "rules": "Battle/DA_BattleRules", "reactions": "Environment/DA_Reactions",
         "choices": ["Infantry", "Cavalry", "Guard", "Archer"], "costPalette": ridge,
         "terrainSamples": [[-950, -2030], [950, -2030], [820, 475], [1000, 1800]],
         "slopeSamples": [[-820, 475], [-3400, 1620]],
+        # 六人军团翻越高台或绕行北门，在东侧平原自动接敌。测试兵种木傀儡不进入玩家的候选列表。
+        # 编组指定队形和领袖，行为从兵种行读取。玩家换兵种后仍能沿同一条路线对照。
+        "tactics": {
+            "formations": [
+                {"layout": "Ring", "label": "环阵", "spacing": 230, "rowSpacing": 210},
+                {"layout": "Column", "label": "纵队", "spacing": 210, "rowSpacing": 210},
+                {"layout": "Wedge", "label": "楔阵", "spacing": 210, "rowSpacing": 210},
+            ],
+            "groups": [{"leaderSquad": 1, "leaderMember": 0,
+                        "squads": [{"number": 1, "formation": 0}]},
+                       {"leaderSquad": 0, "leaderMember": 0,
+                        "squads": [{"number": 2, "formation": 0}]}],
+        },
         "squads": [{"number": 1, "rightSide": False, "troop": "Infantry", "count": 6, "spacing": 210,
-                    "x": -3600, "y": 0, "yaw": 0, "target": "RallyPoint"}],
-        "targets": [{"key": "RallyPoint", "x": 3600, "y": 0}],
+                    "x": -3600, "y": 0, "yaw": 0, "target": "RallyPoint"},
+                   {"number": 2, "rightSide": True, "troop": "WoodenDummy", "count": 5, "spacing": 210,
+                    "x": 4100, "y": 0, "yaw": 180}],
+        "targets": [{"key": "RallyPoint", "x": 3400, "y": 0}],
         "barriers": [{"number": 1, "x": 0, "y": 0, "yaw": 0, "halfLength": 2450, "halfThickness": 50, "bottomZ": -100,
                       "topZ": 900, "mesh": "Environment/Props/SM_Palisade", "gates": [
                           {"key": "MainGate", "label": "中门", "offset": 0, "width": 500, "closed": False},

@@ -191,7 +191,14 @@ void FWSFBattleSimulation::RefreshDeploymentSlots(FWSFSquadRuntime& Squad)
 		}
 	}
 	Squad.AliveCount = Slot;
-	Squad.RebuildFormationSlots();
+	if (Squad.TacticalGroup != INDEX_NONE)
+	{
+		RebuildTacticalSlots(Squad);
+	}
+	else
+	{
+		Squad.RebuildFormationSlots();
+	}
 	++Squad.DeploymentRevision;
 }
 
@@ -212,7 +219,7 @@ bool FWSFBattleSimulation::SetSquadDeploymentPosition(FWSFSquadId SquadId, FVect
 			break;
 		}
 	}
-	if (TargetSquad == nullptr)
+	if (TargetSquad == nullptr || TargetSquad->TacticalGroup != INDEX_NONE)
 	{
 		return false;
 	}
@@ -442,7 +449,7 @@ bool FWSFBattleSimulation::SetSquadFormation(FWSFSquadId SquadId, EWSFFormationT
 			break;
 		}
 	}
-	if (TargetSquad == nullptr || TargetSquad->bIsRouting || TargetSquad->AliveCount <= 0)
+	if (TargetSquad == nullptr || TargetSquad->TacticalGroup != INDEX_NONE || TargetSquad->bIsRouting || TargetSquad->AliveCount <= 0)
 	{
 		return false;
 	}

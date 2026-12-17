@@ -103,6 +103,78 @@ namespace WSFExamples
 			return true;
 		}
 
+		/** 由布局段生产阵型与战术编组。行为固定取自兵种表，手工制作的场景不经过本入口。 */
+		static bool ReadTactics(const FJsonObject& Data, const FString& Name, UWSFBattleScenarioAsset& Preset)
+		{
+			if (!Data.HasField(TEXT("tactics")))
+			{
+				return true;
+			}
+			const TSharedPtr<FJsonObject>* Tactics = nullptr;
+			const FEntries* Formations = nullptr;
+			const FEntries* Groups = nullptr;
+			if (!Data.TryGetObjectField(TEXT("tactics"), Tactics)
+				|| !(*Tactics)->TryGetArrayField(TEXT("formations"), Formations)
+				|| !(*Tactics)->TryGetArrayField(TEXT("groups"), Groups) || Groups->IsEmpty())
+			{
+				return false;
+			}
+
+			const FString Prefix = TEXT("Examples/Data/Tactics/DA_") + Name;
+			for (const auto& Value : *Formations)
+			{
+				const TSharedPtr<FJsonObject>* Row = nullptr;
+				FString Layout, Label;
+				if (!Value->TryGetObject(Row) || !(*Row)->TryGetStringField(TEXT("layout"), Layout)
+					|| !(*Row)->TryGetStringField(TEXT("label"), Label))
+				{
+					return false;
+				}
+				const int64 Type = StaticEnum<EWSFSlotLayout>()->GetValueByNameString(Layout);
+				auto* Formation = Create<UWSFFormationProfile>(Prefix + FString::Printf(TEXT("_Formation_%d"), Preset.FormationChoices.Num()));
+				if (!Formation || Type < 0 || Type > static_cast<int64>(EWSFSlotLayout::Custom)
+					|| !(*Row)->TryGetNumberField(TEXT("spacing"), Formation->Spacing)
+					|| !(*Row)->TryGetNumberField(TEXT("rowSpacing"), Formation->RowSpacing)
+					|| !ReadSamples(**Row, TEXT("slots"), Formation->CustomSlots))
+				{
+					return false;
+				}
+				(*Row)->TryGetNumberField(TEXT("columns"), Formation->Columns);
+				Formation->Layout = static_cast<EWSFSlotLayout>(Type);
+				Formation->DisplayName = FText::FromString(Label);
+				Preset.FormationChoices.Add(Formation);
+			}
+
+			for (const auto& Value : *Groups)
+			{
+				const TSharedPtr<FJsonObject>* Row = nullptr;
+				const FEntries* Squads = nullptr;
+				auto* Group = Create<UWSFGroupDefinition>(Prefix + FString::Printf(TEXT("_Group_%d"), Preset.Groups.Num()));
+				if (!Group || !Value->TryGetObject(Row) || !(*Row)->TryGetArrayField(TEXT("squads"), Squads)
+					|| !(*Row)->TryGetNumberField(TEXT("leaderSquad"), Group->LeaderSquadNumber)
+					|| !(*Row)->TryGetNumberField(TEXT("leaderMember"), Group->LeaderMember))
+				{
+					return false;
+				}
+				for (const auto& Item : *Squads)
+				{
+					const TSharedPtr<FJsonObject>* Entry = nullptr;
+					int32 Formation = INDEX_NONE;
+					auto& Member = Group->Squads.AddDefaulted_GetRef();
+					if (!Item->TryGetObject(Entry) || !(*Entry)->TryGetNumberField(TEXT("number"), Member.SquadNumber)
+						|| !(*Entry)->TryGetNumberField(TEXT("formation"), Formation) || !Preset.FormationChoices.IsValidIndex(Formation))
+					{
+						return false;
+					}
+					(*Entry)->TryGetNumberField(TEXT("offsetX"), Member.Offset.X);
+					(*Entry)->TryGetNumberField(TEXT("offsetY"), Member.Offset.Y);
+					Member.Formation = Preset.FormationChoices[Formation];
+				}
+				Preset.Groups.Add(Group);
+			}
+			return true;
+		}
+
 		static bool ReadPreset(const FJsonObject& Data, UWSFBattleScenarioAsset& Preset)
 		{
 			FString Title, Troops, Heroes, Rules, Reactions;
@@ -118,6 +190,7 @@ namespace WSFExamples
 				return false;
 			}
 			Data.TryGetNumberField(TEXT("costPalette"), Preset.CostPaletteIndex);
+			Data.TryGetNumberField(TEXT("tacticalContactDistance"), Preset.TacticalContactDistance);
 			Preset.Title = FText::FromString(Title);
 			Preset.TroopTable = Resolve<UDataTable>(Troops);
 			Preset.HeroTable = Resolve<UDataTable>(Heroes);
@@ -247,7 +320,7 @@ namespace WSFExamples
 		Preset->FieldAsset = Field;
 		FString Error;
 		if (!Scenario::ReadField(**Samples, *Field) || !Scenario::ReadPreset(**Settings, *Preset)
-			|| !Preset->ValidatePreset(Error))
+			|| !Scenario::ReadTactics(**Settings, Name, *Preset) || !Preset->ValidatePreset(Error))
 		{
 			UE_LOG(LogWSFEditor, Error, TEXT("布局 %s 的场地或剧本无效 %s"), *Name, *Error);
 			return false;
@@ -277,6 +350,18 @@ namespace WSFExamples
 			UE_LOG(LogWSFEditor, Error, TEXT("布局 %s 的场景校验失败 %s"), *Name, *Error);
 			return false;
 		}
-		return Save(Field) && Save(Preset);
+		// 实际部署检查通过后才落盘。先保存阵型，再保存引用它的编组和剧本。
+		const auto SaveList = [](const auto& Entries)
+		{
+			for (const auto& Item : Entries)
+			{
+				if (!Save(Item.Get()))
+				{
+					return false;
+				}
+			}
+			return true;
+		};
+		return SaveList(Preset->FormationChoices) && SaveList(Preset->Groups) && Save(Field) && Save(Preset);
 	}
 }

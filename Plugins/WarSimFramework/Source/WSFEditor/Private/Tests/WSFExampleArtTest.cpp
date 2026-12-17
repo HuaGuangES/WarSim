@@ -26,7 +26,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFExampleMotionTest, "WarSim.M3.Examples.Vert
 bool FWSFExampleMotionTest::RunTest(const FString& Parameters)
 {
 	using namespace WSFExamples;
-	for (const FString Name : { TEXT("Infantry"), TEXT("Guard"), TEXT("Archer"), TEXT("Cavalry") })
+	for (const FString Name : { TEXT("Infantry"), TEXT("Guard"), TEXT("Archer"), TEXT("Cavalry"), TEXT("WoodenDummy") })
 	{
 		auto* Mesh = Load<UStaticMesh>(TEXT("Units/SM_") + Name);
 		auto* Texture = Load<UTexture2D>(TEXT("Units/Animations/T_") + Name);

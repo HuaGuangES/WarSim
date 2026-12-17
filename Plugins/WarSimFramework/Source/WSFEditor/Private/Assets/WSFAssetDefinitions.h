@@ -9,7 +9,7 @@
 
 /**
  * @file WSFAssetDefinitions.h
- * @brief 通过 UE 原生资产定义注册技能、战斗规则、场地和战术剧本，沿用数据资产的详情编辑、比较与合并流程。
+ * @brief 通过 UE 原生资产定义注册技能、战斗规则、场地、剧本、编组、行为模式和阵型，沿用数据资产的详情编辑、比较与合并流程。
  */
 
 /** 战场技能的资产类型、名称与筛选分类。 */
@@ -113,6 +113,84 @@ class UWSFBattleScenarioFactory final : public UFactory
 
 public:
 	UWSFBattleScenarioFactory();
+	virtual UObject* FactoryCreateNew(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags,
+		UObject* Context, FFeedbackContext* Warn) override;
+};
+
+/** 战术行为模式的资产类型、名称与筛选分类。 */
+UCLASS()
+class UAssetDefinition_WSFBehavior final : public UAssetDefinition_DataAsset
+{
+	GENERATED_BODY()
+
+public:
+	virtual FText GetAssetDisplayName() const override;
+	virtual FText GetAssetDisplayName(const FAssetData& AssetData) const override { return GetAssetDisplayName(); }
+	virtual TSoftClassPtr<UObject> GetAssetClass() const override;
+	virtual FLinearColor GetAssetColor() const override;
+	virtual TConstArrayView<FAssetCategoryPath> GetAssetCategories() const override;
+};
+
+/** 从内容浏览器直接创建战术行为模式，无需手动查找数据资产子类。 */
+UCLASS()
+class UWSFBehaviorFactory final : public UFactory
+{
+	GENERATED_BODY()
+
+public:
+	UWSFBehaviorFactory();
+	virtual UObject* FactoryCreateNew(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags,
+		UObject* Context, FFeedbackContext* Warn) override;
+};
+
+/** 战术阵型的资产类型、名称与筛选分类。 */
+UCLASS()
+class UAssetDefinition_WSFFormation final : public UAssetDefinition_DataAsset
+{
+	GENERATED_BODY()
+
+public:
+	virtual FText GetAssetDisplayName() const override;
+	virtual FText GetAssetDisplayName(const FAssetData& AssetData) const override { return GetAssetDisplayName(); }
+	virtual TSoftClassPtr<UObject> GetAssetClass() const override;
+	virtual FLinearColor GetAssetColor() const override;
+	virtual TConstArrayView<FAssetCategoryPath> GetAssetCategories() const override;
+};
+
+/** 从内容浏览器直接创建战术阵型，无需手动查找数据资产子类。 */
+UCLASS()
+class UWSFFormationFactory final : public UFactory
+{
+	GENERATED_BODY()
+
+public:
+	UWSFFormationFactory();
+	virtual UObject* FactoryCreateNew(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags,
+		UObject* Context, FFeedbackContext* Warn) override;
+};
+
+/** 战术编组的资产类型、名称与筛选分类。 */
+UCLASS()
+class UAssetDefinition_WSFGroup final : public UAssetDefinition_DataAsset
+{
+	GENERATED_BODY()
+
+public:
+	virtual FText GetAssetDisplayName() const override;
+	virtual FText GetAssetDisplayName(const FAssetData& AssetData) const override { return GetAssetDisplayName(); }
+	virtual TSoftClassPtr<UObject> GetAssetClass() const override;
+	virtual FLinearColor GetAssetColor() const override;
+	virtual TConstArrayView<FAssetCategoryPath> GetAssetCategories() const override;
+};
+
+/** 从内容浏览器直接创建战术编组，无需手动查找数据资产子类。 */
+UCLASS()
+class UWSFGroupFactory final : public UFactory
+{
+	GENERATED_BODY()
+
+public:
+	UWSFGroupFactory();
 	virtual UObject* FactoryCreateNew(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags,
 		UObject* Context, FFeedbackContext* Warn) override;
 };

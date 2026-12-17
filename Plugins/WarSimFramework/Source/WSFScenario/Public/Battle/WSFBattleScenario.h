@@ -64,10 +64,22 @@ struct WSFSCENARIO_API FWSFMarchProgress
 	bool bPushed = false;
 };
 
+/** 战术配置由显式指令改变。领袖在战斗中失联或阵亡则通过独立的状态事件报告。 */
+UENUM(BlueprintType)
+enum class EWSFScenarioTacticChange : uint8
+{
+	Leader,
+	HeroLeader,
+	Formation,
+	Capability
+};
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FWSFScenarioReady);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FWSFScenarioRejected, const FString&, Reason);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FWSFScenarioGateChanged, FName, Key, bool, bClosed);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FWSFScenarioMarchChanged, FWSFSquadId, Squad, EWSFMarchStatus, Status);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FWSFScenarioTacticsChanged, FWSFSquadId, Squad, EWSFScenarioTacticChange, Change, int32, Member);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FWSFScenarioLeaderStateChanged, FWSFSquadId, Squad, EWSFLeaderState, State);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FWSFScenarioFinished, const FWSFBattleResult&, Report);
 
 /**
@@ -94,7 +106,7 @@ public:
 	UPROPERTY(BlueprintReadOnly, Transient, Category = "WSF|Scenario")
 	FString LastMessage;
 
-	/** 每次成功发令或切换通行障碍递增，重新启动时从初始指令计数。 */
+	/** 每次成功发令、调整战术编组或切换通行障碍递增，重新启动时从初始指令计数。 */
 	UPROPERTY(BlueprintReadOnly, Transient, Category = "WSF|Scenario")
 	int32 Revision = 0;
 
@@ -112,6 +124,14 @@ public:
 
 	UPROPERTY(BlueprintAssignable, Category = "WSF|Scenario")
 	FWSFScenarioMarchChanged OnMarchChanged;
+
+	/** 已接收本局战术指令。Member 为编制内序号，-1 表示整队或解除领袖。 */
+	UPROPERTY(BlueprintAssignable, Category = "WSF|Tactics")
+	FWSFScenarioTacticsChanged OnTacticsChanged;
+
+	/** 同一军团仅在领袖有无或存活状态变化时通知。个别成员失联通过 GetTacticalStatus 查询。 */
+	UPROPERTY(BlueprintAssignable, Category = "WSF|Tactics")
+	FWSFScenarioLeaderStateChanged OnLeaderStateChanged;
 
 	UPROPERTY(BlueprintAssignable, Category = "WSF|Scenario")
 	FWSFScenarioFinished OnFinished;
@@ -175,6 +195,43 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
 	bool SetFormation(FWSFSquadId SquadId, EWSFFormationType Formation);
 
+	/** 由布阵进入正式战斗并恢复时间。战术编组和已切换的配置继续生效，战前行军目标失效。 */
+	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
+	bool BeginCombat();
+
+	/** 将指定军团的成员设为所在编组的领袖。Member 从零起算，-1 表示解除当前领袖。 */
+	UFUNCTION(BlueprintCallable, Category = "WSF|Tactics")
+	bool SetLeader(FWSFSquadId Squad, int32 Member);
+
+	/** 由本局独立武将接任领袖。武将仍按原有名册结算，不占用普通成员编号。 */
+	UFUNCTION(BlueprintCallable, Category = "WSF|Tactics")
+	bool SetHeroLeader(FWSFSquadId Squad, FWSFHeroId Hero);
+
+	UFUNCTION(BlueprintCallable, Category = "WSF|Tactics")
+	bool SetFormationProfile(FWSFSquadId Squad, UWSFFormationProfile* Profile);
+
+	/** 读取本局生效的兵种行为，切换兵种请按新的表行重开场景。 */
+	UFUNCTION(BlueprintPure, Category = "WSF|Tactics")
+	UWSFBehaviorProfile* GetBehaviorProfile(FWSFSquadId Squad) const;
+
+	UFUNCTION(BlueprintPure, Category = "WSF|Tactics")
+	UWSFFormationProfile* GetFormationProfile(FWSFSquadId Squad) const;
+
+	/** 动态授予和禁用按来源计数，各自配对解除。Member 为 -1 时作用于整队。 */
+	UFUNCTION(BlueprintCallable, Category = "WSF|Tactics")
+	bool ChangeCapability(FWSFSquadId Squad, int32 Member, FGameplayTag Capability, EWSFCapabilityChange Change);
+
+	/** 已授权的能力可能被临时禁用，区别于从未获得的能力。 */
+	UFUNCTION(BlueprintPure, Category = "WSF|Tactics")
+	bool HasCapability(FWSFSquadId Squad, int32 Member, FGameplayTag Capability) const;
+
+	UFUNCTION(BlueprintPure, Category = "WSF|Tactics")
+	bool IsCapabilityEnabled(FWSFSquadId Squad, int32 Member, FGameplayTag Capability) const;
+
+	/** 查询当前逻辑帧的行为、目标与阵型槽位。成员编号按初始编制查找，不随减员补位而变化。 */
+	UFUNCTION(BlueprintPure, Category = "WSF|Tactics")
+	bool GetTacticalStatus(FWSFSquadId Squad, int32 Member, FWSFTacticalStatus& Out) const;
+
 	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
 	bool IssueCommand(FWSFFactionId Side, EWSFMacroCommandType Command);
 
@@ -202,7 +259,13 @@ private:
 	bool CanApplyCommand();
 	void RefreshBarriers();
 	void ObserveMarches(bool bCountFrame);
+	void ObserveLeaders();
+	void AcceptTactic(FWSFSquadId Squad, EWSFScenarioTacticChange Change, const TCHAR* Message, int32 Member = INDEX_NONE);
 	void HandleStep();
+
+	/** 自动接敌保持本步的暂停状态，显式开战仍按原契约恢复时间。 */
+	bool StartScenarioCombat(bool bResume);
+	bool UsesAutomaticContact() const;
 	void HandleFinish(const FWSFBattleResult& Result);
 	void Retry();
 	bool Reject(FString Reason);
@@ -212,6 +275,8 @@ private:
 	{
 		Ready,
 		March,
+		Tactics,
+		LeaderState,
 		Gate,
 		Rejected
 	};
@@ -221,6 +286,9 @@ private:
 		ENotification Kind = ENotification::Ready;
 		FWSFSquadId Squad;
 		EWSFMarchStatus Status = EWSFMarchStatus::Idle;
+		EWSFScenarioTacticChange Tactic = EWSFScenarioTacticChange::Leader;
+		EWSFLeaderState LeaderState = EWSFLeaderState::Unassigned;
+		int32 Member = INDEX_NONE;
 		FName Gate;
 		bool bClosed = false;
 		int32 Depth = 0;
@@ -264,6 +332,7 @@ private:
 	TArray<FWall> Walls;
 	TArray<FWSFObstacleId> GateHandles;
 	TMap<FWSFSquadId, EWSFMarchStatus> StatusBySquad;
+	TMap<FWSFSquadId, EWSFLeaderState> LeaderBySquad;
 	FWSFSquadId PrimarySquad;
 	FName PrimaryTroop;
 	/** 上一次成功开局时记下的会话编号。宿主直接开新局后，旧入口只能释放自己的表现对象。 */

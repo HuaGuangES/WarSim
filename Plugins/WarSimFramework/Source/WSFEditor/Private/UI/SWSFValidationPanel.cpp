@@ -30,7 +30,7 @@ void SWSFValidationPanel::Construct(const FArguments& Args)
 		+ SVerticalBox::Slot().AutoHeight()
 		[
 			SNew(STextBlock).AutoWrapText(true)
-			.Text(FText::FromString(TEXT("可校验当前场景，或从内容浏览器选择场地、剧本、技能、战斗规则、武将表、兵种表、表现资产。一起选择规则和技能或武将表可检查施放阶段。双击问题定位来源。")))
+			.Text(FText::FromString(TEXT("可校验当前场景，或从内容浏览器选择场地、剧本、战术编组、行为模式、阵型、技能、战斗规则、武将表、兵种表、表现资产。一起选择规则和技能或武将表可检查施放阶段。双击问题定位来源。")))
 		]
 		+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(0, 10)
 		[
@@ -90,7 +90,8 @@ FReply SWSFValidationPanel::CheckSelection()
 		if (!Entry.IsInstanceOf<UDataTable>() && !Entry.IsInstanceOf<UWSFSkillDataAsset>()
 			&& !Entry.IsInstanceOf<UWSFBattleRuleConfig>() && !Entry.IsInstanceOf<UWSFHeroVisualAsset>()
 			&& !Entry.IsInstanceOf<UWSFTroopVisualAsset>() && !Entry.IsInstanceOf<UWSFBattleFieldAsset>()
-			&& !Entry.IsInstanceOf<UWSFBattleScenarioAsset>())
+			&& !Entry.IsInstanceOf<UWSFBattleScenarioAsset>() && !Entry.IsInstanceOf<UWSFGroupDefinition>()
+			&& !Entry.IsInstanceOf<UWSFBehaviorProfile>() && !Entry.IsInstanceOf<UWSFFormationProfile>())
 		{
 			continue;
 		}

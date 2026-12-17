@@ -167,4 +167,106 @@ UObject* UWSFBattleScenarioFactory::FactoryCreateNew(UClass* InClass, UObject* I
 	return NewObject<UWSFBattleScenarioAsset>(InParent, InClass, InName, Flags | RF_Transactional);
 }
 
+FText UAssetDefinition_WSFBehavior::GetAssetDisplayName() const
+{
+	return LOCTEXT("Behavior", "战术行为模式");
+}
+
+TSoftClassPtr<UObject> UAssetDefinition_WSFBehavior::GetAssetClass() const
+{
+	return UWSFBehaviorProfile::StaticClass();
+}
+
+FLinearColor UAssetDefinition_WSFBehavior::GetAssetColor() const
+{
+	return FLinearColor::FromSRGBColor(FColor(63, 173, 149));
+}
+
+TConstArrayView<FAssetCategoryPath> UAssetDefinition_WSFBehavior::GetAssetCategories() const
+{
+	return GetWSFCategories();
+}
+
+UWSFBehaviorFactory::UWSFBehaviorFactory()
+{
+	SupportedClass = UWSFBehaviorProfile::StaticClass();
+	bCreateNew = true;
+	bEditAfterNew = true;
+}
+
+UObject* UWSFBehaviorFactory::FactoryCreateNew(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags,
+	UObject* Context, FFeedbackContext* Warn)
+{
+	auto* Profile = NewObject<UWSFBehaviorProfile>(InParent, InClass, InName, Flags | RF_Transactional);
+	// 初始规则可直接预览，之后由作者按需替换或扩充。
+	Profile->SetupEscort();
+	return Profile;
+}
+
+FText UAssetDefinition_WSFFormation::GetAssetDisplayName() const
+{
+	return LOCTEXT("Formation", "战术阵型");
+}
+
+TSoftClassPtr<UObject> UAssetDefinition_WSFFormation::GetAssetClass() const
+{
+	return UWSFFormationProfile::StaticClass();
+}
+
+FLinearColor UAssetDefinition_WSFFormation::GetAssetColor() const
+{
+	return FLinearColor::FromSRGBColor(FColor(94, 141, 226));
+}
+
+TConstArrayView<FAssetCategoryPath> UAssetDefinition_WSFFormation::GetAssetCategories() const
+{
+	return GetWSFCategories();
+}
+
+UWSFFormationFactory::UWSFFormationFactory()
+{
+	SupportedClass = UWSFFormationProfile::StaticClass();
+	bCreateNew = true;
+	bEditAfterNew = true;
+}
+
+UObject* UWSFFormationFactory::FactoryCreateNew(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags,
+	UObject* Context, FFeedbackContext* Warn)
+{
+	return NewObject<UWSFFormationProfile>(InParent, InClass, InName, Flags | RF_Transactional);
+}
+
+FText UAssetDefinition_WSFGroup::GetAssetDisplayName() const
+{
+	return LOCTEXT("Group", "战术编组");
+}
+
+TSoftClassPtr<UObject> UAssetDefinition_WSFGroup::GetAssetClass() const
+{
+	return UWSFGroupDefinition::StaticClass();
+}
+
+FLinearColor UAssetDefinition_WSFGroup::GetAssetColor() const
+{
+	return FLinearColor::FromSRGBColor(FColor(204, 152, 83));
+}
+
+TConstArrayView<FAssetCategoryPath> UAssetDefinition_WSFGroup::GetAssetCategories() const
+{
+	return GetWSFCategories();
+}
+
+UWSFGroupFactory::UWSFGroupFactory()
+{
+	SupportedClass = UWSFGroupDefinition::StaticClass();
+	bCreateNew = true;
+	bEditAfterNew = true;
+}
+
+UObject* UWSFGroupFactory::FactoryCreateNew(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags,
+	UObject* Context, FFeedbackContext* Warn)
+{
+	return NewObject<UWSFGroupDefinition>(InParent, InClass, InName, Flags | RF_Transactional);
+}
+
 #undef LOCTEXT_NAMESPACE
