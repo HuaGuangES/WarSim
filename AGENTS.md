@@ -30,7 +30,7 @@
 
 ---
 
-## 2. 10 模块架构边界（`WarSimFramework.uplugin`）
+## 2. 11 模块架构边界（`WarSimFramework.uplugin`）
 
 1. **`WSFCore`**：最底层零业务概念纯核心——强类型 64 位世代句柄生成宏（`WSFHandleTypes.h` 零具体业务句柄，各业务句柄按领域就近声明于上层模块）、零碎片保序对象池 `TWSFGenerationalArena`、30Hz 纯整数逻辑帧时钟与日程时钟、严格 IEEE-754 纯多项式浮点库 `WSFFloatMath` 与 `FWSFDeterministicRng` / `FWSFChecksum`、引用计数 `FWSFTagCountLedger` 与有序六阶段七运算限时属性修饰器（`FlatAdd / PercentAdd / FinalMultiply / FinalFlatAdd / ClampMin / ClampMax / Override`；各模块日志分类均内聚在各自模块的 `WSF<Module>Module.h` 中；原生业务标签按 `WSFTags::<子域>::*` 嵌套命名空间就近下放至所属领域模块）。
 2. **`WSFSpatial`**：纯连续 2.5D 可形变战场高度场（8 字节单格）与精确 2D 网格 DDA `RaycastHeightField25D` 山脊棱线射线遮挡、共享导航代价与坡度换算契约 `FWSFNavTerrainCostProfile`（含确定性 `SlopeDegreesToMaxClimbHeight` 与可选一维地表抓地力 `PaletteMaxClimbScales`）、带 `[BottomZ, TopZ]` 三维高度区间与正交物理通道（`Movement / Projectile / Vision / Custom0..4`）的亚格圆柱/有向箱体与按兵种动态滤坡连续屏障几何场 `FWSFObstacleField25D`（含 `IsFree / IsCorridorClear / ClipMotion / CanInteractLocally` 与三维综合射线求交）、宏观 `KxK` 多格净空与多地形代价 2.5D 流场寻路 `FWSFFlowField25D` + 微观连续半径战术 A* 与动态障碍逃逸搜索器 `FWSFTacticalPathfinder25D`、支持异构巨型单位双层分桶且多线程只读安全的零分配 2D 空间哈希、确定性有序 2D 城建网格（题材无关 `EWSFGridTerrainMask`）、多线程只读安全且多地形加权/水陆禁行点线图 A*。
@@ -41,7 +41,8 @@
 7. **`WSFBattleView`**：纯净运行时 3D 战场表现（`UDynamicMesh` 地形与水体、`IWSFSoldierRenderBackend` 可插拔群体渲染后端、宽幅横轴镜头与子弹时间控制器），**严禁混入测试作弊代码**。
 8. **`WSFCampaignView`**：纯净运行时战略大地图与 2D 城建 3D 表现层。
 9. **`WSFSandbox`**：开发调优专用沙盒 HUD、实时变天/刷兵/改规则抽屉，以及 **`F1 ~ F5` 战场可视化透视调试器**（`FWSFBattleVisualDebugger`）。
-10. **`WSFEditor`**（`Editor` 模块）：3D 技能时间轴编辑器与配表资产校验工具。
+10. **`WSFEditor`**（`Editor` 模块）：3D 技能时间轴编辑器与配表资产校验工具、战术场地编辑与场景预检。
+11. **`WSFScenario`**（Runtime 模块）：通用场景预设、摆放对象、战局装配、蓝图操作和事件。战略战术交接按 S7 推进。正式层不依赖 Sandbox 或 Editor。已有功能的验证关卡由插件内的资产、编辑器和蓝图搭建，不新增专属 C++。详见 [Docs/ScenarioRefactor.md](Docs/ScenarioRefactor.md)。
 
 ---
 

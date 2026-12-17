@@ -120,23 +120,38 @@ int32 FWSFBattleSimulation::RegisterNavigationGroup(FGameplayTag MoveType, float
 	return Index;
 }
 
-void FWSFBattleSimulation::RefreshNavigationCosts()
+void FWSFBattleSimulation::RefreshNavigationCosts(bool bReserveFlowFields)
 {
-	PaletteClimbScales.Reset(TerrainPalette.Num());
-	for (const UWSFTerrainProfile* Profile : TerrainPalette)
+	// 地表资产可在布阵期间热更新。只比较调色板与通行组，实际变化时才使各军团路线失效。
+	bool bChanged = PaletteClimbScales.Num() != TerrainPalette.Num();
+	PaletteClimbScales.SetNumZeroed(TerrainPalette.Num(), EAllowShrinking::No);
+	for (int32 I = 0; I < TerrainPalette.Num(); ++I)
 	{
-		PaletteClimbScales.Add(Profile ? FMath::Max(0.0f, Profile->MaxClimbScale) : 1.0f);
+		const UWSFTerrainProfile* Profile = TerrainPalette[I];
+		const float Scale = Profile ? FMath::Max(0.0f, Profile->MaxClimbScale) : 1.0f;
+		bChanged |= Scale != PaletteClimbScales[I];
+		PaletteClimbScales[I] = Scale;
 	}
 	for (FNavigationGroup& Group : NavigationGroups)
 	{
-		Group.ToRight.ReserveForGrid(BattleField.GridWidth, BattleField.GridHeight);
-		Group.ToLeft.ReserveForGrid(BattleField.GridWidth, BattleField.GridHeight);
-		Group.PaletteCosts.Reset(TerrainPalette.Num());
-		for (const UWSFTerrainProfile* Profile : TerrainPalette)
+		if (bReserveFlowFields)
+		{
+			Group.ToRight.ReserveForGrid(BattleField.GridWidth, BattleField.GridHeight);
+			Group.ToLeft.ReserveForGrid(BattleField.GridWidth, BattleField.GridHeight);
+		}
+		Group.PaletteCosts.SetNumZeroed(TerrainPalette.Num(), EAllowShrinking::No);
+		for (int32 I = 0; I < TerrainPalette.Num(); ++I)
 		{
 			// 保留非正代价的禁行语义，不能用其他兵种的正代价平均覆盖。
-			Group.PaletteCosts.Add(Profile ? Profile->GetTraversalCostForMoveType(Group.MoveType) : 1.0f);
+			const UWSFTerrainProfile* Profile = TerrainPalette[I];
+			const float Cost = Profile ? Profile->GetTraversalCostForMoveType(Group.MoveType) : 1.0f;
+			bChanged |= Cost != Group.PaletteCosts[I];
+			Group.PaletteCosts[I] = Cost;
 		}
+	}
+	if (bChanged)
+	{
+		++PaletteRevision;
 	}
 }
 
@@ -151,6 +166,11 @@ FWSFNavTerrainCostProfile FWSFBattleSimulation::GetNavigationCosts(int32 GroupIn
 
 FWSFMovementBodySpec FWSFBattleSimulation::GetMovementBody(int32 UnitIdx, FWSFNavTerrainCostProfile& Costs) const
 {
+	if (!Units.SquadIndex.IsValidIndex(UnitIdx))
+	{
+		Costs = FWSFNavTerrainCostProfile();
+		return FWSFMovementBodySpec();
+	}
 	const int32 SquadIdx = Units.SquadIndex[UnitIdx];
 	const int32 HeroIdx = Units.HeroRuntimeIndex[UnitIdx];
 	const int32 GroupIdx = Squads.IsValidIndex(SquadIdx) ? Squads[SquadIdx].NavigationGroup
@@ -639,7 +659,7 @@ int32 FWSFBattleSimulation::CountSurroundingEnemies(int32 HeroUnitIndex)
 	return Count;
 }
 
-void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
+void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConstArrayView<FVector2f> MarchOffsets)
 {
 	if (Units.NumUnits <= 0)
 	{
@@ -651,32 +671,38 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 	const FVector2f FieldMin = BattleField.Origin2D;
 	const FVector2f FieldMax = BattleField.Origin2D + FVector2f(WorldWidth, WorldHeight);
 
-	// 1. Evaluate Hero Surround Penalty ("人海围将")
-	const float MinSurroundSpeedRatio = ActiveRuleConfig ? ActiveRuleConfig->SurroundMoveSpeedMinRatio : 0.35f;
-	for (FWSFHeroBattleRuntime& Hero : Heroes)
+	// 布阵行军只替换决策来源，后续坡度与地表修正、主动扫掠及友军推挤共用同一条路径。
+	const bool bMarch = !MarchOffsets.IsEmpty();
+
+	TArray<FVector2f, TInlineAllocator<64>> SquadCosSin;
+	if (!bMarch)
 	{
-		if (!Units.bAlive.IsValidIndex(Hero.UnitSoAIndex) || !Units.bAlive[Hero.UnitSoAIndex])
+		// 1. 交战时计算武将被围的减速。
+		const float MinSurroundSpeedRatio = ActiveRuleConfig ? ActiveRuleConfig->SurroundMoveSpeedMinRatio : 0.35f;
+		for (FWSFHeroBattleRuntime& Hero : Heroes)
 		{
-			Hero.SurroundingEnemyCount = 0;
-			Hero.CurrentSurroundSpeedRatio = 1.0f;
-			continue;
+			if (!Units.bAlive.IsValidIndex(Hero.UnitSoAIndex) || !Units.bAlive[Hero.UnitSoAIndex])
+			{
+				Hero.SurroundingEnemyCount = 0;
+				Hero.CurrentSurroundSpeedRatio = 1.0f;
+				continue;
+			}
+
+			const int32 SurroundingEnemies = CountSurroundingEnemies(Hero.UnitSoAIndex);
+			Hero.SurroundingEnemyCount = SurroundingEnemies;
+			const float TargetSpeedRatio = (SurroundingEnemies >= Hero.SurroundPenaltyThreshold) ? MinSurroundSpeedRatio : 1.0f;
+			Hero.CurrentSurroundSpeedRatio = FMath::FInterpTo(Hero.CurrentSurroundSpeedRatio, TargetSpeedRatio, FixedDt, 5.0f);
 		}
 
-		const int32 SurroundingEnemies = CountSurroundingEnemies(Hero.UnitSoAIndex);
-		Hero.SurroundingEnemyCount = SurroundingEnemies;
-		const float TargetSpeedRatio = (SurroundingEnemies >= Hero.SurroundPenaltyThreshold) ? MinSurroundSpeedRatio : 1.0f;
-		Hero.CurrentSurroundSpeedRatio = FMath::FInterpTo(Hero.CurrentSurroundSpeedRatio, TargetSpeedRatio, FixedDt, 5.0f);
-	}
-
-	// 每个军团只计算一次朝向的正弦与余弦，同阵型成员复用旋转参数。
-	TArray<FVector2f, TInlineAllocator<64>> SquadCosSin;
-	SquadCosSin.SetNumUninitialized(Squads.Num());
-	for (int32 SqIdx = 0; SqIdx < Squads.Num(); ++SqIdx)
-	{
-		float SinVal = 0.0f;
-		float CosVal = 1.0f;
-		WSFFloatMath::SinCosRad(Squads[SqIdx].FacingRad, SinVal, CosVal);
-		SquadCosSin[SqIdx] = FVector2f(CosVal, SinVal);
+		// 每个军团只计算一次朝向的正弦与余弦，同阵型成员复用旋转参数。
+		SquadCosSin.SetNumUninitialized(Squads.Num());
+		for (int32 SqIdx = 0; SqIdx < Squads.Num(); ++SqIdx)
+		{
+			float SinVal = 0.0f;
+			float CosVal = 1.0f;
+			WSFFloatMath::SinCosRad(Squads[SqIdx].FacingRad, SinVal, CosVal);
+			SquadCosSin[SqIdx] = FVector2f(CosVal, SinVal);
+		}
 	}
 
 	// 先计算单位的期望移动方向，再叠加地表、坡度和包围修正。
@@ -687,9 +713,12 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 			continue;
 		}
 
-		Units.AttackCooldown[UnitIdx] = FMath::Max(0.0f, Units.AttackCooldown[UnitIdx] - FixedDt);
+		if (!bMarch)
+		{
+			Units.AttackCooldown[UnitIdx] = FMath::Max(0.0f, Units.AttackCooldown[UnitIdx] - FixedDt);
+		}
 
-		if (Units.StaggerTimer[UnitIdx] > 0.0f)
+		if (!bMarch && Units.StaggerTimer[UnitIdx] > 0.0f)
 		{
 			Units.StaggerTimer[UnitIdx] = FMath::Max(0.0f, Units.StaggerTimer[UnitIdx] - FixedDt);
 			Units.Vel2D[UnitIdx] *= WSFFloatMath::ExpDecayFactor(3.0f, FixedDt);
@@ -711,7 +740,16 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 		bool bIsCavalry = false;
 		FGameplayTag MoveTypeTag;
 
-		if (bIsHeroUnit)
+		if (bMarch)
+		{
+			DesiredDir = MarchOffsets[UnitIdx].GetSafeNormal();
+			if (Squads.IsValidIndex(SqIdx))
+			{
+				MoveTypeTag = Squads[SqIdx].MovementTypeTag;
+				bIsCavalry = WSFBattleSimInternal::IsCavalrySquad(Squads[SqIdx]);
+			}
+		}
+		else if (bIsHeroUnit)
 		{
 			if (CurrentPhase == EWSFBattlePhase::Pursuit
 				&& FinalResult.WinnerFactionId.IsValid() && UnitFaction != FinalResult.WinnerFactionId)
@@ -992,7 +1030,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 			}
 		}
 
-		if (bIsHeroUnit && Heroes.IsValidIndex(Units.HeroRuntimeIndex[UnitIdx]))
+		if (!bMarch && bIsHeroUnit && Heroes.IsValidIndex(Units.HeroRuntimeIndex[UnitIdx]))
 		{
 			EnvironmentSpeedMult *= Heroes[Units.HeroRuntimeIndex[UnitIdx]].CurrentSurroundSpeedRatio;
 		}
@@ -1001,6 +1039,15 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 			* FMath::Clamp(EnvironmentSpeedMult, 0.15f, 1.6f);
 		const FVector2f TargetVel = DesiredDir * FinalTargetSpeed;
 		Units.Vel2D[UnitIdx] = FMath::Lerp(Units.Vel2D[UnitIdx], TargetVel, FMath::Clamp(FixedDt * 10.0f, 0.0f, 1.0f));
+		if (bMarch)
+		{
+			// 固定路点是本步位移上限。断路时立即停止主动移动，仍允许其他单位将其推开。
+			const FVector2f Remaining = MarchOffsets[UnitIdx];
+			if (Remaining.SizeSquared() <= Units.Vel2D[UnitIdx].SizeSquared() * FixedDt * FixedDt)
+			{
+				Units.Vel2D[UnitIdx] = Remaining / FixedDt;
+			}
+		}
 
 		if (Units.Vel2D[UnitIdx].SizeSquared() > 400.0f)
 		{
@@ -1377,7 +1424,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt)
 					Units.Pos2D[UnitI] -= Normal * (Overlap * EnemyYieldI);
 					Units.Pos2D[UnitJ] += Normal * (Overlap * EnemyYieldJ);
 
-					if (Iter == 0)
+					if (!bMarch && Iter == 0)
 					{
 						const float ClosingSpeed = FVector2f::DotProduct(Units.Vel2D[UnitI] - Units.Vel2D[UnitJ], Normal);
 						if (ClosingSpeed > 85.0f)

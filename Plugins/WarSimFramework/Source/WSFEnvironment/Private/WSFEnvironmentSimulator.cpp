@@ -16,6 +16,8 @@ void FWSFEnvironmentSimulator::ReserveBuffers(int32 NumCells)
 	++LightSourceRevision;
 	ElementCells.Reset();
 	ElementCells.SetNum(SafeCells);
+	++HazardCostRevision;
+	bHazardCostsDirty = false;
 	CellHazardCosts.Reset();
 	CellHazardCosts.SetNumZeroed(SafeCells);
 
@@ -37,6 +39,8 @@ void FWSFEnvironmentSimulator::EnsureSized(int32 NumCells)
 	}
 	if (CellHazardCosts.Num() != SafeCells)
 	{
+		++HazardCostRevision;
+		bHazardCostsDirty = true;
 		CellHazardCosts.SetNumZeroed(SafeCells);
 	}
 }
@@ -62,6 +66,7 @@ void FWSFEnvironmentSimulator::RefreshHazardCosts(
 	const float* RESTRICT WaterData = WaterDepthCells.GetData();
 	const FWSFCellElementState* RESTRICT ElemData = ElementCells.GetData();
 	float* RESTRICT HazardData = CellHazardCosts.GetData();
+	bool bChanged = false;
 
 	for (int32 CellIdx = 0; CellIdx < NumCells; ++CellIdx)
 	{
@@ -71,6 +76,7 @@ void FWSFEnvironmentSimulator::RefreshHazardCosts(
 
 		if (Elem.HasHydraulicStructure() || (!bAllowDeepWater && bLiquidWater && Depth >= EffDeepThreshold))
 		{
+			bChanged |= HazardData[CellIdx] != -1.0f;
 			HazardData[CellIdx] = -1.0f;
 			continue;
 		}
@@ -85,7 +91,15 @@ void FWSFEnvironmentSimulator::RefreshHazardCosts(
 		{
 			Penalty += HazardPenalty;
 		}
+		bChanged |= HazardData[CellIdx] != Penalty;
 		HazardData[CellIdx] = Penalty;
+	}
+
+	// 只消耗一次全场扫描。相同代价的深水、冰面或元素无需重新铺设集结点流场。
+	bHazardCostsDirty = false;
+	if (bChanged)
+	{
+		++HazardCostRevision;
 	}
 }
 

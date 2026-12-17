@@ -19,6 +19,7 @@ private:
 	using FItem = TSharedPtr<FWSFAssetIssue>;
 
 	FReply CheckSelection();
+	FReply CheckLevel();
 	void ShowReport(FWSFAssetReport Report);
 	TSharedRef<ITableRow> MakeRow(FItem Item, const TSharedRef<STableViewBase>& Owner);
 	void OpenSource(FItem Item);

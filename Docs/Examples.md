@@ -1,12 +1,84 @@
 # WarSimFramework 0.3.0 范例使用指南
 
+## 01 地形与寻路
+
+在空白 UE 5.9 工程中启用 WarSimFramework，内容浏览器打开“显示插件内容”，进入 `WarSimFramework / Examples / Maps`，双击 [L_01_Navigation](../Plugins/WarSimFramework/Content/Examples/Maps/L_01_Navigation.umap) 后点击 PIE。无需修改项目默认模式或输入设置。点入游戏视口后，既可以用键盘，也可以点击底部按钮。
+
+| 初始部署 | 中门关闭后按 F3 |
+| --- | --- |
+| [![初始部署](Examples/Navigation.png)](Examples/Navigation.png) | [![改走北门](Examples/NavigationFlow.png)](Examples/NavigationFlow.png) |
+
+### 第一次实验
+
+1. **试坡度**。保持默认步兵和两门开启，空格行军。观察 1 号从草原进入中路上坡、翻越高台再下坡时的高度、坡度和实际速度。点左上角“骑兵”，同一目标会改走北门。关掉北门，验证骑兵即使面对开放的中门也不能翻越陡坡。南侧另有约 17° 的缓坡，可点击缓坡另一侧做对照。
+2. **试地表**。选骑兵，关闭中门，沿北路穿过林地和浅滩，记下到达帧。按 G 统一地表代价，重新关闭中门，比较同一通道上的行军时间。归一只改变通行代价，坡度、抓地力和兵种属性保留。
+3. **试推挤**。恢复地表代价，选步兵。按 W 将中门收窄到 1.3 米，再按 2 关北门。指向中门滚轮放大，空格行军。成员受挤时出现短暂金圈，顶部累计有推挤的逻辑帧数。用 N 单步观察门口如何排队和恢复槽位。按 B 把半径增至 88 厘米，再关北门，检查全队是否无路。
+4. **试动态关门**。恢复标准半径和宽门，空格行军，先按 1 关闭中门并按 F3 查看新路线。全队还在左侧时关北门，确认全队等待，重开任一可通行的门后无需再发目标。按 R 重试，改为有人经过门槛时关门，确认操作被拒绝。等门槛空出时再关门，比较两侧成员路线。
+
+| 输入 | 作用 |
+| --- | --- |
+| 左上角兵种按钮 / T | 直接选择或依次切换步兵、骑兵、卫队和弓手，切换时换用相应兵种表行、模型和通行组 |
+| 左键点击场地 / 滚轮 | 按全队终点槽位检查净空，指向目标区域缩放。悬停显示地表、代价、高度、坡度和流场状态 |
+| 空格 / N / V | 行军或暂停、暂停并推进一个 30 Hz 逻辑帧、切换倍率 |
+| 1 / 2 | 开关中门或北门，也可点击门上的标签。占门时拒绝关闭 |
+| F3 | 显示流场、圆盘净空、禁行格和可站立但无路的格子 |
+| R | 保留兵种和实验参数，恢复全景、部署、集结点、倍率、双门开启与逻辑时钟 |
+| B / S / W | 切换默认半径或 88 cm、默认坡度上限或 22°、中门宽度 5 m 或 1.3 m |
+| C / G | 高地代价提高至 5 倍或全部地表统一为 1 倍。两种对照互斥，再按同一键恢复配表 |
+
+切换兵种或第二行参数都会重新部署、打开双门并暂停。若上次覆盖过半径或爬坡上限，切换兵种后仍会保留这些覆盖。按相应按钮恢复默认值后再比较原始能力。
+
+### 怎么读这张地图
+
+有效场地 97 × 49 米，中路两侧各有 10 米水平长度的坡道，顶部高 6 米，坡面约 31°。北门平坦，西侧是林地、东侧是浅滩。南侧有缓坡、林地、焦土和独立浅滩。焦土与草原的默认代价相同，可作为对照。浅滩采用地表配置，动态水深与漫灌在 04 关验证。
+
+| 兵种 | 默认爬坡上限 | 草原 / 焦土 | 高地 | 林地 | 浅滩 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 步兵、弓手 | 40° | 1.0 | 1.1 | 1.3 | 1.6 |
+| 卫队 | 35° | 1.0 | 1.1 | 1.3 | 1.6 |
+| 骑兵 | 28° | 1.0 | 1.2 | 2.1 | 1.9 |
+
+数值为地表通行代价，值越大，移动越慢。上坡减速和下坡加速另由战斗模块按方向计算。顶部固定跟踪 1 号最近一步的实际水平速度，含推挤和转向。青线表示首名在途成员到自身槽位的剩余 A* 路径，F3 箭头表示到公共集结点的流场。金色双环是集结点。
+
+六人同步接受军令，复用战斗模块的运动、推挤及障碍裁剪。在布阵阶段行军，暂不索敌和攻击。推挤允许短暂压缩，持续重叠、穿墙或卡死请反馈。输出日志检索 `行军实验`，请附上种子、配置、帧号、路线修订号和操作顺序。
+
+**如何复测**。在 UE 自动化测试面板运行 `WarSim.M3.Navigation` 验证净空、动态障碍、目标、地表与推挤。运行 `WarSim.M2.Battle.DeploymentMarch` 可以独立检查脱离地图的军团行军。在有渲染的空白工程单独运行 `WarSim.Interactive.Navigation`，自动化会打开关卡进入 PIE，注入键盘、分发 HUD 按钮点击并验证场地选点。命令行追加 `-WSFNavCapture` 可将初始、改道、断路截图写入该工程的 `Saved` 目录。需要用仓库脚本打开同一关卡时可运行 `python Tools/Art/preview.py --map Navigation`。
+
+## 用现有能力搭建战术场景
+
+最快的做法是在插件内复制 01 的地图、[剧本](../Plugins/WarSimFramework/Content/Examples/Data/DA_Scenario_01_Navigation.uasset)和[场地](../Plugins/WarSimFramework/Content/Examples/Data/DA_Field_01_Navigation.uasset)。将新剧本的 Field Asset 改为新场地，再将地图里场景入口的 Preset 改为新剧本。仅复制地图会继续共享原配置。若只想换目标、改门或增减军团，直接编辑摆放对象即可。
+
+### 在空白地图里搭建
+
+1. 在内容浏览器的 **WSF 战场配置** 分类下新建 **战术场地**。先给 Palette 添加地表资产，设置宽、高、格长和地表编号，按 **创建平地**。预览中单击第一格，按住 Shift 单击对角格，使用 **涂地表** 或 **沿 X 铺坡 / 沿 Y 铺坡**。铺坡只改高程，首尾高度以厘米计。地表编号从 0 开始，已有格子会继续使用原下标。
+2. 新建 **战术剧本**，指定场地与兵种表。Troop Choices 为空时按行名排序。兵种表行指向对应表现资产。原型可显式打开 Allow Fallback Visuals。配置武将时一并指定武将表、阵营与表现。独立工程可在 Extra Skills 引用模板外的装备技能。可按需设置规则、环境、随机种子、开局暂停和到达暂停。
+3. 在世界设置中选择 `WSFBattleScenarioMode` 使用正式战场镜头与控制器。若要使用本页的对照按钮和 F3，选择 `WSFMarchSandboxMode`。放置一个 `WSFBattleScenario` 并指定 Preset，开启 Auto Start。场地采用绝对世界 XY 厘米坐标，移动入口不会平移场地。保留地图照明。编辑高程后启用 Dynamic Terrain，运行时会自动隐藏带 `WSF.ScenarioGround` 标签的原静态地面。
+4. 放置至少一个 `WSFSquadSpawner`。Squad Number 是唯一正数，编号最小者为实验主军团。填写 Troop Row、Count 和 Formation，用朝向控制部署方向。放置 `WSFMarchTarget` 并将其 Key 填入军团的 Initial Target 即可预设目标。留空则原地等待。允许行军时打开 Allow March。
+5. 按需放置 `WSFScenarioBarrier`，填写唯一的 Barrier Number、半长、半厚、高度和围栏网格。墙沿本地 Y 轴延伸，使用水平旋转、单位缩放。Gates 中每扇门须有全场唯一的 Key，Offset 相对墙中心，Width 是净开口全宽。空列表表示整段实墙。
+6. 打开 **工具 → WSF 配表校验台 → 校验当前战术场景**。确认未缺表行、整队部署有效、开口不相交后直接 PIE。修改模板后重开使其生效。行军实验的换兵种、门宽、代价和坡度对照只改变本局，不写回源资产。
+
+### 蓝图操作
+
+通过关卡中的入口引用或 `Find` 获得[战术场景](../Plugins/WarSimFramework/Source/WSFScenario/Public/Battle/WSFBattleScenario.h)。若已就绪，直接读取状态。需要监听启动全过程时关闭 Auto Start，先绑定事件，再调用 `RestartScenario`。多个军团可分别下达目标。
+
+| 目的 | 调用及反馈 |
+| --- | --- |
+| 指定集结点 | `GetPrimarySquad` 获取完整句柄，`PickGround` 将屏幕位置转为世界 XY，交给 `RequestMarch`。用 `GetMarchProgress` 查看已到达人数、无路人数和推挤。 |
+| 改变条件 | `SetGateClosed`、`SetFormation`、`CancelMarch` 返回是否接受。绑定 `OnRejected` 或读取 Last Message 查看原因。门和行军状态变化由 `OnGateChanged`、`OnMarchChanged` 通知。 |
+| 控制时间和战斗 | `StepOnce` 暂停并前进一步。通过 `GetBattle` 暂停、调速或开战。交战后使用 `IssueCommand` 下达阵营军令，`OnFinished` 传出战报。 |
+| 重放同一配置 | 保留 Options 调用 `RestartScenario`。等待 `OnReady` 后重新查询句柄。静态预检失败保留当前局，启动后部署失败则释放局内对象。结束调用 `StopScenario`。 |
+
+批量重建只用于仓库的内容生产。已有其他依赖资产时可在空输出位置使用 `-run=WSFEditor.WSFBuildExamples -Stage=Scenario -Layout=01_Navigation -Input=<包含 Layouts 的目录>` 重建这一份布局。日常制作不要求运行脚本。
+
+## 首批代理资产与宿主演示
+
 ![实战接敌与引燃效果](Examples/Live.png)
 
 *UE 5.9 离屏实拍。士兵由表行对应的顶点动画材质驱动，武将使用独立骨骼角色。*
 
 ## 从仓库启动
 
-检出 `codex/review-fixes-20261215` 后，先看[插件内容](../Plugins/WarSimFramework/Content)。仓库直接保存了 76 个资产包与 4 张地图。只看效果不需要 Blender、MCP 或重新导入 FBX。
+检出 `codex/review-fixes-20261215` 后，先看[插件内容](../Plugins/WarSimFramework/Content)。仓库直接保存了 77 个资产包与 5 张地图。只看效果不需要 Blender、MCP 或重新导入 FBX。
 
 在 Windows 工程根目录运行下列命令。脚本使用 Python 3.10 及以上版本的标准库，编译需要 UE 5.9 Win64、Visual Studio C++ 工具链与 Windows SDK。若脚本无法定位引擎，追加 `--engine "本机的 UE 5.9 Engine 目录"`，或设置 `UE_ENGINE_DIR`。
 
@@ -30,7 +102,9 @@ python Tools/Art/preview.py
 
 `--auto` 跳过战前选择，在开战后前 12 秒内依次尝试一次引燃和震慑。自动操作与手动操作共用距离、阶段及冷却校验。场地中央 36 × 20 米为推演平地。门楼、树木、旗帜和营火属于外围布景，不参与寻路。地表火焰与浓烟由格子状态决定。天气 HUD 反映模拟状态，当前没有全屏雨幕。
 
-## 四张地图
+## 首批四张陈列地图
+
+> **首批演示的交互范围**（2026-12-17）。要亲自下令和施法，请选择默认的 `Live`。它仍依赖 WarSim 宿主。其余四个入口用于查看代理资产。后续所有验证展示关卡都在插件内实现，支持直接 PIE、主动操作和对照重试。详见[逐关策划与验收](ExampleLevels.md)。
 
 在 UE 内容浏览器设置中打开“显示插件内容”，进入 `WarSimFramework / Examples / Maps`，双击地图后使用 PIE 查看相机构图。地图保存玩家 0 的自动激活镜头、布景和光源，可独立打开。实战需显式指定宿主模式，直接打开战场地图展示陈列军阵。
 
@@ -70,12 +144,12 @@ python Tools/Art/preview.py
 python Tools/Art/rebuild.py
 ```
 
-可用 `--blender` 和 `--engine` 分别指定可执行文件与引擎目录。也可设置 `BLENDER_EXE` 和 `UE_ENGINE_DIR`。只生成源数据可加 `--inputs-only`。使用 `--reuse-inputs "上次的 Inputs 目录"` 将跳过 Blender 和布局生成，仍会创建新的 UE 副本。
+可用 `--blender` 和 `--engine` 分别指定可执行文件与引擎目录。也可设置 `BLENDER_EXE` 和 `UE_ENGINE_DIR`。只生成源数据可加 `--inputs-only`。使用 `--reuse-inputs "上次的 Inputs 目录"` 将跳过 Blender 和布局生成，仍会创建新的 UE 副本。若旧输入缺少 01 布局、`field` 高度场或 `scenario` 剧本描述，请先运行 `python Tools/Art/layouts.py "上次的 Inputs 目录/Layouts"` 重新生成五张布局，手改过的布局请提前备份。
 
 1. [重建脚本](../Tools/Art/rebuild.py)在 `Saved/Art03/Rebuild-*/Inputs` 下独立生成角色、场景、元素与布局。Blender 使用后台进程，不依赖桌面已打开的文件。
 2. 复制白名单内的工程文件，跳过已有插件内容和构建目录。按模块编译后将本次生成的 DLL 登记到副本内的模块清单。
-3. [编辑器命令行工具](../Plugins/WarSimFramework/Source/WSFEditor/Private/Examples/WSFBuildExamplesCommandlet.cpp)分进程执行 Materials、Meshes、Hero、Data、Elements、Maps。禁止覆盖已有同名包。输出位于副本的 `Plugins/WarSimFramework/Content`，不会自动回写工作区。
-4. 另起 UE 进程运行 `WarSim.M3`。检查副本的 `Saved/Logs/ArtTests.log`、各阶段同名日志与终端退出码。验收比较资产结构、引用、运动采样和战局行为，UE 包的 GUID 与导入元数据可能变化。
+3. [编辑器命令行工具](../Plugins/WarSimFramework/Source/WSFEditor/Private/Examples/WSFBuildExamplesCommandlet.cpp)分进程执行 Materials、Meshes、Hero、Data、Elements、Maps。Maps 根据布局中的场景描述自动创建场地、剧本及摆放对象。禁止覆盖已有同名包。输出位于副本的 `Plugins/WarSimFramework/Content`，不会自动回写工作区。
+4. 另起 UE 进程运行 `WarSim.M3`。插件的 `HeroAnimation` 检查已导入的骨架、采样、蒙太奇与相对导入记录。仓库的 `ReimportSources` 另查四个 FBX 是否都能从本工程解析。安装插件和运行 PIE 无需复制建模源文件。检查副本的 `Saved/Logs/ArtTests.log`、各阶段同名日志与终端退出码。验收比较资产结构、引用、运动采样和战局行为，UE 包的 GUID 与导入元数据可能变化。
 
 ### 审片与回归
 

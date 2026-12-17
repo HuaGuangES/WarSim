@@ -1,0 +1,224 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Battle/WSFScenarioAssets.h"
+#include "Battle/WSFScenarioPlacement.h"
+#include "GameFramework/GameModeBase.h"
+#include "WSFBattleScenario.generated.h"
+
+class UWSFBattleWorldSubsystem;
+class AWSFBattleCrowdRendererActor;
+class AWSFDynamicBattleTerrainActor;
+struct FWSFScenarioPlan;
+
+/**
+ * @file WSFBattleScenario.h
+ * @brief 世界中的战术场景入口。负责装配和命令转交，时间、单位位置与行军指令由战局持有。
+ */
+
+/** 正式战术场景可直接使用的镜头与控制器，不要求启用调试界面。 */
+UCLASS()
+class WSFSCENARIO_API AWSFBattleScenarioMode : public AGameModeBase
+{
+	GENERATED_BODY()
+
+public:
+	AWSFBattleScenarioMode();
+};
+
+/** 只在行军状态变化时通知蓝图，成员的连续变化由调用者按需查询。 */
+UENUM(BlueprintType)
+enum class EWSFMarchStatus : uint8
+{
+	Idle,
+	Marching,
+	Blocked,
+	Arrived
+};
+
+USTRUCT(BlueprintType)
+struct WSFSCENARIO_API FWSFMarchProgress
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|March")
+	EWSFMarchStatus Status = EWSFMarchStatus::Idle;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|March")
+	FVector2D Goal = FVector2D::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|March")
+	int32 Total = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|March")
+	int32 Arrived = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|March")
+	int32 Stranded = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|March")
+	bool bPushed = false;
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FWSFScenarioReady);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FWSFScenarioRejected, const FString&, Reason);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FWSFScenarioGateChanged, FName, Key, bool, bClosed);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FWSFScenarioMarchChanged, FWSFSquadId, Squad, EWSFMarchStatus, Status);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FWSFScenarioFinished, const FWSFBattleResult&, Report);
+
+/**
+ * 一个世界只运行一套战术场景。开局收集摆放对象并作预检，随后统一启动世界子系统。
+ * 交互层可调用命令和只读查询。重置先验证新预设，错误可通过 LastMessage 或事件读取。
+ */
+UCLASS(BlueprintType)
+class WSFSCENARIO_API AWSFBattleScenario : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	AWSFBattleScenario();
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TObjectPtr<UWSFBattleScenarioAsset> Preset;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	bool bAutoStart = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	FWSFScenarioOptions Options;
+
+	UPROPERTY(BlueprintReadOnly, Transient, Category = "WSF|Scenario")
+	FString LastMessage;
+
+	/** 每次成功发令或切换通行障碍递增，重新启动时从初始指令计数。 */
+	UPROPERTY(BlueprintReadOnly, Transient, Category = "WSF|Scenario")
+	int32 Revision = 0;
+
+	UPROPERTY(BlueprintReadOnly, Transient, Category = "WSF|Scenario")
+	int32 PushFrames = 0;
+
+	UPROPERTY(BlueprintAssignable, Category = "WSF|Scenario")
+	FWSFScenarioReady OnReady;
+
+	UPROPERTY(BlueprintAssignable, Category = "WSF|Scenario")
+	FWSFScenarioRejected OnRejected;
+
+	UPROPERTY(BlueprintAssignable, Category = "WSF|Scenario")
+	FWSFScenarioGateChanged OnGateChanged;
+
+	UPROPERTY(BlueprintAssignable, Category = "WSF|Scenario")
+	FWSFScenarioMarchChanged OnMarchChanged;
+
+	UPROPERTY(BlueprintAssignable, Category = "WSF|Scenario")
+	FWSFScenarioFinished OnFinished;
+
+	UFUNCTION(BlueprintPure, Category = "WSF|Scenario", meta = (WorldContext = "WorldContextObject"))
+	static AWSFBattleScenario* Find(const UObject* WorldContextObject);
+
+	/** 在临时仿真中校验整队部署、门、地表与目标，不改变当前世界。 */
+	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
+	bool ValidateScenario(FString& OutError) const;
+
+	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
+	bool RestartScenario(FWSFScenarioOptions NewOptions);
+
+	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
+	void StopScenario();
+
+	UFUNCTION(BlueprintPure, Category = "WSF|Scenario")
+	bool IsReady() const;
+
+	UFUNCTION(BlueprintPure, Category = "WSF|Scenario")
+	UWSFBattleWorldSubsystem* GetBattle() const;
+
+	AWSFBattleCrowdRendererActor* GetCrowd() const;
+
+	UFUNCTION(BlueprintPure, Category = "WSF|Scenario")
+	FWSFSquadId GetPrimarySquad() const { return PrimarySquad; }
+
+	UFUNCTION(BlueprintPure, Category = "WSF|Scenario")
+	FName GetTroopName() const { return PrimaryTroop; }
+
+	UFUNCTION(BlueprintPure, Category = "WSF|Scenario")
+	TArray<FName> GetTroopNames() const;
+
+	UFUNCTION(BlueprintPure, Category = "WSF|Scenario")
+	const TArray<FWSFScenarioGateState>& GetGates() const { return GateStates; }
+
+	UFUNCTION(BlueprintPure, Category = "WSF|Scenario")
+	bool IsGateOccupied(FName Key) const;
+
+	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
+	bool SetGateClosed(FName Key, bool bClosed);
+
+	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
+	bool RequestMarch(FWSFSquadId SquadId, FVector2D Goal);
+
+	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
+	bool CancelMarch(FWSFSquadId SquadId);
+
+	UFUNCTION(BlueprintPure, Category = "WSF|Scenario")
+	FWSFMarchProgress GetMarchProgress(FWSFSquadId SquadId) const;
+
+	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
+	bool SetFormation(FWSFSquadId SquadId, EWSFFormationType Formation);
+
+	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
+	bool IssueCommand(FWSFFactionId Side, EWSFMacroCommandType Command);
+
+	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
+	bool StepOnce();
+
+	UFUNCTION(BlueprintPure, Category = "WSF|Scenario")
+	bool PickGround(APlayerController* Player, FVector2D Screen, FVector2D& OutPoint) const;
+
+protected:
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+
+private:
+	bool Assemble(const FWSFScenarioOptions& Settings, FWSFScenarioPlan& Plan, FString& Error) const;
+	bool StartPresentation(const FWSFScenarioPlan& Plan);
+	void ReleaseSession();
+	void RefreshBarriers();
+	void ObserveMarches(bool bCountFrame);
+	void HandleStep();
+	void HandleFinish(const FWSFBattleResult& Result);
+	void Retry();
+	bool Reject(FString Reason);
+
+	UPROPERTY(Transient)
+	TObjectPtr<AWSFBattleCrowdRendererActor> Crowd;
+
+	UPROPERTY(Transient)
+	TObjectPtr<AWSFDynamicBattleTerrainActor> Terrain;
+
+	UPROPERTY(Transient)
+	TArray<FWSFScenarioGateState> GateStates;
+
+	struct FWall
+	{
+		TWeakObjectPtr<AWSFScenarioBarrier> Source;
+		TArray<FWSFObstacleId> Sections;
+	};
+
+	/** 切换动态地表时只临时覆盖可见性和碰撞，结束后恢复原设置。 */
+	struct FGroundState
+	{
+		TWeakObjectPtr<AActor> Actor;
+		bool bHidden;
+		bool bCollision;
+	};
+	TArray<FGroundState> SuppressedGround;
+	TArray<FWall> Walls;
+	TArray<FWSFObstacleId> GateHandles;
+	TMap<FWSFSquadId, EWSFMarchStatus> StatusBySquad;
+	FWSFSquadId PrimarySquad;
+	FName PrimaryTroop;
+	/** 上一次成功开局时记下的会话编号。宿主直接开新局后，旧入口只能释放自己的表现对象。 */
+	uint64 OwnedSession = 0;
+	bool bReady = false;
+	bool bDispatching = false;
+};

@@ -1,0 +1,55 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Navigation/WSFTacticalPathfinder25D.h"
+#include "WSFBattleContracts.h"
+
+/**
+ * @file WSFSquadMarch.h
+ * @brief 布阵期定点行军的过程快照。外部只指定军团及目标锚点，路线和运动状态由战局维护。
+ *        常规场景通过战局提交和查询。独立批次只允许在创建它的战局与部署版本内使用。
+ */
+
+/** 位置和速度取自本步推挤、裁剪后的战局快照。朝向使用角度，水平速度单位为厘米每秒。 */
+struct FWSFMarchMember
+{
+	int32 UnitIndex = INDEX_NONE;
+	FVector2f Position = FVector2f::ZeroVector;
+	FVector2f Offset = FVector2f::ZeroVector;
+	FWSFTacticalRoute25D Route;
+	int32 Next = 0;
+	float Facing = 0;
+	float ActualSpeed = 0;
+	bool bPushed = false;
+	bool bMoving = false;
+
+	bool IsArrived() const { return Route.IsSuccess() && Next == Route.Waypoints.Num(); }
+};
+
+/** 指令持有自己的集结点流场和槽位路径，正常推进时复用缓存，不跨帧持有通行组视图。 */
+class WSFBATTLE_API FWSFSquadMarch
+{
+public:
+	const TArray<FWSFMarchMember>& GetMembers() const { return Members; }
+	const FWSFFlowField25D& GetFlow() const { return Directions; }
+	FVector2f GetGoal() const { return Goal; }
+
+private:
+	friend class FWSFBattleSimulation;
+	FWSFSquadId SquadId;
+	FVector2f Goal = FVector2f::ZeroVector;
+	FWSFFlowField25D Directions;
+	FWSFTacticalPathfinder25D Pathfinder;
+	TArray<FWSFMarchMember> Members;
+	/** 会话标识只用于身份校验，旧战局释放后也不能复用其军令。 */
+	struct FSession {};
+	TSharedPtr<FSession> Session;
+
+	/** 同一军团换阵或重新部署会使旧槽位失效。地形、障碍及环境变化只需更新路线。 */
+	uint64 DeploymentRevision = 0;
+	uint64 GeometryRevision = 0;
+	uint64 HazardCostRevision = 0;
+	uint64 PaletteRevision = 0;
+};

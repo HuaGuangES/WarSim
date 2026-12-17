@@ -116,6 +116,39 @@ void FWSFBattleSimulation::AddReferencedObjects(FReferenceCollector& Collector)
 	}
 }
 
+void FWSFBattleSimulation::ReleaseSession()
+{
+	CurrentPhase = EWSFBattlePhase::None;
+	MarchSession.Reset();
+	DeploymentMarches.Reset();
+	bMovedDuringDeployment = false;
+	bDeploymentTerrainDirty = false;
+	ActiveRuleConfig = nullptr;
+	ReactionMatrix = nullptr;
+	TerrainPalette.Reset();
+	Heroes.Reset();
+	Squads.Reset();
+	ActiveSkills.Reset();
+	Projectiles.Reset();
+	Units.Reset(0);
+	NavigationGroups.Reset();
+	NavigationGroups.AddDefaulted();
+	PaletteClimbScales.Reset();
+	CellLight.Reset();
+	TorchPositions.Reset();
+	BattleField = FWSFBattleField25D();
+	ObstacleField.Reset();
+	EnvironmentSimulator.ReserveBuffers(0);
+	Environment = FWSFBattleEnvironmentState();
+	FeelFeedback = FWSFBattleFeelFeedback();
+	FinalResult = FWSFBattleResult();
+	ElapsedCombatSeconds = 0.0;
+	PursuitElapsedSeconds = 0.0;
+	InitialOverlapCount = 0;
+	LeftFactionId.Invalidate();
+	RightFactionId.Invalidate();
+}
+
 void FWSFBattleSimulation::SetOpponentAIDirector(TUniquePtr<IWSFBattleAIDirector> InAIDirector)
 {
 	OpponentAIDirector = MoveTemp(InAIDirector);
@@ -188,6 +221,11 @@ bool FWSFBattleSimulation::InitializeBattle(
 		}
 	}
 	int32 NextHeroId = 1;
+	// 只有通过全部初始化校验的战局才更换会话标识。失败重开时仍可继续上一局。
+	MarchSession = MakeShared<FWSFSquadMarch::FSession>();
+	DeploymentMarches.Reset();
+	bMovedDuringDeployment = false;
+	bDeploymentTerrainDirty = false;
 	CurrentPhase = EWSFBattlePhase::EnvironmentSetup;
 	RandomStream.Initialize(InContext.RandomSeed, 1);
 	EnvironmentRandomStream.Initialize(InContext.RandomSeed, 2);
@@ -683,6 +721,19 @@ bool FWSFBattleSimulation::StartCombat()
 		return false;
 	}
 
+	// 行军目标是布阵期的暂存值。开战时以实际重心接管，避免未达终点的后撤令影响全军推进。
+	if (bMovedDuringDeployment || !DeploymentMarches.IsEmpty())
+	{
+		for (auto& Squad : Squads)
+		{
+			Squad.TargetAnchorPos2D = Squad.AnchorPos2D;
+		}
+		for (int32 I = 0; I < Units.NumUnits; ++I)
+		{
+			Units.Vel2D[I] = FVector2f::ZeroVector;
+		}
+	}
+	DeploymentMarches.Reset();
 	RefreshVisibility(true);
 	CurrentPhase = EWSFBattlePhase::CombatActive;
 	ElapsedCombatSeconds = 0.0f;
@@ -694,6 +745,15 @@ bool FWSFBattleSimulation::StartCombat()
 }
 
 void FWSFBattleSimulation::StepFixedTick(float FixedDt)
+{
+	// 保留纯仿真和原有脚本的步进入口。世界接管布阵行军后，只允许子系统推进这批指令。
+	if (!bManagedByWorld || DeploymentMarches.IsEmpty())
+	{
+		AdvanceFixedTick(FixedDt);
+	}
+}
+
+void FWSFBattleSimulation::AdvanceFixedTick(float FixedDt)
 {
 	if (bDispatchingSkill
 		|| bInFixedTick
@@ -727,6 +787,17 @@ void FWSFBattleSimulation::StepFixedTick(float FixedDt)
 
 	if (CurrentPhase == EWSFBattlePhase::PreBattleDeployment || CurrentPhase == EWSFBattlePhase::EnvironmentSetup)
 	{
+		if (!DeploymentMarches.IsEmpty())
+		{
+			UpdateOwnedMarches();
+			if (!DeploymentMarches.IsEmpty())
+			{
+				// 本步起点已由统一管线保存。所有军团一起求解位移，再发布最终可见性和动作。
+				AdvanceDeploymentMarches(DeploymentMarches, FixedDt);
+				RefreshVisibility();
+				return;
+			}
+		}
 		for (int32 UnitIdx = 0; UnitIdx < Units.NumUnits; ++UnitIdx)
 		{
 			if (!Units.bAlive[UnitIdx])

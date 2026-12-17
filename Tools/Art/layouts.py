@@ -17,7 +17,7 @@ def tint(color, amount):
 class Board:
     """地表是轻量低模展台。独立物件只写变换，不把可复用的网格焊进地表。"""
 
-    def __init__(self, name, width, depth, scale, pitch, yaw, seed, surface="#92B665"):
+    def __init__(self, name, width, depth, scale, pitch, yaw, seed, surface="#92B665", lawn=True):
         self.name = name
         self.width = width
         self.depth = depth
@@ -28,7 +28,8 @@ class Board:
         self.camera = [scale, pitch, yaw]
         self.surface = surface
         self.base()
-        self.lawn()
+        if lawn:
+            self.lawn()
 
     def tri(self, ids, color):
         self.faces.append([*ids, color])
@@ -162,6 +163,9 @@ class Board:
     def write(self, directory):
         data = {"name": self.name, "vertices": self.vertices, "faces": self.faces,
                 "props": self.props, "camera": self.camera}
+        if hasattr(self, "field"):
+            data["field"] = self.field
+            data["scenario"] = self.scenario
         (directory/f"{self.name}.json").write_text(json.dumps(data, separators=(",",":")), encoding="utf-8")
 
 
@@ -287,10 +291,133 @@ def elements():
     return b
 
 
+def navigation():
+    """以同一份格心数据生成地表网格和仿真高度场。下方坐标与 UE 一致，写入模型时才反转 Y。"""
+    b = Board("01_Navigation", 105, 57, 118, 50, -90, 101, lawn=False)
+    plain, ridge, forest, ford, ash = range(5)
+    colors = ("#89AC57", "#C69357", "#286B50", "#168D9F", "#705044")
+
+    def cell(x, y):
+        # 两面各有 10 米长的连续坡道，中间为 6 米高的平台。南北端落差较大，避免绕到坡背爬上平台。
+        rise = min(600, (13-abs(x))*60, (12-abs(y))*100)
+        if rise > 0:
+            return rise, ridge
+        if y <= -10 and 4 <= abs(x) <= 14:
+            return 0, forest if x < 0 else ford
+        # 南侧留出不必经过城门的试验区。缓坡每米抬高 30 厘米，旁边可以单独测试涉水和林地。
+        if y >= 7:
+            low = max(0, min(300, (12-abs(x+28))*30, (11-abs(y-18))*30))
+            if low:
+                return low, ridge
+            if (x-29)**2/144 + (y-17)**2/56 < 1:
+                return 0, ford
+            if (x+9)**2/38 + (y-19)**2/30 < 1:
+                return 0, forest
+            if (x-10)**2/42 + (y-18)**2/30 < 1:
+                return 0, ash
+        return 0, plain
+
+    grid = {(x, y): cell(x, y) for y in range(-24, 25) for x in range(-48, 49)}
+    # 以插件目录为资源根。场地与剧本在 UE 内成为两份可编辑资产，摆放项成为独立场景对象。
+    b.field = {
+        "width": 97, "height": 49, "cellSize": 100, "cells": list(grid.values()),
+        "palette": ["Environment/Terrain/DA_" + name for name in
+                    ("Plain", "HighPlateau", "Forest", "ShallowWater", "ScorchedEarth")],
+    }
+    b.scenario = {
+        "mode": "/Script/WSFSandbox.WSFMarchSandboxMode",
+        "title": "01   地形与寻路", "tags": ["WSF.MarchComparison"],
+        "seed": 101, "dynamicTerrain": False, "startPaused": True, "pauseOnArrival": True,
+        "troops": "Examples/Data/DT_Troops", "heroes": "Examples/Data/DT_Heroes",
+        "rules": "Battle/DA_BattleRules", "reactions": "Environment/DA_Reactions",
+        "choices": ["Infantry", "Cavalry", "Guard", "Archer"], "costPalette": ridge,
+        "terrainSamples": [[-950, -2030], [950, -2030], [820, 475], [1000, 1800]],
+        "slopeSamples": [[-820, 475], [-3400, 1620]],
+        "squads": [{"number": 1, "rightSide": False, "troop": "Infantry", "count": 6, "spacing": 210,
+                    "x": -3600, "y": 0, "yaw": 0, "target": "RallyPoint"}],
+        "targets": [{"key": "RallyPoint", "x": 3600, "y": 0}],
+        "barriers": [{"number": 1, "x": 0, "y": 0, "yaw": 0, "halfLength": 2450, "halfThickness": 50, "bottomZ": -100,
+                      "topZ": 900, "mesh": "Environment/Props/SM_Palisade", "gates": [
+                          {"key": "MainGate", "label": "中门", "offset": 0, "width": 500, "closed": False},
+                          {"key": "NorthGate", "label": "北门", "offset": -1700, "width": 500, "closed": False},
+                      ]}],
+    }
+
+    def sample(x, y):
+        return grid[max(-48, min(x, 48)), max(-24, min(y, 24))]
+
+    def height(x, y):
+        u, v = math.floor(x), math.floor(y)
+        a, c = x-u, y-v
+        return sum(sample(u+i, v+j)[0]*wx*wy for i, wx in enumerate((1-a, a))
+                   for j, wy in enumerate((1-c, c)))/100
+
+    # 格心和半格边界均有顶点，颜色切换点与逻辑格边界重合。平面、坡面及坡顶共用接缝。
+    previous = []
+    for j in range(-57, 58):
+        y = -j*.5
+        row = []
+        for i in range(-105, 106):
+            x = i*.5
+            z = height(x, y)
+            row.append(b.point((x, -y, z)))
+            if i == -105 or j == -57:
+                continue
+            u, v = math.floor(x+.25), math.floor(y+.75)
+            level, surface = sample(u, v)
+            color = colors[surface]
+            if surface == ridge:
+                # 岩层和草坡随海拔逐层变亮，让迎光面也能看清等高线与平台范围。
+                if v > 7 and u < -15:
+                    color = ("#6D9852", "#7DA354", "#95B254", "#B3C45C", "#CCCE73", "#E3D48A")[level//60]
+                elif abs(v) <= 2:
+                    color = tint("#E1A856", .83 + level/1800)
+                else:
+                    color = ("#82654F", "#946E4D", "#AA835D", "#B9976D",
+                             "#CDAB7A", "#DBBE8A", "#E8D09F")[level//100]
+            elif surface == plain:
+                # 土色行军线只标方向，实际代价仍为草原。
+                if (abs(u) <= 38 and abs(v) <= 2) or (abs(u) < 36 and abs(v+min(17, (36-abs(u))*.82)) < 1.8):
+                    color = "#D5A968"
+            light = b.rng.uniform(.965, 1.035) + .057*math.sin(u*.73+v*.33) + .046*math.cos(v*.55)
+            b.quad(previous[len(row)-2], previous[len(row)-1], row[-1], row[-2], tint(color, light))
+        previous = row
+
+    # 水纹、矮灌木均贴地，树干和岩石只摆在可行军范围以外，避免制造假阻挡。
+    for (x, y), (z, surface) in grid.items():
+        if surface == ford and b.rng.random() < .24:
+            b.box(x, -y, .018, b.rng.uniform(.4, 1.6), .15, .024, "#A3E6DD", .06)
+        elif surface == forest and b.rng.random() < .35:
+            for dx in (-.18, .18):
+                b.tri([b.point(point) for point in ((x+dx-.2,-y,0), (x+dx+.2,-y,0),
+                      (x+dx,-y+.2,b.rng.uniform(.27,.7)))], b.rng.choice(("#78A757", "#99B657", "#529351")))
+        elif surface == ash and b.rng.random() < .21:
+            b.box(x, -y, .016, .48, .09, .024, "#4A3B38", b.rng.uniform(-1, 1))
+
+    # 攀坡路肩每升高 1.2 米放置一对浅色标记。坡向、长短和高度都由实际采样决定。
+    for side in (-1, 1):
+        for x in (3, 5, 7, 9, 11, 13):
+            for y in (-2.85, 2.85):
+                b.box(side*x, y, height(side*x, y)-.09, .32, .7, .23, "#F9DC95")
+        for x in (4.8, 7.2, 10, 12.9):
+            b.add("Pine" if x != 10 else "Oak", -x, side*26, -90, 1.14, height(-x, side*26))
+
+    # 由可编辑障碍沿实际地表生成墙段和门洞。静态布景只保留外围标记，改动门位时不会留下旧墙。
+    for side in (-1, 1):
+        b.add("Banner", side*42, 0, -80, 1.1)
+        for _ in range(28):
+            x, y = b.rng.uniform(-50, 50), side*b.rng.uniform(25.8, 27.7)
+            b.add(b.rng.choice(("Pine", "Oak", "Rocks")), x, -y, b.rng.randrange(360),
+                  b.rng.uniform(.55, 1.05), height(x, y))
+        for y in range(-22, 24, 5):
+            b.add(b.rng.choice(("Pine", "Oak", "Rocks")), side*50.6, -y, 90, .92)
+    return b
+
+
 if __name__ == "__main__":
     target = Path(sys.argv[1])
     target.mkdir(parents=True, exist_ok=True)
-    for build in (campaign, city, battle, elements):
+    for build in (campaign, city, battle, elements, navigation):
         board = build()
         board.write(target)
         print(board.name, len(board.props), len(board.faces))

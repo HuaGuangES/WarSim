@@ -203,6 +203,14 @@ float AWSFBattleCrowdRendererActor::GetBattleAnimationSeconds() const
 	}
 
 	const FWSFFixedStepAccumulator& Clock = Subsystem->GetStepAccumulator();
+	if (Subsystem->GetSimulation().GetPhase() == EWSFBattlePhase::PreBattleDeployment)
+	{
+		// 布阵位移在上一帧与当前帧之间插值。暂停单步取本步终点，动画不能比地面位置多走一帧。
+		const double Tick = Clock.CurrentTickIndex > 0 ? Clock.CurrentTickIndex - 1 + static_cast<double>(Subsystem->GetRenderInterpolationAlpha()) : 0.0;
+		return static_cast<float>(Tick * Clock.FixedDeltaSeconds);
+	}
+
+	// 交战时沿用连续技能姿态时钟，暂停保留命中瞬间的亚帧进度。
 	return static_cast<float>(Clock.GetElapsedLogicSeconds()) + Clock.GetRenderInterpolationAlpha() * Clock.FixedDeltaSeconds;
 }
 

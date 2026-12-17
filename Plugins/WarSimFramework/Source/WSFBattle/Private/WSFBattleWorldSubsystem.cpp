@@ -16,6 +16,7 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 void UWSFBattleWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
+	Simulation.bManagedByWorld = true;
 
 	FallbackRuleConfig = NewObject<UWSFBattleRuleConfig>(this);
 	StepAccumulator.Reset(1.0f / 30.0f);
@@ -29,8 +30,11 @@ void UWSFBattleWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 void UWSFBattleWorldSubsystem::Deinitialize()
 {
-	bHasActiveSession = false;
-	bBroadcastedFinish = false;
+	// 世界卸载期间其他子系统可能已经销毁，不再派发会话结束事件。
+	OnBattleStep.Clear();
+	OnBattlePhaseChanged.Clear();
+	OnBattleFinished.Clear();
+	EndBattleSession();
 	FallbackRuleConfig = nullptr;
 
 	Super::Deinitialize();
@@ -84,11 +88,47 @@ bool UWSFBattleWorldSubsystem::StartNewBattleSession(
 	bIsAimingSlowMo = false;
 	bManualSlowMo = false;
 
+	++SessionRevision;
 	bHasActiveSession = true;
 	bBroadcastedFinish = false;
+	bHoldCurrentSnapshot = false;
 
 	SyncAccumulatorTimeScale();
 	OnBattlePhaseChanged.Broadcast(Simulation.GetPhase());
+	return true;
+}
+
+void UWSFBattleWorldSubsystem::EndBattleSession()
+{
+	if (!bHasActiveSession || Simulation.bInFixedTick || Simulation.bDispatchingSkill)
+	{
+		return;
+	}
+
+	++SessionRevision;
+	bHasActiveSession = false;
+	bBroadcastedFinish = false;
+	bHoldCurrentSnapshot = false;
+	bIsAimingSlowMo = false;
+	bManualSlowMo = false;
+	UserTimeScale = 1.0f;
+	StepAccumulator.Reset(1.0f / 30.0f);
+	Simulation.ReleaseSession();
+	OnBattlePhaseChanged.Broadcast(EWSFBattlePhase::None);
+}
+
+bool UWSFBattleWorldSubsystem::StepPausedBattle()
+{
+	if (!bHasActiveSession || bAdvancing || !StepAccumulator.IsPaused()
+		|| Simulation.bInFixedTick || Simulation.bDispatchingSkill || Simulation.GetPhase() == EWSFBattlePhase::Settlement)
+	{
+		return false;
+	}
+	TGuardValue<bool> Guard(bAdvancing, true);
+	if (AdvanceOneStep())
+	{
+		BroadcastSettlement();
+	}
 	return true;
 }
 
@@ -116,11 +156,13 @@ bool UWSFBattleWorldSubsystem::BeginCombatPhase()
 void UWSFBattleWorldSubsystem::SetBattlePaused(bool bInPaused)
 {
 	StepAccumulator.SetPaused(bInPaused);
+	bHoldCurrentSnapshot |= bInPaused;
 }
 
 bool UWSFBattleWorldSubsystem::ToggleBattlePaused()
 {
-	return StepAccumulator.TogglePaused();
+	SetBattlePaused(!IsBattlePaused());
+	return IsBattlePaused();
 }
 
 void UWSFBattleWorldSubsystem::SetBattleTimeScale(float NewTimeScale, bool bAutoUnpause)
@@ -128,7 +170,7 @@ void UWSFBattleWorldSubsystem::SetBattleTimeScale(float NewTimeScale, bool bAuto
 	// 接近零的倍率按暂停处理，保留上次有效倍率供恢复时使用。
 	if (NewTimeScale <= KINDA_SMALL_NUMBER)
 	{
-		StepAccumulator.SetPaused(true);
+		SetBattlePaused(true);
 		return;
 	}
 
@@ -173,12 +215,32 @@ void UWSFBattleWorldSubsystem::SyncAccumulatorTimeScale()
 	StepAccumulator.SetTimeScale(DesiredScale, /*bAutoUnpause=*/false);
 }
 
+bool UWSFBattleWorldSubsystem::AdvanceOneStep()
+{
+	const uint64 Revision = SessionRevision;
+	const EWSFBattlePhase Before = Simulation.GetPhase();
+	++StepAccumulator.CurrentTickIndex;
+	Simulation.AdvanceFixedTick(StepAccumulator.FixedDeltaSeconds);
+	bHoldCurrentSnapshot = StepAccumulator.IsPaused();
+	const EWSFBattlePhase After = Simulation.GetPhase();
+	if (After != Before)
+	{
+		OnBattlePhaseChanged.Broadcast(After);
+	}
+	if (Revision == SessionRevision)
+	{
+		OnBattleStep.Broadcast();
+	}
+	return Revision == SessionRevision;
+}
+
 void UWSFBattleWorldSubsystem::Tick(float DeltaTime)
 {
-	if (!bHasActiveSession || !FMath::IsFinite(DeltaTime) || DeltaTime <= 0.0f)
+	if (!bHasActiveSession || bAdvancing || !FMath::IsFinite(DeltaTime) || DeltaTime <= 0.0f)
 	{
 		return;
 	}
+	TGuardValue<bool> Guard(bAdvancing, true);
 
 	// 顿帧按真实时间消耗。一次渲染帧可能跨过顿帧起止点，只把剩余时间交给固定步长时钟。
 	float Remaining = DeltaTime;
@@ -208,17 +270,12 @@ void UWSFBattleWorldSubsystem::Tick(float DeltaTime)
 			Simulation.TickPresentationDecay(Slice);
 			Remaining -= Slice;
 			StepAccumulator.AccumulatedSeconds = 0.0f;
-			++StepAccumulator.CurrentTickIndex;
 			--Budget;
-
-			const EWSFBattlePhase Before = Simulation.GetPhase();
-			Simulation.StepFixedTick(Plan.FixedDeltaSeconds);
-			const EWSFBattlePhase After = Simulation.GetPhase();
-			if (After != Before)
+			if (!AdvanceOneStep())
 			{
-				OnBattlePhaseChanged.Broadcast(After);
+				return;
 			}
-			if (After == EWSFBattlePhase::Settlement || Simulation.GetFeelFeedback().HitStopRemainingSeconds > 0.0f
+			if (Simulation.GetPhase() == EWSFBattlePhase::Settlement || Simulation.GetFeelFeedback().HitStopRemainingSeconds > 0.0f
 				|| StepAccumulator.IsPaused() || StepAccumulator.TimeScale != Plan.TimeScale)
 			{
 				bInterrupted = true;
@@ -232,11 +289,17 @@ void UWSFBattleWorldSubsystem::Tick(float DeltaTime)
 		}
 	}
 	Simulation.TickPresentationDecay(Remaining);
+	BroadcastSettlement();
+}
 
+void UWSFBattleWorldSubsystem::BroadcastSettlement()
+{
 	if (Simulation.GetPhase() == EWSFBattlePhase::Settlement && !bBroadcastedFinish)
 	{
 		bBroadcastedFinish = true;
-		OnBattleFinished.Broadcast(Simulation.GetSettlementResult());
+		// 监听者可以在回调中直接重开，后续监听者仍应看到结算当时的完整战报。
+		const FWSFBattleResult Result = Simulation.GetSettlementResult();
+		OnBattleFinished.Broadcast(Result);
 	}
 }
 

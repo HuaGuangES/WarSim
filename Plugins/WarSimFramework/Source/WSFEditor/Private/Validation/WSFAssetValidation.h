@@ -18,6 +18,9 @@ struct FWSFAssetIssue
 	FString Message;
 	bool bError = false;
 
+	/** 场景诊断仅定位仍在当前世界中的对象，切图后禁止从陈旧路径重新加载地图。 */
+	bool bInWorld = false;
+
 	FText Format() const;
 };
 
@@ -37,6 +40,9 @@ namespace WSFAssetValidation
 
 	/** 显式选中的每套战斗规则分别与技能配对。未选择规则时只检查资产自身约束。 */
 	FWSFAssetReport Check(TConstArrayView<UObject*> Assets);
+
+	/** 当前关卡使用与正式启动相同的装配预检，不创建运行时战局或改变关卡。 */
+	FWSFAssetReport CheckScenario(UWorld& World);
 }
 
 /** UE 原生校验入口，由编辑器校验子系统发现，仅处理框架资产与对应行类型的数据表。 */

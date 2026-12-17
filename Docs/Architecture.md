@@ -1,10 +1,27 @@
 # WarSimFramework (WSF) 系列单机 SLG 通用底座插件架构设计方案（0.2.0 封板基线与 0.3.0 范例）
 
-> 2026-12-16，全部 10 个模块正式封板。冻结模块职责、公开接口和数据契约。缺陷修复和必要优化须补充对应测试并通过全量回归，架构及兼容性变更须单独评审。
+> 2026-12-16，0.2.0 的 10 个模块正式封板。冻结模块职责、公开接口和数据契约。缺陷修复和必要优化须补充对应测试并通过全量回归，架构及兼容性变更须单独评审。
 
 ## 0.3.0 范例与生产管线
 
-[范例使用指南](Examples.md)列出运行、重建和审片入口。0.3.0 沿用 0.2.0 的 10 模块分工。新增代码限于编辑器私有工具、测试和宿主演示，9 个运行时模块的接口与实现维持封板基线。
+### 交互验证关卡的交付边界（2026-12-17）
+
+所有验证展示关卡均在 `Plugins/WarSimFramework` 内实现。详见[逐关策划与验收](ExampleLevels.md)。每关应能在只安装该插件的空白 UE 5.9 工程中直接 PIE，允许使用者主动改变条件、检查结果和复现问题。目录入口、场景调度、GameMode、输入、镜头、UI、剧本、资源和对应验证用例均归插件管理。不得依赖宿主代码、内容、项目设置或外部启动工具。
+
+关卡负责组织操作和呈现反馈，正式模块负责规则及计算，调试能力复用 WSFSandbox。运行时不得依赖 WSFEditor，底层模块不得反向依赖范例。发现通用缺陷或能力不足时允许迭代所属模块，补充回归并在发现问题的关卡复验。0.2.0 是兼容性基线，涉及架构及公开契约的变更按原有约定单独评审。2026-12-17 经评审确定采用十一模块方案。已有功能的关卡搭建使用编辑器、配置资产和蓝图，禁止要求为单张地图新增 C++、Editor 分支或宿主逻辑。详见[场景接入整改计划](ScenarioRefactor.md)。
+
+#### 01 地形与寻路及共用行军能力
+
+01 由[战术场地](../Plugins/WarSimFramework/Content/Examples/Data/DA_Field_01_Navigation.uasset)、[战术剧本](../Plugins/WarSimFramework/Content/Examples/Data/DA_Scenario_01_Navigation.uasset)和[关卡摆放](../Plugins/WarSimFramework/Content/Examples/Maps/L_01_Navigation.umap)组成。[制作与接入](Examples.md#用现有能力搭建战术场景)说明了如何替换这些数据。
+
+- **制作与启动**由[场地编辑工具](../Plugins/WarSimFramework/Source/WSFEditor/Private/Scenario/WSFFieldDetails.cpp)或[批量布局导入](../Plugins/WarSimFramework/Source/WSFEditor/Private/Examples/WSFExampleScenario.cpp)生成相同的公开数据。[场景装配](../Plugins/WarSimFramework/Source/WSFScenario/Private/Battle/WSFScenarioPlan.cpp)按编号收集摆放对象，校验表行、表现资源、部署和目标。高度场与地表索引表共同保存在场地资产中，网格只负责显示。
+- **命令与时钟**由[战局子系统](../Plugins/WarSimFramework/Source/WSFBattle/Private/WSFBattleWorldSubsystem.cpp)统一调度。[军团行军](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFSquadMarch.cpp)在战局内部持有目标、流场、各槽位的 A* 路径和成员快照。布阵行军使用 30 Hz 逻辑步，暂停和单步显示当前快照，继续后恢复插值。独立仿真可手动步进，世界接管的行军不可重复推进。开战清理布阵意图，保留交战军令和自动索敌。
+- **运动与失效**复用[战斗运动学](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFBattleKinematicsSystem.cpp)的地表、上下坡倍率、速度响应、连续障碍裁剪、空间哈希、双向质量推挤与二次裁剪。未下令的军团也参与碰撞。实际入槽才算到达。无效目标保留旧令，临时无路保留新意图，开门后恢复。占门拒绝关闭。换阵、地表、环境代价及障碍变化触发相应的重新规划。
+- **表现与反馈**由[场景入口](../Plugins/WarSimFramework/Source/WSFScenario/Public/Battle/WSFBattleScenario.h)绑定 BattleView 批量表现和武将资源。[行军实验](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/WSFMarchSandbox.cpp)提供可复用的对照操作。F3 展示当前军团布阵流场和成员路线，交战时使用战斗导航。推挤统计比较主动移动裁剪后与最终的位置，速度由相邻逻辑帧的实际位移求得。调试显示只读。
+
+### 首批代理资产与宿主试验（2026-12-16）
+
+[范例使用指南](Examples.md)列出当前运行、重建和审片入口。首批交付沿用 0.2.0 的 10 模块分工，新增代码限于编辑器私有工具、测试和宿主演示。下表记录已有实现，宿主实战模式仅供迁移参考。
 
 | 层级 | 职责 | 约束 |
 | --- | --- | --- |
@@ -22,13 +39,15 @@
 本插件 **`WarSimFramework`**（前缀 **`WSF`**）作为系列单机 SLG 的通用技术底座，延续《三国群英传 2 / 3》60~120 秒（默认 90 秒）干脆利落的主帅决策爽感，以**演义写实物理向（保持克制）**补齐战时可变地形、水火冰烟元素联动、天气风向与昼夜视野策略，坚持**“少量关键决策 + 自走”**（杜绝 RTS 散兵微操），并围绕**“硬核物理内核 + 可插拔软规则层 + 局内可视化透视调试”**支撑“边开发、边玩、边定型”。
 
 ### 模块化拆分三原则
-1. **DLL 模块级拆分看“依赖隔离、玩法可裁剪、正式包与开发沙盒隔离”**：精炼为 **10 个 `.Build.cs` 模块**，构成严格单向无环依赖图（DAG）。
+1. **DLL 模块级拆分看“依赖隔离、玩法可裁剪、正式包与开发沙盒隔离”**：调整为 **11 个 `.Build.cs` 模块**，构成严格单向无环依赖图（DAG）。
 2. **强双向物理耦合域采用“外合内分”**：地形、水体、天气与地表元素在同一张 2.5D 栅格上强双向交互，合于 **`WSFEnvironment`** 一个模块内以保障缓存局部性与零循环依赖，但在代码内部严格物理隔离为 **`Terrain / Hydrology / Weather / Elements` 四个可独立开关与单测的子求解器**。
 3. **正式表现层与开发调试沙盒彻底解耦**：正式战场渲染（`WSFBattleView`）零测试文案、零作弊代码；所有实时调参面板、刷兵变天抽屉与 **F1~F5 五层可视化透视调试器**全部剥离至独立的 **`WSFSandbox`** 模块。
 
 ---
 
-## 2. 10 模块拓扑与依赖关系（`WarSimFramework.uplugin`）
+## 2. 11 模块拓扑与依赖关系（`WarSimFramework.uplugin`）
+
+箭头从调用方向依赖模块。图中省略部分对底层模块的重复连线。以各模块的构建声明为准。[WSFScenario 的构建声明](../Plugins/WarSimFramework/Source/WSFScenario/WSFScenario.Build.cs)公开依赖 Core、Spatial、Environment、Unit 和 Battle，私有依赖两个 View 与 Campaign。战略会话交接逻辑保留到 S7。
 
 ```mermaid
 flowchart TD
@@ -45,7 +64,7 @@ flowchart TD
     end
 
     subgraph SimLayer["玩法纯数据模拟层"]
-        WSFBattle["5. WSFBattle (6大子系统: Formation / Kinematics / Combat / Skills / AI / Rules)"]
+        WSFBattle["5. WSFBattle (6大子系统: Formation / Kinematics / Combat / Skills / AI / Simulation)"]
         WSFCampaign["6. WSFCampaign (时段行军 / 粮道城建 / 遭遇与战报 / 存读档)"]
     end
 
@@ -59,6 +78,13 @@ flowchart TD
         WSFCore["1. WSFCore (强类型ID / 30Hz固定步长与日程时钟 / 原生WSFGameplayTags / Tag账本与修饰器)"]
     end
 
+    WSFScenario["11. WSFScenario 场景装配、摆放、蓝图操作和事件"]
+    WSFScenario --> WSFBattleView
+    WSFScenario --> WSFCampaignView
+    WSFScenario --> WSFBattle
+    WSFScenario --> WSFCampaign
+    WSFSandbox --> WSFScenario
+    WSFEditor --> WSFScenario
     WarSim --> WSFSandbox
     WarSim --> WSFBattleView
     WarSim --> WSFCampaignView
@@ -88,6 +114,13 @@ flowchart TD
 ```
 
 ---
+
+### 场景接入层 WSFScenario（0.3.0 战术场景）
+
+- 正式 Runtime 模块。场地、剧本、军团与障碍描述、表现装配、蓝图命令和事件由本层协调。内部按战术、战略、交接、摆放与交互分工，按关卡需求逐步落地。场景层无具体关卡名称、试验脚本或作弊权限。正式运行不依赖 Sandbox 和 Editor。
+- Battle 持有行军命令、执行物理与通行判定。世界子系统统一分配 30 Hz 步长。视图只读快照，Sandbox 发出实验操作并显示诊断。复用原生时钟、二维空间算法和批量渲染，禁止为每个士兵生成 Actor。地表、障碍及环境变化应同步失效相关通行缓存。
+- 生命周期从配置校验、稳定排序、构造战局到表现就绪。重开撤销旧命令及订阅，重新绑定新局的单位表现，失败要能定位到场景对象。蓝图通过领域命令与只读快照访问，禁止修改底层数组。
+- 两个 View 不互相依赖。战略战术交接由场景层对接 Campaign 的入战和战报接口，不重复结算。战略剧本和会话所有权按[阶段计划](ScenarioRefactor.md)迁移，下文原有宿主做法为兼容基线。
 
 ## 3. 三层空间模型与核心模块设计
 
@@ -138,7 +171,7 @@ flowchart TD
 - **兵种（轻配表 `FWSFTroopTableRow`）**：走 `DataTable`（CSV/JSON 导表），显式建模物理半径、质量、移速、结阵抗冲倍率、平射/抛射弹道参数、涉水/攀坡能力与 `bIsMountedCavalry` / `bIsHeavySiege` 等物理标签。
 - **武将（轻配表 `FWSFHeroTableRow` + 运行时成长实例）**：统率/武力/智力/体魄、麾下军团增益修饰器、随军护卫纪律与携带的军师技/武将技列表。
 - **技能（重资产 `UWSFSkillDataAsset`）**：战前军师技与战中武将技共用一套多轨时间轴数据结构，包含动画、判定、环境和演出四条原生轨道，预留自定义载荷。技能编辑与播放直接读取这四条轨道。
-- **编辑器工具（`WSFEditor` E1）** 在内容浏览器注册战场技能和战斗规则，战斗规则沿用 UE 数据资产详情编辑。原生数据校验和“工具 → WSF 配表校验台”共享只读检查。校验台对数据行副本执行导表规范化，按引用追踪技能与表现资产。仅在显式选择战斗规则时，才用空战场调用 `IsSkillAllowedInPhase` 检查所选技能和武将初始技能。结果保留来源路径和字段位置，不持有资产。
+- **编辑器工具（`WSFEditor` E1）** 在内容浏览器注册战场技能、战斗规则、战术场地与战术剧本，战斗规则沿用 UE 数据资产详情编辑。原生数据校验和“工具 → WSF 配表校验台”共享只读检查。校验台对数据行副本执行导表规范化，按引用追踪技能与表现资产。仅在显式选择战斗规则时，才用空战场调用 `IsSkillAllowedInPhase` 检查所选技能和武将初始技能。结果保留来源路径和字段位置，不持有资产。
 - **独立时间轴（E2）** 通过 `FAssetEditorToolkit` 管理资产保存、关闭与停靠。详情面板与时间尺操作同一资产。每次拖动只在松开时产生一次编辑事务，按时间稳定排序，仅调整当前轨道。同刻交换是显式操作。外部改动及撤销重做清除过期选择。
 - **编排预览（E3）** 每个窗口拥有独立的 `FPreviewScene`。时间尺为播放、逐帧、倒拖和动画采样提供统一游标。使用临时选择的蒙太奇与预览网格，按段落、播放倍率定位，不触发动画通知。橙色与绿色分别表示判定与环境范围，瞬时轮廓保留 0.2 秒便于观察。演出轨显示参数。显示时长不参与战斗计算。
 - **战场试演（E4）** 在固定种子的独立小型战场调用 `FWSFBattleSimulation` 正式施法接口。先检查源技能阶段，再对临时副本免除法力与怒气消耗。宿主专有载荷不参与试演。战场使用 100 厘米格，施法原点对齐视口原点，向前按 30 Hz 推进，倒拖时重新入战。单次最多追赶 12 帧，界面显示当前帧和请求帧。

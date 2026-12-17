@@ -1177,7 +1177,7 @@ bool FWSFM1PluginPurityAndDeterminismAuditTest::RunTest(const FString& Parameter
 
 	// 按模块和文件类型验证实际覆盖，避免相对路径错位、枚举丢失仍然显示零违规。
 	TSet<FString> ExpectedModules = SimulationModules;
-	ExpectedModules.Append({ TEXT("WSFBattleView"), TEXT("WSFCampaignView"), TEXT("WSFSandbox"), TEXT("WSFEditor") });
+	ExpectedModules.Append({ TEXT("WSFBattleView"), TEXT("WSFCampaignView"), TEXT("WSFScenario"), TEXT("WSFSandbox"), TEXT("WSFEditor") });
 	for (const FString& Module : ExpectedModules)
 	{
 		// 只观察启动结果，禁止在测试里主动加载缺失模块，否则空入口漏注册仍会通过。

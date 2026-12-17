@@ -53,6 +53,16 @@ public:
 	/** 优先拾取地面碰撞，未命中时回退到高度场投影。 */
 	bool TraceCursorToBattleGround(FVector2f& OutWorldPos2D, FVector& OutWorldPos3D) const;
 
+	/** 仅影响布阵阶段的空地点选。默认瞬时部署，开启后提交整队行军，交战时仍只允许宏观军令。 */
+	UFUNCTION(BlueprintCallable, Category = "WSF|Battle|Control")
+	void SetDeploymentMarchEnabled(bool bEnabled) { bDeploymentMarchEnabled = bEnabled; }
+
+	UFUNCTION(BlueprintPure, Category = "WSF|Battle|Control")
+	bool IsDeploymentMarchEnabled() const { return bDeploymentMarchEnabled; }
+
+	/** 对已选己方军团提交拾取位置。由战局统一校验阵型、通行条件和当前阶段。 */
+	bool SubmitDeploymentTarget(FVector2f GroundPos2D);
+
 	/** 为指定主将技能进入瞄准并请求战术慢放。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle|Control")
 	bool ArmSkillAiming(FWSFHeroId InHeroId, int32 InSkillSlotIndex);
@@ -131,6 +141,9 @@ private:
 	void EnsureDefaultSelectedSquad();
 
 private:
+	UPROPERTY(EditDefaultsOnly, Category = "WSF|Battle|Control")
+	bool bDeploymentMarchEnabled = false;
+
 	FWSFSquadId SelectedSquadId;
 	uint8 ActiveDebugLayerMask = 0;
 

@@ -13,6 +13,7 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "GameFramework/GameModeBase.h"
+#include "HAL/FileManager.h"
 #include "GameFramework/PlayerStart.h"
 #include "GameFramework/WorldSettings.h"
 #include "Misc/ScopeExit.h"
@@ -86,7 +87,7 @@ namespace WSFExamples
 		return Camera->GetAutoActivatePlayerIndex() == 0;
 	}
 
-	static bool AddModel(UWorld& World, UStaticMesh* Mesh, const FString& Name, const FTransform& Transform)
+	static bool AddModel(UWorld& World, UStaticMesh* Mesh, const FString& Name, const FTransform& Transform, bool bScenarioGround = false)
 	{
 		auto* Actor = World.SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), Transform);
 		if (!Actor || !Mesh)
@@ -98,6 +99,11 @@ namespace WSFExamples
 		Component->SetCanEverAffectNavigation(false);
 		Component->SetStaticMesh(Mesh);
 		Actor->SetActorLabel(Name);
+		// 切换为动态战场时由场景入口隐藏旧布景，避免物理地面和美术地面重叠。
+		if (bScenarioGround)
+		{
+			Actor->Tags.Add(TEXT("WSF.ScenarioGround"));
+		}
 		// 宿主可在实战演示中用动态角色替换陈列武将，地图本身不依赖任何宿主类。
 		if (Name == TEXT("Hero"))
 		{
@@ -216,23 +222,44 @@ namespace WSFExamples
 		World->GetWorldSettings()->DefaultGameMode = AGameModeBase::StaticClass();
 		World->GetWorldSettings()->bForceNoPrecomputedLighting = true;
 		auto* Ground = Load<UStaticMesh>(TEXT("Examples/Ground/SM_") + Name);
-		return AddModel(*World, Ground, TEXT("Ground"), FTransform::Identity)
+		const bool bScenario = Layout->HasField(TEXT("scenario"));
+		if (bScenario != Layout->HasField(TEXT("field")))
+		{
+			UE_LOG(LogWSFEditor, Error, TEXT("布局 %s 必须同时提供场地与剧本，旧版布局请重新生成"), *Name);
+			return false;
+		}
+		return AddModel(*World, Ground, TEXT("Ground"), FTransform::Identity, bScenario)
 			&& AddSun(*World, FRotator(-52, -33, 0), 4.2f, FLinearColor(1.0f, 0.91f, 0.77f), true)
 			&& AddSun(*World, FRotator(-32, 147, 0), 1.9f, FLinearColor(0.63f, 0.81f, 1.0f), false)
 			&& AddView(*World, Layout->GetArrayField(TEXT("camera")))
-			&& Populate(*World, Layout->GetArrayField(TEXT("props"))) && Save(World);
+			&& Populate(*World, Layout->GetArrayField(TEXT("props")))
+			&& (!bScenario || AddScenario(*World, Name, *Layout))
+			&& Save(World);
 	}
 
-	bool BuildMaps(const FString& Input)
+	/** 由布局内容决定是静态陈列还是可操作场景，新布局无需向工具注册地图名。 */
+	bool BuildMaps(const FString& Input, const FString& Layout)
 	{
-		for (const FString Name : { TEXT("Campaign"), TEXT("City"), TEXT("Battle"), TEXT("Elements") })
+		TArray<FString> Files;
+		if (Layout.IsEmpty())
 		{
-			if (!BuildMap(Input, Name))
+			IFileManager::Get().FindFiles(Files, *(Input / TEXT("Layouts") / TEXT("*.json")), true, false);
+			Files.Sort();
+		}
+		else
+		{
+			Files.Add(Layout + TEXT(".json"));
+		}
+		for (const FString& File : Files)
+		{
+			const FString Name = FPaths::GetBaseFilename(File);
+			if (Name.IsEmpty() || File != Name + TEXT(".json") || !FPackageName::IsValidLongPackageName(PackageName(Name))
+				|| !BuildMap(Input, Name))
 			{
-				UE_LOG(LogWSFEditor, Error, TEXT("范例关卡生成失败：%s"), *Name);
+				UE_LOG(LogWSFEditor, Error, TEXT("范例关卡生成失败：%s"), *File);
 				return false;
 			}
 		}
-		return true;
+		return !Files.IsEmpty();
 	}
 }

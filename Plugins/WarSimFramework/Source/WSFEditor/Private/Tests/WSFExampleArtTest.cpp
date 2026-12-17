@@ -17,7 +17,7 @@
 
 /**
  * @file WSFExampleArtTest.cpp
- * @brief 重载落盘的网格、姿态图和骨骼动作，校验采样、动画段落和跨工作站源文件定位。
+ * @brief 重载落盘的网格、姿态图和骨骼动作，校验采样、动画段落和可迁移的导入记录。
  */
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFExampleMotionTest, "WarSim.M3.Examples.VertexAnimation",
@@ -109,8 +109,14 @@ bool FWSFExampleSkeletonTest::RunTest(const FString& Parameters)
 		{
 			return false;
 		}
-		TestTrue(Name + TEXT(" 导入源可从工程目录解析"), Animation->AssetImportData
-			&& FPaths::FileExists(Animation->AssetImportData->GetFirstFilename()));
+		// 独立安装只交付 UE 资产。导入记录应当可迁移，源文件是否随仓库到位由生产工程另行检查。
+		const auto* Import = Animation->AssetImportData.Get();
+		if (TestTrue(Name + TEXT(" 保留动作的导入记录"), Import && Import->GetSourceFileCount() == 1))
+		{
+			const auto& Source = Import->SourceData.SourceFiles[0].RelativeFilename;
+			TestTrue(Name + TEXT(" 使用相对路径并指向对应动作"), FPaths::IsRelative(Source)
+				&& FPaths::GetCleanFilename(Source) == Name + TEXT(".fbx"));
+		}
 	}
 	return true;
 }

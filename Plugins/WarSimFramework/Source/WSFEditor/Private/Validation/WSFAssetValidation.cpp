@@ -3,6 +3,8 @@
 #include "Validation/WSFAssetValidation.h"
 
 #include "Animation/AnimInstance.h"
+#include "Battle/WSFBattleScenario.h"
+#include "EngineUtils.h"
 #include "Data/WSFHeroTypes.h"
 #include "Data/WSFTroopTypes.h"
 #include "Engine/DataTable.h"
@@ -31,7 +33,7 @@ FText FWSFAssetIssue::Format() const
 
 void FWSFAssetReport::Add(const UObject& Source, const FString& Location, const FString& Message, bool bError)
 {
-	Issues.Add({ FSoftObjectPath(&Source), Location, Message, bError });
+	Issues.Add({ FSoftObjectPath(&Source), Location, Message, bError, Source.IsA<AActor>() || Source.IsA<UWorld>() });
 	NumErrors += bError ? 1 : 0;
 }
 
@@ -49,7 +51,8 @@ namespace WSFAssetValidation
 			return Type && (Type->IsChildOf(FWSFTroopTableRow::StaticStruct()) || Type->IsChildOf(FWSFHeroTableRow::StaticStruct()));
 		}
 		return Asset->IsA<UWSFSkillDataAsset>() || Asset->IsA<UWSFBattleRuleConfig>()
-			|| Asset->IsA<UWSFTroopVisualAsset>() || Asset->IsA<UWSFHeroVisualAsset>();
+			|| Asset->IsA<UWSFTroopVisualAsset>() || Asset->IsA<UWSFHeroVisualAsset>()
+			|| Asset->IsA<UWSFBattleFieldAsset>() || Asset->IsA<UWSFBattleScenarioAsset>();
 	}
 
 	/** 按字段声明检查浮点与整型边界。轨道时间由执行窗口单独处理，负时间只警告。 */
@@ -294,7 +297,22 @@ namespace WSFAssetValidation
 			}
 			Seen.Add(Asset);
 			++Batch.Report.NumChecked;
-			if (const auto* Table = Cast<UDataTable>(Asset))
+			FString Error;
+			if (const auto* Field = Cast<UWSFBattleFieldAsset>(Asset))
+			{
+				if (!Field->ValidateField(Error))
+				{
+					Batch.Report.Add(*Field, TEXT("场地"), Error);
+				}
+			}
+			else if (const auto* Preset = Cast<UWSFBattleScenarioAsset>(Asset))
+			{
+				if (!Preset->ValidatePreset(Error))
+				{
+					Batch.Report.Add(*Preset, TEXT("剧本"), Error);
+				}
+			}
+			else if (const auto* Table = Cast<UDataTable>(Asset))
 			{
 				Batch.CheckTable(*Table);
 			}
@@ -312,6 +330,32 @@ namespace WSFAssetValidation
 			Batch.CheckCompatibility(*Rule);
 		}
 		return MoveTemp(Batch.Report);
+	}
+
+	FWSFAssetReport CheckScenario(UWorld& World)
+	{
+		FWSFAssetReport Report;
+		Report.NumChecked = 1;
+		AWSFBattleScenario* Entry = nullptr;
+		for (TActorIterator<AWSFBattleScenario> It(&World); It; ++It)
+		{
+			if (Entry)
+			{
+				Report.Add(**It, TEXT("场景入口"), TEXT("同一个世界中只能有一个战术场景入口"));
+				return Report;
+			}
+			Entry = *It;
+		}
+		FString Error;
+		if (!Entry)
+		{
+			Report.Add(World, TEXT("场景入口"), TEXT("请在当前关卡放置战术场景入口并指定剧本"));
+		}
+		else if (!Entry->ValidateScenario(Error))
+		{
+			Report.Add(*Entry, TEXT("场景预检"), Error);
+		}
+		return Report;
 	}
 }
 

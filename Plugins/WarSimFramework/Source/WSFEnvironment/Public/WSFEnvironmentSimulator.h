@@ -91,6 +91,10 @@ private:
 	/** 固定光源可独立于地形变动。版本只供照明缓存比对。 */
 	uint32 LightSourceRevision = 0;
 
+	/** 批量写入水深或元素时只标记待刷新。合并整批修改，派生代价确实变化后再使旧路线失效。 */
+	bool bHazardCostsDirty = false;
+	uint64 HazardCostRevision = 0;
+
 	/** 旧引用接口的越界写入只落到本实例的临时空格，不进入仿真图层或校验指纹。 */
 	FWSFCellElementState DiscardedCell;
 
@@ -121,9 +125,22 @@ public:
 		bool bAllowDeepWater = false);
 
 	TConstArrayView<float> GetWaterDepthCells() const { return WaterDepthCells; }
-	TArrayView<float> GetWaterDepthCellsMutable() { return WaterDepthCells; }
+	TArrayView<float> GetWaterDepthCellsMutable()
+	{
+		bHazardCostsDirty = true;
+		return WaterDepthCells;
+	}
 	TConstArrayView<FWSFCellElementState> GetElementCells() const { return ElementCells; }
-	TArrayView<FWSFCellElementState> GetElementCellsMutable() { return ElementCells; }
+	TArrayView<FWSFCellElementState> GetElementCellsMutable()
+	{
+		bHazardCostsDirty = true;
+		return ElementCells;
+	}
+
+	/** 可写视图仅在本批修改中有效，刷新后继续编辑需要重新获取。 */
+	bool AreHazardCostsDirty() const { return bHazardCostsDirty; }
+	uint64 GetHazardCostRevision() const { return HazardCostRevision; }
+
 	TConstArrayView<float> GetCellHazardCosts() const { return CellHazardCosts; }
 
 	FORCEINLINE float GetWaterDepth(int32 CellIndex) const
@@ -141,7 +158,9 @@ public:
 	{
 		if (WaterDepthCells.IsValidIndex(CellIndex))
 		{
-			WaterDepthCells[CellIndex] = FMath::Max(0.0f, DepthCm);
+			const float Depth = FMath::Max(0.0f, DepthCm);
+			bHazardCostsDirty |= WaterDepthCells[CellIndex] != Depth;
+			WaterDepthCells[CellIndex] = Depth;
 		}
 	}
 
@@ -150,7 +169,7 @@ public:
 		if (Field.IsValidCell(CellX, CellY))
 		{
 			EnsureSized(Field.GetNumCells());
-			WaterDepthCells[Field.GetCellIndex(CellX, CellY)] = FMath::Max(0.0f, DepthCm);
+			SetWaterDepth(Field.GetCellIndex(CellX, CellY), DepthCm);
 		}
 	}
 
@@ -180,7 +199,12 @@ public:
 	/** 输入来自外部时优先使用此入口，越界返回空指针，不改变任何图层的长度。 */
 	FORCEINLINE FWSFCellElementState* TryGetCellElementMutable(int32 CellIndex)
 	{
-		return ElementCells.IsValidIndex(CellIndex) ? &ElementCells[CellIndex] : nullptr;
+		if (!ElementCells.IsValidIndex(CellIndex))
+		{
+			return nullptr;
+		}
+		bHazardCostsDirty = true;
+		return &ElementCells[CellIndex];
 	}
 
 	/** 保留引用式编辑接口。越界结果只用于丢弃本次写入，不能跨调用保留引用。 */

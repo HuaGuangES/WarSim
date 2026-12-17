@@ -1,0 +1,145 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "BattleField/WSFBattleField25D.h"
+#include "Engine/DataAsset.h"
+#include "Engine/DataTable.h"
+#include "WSFBattleContracts.h"
+#include "WSFScenarioAssets.generated.h"
+
+class UWSFElementReactionMatrix;
+class UAnimMontage;
+class UWSFSkillDataAsset;
+
+/**
+ * @file WSFScenarioAssets.h
+ * @brief 关卡制作数据。格子与地表索引表共同保存，同一块场地可供多套战术预设使用。
+ */
+
+/** 仿真与地表表现共用厘米坐标，原点对应左下格的最小角。 */
+UCLASS(BlueprintType)
+class WSFSCENARIO_API UWSFBattleFieldAsset : public UDataAsset
+{
+	GENERATED_BODY()
+
+public:
+	/** 高度场的尺寸与存储长度必须一致。 */
+	UPROPERTY(EditAnywhere, Category = "WSF|Field")
+	FWSFBattleField25D Field;
+
+	/** 数组下标对应每格 TerrainPaletteIndex，改变顺序时须同步迁移格子索引。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Field")
+	TArray<TObjectPtr<UWSFTerrainProfile>> Palette;
+
+	bool ValidateField(FString& OutError) const;
+};
+
+/** 场景只保存可复用的开局条件，运行时修改均作用于本局副本。 */
+UCLASS(BlueprintType)
+class WSFSCENARIO_API UWSFBattleScenarioAsset : public UDataAsset
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	FText Title;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TObjectPtr<UWSFBattleFieldAsset> FieldAsset;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TObjectPtr<UDataTable> TroopTable;
+
+	/** 留空时按表中行名排序。显式列表限定可切换的兵种及其界面顺序。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TArray<FName> TroopChoices;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TObjectPtr<UDataTable> HeroTable;
+
+	/** 与军团共用阵营 1、2。武将位置由战局根据所属阵营的部署决定。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TArray<FWSFHeroInstance> Heroes;
+
+	/** 显式引用模板以外的可装备技能，独立工程无需为这些技能额外配置主资产扫描。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TArray<TObjectPtr<UWSFSkillDataAsset>> ExtraSkills;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TObjectPtr<UAnimMontage> SkillMontage;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TObjectPtr<UWSFBattleRuleConfig> Rules;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TObjectPtr<UWSFElementReactionMatrix> ReactionMatrix;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	FWSFBattleEnvironmentState Environment;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	int32 RandomSeed = 12345;
+
+	/** 动态地表跟随形变。带 WSF.ScenarioGround 标签的静态地面在此模式下自动隐藏。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Presentation")
+	bool bDynamicTerrain = true;
+
+	/** 明确允许没有表现资产的原型使用基础几何体。已填写但无法加载的引用仍报错。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Presentation")
+	bool bAllowFallbackVisuals = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Interaction")
+	bool bStartPaused = false;
+
+	/** 全部仍有效的行军命令到达后暂停一次。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Interaction")
+	bool bPauseOnArrival = false;
+
+	/** 允许用户通过场景入口发出布阵行军命令。正式交战不开放局部移动。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Interaction")
+	bool bAllowMarch = true;
+
+	/** 指定单类地表代价覆盖的目标索引。INDEX_NONE 表示没有指定地表。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Inspection")
+	int32 CostPaletteIndex = INDEX_NONE;
+
+	/** 用于标注地表与坡度的采样位置，均为战场世界平面坐标。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Inspection")
+	TArray<FVector2D> TerrainSamples;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Inspection")
+	TArray<FVector2D> SlopeSamples;
+
+	bool ValidatePreset(FString& OutError) const;
+};
+
+/**
+ * 本次启动的可选覆盖。未指定行名时使用首个军团的原始兵种，负一表示沿用资产值。
+ * 只覆盖主军团所用的表行，同兵种的其他军团共享该行。地表代价按移动类型生效。
+ */
+USTRUCT(BlueprintType)
+struct WSFSCENARIO_API FWSFScenarioOptions
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	FName TroopRow;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	float CollisionRadius = -1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	float MaxSlopeDegrees = -1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	float TerrainCost = -1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	bool bUniformCost = false;
+
+	/** 沿用摆放顺序，调整第一扇门的完整开口宽度，单位为厘米。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	float GateWidth = -1;
+};

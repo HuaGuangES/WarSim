@@ -3,6 +3,7 @@
 #include "UI/SWSFValidationPanel.h"
 
 #include "ContentBrowserModule.h"
+#include "Battle/WSFBattleScenario.h"
 #include "Data/WSFHeroTypes.h"
 #include "Data/WSFTroopTypes.h"
 #include "Editor.h"
@@ -29,13 +30,23 @@ void SWSFValidationPanel::Construct(const FArguments& Args)
 		+ SVerticalBox::Slot().AutoHeight()
 		[
 			SNew(STextBlock).AutoWrapText(true)
-			.Text(FText::FromString(TEXT("在内容浏览器中选择技能、战斗规则、武将表、兵种表或表现资产。一起选择规则和技能或武将表，可检查施放阶段。双击问题打开来源资产。")))
+			.Text(FText::FromString(TEXT("可校验当前场景，或从内容浏览器选择场地、剧本、技能、战斗规则、武将表、兵种表、表现资产。一起选择规则和技能或武将表可检查施放阶段。双击问题定位来源。")))
 		]
 		+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(0, 10)
 		[
-			SNew(SButton)
-			.Text(FText::FromString(TEXT("校验选中资产")))
-			.OnClicked(this, &SWSFValidationPanel::CheckSelection)
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth()
+			[
+				SNew(SButton)
+				.Text(FText::FromString(TEXT("校验选中资产")))
+				.OnClicked(this, &SWSFValidationPanel::CheckSelection)
+			]
+			+ SHorizontalBox::Slot().AutoWidth().Padding(8, 0)
+			[
+				SNew(SButton)
+				.Text(FText::FromString(TEXT("校验当前战术场景")))
+				.OnClicked(this, &SWSFValidationPanel::CheckLevel)
+			]
 		]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
 		[
@@ -49,6 +60,15 @@ void SWSFValidationPanel::Construct(const FArguments& Args)
 			.OnMouseButtonDoubleClick(this, &SWSFValidationPanel::OpenSource)
 		]
 	];
+}
+
+FReply SWSFValidationPanel::CheckLevel()
+{
+	if (UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr)
+	{
+		ShowReport(WSFAssetValidation::CheckScenario(*World));
+	}
+	return FReply::Handled();
 }
 
 FReply SWSFValidationPanel::CheckSelection()
@@ -69,7 +89,8 @@ FReply SWSFValidationPanel::CheckSelection()
 	{
 		if (!Entry.IsInstanceOf<UDataTable>() && !Entry.IsInstanceOf<UWSFSkillDataAsset>()
 			&& !Entry.IsInstanceOf<UWSFBattleRuleConfig>() && !Entry.IsInstanceOf<UWSFHeroVisualAsset>()
-			&& !Entry.IsInstanceOf<UWSFTroopVisualAsset>())
+			&& !Entry.IsInstanceOf<UWSFTroopVisualAsset>() && !Entry.IsInstanceOf<UWSFBattleFieldAsset>()
+			&& !Entry.IsInstanceOf<UWSFBattleScenarioAsset>())
 		{
 			continue;
 		}
@@ -121,6 +142,17 @@ void SWSFValidationPanel::OpenSource(FItem Item)
 {
 	if (GEditor && Item.IsValid())
 	{
+		// 场景问题直接选中入口。关卡切换后禁止从旧诊断中重新加载地图。
+		if (Item->bInWorld)
+		{
+			if (auto* Entry = Cast<AWSFBattleScenario>(Item->Source.ResolveObject());
+				Entry && Entry->GetWorld() == GEditor->GetEditorWorldContext().World())
+			{
+				GEditor->SelectNone(false, true);
+				GEditor->SelectActor(Entry, true, true);
+			}
+			return;
+		}
 		if (UObject* Asset = Item->Source.TryLoad())
 		{
 			GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(Asset);

@@ -9,6 +9,8 @@
 #include "UObject/Package.h"
 #include "WSFEditorModule.h"
 
+class FJsonObject;
+
 /**
  * @file WSFExampleBuilder.h
  * @brief 范例生产管线共用的包路径和创建约定。只在独立的编辑器命令行进程中写入内容。
@@ -52,5 +54,6 @@ namespace WSFExamples
 	bool BuildElements(const FString& Input);
 	bool BuildElementMaterial();
 	bool BuildGround(const FString& Input, const FString& Name);
-	bool BuildMaps(const FString& Input);
+	bool BuildMaps(const FString& Input, const FString& Layout);
+	bool AddScenario(UWorld& World, const FString& Name, const FJsonObject& Layout);
 }

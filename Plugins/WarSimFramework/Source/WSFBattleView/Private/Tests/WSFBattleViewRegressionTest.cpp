@@ -271,6 +271,77 @@ bool FWSFViewAnimationClockTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewDeploymentMarchTest,
+	"WarSim.M2.BattleView.DeploymentMarch", WSFBattleViewTests::Flags)
+
+bool FWSFViewDeploymentMarchTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	for (int32 I = 0; I < Scene.Field.Cells.Num(); ++I)
+	{
+		Scene.Field.Cells[I].BaseHeight = static_cast<float>(I % Scene.Field.GridWidth) * 10.0f;
+	}
+	if (!TestTrue(TEXT("初始化坡面场景"), Scene.Deploy({}, {}, 1, 1200)))
+	{
+		return false;
+	}
+
+	auto* PC = Scene.World->SpawnActor<AWSFBattlePlayerController>();
+	const FWSFSquadId First(11);
+	PC->SetSelectedSquadId(First);
+	const auto& Sim = Scene.Sub->GetSimulation();
+	const FVector2f Start(-900, 0);
+	TestFalse(TEXT("默认沿用即时布阵"), PC->IsDeploymentMarchEnabled());
+	TestTrue(TEXT("空地点选直接部署"), PC->SubmitDeploymentTarget(Start) && Sim.GetUnits().Pos2D[0] == Start);
+	PC->SetDeploymentMarchEnabled(true);
+	TestFalse(TEXT("拒绝越界目标"), PC->SubmitDeploymentTarget(FVector2f(2000, 0)));
+	TestFalse(TEXT("显示拒绝原因"), Sim.GetFeelFeedback().LastBannerAnnouncement.IsEmpty());
+	TestTrue(TEXT("启用行军后点选对岸"), PC->SubmitDeploymentTarget(FVector2f(900, 0)));
+	TestTrue(TEXT("发令不瞬移"), Sim.GetSquadMarch(First) && Sim.GetUnits().Pos2D[0] == Start);
+	PC->SetSelectedSquadId(FWSFSquadId(22));
+	TestFalse(TEXT("不能代敌方下令"), PC->SubmitDeploymentTarget(Start));
+
+	// 通过正式渲染器检查位置、脚底高程与动画通道，暂停单步和运行时插值使用同一对快照。
+	auto* Crowd = Scene.Spawn<AWSFBattleCrowdRendererActor>();
+	auto* Visual = NewObject<UWSFTroopVisualAsset>();
+	Visual->VATStaticMesh = Crowd->LeftInfantryISM->GetStaticMesh();
+	Visual->VATMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	auto* Batch = Crowd->BindTroopVisual(TEXT("Left"), *Visual);
+	if (!TestNotNull(TEXT("绑定行军批次"), Batch))
+	{
+		return false;
+	}
+	const float Dt = Scene.Sub->GetStepAccumulator().FixedDeltaSeconds;
+	Scene.Sub->Tick(1.5f * Dt);
+	for (int32 Step = 0; Step < 3; ++Step)
+	{
+		if (Step == 1)
+		{
+			Scene.Sub->SetBattlePaused(true);
+		}
+		if (Step == 2)
+		{
+			TestTrue(TEXT("暂停下单步推进"), Scene.Sub->StepPausedBattle());
+		}
+		Crowd->Tick(Dt);
+		FTransform Pose;
+		if (!TestTrue(TEXT("单兵位置与动画均已提交"), Batch->GetInstanceTransform(0, Pose) && Batch->PerInstanceSMCustomData.Num() == 4))
+		{
+			return false;
+		}
+		const auto Position = Sim.GetUnits().GetInterpolatedPos2D(0, Step == 0 ? 0.5f : 1.0f);
+		const FVector Expected(Position.X, Position.Y, Scene.Field.SampleGroundHeight(Position));
+		TestTrue(TEXT("单步与插值都贴合同一坡面"), Pose.GetLocation().Equals(Expected, 0.01));
+		const float Time = Step == 0 ? 0.5f * Dt : Step * Dt;
+		TestEqual(TEXT("动作与位移时钟一致"), Batch->PerInstanceSMCustomData[0], Time, 0.00001f);
+		TestEqual(TEXT("行军动作不被布阵重置"), Batch->PerInstanceSMCustomData[1], static_cast<float>(EWSFUnitAnimState::March));
+	}
+	PC->SetSelectedSquadId(First);
+	TestTrue(TEXT("切入交战"), Scene.Sub->BeginCombatPhase());
+	TestFalse(TEXT("交战禁止局部移动"), PC->SubmitDeploymentTarget(Start));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewAimMissTest,
 	"WarSim.M2.BattleView.AimMiss", WSFBattleViewTests::Flags)
 

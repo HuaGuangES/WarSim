@@ -1,0 +1,374 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#include "Battle/WSFScenarioPlan.h"
+
+#include "Animation/AnimInstance.h"
+#include "Elements/WSFElementReactionMatrix.h"
+#include "Engine/AssetManager.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
+#include "EngineUtils.h"
+#include "Materials/MaterialInterface.h"
+#include "Skills/WSFSkillDataAsset.h"
+#include "Terrain/WSFTerrainProfile.h"
+
+/**
+ * @file WSFScenarioPlan.cpp
+ * @brief 将内容引用和摆放对象转换成可重复执行的开局描述。校验和运行时使用同一套装配过程。
+ */
+
+namespace WSFScenarioPlan
+{
+	/** 先检查世界坐标，再收窄为仿真精度，避免极端值进入格子换算。 */
+	static bool Contains(const FWSFBattleField25D& Field, FVector2D Point)
+	{
+		const FVector2D Local = Point - FVector2D(Field.Origin2D);
+		return Local.X >= 0 && Local.X < Field.GridWidth * Field.CellSize
+			&& Local.Y >= 0 && Local.Y < Field.GridHeight * Field.CellSize;
+	}
+
+	static bool CheckTroop(const FWSFTroopTableRow& Row, bool bFallback)
+	{
+		if (Row.VisualAsset.IsNull())
+		{
+			return bFallback;
+		}
+		const auto* Visual = Row.VisualAsset.LoadSynchronous();
+		return Visual && FMath::IsFinite(Visual->MeshScale) && Visual->MeshScale > 0
+			&& Visual->VATStaticMesh.LoadSynchronous() && Visual->VATMaterial.LoadSynchronous();
+	}
+
+	static bool CheckHero(const FWSFHeroTableRow& Row, bool bFallback)
+	{
+		if (Row.VisualAsset.IsNull())
+		{
+			return bFallback;
+		}
+		const auto* Visual = Row.VisualAsset.LoadSynchronous();
+		return Visual && FMath::IsFinite(Visual->ActorScale) && Visual->ActorScale > 0
+			&& Visual->HeroSkeletalMesh.LoadSynchronous()
+			&& (Visual->AnimBlueprintClass.IsNull() || Visual->AnimBlueprintClass.LoadSynchronous());
+	}
+}
+
+TArray<FName> AWSFBattleScenario::GetTroopNames() const
+{
+	if (!Preset || !Preset->TroopTable)
+	{
+		return {};
+	}
+	if (!Preset->TroopChoices.IsEmpty())
+	{
+		return Preset->TroopChoices;
+	}
+	auto Names = Preset->TroopTable->GetRowNames();
+	Names.Sort(FNameLexicalLess());
+	return Names;
+}
+
+bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScenarioPlan& Plan, FString& Error) const
+{
+	if (!Preset || !GetWorld())
+	{
+		Error = TEXT("缺少战术预设或运行世界");
+		return false;
+	}
+	if (!Preset->ValidatePreset(Error))
+	{
+		return false;
+	}
+	if (Find(this) != this)
+	{
+		Error = TEXT("场景须有唯一入口");
+		return false;
+	}
+	auto ValidOverride = [](float Value, float Minimum)
+	{
+		return Value == -1 || (FMath::IsFinite(Value) && Value >= Minimum);
+	};
+	if (!ValidOverride(Settings.CollisionRadius, 1) || !ValidOverride(Settings.MaxSlopeDegrees, 0)
+		|| Settings.MaxSlopeDegrees > 85 || !ValidOverride(Settings.GateWidth, 1)
+		|| !ValidOverride(Settings.TerrainCost, KINDA_SMALL_NUMBER)
+		|| (Settings.TerrainCost > 0 && !Settings.bUniformCost && Preset->CostPaletteIndex == INDEX_NONE))
+	{
+		Error = TEXT("半径、坡度、门宽或地表代价覆盖无效");
+		return false;
+	}
+
+	auto& Context = Plan.Context;
+	Context.LeftSideFactionId = FWSFFactionId(1);
+	Context.RightSideFactionId = FWSFFactionId(2);
+	Context.RandomSeed = Preset->RandomSeed;
+	Context.Environment = Preset->Environment;
+	Context.RuleConfigOverride = Preset->Rules;
+	Context.TerrainPalette = Preset->FieldAsset->Palette;
+	Context.ParticipatingHeroes = Preset->Heroes;
+	const auto& Field = Preset->FieldAsset->Field;
+
+	TMap<FName, FVector2f> Targets;
+	for (TActorIterator<AWSFMarchTarget> It(GetWorld()); It; ++It)
+	{
+		const FVector2D Location(It->GetActorLocation());
+		if (It->Key.IsNone() || Targets.Contains(It->Key) || !WSFScenarioPlan::Contains(Field, Location))
+		{
+			Error = FString::Printf(TEXT("%s 目标标识重复、为空或位置越界"), *It->GetName());
+			return false;
+		}
+		Targets.Add(It->Key, FVector2f(Location));
+	}
+
+	TArray<AWSFScenarioBarrier*> Barriers;
+	for (TActorIterator<AWSFScenarioBarrier> It(GetWorld()); It; ++It)
+	{
+		Barriers.Add(*It);
+	}
+	Barriers.Sort([](const auto& A, const auto& B) { return A.BarrierNumber < B.BarrierNumber; });
+	int32 PreviousBarrier = 0;
+	for (auto* Barrier : Barriers)
+	{
+		if (Barrier->BarrierNumber <= PreviousBarrier)
+		{
+			Error = FString::Printf(TEXT("%s 墙体编号必须为唯一正数"), *Barrier->GetName());
+			return false;
+		}
+		PreviousBarrier = Barrier->BarrierNumber;
+		if (!Plan.AddBarrier(*Barrier, Field, Settings.GateWidth, Error))
+		{
+			return false;
+		}
+	}
+	if (Plan.Gates.IsEmpty() && Settings.GateWidth > 0)
+	{
+		Error = TEXT("没有可调整的门");
+		return false;
+	}
+
+	TArray<AWSFSquadSpawner*> Spawns;
+	for (TActorIterator<AWSFSquadSpawner> It(GetWorld()); It; ++It)
+	{
+		Spawns.Add(*It);
+	}
+	Spawns.Sort([](const auto& A, const auto& B) { return A.SquadNumber < B.SquadNumber; });
+	if (Spawns.IsEmpty())
+	{
+		Error = TEXT("未放置军团起点");
+		return false;
+	}
+	const FName Primary = Settings.TroopRow.IsNone() ? Spawns[0]->TroopRow : Settings.TroopRow;
+	if (!Settings.TroopRow.IsNone() && !GetTroopNames().Contains(Primary))
+	{
+		Error = FString::Printf(TEXT("兵种 %s 不在可选范围"), *Primary.ToString());
+		return false;
+	}
+
+	int32 PreviousSquad = 0;
+	for (const auto* Spawn : Spawns)
+	{
+		const FVector2D Position(Spawn->GetActorLocation());
+		const float Facing = static_cast<float>(Spawn->GetActorRotation().Yaw);
+		if (Spawn->SquadNumber <= PreviousSquad || Spawn->Count < 1 || !FMath::IsFinite(Facing)
+			|| !WSFScenarioPlan::Contains(Field, Position) || !ValidOverride(Spawn->SlotSpacing, 10))
+		{
+			Error = FString::Printf(TEXT("%s 军团编号重复、编制参数无效或起点越界"), *Spawn->GetName());
+			return false;
+		}
+		PreviousSquad = Spawn->SquadNumber;
+		const FName Name = Spawn == Spawns[0] ? Primary : Spawn->TroopRow;
+		const auto* Source = Preset->TroopTable->FindRow<FWSFTroopTableRow>(Name, TEXT("Scenario"), false);
+		if (!Source || !WSFScenarioPlan::CheckTroop(*Source, Preset->bAllowFallbackVisuals))
+		{
+			Error = FString::Printf(TEXT("%s 的兵种 %s 或表现资产无效"), *Spawn->GetName(), *Name.ToString());
+			return false;
+		}
+		auto Row = *Source;
+		if (Name == Primary)
+		{
+			if (Settings.CollisionRadius > 0)
+			{
+				Row.CollisionRadius = Settings.CollisionRadius;
+			}
+			if (Settings.MaxSlopeDegrees >= 0)
+			{
+				Row.MaxWalkableSlopeDegrees = Settings.MaxSlopeDegrees;
+			}
+		}
+		if (Spawn->SlotSpacing > 0)
+		{
+			Row.FormationSlotSpacing = Spawn->SlotSpacing;
+		}
+		const auto* Existing = Plan.Troops.Find(Name);
+		if (Existing && Existing->FormationSlotSpacing != Row.FormationSlotSpacing)
+		{
+			Error = FString::Printf(TEXT("兵种 %s 的多个起点使用了不同槽距"), *Name.ToString());
+			return false;
+		}
+		Plan.Troops.Add(Name, Row);
+		const FWSFSquadId Id(Spawn->SquadNumber);
+		Context.ParticipatingSquads.Add({Id, Spawn->bRightSide ? Context.RightSideFactionId : Context.LeftSideFactionId,
+			Name, Spawn->Count, FVector2f(Position), Facing});
+		auto& Deployment = Plan.Deployments.Add_GetRef({Id, Spawn->Formation, {}});
+		if (!Spawn->InitialTarget.IsNone())
+		{
+			const auto* Point = Targets.Find(Spawn->InitialTarget);
+			if (!Point || !Preset->bAllowMarch)
+			{
+				Error = FString::Printf(TEXT("%s 初始目标缺失或未允许布阵行军"), *Spawn->GetName());
+				return false;
+			}
+			Deployment.Goal = *Point;
+		}
+	}
+
+	// 地表只在用户调整通行代价时复制，避免影响其他场景共用的资产。
+	if (Settings.TerrainCost > 0)
+	{
+		const auto MoveType = Plan.Troops.FindChecked(Primary).MovementTypeTag;
+		for (int32 I = 0; I < Context.TerrainPalette.Num(); ++I)
+		{
+			if (Settings.bUniformCost || I == Preset->CostPaletteIndex)
+			{
+				auto& Entry = Context.TerrainPalette[I];
+				Entry = DuplicateObject<UWSFTerrainProfile>(Entry.Get(), GetTransientPackage());
+				Entry->TraversalCostByMoveType.Add(MoveType, Settings.TerrainCost);
+			}
+		}
+	}
+	// 模板和剧本共享技能标识。相同标识指向不同资源时拒绝歧义。
+	auto RememberSkill = [&](UWSFSkillDataAsset* Asset)
+	{
+		const FPrimaryAssetId Id = Asset ? Asset->GetPrimaryAssetId() : FPrimaryAssetId();
+		if (!Id.IsValid() || (Context.ResolvedSkills.Contains(Id) && Context.ResolvedSkills.FindRef(Id).Get() != Asset))
+		{
+			Error = FString::Printf(TEXT("技能引用为空或标识冲突，%s"), *GetPathNameSafe(Asset));
+			return false;
+		}
+		Context.ResolvedSkills.Add(Id, Asset);
+		return true;
+	};
+	for (const auto& Skill : Preset->ExtraSkills)
+	{
+		if (!RememberSkill(Skill))
+		{
+			return false;
+		}
+	}
+	for (const auto& Hero : Context.ParticipatingHeroes)
+	{
+		const auto* Row = Preset->HeroTable->FindRow<FWSFHeroTableRow>(Hero.HeroRowName, TEXT("Scenario"), false);
+		if (!Row || !WSFScenarioPlan::CheckHero(*Row, Preset->bAllowFallbackVisuals))
+		{
+			Error = FString::Printf(TEXT("武将 %s 的表现资产无效"), *Hero.HeroRowName.ToString());
+			return false;
+		}
+		Plan.Heroes.Add(Hero.HeroRowName, *Row);
+		for (const auto& Skill : Row->InitialSkills)
+		{
+			if (!Skill.IsNull() && !RememberSkill(Skill.LoadSynchronous()))
+			{
+				Error = FString::Printf(TEXT("武将 %s 的技能 %s 无法解析或标识冲突"), *Hero.HeroRowName.ToString(), *Skill.ToString());
+				return false;
+			}
+		}
+	}
+	for (const auto& Hero : Context.ParticipatingHeroes)
+	{
+		for (const auto& Id : Hero.EquippedSkillIds)
+		{
+			// 空槽保留原位，显式填写的标识在启动和编辑器预检中都须能解析。
+			if (Id.IsValid() && !Context.ResolvedSkills.Contains(Id))
+			{
+				const auto Path = UAssetManager::Get().GetPrimaryAssetPath(Id);
+				auto* Asset = Path.IsValid() ? Cast<UWSFSkillDataAsset>(Path.TryLoad()) : nullptr;
+				if (!Asset || Asset->GetPrimaryAssetId() != Id)
+				{
+					Error = FString::Printf(TEXT("武将 %s 的装备技能 %s 未解析，请在剧本中补充技能引用"),
+						*Hero.HeroRowName.ToString(), *Id.ToString());
+					return false;
+				}
+				Context.ResolvedSkills.Add(Id, Asset);
+			}
+		}
+	}
+	return true;
+}
+
+bool FWSFScenarioPlan::Deploy(FWSFBattleSimulation& Sim, FString& Error)
+{
+	if (Sim.GetSquads().Num() != Deployments.Num())
+	{
+		Error = TEXT("部分军团无法部署，请检查起点净空和军团编号");
+		return false;
+	}
+	GateHandles.SetNum(Gates.Num());
+	const auto& Field = Sim.GetBattleField();
+	for (auto& Wall : Walls)
+	{
+		Wall.Handles.Reset();
+		auto& Obstacles = Sim.GetObstacleFieldMutable();
+		for (int32 I = 0; I < Wall.Shapes.Num(); ++I)
+		{
+			const auto Id = Obstacles.AddObstacle(Field, Wall.Shapes[I]);
+			if (!Id.IsValid())
+			{
+				Error = FString::Printf(TEXT("%s 墙段 %d 添加失败"), *Wall.Source->GetName(), I);
+				return false;
+			}
+			Wall.Handles.Add(Id);
+			if (Wall.GateIndices[I] != INDEX_NONE)
+			{
+				GateHandles[Wall.GateIndices[I]] = Id;
+			}
+		}
+	}
+
+	// 初始阵型与战局默认阵型可能不同。先处理全部阵型，最后才建立各军团的初始行军命令。
+	for (const auto& Item : Deployments)
+	{
+		if (Item.Formation != EWSFFormationType::CloseLine && !Sim.SetSquadFormation(Item.Squad, Item.Formation))
+		{
+			Error = FString::Printf(TEXT("军团 %d 无法容纳所选阵型"), Item.Squad.Value);
+			return false;
+		}
+	}
+	const auto& Units = Sim.GetUnits();
+	for (int32 I = 0; I < Units.NumUnits; ++I)
+	{
+		FWSFNavTerrainCostProfile Costs;
+		const auto Body = Sim.GetMovementBody(I, Costs);
+		if (!Sim.GetObstacleField().IsFree(Field, Units.Pos2D[I], Body))
+		{
+			Error = FString::Printf(TEXT("单位 %d 的初始位置与障碍或禁行地形冲突"), I);
+			return false;
+		}
+	}
+	if (Sim.GetInitialOverlapCount() > 0)
+	{
+		Error = TEXT("部署位置存在重叠，请检查军团起点、阵型槽距与武将位置");
+		return false;
+	}
+	for (const auto& Item : Deployments)
+	{
+		if (Item.Goal && !Sim.RequestSquadMarch(Item.Squad, Item.Goal.GetValue(), &Error))
+		{
+			Error = FString::Printf(TEXT("军团 %d 的初始目标无效，%s"), Item.Squad.Value, *Error);
+			return false;
+		}
+	}
+	return Sim.RefreshDeploymentMarches();
+}
+
+bool AWSFBattleScenario::ValidateScenario(FString& OutError) const
+{
+	FWSFScenarioPlan Plan;
+	if (!Assemble(Options, Plan, OutError))
+	{
+		return false;
+	}
+	FWSFBattleSimulation Preview;
+	if (!Preview.InitializeBattle(Plan.Context, Preset->FieldAsset->Field, Plan.Troops, Plan.Heroes, Preset->ReactionMatrix))
+	{
+		OutError = TEXT("战局初始化失败，请检查阵营、编制和武将配置");
+		return false;
+	}
+	return Plan.Deploy(Preview, OutError);
+}

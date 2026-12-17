@@ -78,9 +78,12 @@ int32 UWSFBuildExamplesCommandlet::Main(const FString& Params)
 	{
 		bSuccess = WSFExamples::BuildElements(Input);
 	}
-	else if (Stage == TEXT("Maps"))
+	else if (Stage == TEXT("Maps") || Stage == TEXT("Scenario"))
 	{
-		bSuccess = WSFExamples::BuildMaps(Input);
+		// Maps 遍历布局目录，也可以显式指定单个布局。单独生产剧本时要求明确给出布局名。
+		FString Layout;
+		FParse::Value(*Params, TEXT("Layout="), Layout);
+		bSuccess = (Stage == TEXT("Maps") || !Layout.IsEmpty()) && WSFExamples::BuildMaps(Input, Layout);
 	}
 	else
 	{

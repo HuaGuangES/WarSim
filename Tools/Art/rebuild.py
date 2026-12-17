@@ -105,6 +105,16 @@ def check_inputs(inputs):
             raise FileNotFoundError(f"缺少输入或目录为空 {folder}")
     for name in HERO_FILES:
         require_file(inputs / "Figures" / name)
+    for name in ("Battle", "Campaign", "City", "Elements"):
+        require_file(inputs / "Layouts" / f"{name}.json")
+    has_scenario = False
+    for layout in (inputs / "Layouts").glob("*.json"):
+        data = json.loads(layout.read_text(encoding="utf-8"))
+        if ("field" in data) != ("scenario" in data):
+            raise ValueError(f"旧版布局缺少场地或剧本，请用 layouts.py 重新生成 {layout}")
+        has_scenario |= "scenario" in data
+    if not has_scenario:
+        raise ValueError("缺少交互布局，请用 layouts.py 重新生成 Layouts 目录")
 
 
 def prepare_project(project, inputs):
@@ -152,7 +162,8 @@ def validate_tests(log, text):
     expected = int(discovery.group(1)) if discovery else 0
     passed = {name for result, name in cases if result == "Success"}
     required = {"WarSim.M3.Examples." + name for name in (
-        "Data", "Elements", "HeroAnimation", "LiveBattle", "Maps", "VertexAnimation")}
+        "Data", "Elements", "HeroAnimation", "LiveBattle", "Maps", "ReimportSources", "VertexAnimation")}
+    required.update("WarSim.M3.Navigation." + name for name in ("Clearance", "Gates", "Input", "Push", "Terrain", "Variant", "Overlay"))
     if not required.issubset(passed):
         raise RuntimeError(f"缺少范例必测项或未通过 {sorted(required - passed)}，详见 {log}")
     if not expected or len(cases) != expected or len(passed) != expected or "TEST COMPLETE. EXIT CODE: 0" not in text:

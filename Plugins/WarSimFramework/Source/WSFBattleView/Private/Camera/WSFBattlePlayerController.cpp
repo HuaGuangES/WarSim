@@ -417,6 +417,38 @@ void AWSFBattlePlayerController::CancelSkillAiming()
 	AimingPhaseHandle.Reset();
 }
 
+bool AWSFBattlePlayerController::SubmitDeploymentTarget(FVector2f GroundPos2D)
+{
+	UWSFBattleWorldSubsystem* Subsystem = GetBattleSubsystem();
+	if (!Subsystem || !Subsystem->IsBattleActive() || bIsSkillAiming)
+	{
+		return false;
+	}
+
+	auto& Sim = Subsystem->GetSimulation();
+	if (Sim.GetPhase() != EWSFBattlePhase::PreBattleDeployment
+		|| !Sim.GetSquads().ContainsByPredicate([this, &Sim](const FWSFSquadRuntime& Squad)
+		{
+			return Squad.SquadId == SelectedSquadId && Squad.FactionId == Sim.GetLeftFactionId() && Squad.AliveCount > 0;
+		}))
+	{
+		return false;
+	}
+
+	if (!bDeploymentMarchEnabled)
+	{
+		return Sim.SetSquadDeploymentPosition(SelectedSquadId, GroundPos2D);
+	}
+
+	FString Reason;
+	const bool bAccepted = Sim.RequestSquadMarch(SelectedSquadId, GroundPos2D, &Reason);
+	if (!bAccepted)
+	{
+		Sim.AnnounceBanner(FText::FromString(Reason), 1.8f);
+	}
+	return bAccepted;
+}
+
 void AWSFBattlePlayerController::HandleLeftMousePressed()
 {
 	UWSFBattleWorldSubsystem* BattleSubsystem = GetBattleSubsystem();
@@ -481,7 +513,7 @@ void AWSFBattlePlayerController::HandleLeftMousePressed()
 		}
 	}
 
-	// 布阵时点击军团切换选中，点击己方部署区空地调整位置。
+	// 布阵时优先选中点击的友军，空地点选按场景设置提交部署或行军。
 	if (Sim.GetPhase() == EWSFBattlePhase::PreBattleDeployment)
 	{
 		constexpr float DirectSelectRadiusSq = 280.0f * 280.0f;
@@ -491,12 +523,11 @@ void AWSFBattlePlayerController::HandleLeftMousePressed()
 			return;
 		}
 
-		if (SelectedSquadId.IsValid())
+		EnsureDefaultSelectedSquad();
+		if (SelectedSquadId.IsValid() && (SubmitDeploymentTarget(GroundPos2D) || bDeploymentMarchEnabled))
 		{
-			if (Sim.SetSquadDeploymentPosition(SelectedSquadId, GroundPos2D))
-			{
-				return;
-			}
+			// 行军目标被拒绝时保持原选择与原军令，不误选落点附近的军团。
+			return;
 		}
 
 		if (NearestPlayerSquadId.IsValid() && NearestDistSq <= 550.0f * 550.0f)

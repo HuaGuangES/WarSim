@@ -14,6 +14,7 @@
  */
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnWSFBattlePhaseChanged, EWSFBattlePhase /*NewPhase*/);
+DECLARE_MULTICAST_DELEGATE(FOnWSFBattleStep);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnWSFBattleFinished, const FWSFBattleResult& /*Result*/);
 
 /**
@@ -39,6 +40,14 @@ public:
 		const TMap<FName, FWSFTroopTableRow>& InTroopTable,
 		const TMap<FName, FWSFHeroTableRow>& InHeroTable,
 		const UWSFElementReactionMatrix* InReactionMatrix = nullptr);
+
+	/** 显式结束当前会话，不生成战报。用于退出场景和准备新的实验。 */
+	UFUNCTION(BlueprintCallable, Category = "WSF|Battle")
+	void EndBattleSession();
+
+	/** 暂停时只提交一个完整的固定步，保持原倍率与暂停状态。 */
+	UFUNCTION(BlueprintCallable, Category = "WSF|Battle")
+	bool StepPausedBattle();
 
 	/** 请求结束布阵并进入交战阶段，阶段不允许切换时返回 false。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle")
@@ -90,9 +99,16 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WSF|Battle")
 	bool IsBattleActive() const { return bHasActiveSession; }
 
+	/** 仅用于本世界内核对会话归属。成功开局和释放都会递增，军团编号可在不同战局中复用。 */
+	uint64 GetSessionRevision() const { return SessionRevision; }
+
 	/** 返回上一帧与当前帧之间的表现插值权重。 */
 	UFUNCTION(BlueprintPure, Category = "WSF|Battle")
-	float GetRenderInterpolationAlpha() const { return StepAccumulator.GetRenderInterpolationAlpha(); }
+	float GetRenderInterpolationAlpha() const
+	{
+		// 暂停与单步都应显示本步终点，恢复后等待下一逻辑步再插值，避免画面短暂倒退。
+		return IsBattlePaused() || bHoldCurrentSnapshot ? 1.0f : StepAccumulator.GetRenderInterpolationAlpha();
+	}
 
 	FWSFBattleSimulation& GetSimulation() { return Simulation; }
 	const FWSFBattleSimulation& GetSimulation() const { return Simulation; }
@@ -102,12 +118,19 @@ public:
 	/** 战局阶段发生变化时通知宿主。 */
 	FOnWSFBattlePhaseChanged OnBattlePhaseChanged;
 
+	/** 每个逻辑步完成后广播一次，监听者可在此暂停本帧尚未提交的其余步骤。 */
+	FOnWSFBattleStep OnBattleStep;
+
 	/** 结算完成后广播本局结果。 */
 	FOnWSFBattleFinished OnBattleFinished;
 
 private:
 	/** 根据两种减速状态在规则倍率与玩家倍率之间切换。 */
 	void SyncAccumulatorTimeScale();
+
+	/** 正常运行和暂停单步共用时钟与通知顺序。监听器结束或替换战局时立即中止旧帧。 */
+	bool AdvanceOneStep();
+	void BroadcastSettlement();
 
 private:
 	/** 宿主未指定规则时使用的默认资产，由世界子系统持有。 */
@@ -134,4 +157,9 @@ private:
 
 	/** 防止后续世界帧重复派发同一局的结算通知。 */
 	bool bBroadcastedFinish = false;
+
+	/** 回调中可以暂停或替换战局，禁止递归推进。 */
+	bool bAdvancing = false;
+	bool bHoldCurrentSnapshot = false;
+	uint64 SessionRevision = 0;
 };

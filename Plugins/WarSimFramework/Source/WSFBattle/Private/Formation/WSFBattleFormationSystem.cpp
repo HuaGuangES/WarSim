@@ -182,7 +182,13 @@ bool FWSFBattleSimulation::SetSquadDeploymentPosition(FWSFSquadId SquadId, FVect
 		}
 	}
 
-	return TryDeploySquad(*TargetSquad, ClampedAnchor, TargetSquad->Formation);
+	if (!TryDeploySquad(*TargetSquad, ClampedAnchor, TargetSquad->Formation))
+	{
+		return false;
+	}
+	// 只有整队部署成功才撤销原令，避免一次无效拖拽打断行军。
+	CancelSquadMarch(SquadId);
+	return true;
 }
 
 bool FWSFBattleSimulation::HasSlotOverlap(const TArray<FVector2f>& Positions, float Radius)
@@ -323,6 +329,7 @@ bool FWSFBattleSimulation::TryDeploySquad(FWSFSquadRuntime& Squad, FVector2f Anc
 	}
 
 	// 通过校验后按同一成员顺序一次提交，前后帧位置同步，避免布阵瞬移产生虚假速度。
+	++Candidate.DeploymentRevision;
 	Squad = MoveTemp(Candidate);
 	int32 Slot = 0;
 	for (int32 UnitIdx : Squad.MemberUnitIndices)
@@ -333,6 +340,7 @@ bool FWSFBattleSimulation::TryDeploySquad(FWSFSquadRuntime& Squad, FVector2f Anc
 			Units.Pos2D[UnitIdx] = Positions[Slot];
 			Units.PrevPos2D[UnitIdx] = Positions[Slot];
 			Units.Vel2D[UnitIdx] = FVector2f::ZeroVector;
+			Units.AnimState[UnitIdx] = Squad.bIsBracing ? EWSFUnitAnimState::Brace : EWSFUnitAnimState::Idle;
 			++Slot;
 		}
 	}
@@ -367,7 +375,17 @@ bool FWSFBattleSimulation::SetSquadFormation(FWSFSquadId SquadId, EWSFFormationT
 	// 战前变阵沿用场景锚点，不重复套用玩家拖动时的阵营部署区限制。
 	if (CurrentPhase == EWSFBattlePhase::PreBattleDeployment || CurrentPhase == EWSFBattlePhase::EnvironmentSetup)
 	{
-		return TryDeploySquad(*TargetSquad, TargetSquad->AnchorPos2D, NewFormation);
+		if (!TryDeploySquad(*TargetSquad, TargetSquad->AnchorPos2D, NewFormation))
+		{
+			return false;
+		}
+		// 变阵保留集结意图。以新槽位重算并即时刷新暂停中的调试快照。
+		if (const auto* March = GetSquadMarch(SquadId))
+		{
+			TargetSquad->TargetAnchorPos2D = March->GetGoal();
+			RefreshDeploymentMarches();
+		}
+		return true;
 	}
 
 	// 战中只校验目标阵型的内部间距，外部障碍由逐帧移动裁剪处理。

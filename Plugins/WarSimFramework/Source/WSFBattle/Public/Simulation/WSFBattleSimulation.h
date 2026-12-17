@@ -12,6 +12,7 @@
 #include "Determinism/WSFDeterministicRng.h"
 #include "Navigation/WSFFlowField25D.h"
 #include "Misc/TVariant.h"
+#include "Simulation/WSFSquadMarch.h"
 #include "Skills/WSFSkillDataAsset.h"
 #include "SpatialHash/WSFSpatialHash2D.h"
 #include "Templates/UniquePtr.h"
@@ -283,6 +284,9 @@ struct WSFBATTLE_API FWSFSquadRuntime
 	/** 各槽位相对于阵型锚点的局部偏移（厘米）。 */
 	TArray<FVector2f> LocalSlotOffsets;
 
+	/** 成功改变部署后递增，避免等人数、不同阵型的快照误用旧槽位。 */
+	uint64 DeploymentRevision = 0;
+
 	/** 根据编制、基础间距与阵型重建局部槽位，世界坐标由行军阶段投影。 */
 	void RebuildFormationSlots();
 };
@@ -553,6 +557,36 @@ public:
 	/** 环境准备或布阵时移动军团，整队通过部署校验后才提交。 */
 	bool SetSquadDeploymentPosition(FWSFSquadId SquadId, FVector2f NewWorldPos2D);
 
+	/** 向战局提交布阵行军。校验整队落点后替换旧令，暂时无路的成员保留目标并等待通行条件变化。 */
+	bool RequestSquadMarch(FWSFSquadId Id, FVector2f Goal, FString* OutFailReason = nullptr);
+
+	/** 包括已到达军团的路线与本步状态。返回值仅供即时读取，重新下令、换阵或切换阶段后需重新查询。 */
+	const FWSFSquadMarch* GetSquadMarch(FWSFSquadId Id) const;
+
+	/** 无当前军令或通行条件变化后，调试层应等待重规划完成再展示行军流场。 */
+	bool IsSquadMarchDirty(FWSFSquadId Id) const;
+
+	/** 取消军令并在当前重心停下。军团仍然参与以后各步的碰撞。 */
+	bool CancelSquadMarch(FWSFSquadId Id);
+
+	/** 布阵编辑完成后即时同步导航和视野，适用于暂停期间的一批地形或障碍变更。不消耗逻辑帧。 */
+	bool RefreshDeploymentMarches();
+
+	/** 仅按指定障碍的物理通道和高度区间检查占用。周围地形或其他障碍不会导致误判。 */
+	bool IsDeploymentObstacleOccupied(FWSFObstacleId ObstacleId) const;
+
+	/** 布阵时启闭已有障碍。占用时拒绝关闭，成功后即刻重建受影响的路线与视野。 */
+	bool SetDeploymentObstacleEnabled(FWSFObstacleId ObstacleId, bool bEnabled, FString* OutFailReason = nullptr);
+
+	/** 供纯仿真构造外部指令批次，规划成功不代表已加入战局的自动步进。 */
+	bool PlanSquadMarch(FWSFSquadId Id, FVector2f Goal, FWSFSquadMarch& March) const;
+
+	/**
+	 * 同一逻辑帧的行军军团一并提交，未下令单位仍参与碰撞。世界托管或战局持令期间拒绝手动步进。
+	 * 复用交战阶段的地表、坡度、速度、几何裁剪及推挤，不触发索敌、冲撞伤害或战斗计时。
+	 */
+	bool StepDeploymentMarch(TArrayView<FWSFSquadMarch> Marches, float FixedDt);
+
 	/** 切换军团阵型，布阵阶段同时校验新槽位能否容纳所有成员。 */
 	bool SetSquadFormation(FWSFSquadId SquadId, EWSFFormationType NewFormation);
 
@@ -647,6 +681,7 @@ public:
 	{
 		++TerrainRenderRevision;
 		bFlowFieldsDirty = true;
+		bDeploymentTerrainDirty = true;
 		return BattleField;
 	}
 
@@ -770,6 +805,9 @@ public:
 	/** 返回军团的移动体与通行代价视图。Costs 须比返回值存活更久，通行组刷新后应重新查询。 */
 	FWSFMovementBodySpec GetSquadMovementBody(FWSFSquadId Id, FWSFNavTerrainCostProfile& Costs) const;
 
+	/** 按单位选择通行参数。无效编号返回空移动体，通行组刷新后应重新取得 Costs 及其视图。 */
+	FWSFMovementBodySpec GetMovementBody(int32 UnitIdx, FWSFNavTerrainCostProfile& Costs) const;
+
 	/** 指定目标方向上的攻击距离（厘米）。仅远程计入相对高差和顺风修正，不含视野与遮挡判定。 */
 	float GetAttackRangeAgainst(int32 UnitIndex, int32 TargetIndex) const;
 
@@ -807,6 +845,14 @@ public:
 	void AnnounceBanner(const FText& Message, float DurationSeconds = 2.8f);
 
 private:
+	friend class UWSFBattleWorldSubsystem;
+
+	/** 世界统一调度战局时，不允许其他调用者单独推进正在执行的军令。 */
+	void AdvanceFixedTick(float FixedDt);
+
+	/** 结束会话后主动释放战局对资源和指令的引用，原有表现层监听器可继续等待下一局。 */
+	void ReleaseSession();
+
 	/** 同一兵种使用相同碰撞半径，整队提交前还须检查候选槽位之间的距离。 */
 	static bool HasSlotOverlap(const TArray<FVector2f>& Positions, float Radius);
 
@@ -850,7 +896,29 @@ private:
 	void StepSquadTacticsAndMorale(float FixedDt);
 
 	/** 先按阵型和地形裁剪主动位移，再处理接触分离与二次裁剪。 */
-	void StepUnitMovementAndSC2Collision(float FixedDt);
+	void StepUnitMovementAndSC2Collision(float FixedDt, TConstArrayView<FVector2f> MarchOffsets = {});
+
+	/** 新目标严格校验整队终点。通行变化导致的重规划仍保留旧令，直至阻挡解除或调用者取消。 */
+	bool BuildSquadMarch(const FWSFSquadRuntime& Squad, FVector2f Goal, FWSFSquadMarch& March,
+		bool bCheckGoal, FString* OutFailReason = nullptr) const;
+
+	/** 合并同帧地形和水文修改，只在输入有变时重建屏障与代价。 */
+	void PrepareMarchNavigation();
+	bool IsMarchRouteDirty(const FWSFSquadMarch& March) const;
+	void UpdateMarchRoutes(TArrayView<FWSFSquadMarch> Marches);
+	void UpdateOwnedMarches();
+	void AdvanceDeploymentMarches(TArrayView<FWSFSquadMarch> Marches, float FixedDt);
+
+	/** 每次成功启动生成独立标识，区分重复使用同一军团编号的不同战局。 */
+	TSharedPtr<FWSFSquadMarch::FSession> MarchSession;
+	TArray<FWSFSquadMarch> DeploymentMarches;
+	uint64 PaletteRevision = 0;
+	bool bDeploymentTerrainDirty = false;
+	bool bManagedByWorld = false;
+	bool bMovedDuringDeployment = false;
+
+	/** 按单位索引复用行军剩余位移，零向量表示本步无主动移动。 */
+	TArray<FVector2f> MarchScratch;
 
 	/** 使用移动后的空间索引结算普通攻击与在途投射物。 */
 	void StepUnitCombatAndProjectiles(float FixedDt);
@@ -984,13 +1052,10 @@ private:
 	int32 RegisterNavigationGroup(FGameplayTag MoveType, float MaxClimb, float Radius);
 
 	/** 按当前地表配置更新各组的通行代价。 */
-	void RefreshNavigationCosts();
+	void RefreshNavigationCosts(bool bReserveFlowFields = true);
 
 	/** 构造引用当前数组的通行视图，重建后必须重新获取。 */
 	FWSFNavTerrainCostProfile GetNavigationCosts(int32 GroupIndex) const;
-
-	/** 按单位选择通行参数，调用方在使用期间须保持 Costs 有效。 */
-	FWSFMovementBodySpec GetMovementBody(int32 UnitIdx, FWSFNavTerrainCostProfile& Costs) const;
 
 	/** 近邻查询共用的临时索引数组，下一次查询会覆盖结果。 */
 	TArray<int32> QueryNeighborScratch;

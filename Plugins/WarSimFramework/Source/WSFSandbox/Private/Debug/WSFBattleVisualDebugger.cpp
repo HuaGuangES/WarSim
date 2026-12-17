@@ -562,21 +562,17 @@ namespace WSFVisualDebugInternal
 	// F3 显示所选军团的通行状态与流场方向。
 	static void DrawLayerF3_FlowFieldAndCliffs(
 		UCanvas* Canvas,
-		const AWSFBattlePlayerController* BattlePC,
-		const FWSFBattleSimulation& Sim)
+		const WSFSandboxNavigation::FFlowView& View)
 	{
+		const FWSFBattleSimulation& Sim = View.Simulation;
 		const FWSFBattleField25D& Field = Sim.GetBattleField();
 		if (!Field.IsValidGrid())
 		{
 			return;
 		}
 
-		// 按所选军团的移动标签和爬坡能力绘制，避免把默认通行图误读为该兵种的路径。
-		const FWSFFlowField25D& FlowField = Sim.GetSquadFlowField(BattlePC->GetSelectedSquadId());
-		const bool bFlowValid = !Sim.AreFlowFieldsDirty() && FlowField.IsValidForField(Field);
-		FWSFNavTerrainCostProfile Costs;
-		const FWSFMovementBodySpec Body = Sim.GetSquadMovementBody(BattlePC->GetSelectedSquadId(), Costs);
-
+		const FWSFFlowField25D& FlowField = View.Flow;
+		const bool bFlowValid = !View.bPending;
 		float MaxReachableCost = 1.0f;
 		if (bFlowValid)
 		{
@@ -612,7 +608,7 @@ namespace WSFVisualDebugInternal
 
 				// 先剔除屏幕外的格子。坡度仅控制显示密度，通行能力由所选军团的净空与流场决定。
 				using WSFSandboxNavigation::ECellState;
-				const ECellState State = WSFSandboxNavigation::Classify(Sim, Body, FlowField, Cx, Cy);
+				const ECellState State = View.Sample(Cx, Cy);
 				const bool bCellBlocked = State == ECellState::Blocked;
 				const bool bIsWalkableSlope = State == ECellState::Reachable
 					&& Field.SampleSlopeGradient(Center2D).SizeSquared() > FMath::Square(0.35f);
@@ -685,6 +681,12 @@ namespace WSFVisualDebugInternal
 				}
 			}
 		}
+		// 流场指向军团集结点。单兵仍按自身的战术路线入槽，使用青色实线单独标明。
+		View.VisitRoute([&](FVector2f From, FVector2f To)
+		{
+			DrawLine3D(Canvas, FVector(From.X, From.Y, Sim.SampleSurfaceHeight(From) + 24.0f),
+				FVector(To.X, To.Y, Sim.SampleSurfaceHeight(To) + 24.0f), FLinearColor(0.08f, 1.0f, 0.82f), 2.5f);
+		});
 	}
 
 	// F4 显示投射物、索敌连线与选中军团的基础攻击范围。
@@ -917,7 +919,7 @@ namespace WSFVisualDebugInternal
 		}
 	}
 
-	static void DrawActiveLayersLegendBadge(UCanvas* Canvas, uint8 ActiveMask, bool bPendingFlow)
+	static void DrawActiveLayersLegendBadge(UCanvas* Canvas, uint8 ActiveMask, bool bPendingFlow, bool bMarchFlow)
 	{
 		FString ActiveList = TEXT("【透视调试层】");
 		if (ActiveMask & static_cast<uint8>(EWSFBattleDebugLayerFlags::F1_CollisionAndMass))
@@ -930,9 +932,9 @@ namespace WSFVisualDebugInternal
 		}
 		if (ActiveMask & static_cast<uint8>(EWSFBattleDebugLayerFlags::F3_FlowFieldAndCliffs))
 		{
-			ActiveList += bPendingFlow
-				? TEXT(" [F3:流场待刷新，仅显示禁行格]")
-				: TEXT(" [F3:红禁行 紫无路 绿可达坡]");
+			ActiveList += bMarchFlow ? TEXT(" [F3 行军集结") : TEXT(" [F3 交战流场");
+			ActiveList += bPendingFlow ? TEXT(" 待刷新，仅显示禁行格]")
+				: bMarchFlow ? TEXT(" 青线槽位路线 红禁行 紫无路]") : TEXT(" 红禁行 紫无路 绿可达坡]");
 		}
 		if (ActiveMask & static_cast<uint8>(EWSFBattleDebugLayerFlags::F4_BallisticsAndSight))
 		{
@@ -976,9 +978,14 @@ void FWSFBattleVisualDebugger::DrawActiveLayers(
 	const float ClampedAlpha = FMath::Clamp(InterpAlpha, 0.0f, 1.0f);
 	const float PulseAlpha = 0.5f + 0.5f * FMath::Sin(static_cast<float>(FApp::GetCurrentTime()) * 9.5f);
 
+	bool bPendingFlow = false;
+	bool bMarchFlow = false;
 	if (BattlePC->IsDebugLayerEnabled(EWSFBattleDebugLayerFlags::F3_FlowFieldAndCliffs))
 	{
-		DrawLayerF3_FlowFieldAndCliffs(Canvas, BattlePC, Sim);
+		const WSFSandboxNavigation::FFlowView View(Sim, BattlePC->GetSelectedSquadId());
+		bPendingFlow = View.bPending;
+		bMarchFlow = View.March != nullptr;
+		DrawLayerF3_FlowFieldAndCliffs(Canvas, View);
 	}
 	if (BattlePC->IsDebugLayerEnabled(EWSFBattleDebugLayerFlags::F5_NightIllumination))
 	{
@@ -997,5 +1004,5 @@ void FWSFBattleVisualDebugger::DrawActiveLayers(
 		DrawLayerF4_BallisticsAndSight(Canvas, BattlePC, Sim, ClampedAlpha);
 	}
 
-	DrawActiveLayersLegendBadge(Canvas, ActiveMask, Sim.AreFlowFieldsDirty());
+	DrawActiveLayersLegendBadge(Canvas, ActiveMask, bPendingFlow, bMarchFlow);
 }

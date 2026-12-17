@@ -38,7 +38,8 @@ public class WSFEditor : ModuleRules
 			"WSFSpatial",
 			"WSFEnvironment",
 			"WSFUnit",
-			"WSFBattle"
+			"WSFBattle",
+			"WSFScenario"
 		});
 	}
 }

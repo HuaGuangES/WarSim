@@ -27,6 +27,7 @@ public class WSFSandbox : ModuleRules
 		{
 			"Slate",
 			"SlateCore",
+			"WSFScenario",
 		});
 	}
 }

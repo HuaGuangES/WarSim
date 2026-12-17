@@ -2,6 +2,7 @@
 
 #include "Assets/WSFAssetDefinitions.h"
 #include "Skills/WSFSkillDataAsset.h"
+#include "Battle/WSFScenarioAssets.h"
 #include "WSFBattleContracts.h"
 #include "Timeline/WSFSkillEditor.h"
 
@@ -98,6 +99,72 @@ UObject* UWSFBattleRuleFactory::FactoryCreateNew(UClass* InClass, UObject* InPar
 	UObject* Context, FFeedbackContext* Warn)
 {
 	return NewObject<UWSFBattleRuleConfig>(InParent, InClass, InName, Flags | RF_Transactional);
+}
+
+FText UAssetDefinition_WSFBattleField::GetAssetDisplayName() const
+{
+	return LOCTEXT("BattleField", "战术场地");
+}
+
+TSoftClassPtr<UObject> UAssetDefinition_WSFBattleField::GetAssetClass() const
+{
+	return UWSFBattleFieldAsset::StaticClass();
+}
+
+FLinearColor UAssetDefinition_WSFBattleField::GetAssetColor() const
+{
+	return FLinearColor::FromSRGBColor(FColor(117, 170, 102));
+}
+
+TConstArrayView<FAssetCategoryPath> UAssetDefinition_WSFBattleField::GetAssetCategories() const
+{
+	return GetWSFCategories();
+}
+
+UWSFBattleFieldFactory::UWSFBattleFieldFactory()
+{
+	SupportedClass = UWSFBattleFieldAsset::StaticClass();
+	bCreateNew = true;
+	bEditAfterNew = true;
+}
+
+UObject* UWSFBattleFieldFactory::FactoryCreateNew(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags,
+	UObject* Context, FFeedbackContext* Warn)
+{
+	return NewObject<UWSFBattleFieldAsset>(InParent, InClass, InName, Flags | RF_Transactional);
+}
+
+FText UAssetDefinition_WSFBattleScenario::GetAssetDisplayName() const
+{
+	return LOCTEXT("BattleScenario", "战术剧本");
+}
+
+TSoftClassPtr<UObject> UAssetDefinition_WSFBattleScenario::GetAssetClass() const
+{
+	return UWSFBattleScenarioAsset::StaticClass();
+}
+
+FLinearColor UAssetDefinition_WSFBattleScenario::GetAssetColor() const
+{
+	return FLinearColor::FromSRGBColor(FColor(78, 146, 184));
+}
+
+TConstArrayView<FAssetCategoryPath> UAssetDefinition_WSFBattleScenario::GetAssetCategories() const
+{
+	return GetWSFCategories();
+}
+
+UWSFBattleScenarioFactory::UWSFBattleScenarioFactory()
+{
+	SupportedClass = UWSFBattleScenarioAsset::StaticClass();
+	bCreateNew = true;
+	bEditAfterNew = true;
+}
+
+UObject* UWSFBattleScenarioFactory::FactoryCreateNew(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags,
+	UObject* Context, FFeedbackContext* Warn)
+{
+	return NewObject<UWSFBattleScenarioAsset>(InParent, InClass, InName, Flags | RF_Transactional);
 }
 
 #undef LOCTEXT_NAMESPACE
