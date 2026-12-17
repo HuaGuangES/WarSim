@@ -2,13 +2,10 @@
 
 #include "Battle/WSFScenarioPlan.h"
 
-#include "Animation/AnimInstance.h"
+#include "Data/WSFTroopTypes.h"
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Engine/AssetManager.h"
-#include "Engine/SkeletalMesh.h"
-#include "Engine/StaticMesh.h"
 #include "EngineUtils.h"
-#include "Materials/MaterialInterface.h"
 #include "Skills/WSFSkillDataAsset.h"
 #include "Terrain/WSFTerrainProfile.h"
 
@@ -26,44 +23,12 @@ namespace WSFScenarioPlan
 		return Local.X >= 0 && Local.X < Field.GridWidth * Field.CellSize
 			&& Local.Y >= 0 && Local.Y < Field.GridHeight * Field.CellSize;
 	}
-
-	static bool CheckTroop(const FWSFTroopTableRow& Row, bool bFallback)
-	{
-		if (Row.VisualAsset.IsNull())
-		{
-			return bFallback;
-		}
-		const auto* Visual = Row.VisualAsset.LoadSynchronous();
-		return Visual && FMath::IsFinite(Visual->MeshScale) && Visual->MeshScale > 0
-			&& Visual->VATStaticMesh.LoadSynchronous() && Visual->VATMaterial.LoadSynchronous();
-	}
-
-	static bool CheckHero(const FWSFHeroTableRow& Row, bool bFallback)
-	{
-		if (Row.VisualAsset.IsNull())
-		{
-			return bFallback;
-		}
-		const auto* Visual = Row.VisualAsset.LoadSynchronous();
-		return Visual && FMath::IsFinite(Visual->ActorScale) && Visual->ActorScale > 0
-			&& Visual->HeroSkeletalMesh.LoadSynchronous()
-			&& (Visual->AnimBlueprintClass.IsNull() || Visual->AnimBlueprintClass.LoadSynchronous());
-	}
 }
 
 TArray<FName> AWSFBattleScenario::GetTroopNames() const
 {
-	if (!Preset || !Preset->TroopTable)
-	{
-		return {};
-	}
-	if (!Preset->TroopChoices.IsEmpty())
-	{
-		return Preset->TroopChoices;
-	}
-	auto Names = Preset->TroopTable->GetRowNames();
-	Names.Sort(FNameLexicalLess());
-	return Names;
+	const auto* Source = IsReady() ? ActivePreset.Get() : Preset.Get();
+	return Source ? Source->CollectTroopNames() : TArray<FName>();
 }
 
 bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScenarioPlan& Plan, FString& Error) const
@@ -73,7 +38,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		Error = TEXT("缺少战术预设或运行世界");
 		return false;
 	}
-	if (!Preset->ValidatePreset(Error))
+	if (!Preset->ValidateReferences(Error))
 	{
 		return false;
 	}
@@ -99,6 +64,8 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 	Context.LeftSideFactionId = FWSFFactionId(1);
 	Context.RightSideFactionId = FWSFFactionId(2);
 	Context.RandomSeed = Preset->RandomSeed;
+	// 关卡的摆放坐标即部署契约，不能通过裁剪士兵位置来掩盖越界或重叠。
+	Context.bStrictDeployment = true;
 	Context.Environment = Preset->Environment;
 	Context.RuleConfigOverride = Preset->Rules;
 	Context.TerrainPalette = Preset->FieldAsset->Palette;
@@ -155,7 +122,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		return false;
 	}
 	const FName Primary = Settings.TroopRow.IsNone() ? Spawns[0]->TroopRow : Settings.TroopRow;
-	if (!Settings.TroopRow.IsNone() && !GetTroopNames().Contains(Primary))
+	if (!Settings.TroopRow.IsNone() && !Preset->TroopChoices.IsEmpty() && !Preset->TroopChoices.Contains(Primary))
 	{
 		Error = FString::Printf(TEXT("兵种 %s 不在可选范围"), *Primary.ToString());
 		return false;
@@ -175,9 +142,9 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		PreviousSquad = Spawn->SquadNumber;
 		const FName Name = Spawn == Spawns[0] ? Primary : Spawn->TroopRow;
 		const auto* Source = Preset->TroopTable->FindRow<FWSFTroopTableRow>(Name, TEXT("Scenario"), false);
-		if (!Source || !WSFScenarioPlan::CheckTroop(*Source, Preset->bAllowFallbackVisuals))
+		if (!Source)
 		{
-			Error = FString::Printf(TEXT("%s 的兵种 %s 或表现资产无效"), *Spawn->GetName(), *Name.ToString());
+			Error = FString::Printf(TEXT("%s 在 %s 中找不到兵种 %s"), *Spawn->GetName(), *Preset->TroopTable->GetPathName(), *Name.ToString());
 			return false;
 		}
 		auto Row = *Source;
@@ -197,16 +164,22 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 			Row.FormationSlotSpacing = Spawn->SlotSpacing;
 		}
 		const auto* Existing = Plan.Troops.Find(Name);
+		// 同一行的多个起点共用移动参数和表现，覆盖完成后只检查一次。无初始目标也要支持第一次发令。
+		if (!Existing && !Preset->ValidateTroop(Name, Row, Name == Primary && Settings.TerrainCost > 0, Error))
+		{
+			return false;
+		}
 		if (Existing && Existing->FormationSlotSpacing != Row.FormationSlotSpacing)
 		{
 			Error = FString::Printf(TEXT("兵种 %s 的多个起点使用了不同槽距"), *Name.ToString());
 			return false;
 		}
 		Plan.Troops.Add(Name, Row);
+		Plan.Retain(Row.VisualAsset.Get());
 		const FWSFSquadId Id(Spawn->SquadNumber);
 		Context.ParticipatingSquads.Add({Id, Spawn->bRightSide ? Context.RightSideFactionId : Context.LeftSideFactionId,
-			Name, Spawn->Count, FVector2f(Position), Facing});
-		auto& Deployment = Plan.Deployments.Add_GetRef({Id, Spawn->Formation, {}});
+			Name, Spawn->Count, FVector2f(Position), Facing, Spawn->Formation});
+		auto& Deployment = Plan.Deployments.Add_GetRef({Id, {}});
 		if (!Spawn->InitialTarget.IsNone())
 		{
 			const auto* Point = Targets.Find(Spawn->InitialTarget);
@@ -229,6 +202,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 			{
 				auto& Entry = Context.TerrainPalette[I];
 				Entry = DuplicateObject<UWSFTerrainProfile>(Entry.Get(), GetTransientPackage());
+				Plan.Retain(Entry.Get());
 				Entry->TraversalCostByMoveType.Add(MoveType, Settings.TerrainCost);
 			}
 		}
@@ -242,6 +216,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 			Error = FString::Printf(TEXT("技能引用为空或标识冲突，%s"), *GetPathNameSafe(Asset));
 			return false;
 		}
+		Plan.Retain(Asset);
 		Context.ResolvedSkills.Add(Id, Asset);
 		return true;
 	};
@@ -255,11 +230,11 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 	for (const auto& Hero : Context.ParticipatingHeroes)
 	{
 		const auto* Row = Preset->HeroTable->FindRow<FWSFHeroTableRow>(Hero.HeroRowName, TEXT("Scenario"), false);
-		if (!Row || !WSFScenarioPlan::CheckHero(*Row, Preset->bAllowFallbackVisuals))
+		if (!Row || !Preset->ValidateHero(Hero.HeroRowName, *Row, Error))
 		{
-			Error = FString::Printf(TEXT("武将 %s 的表现资产无效"), *Hero.HeroRowName.ToString());
 			return false;
 		}
+		Plan.Retain(Row->VisualAsset.Get());
 		Plan.Heroes.Add(Hero.HeroRowName, *Row);
 		for (const auto& Skill : Row->InitialSkills)
 		{
@@ -285,6 +260,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 						*Hero.HeroRowName.ToString(), *Id.ToString());
 					return false;
 				}
+				Plan.Retain(Asset);
 				Context.ResolvedSkills.Add(Id, Asset);
 			}
 		}
@@ -321,15 +297,7 @@ bool FWSFScenarioPlan::Deploy(FWSFBattleSimulation& Sim, FString& Error)
 		}
 	}
 
-	// 初始阵型与战局默认阵型可能不同。先处理全部阵型，最后才建立各军团的初始行军命令。
-	for (const auto& Item : Deployments)
-	{
-		if (Item.Formation != EWSFFormationType::CloseLine && !Sim.SetSquadFormation(Item.Squad, Item.Formation))
-		{
-			Error = FString::Printf(TEXT("军团 %d 无法容纳所选阵型"), Item.Squad.Value);
-			return false;
-		}
-	}
+	// 战局已经按最终阵型和朝向生成全部槽位。此处只核对场景添加的障碍、地表与整批部署结果。
 	const auto& Units = Sim.GetUnits();
 	for (int32 I = 0; I < Units.NumUnits; ++I)
 	{
@@ -360,7 +328,7 @@ bool FWSFScenarioPlan::Deploy(FWSFBattleSimulation& Sim, FString& Error)
 bool AWSFBattleScenario::ValidateScenario(FString& OutError) const
 {
 	FWSFScenarioPlan Plan;
-	if (!Assemble(Options, Plan, OutError))
+	if (!Assemble(Options, Plan, OutError) || !Preset->ValidateCandidates(Options, OutError))
 	{
 		return false;
 	}

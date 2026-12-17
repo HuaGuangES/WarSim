@@ -13,7 +13,6 @@ struct FWSFScenarioPlan
 	struct FDeployment
 	{
 		FWSFSquadId Squad;
-		EWSFFormationType Formation;
 		TOptional<FVector2f> Goal;
 	};
 
@@ -25,6 +24,16 @@ struct FWSFScenarioPlan
 		TArray<FWSFObstacleId> Handles;
 	};
 
+	/** 软引用解析结果和临时地表需跨过旧局退出与新局阶段回调，直到仿真与表现分别接管引用。 */
+	void Retain(UObject* Asset)
+	{
+		if (Asset)
+		{
+			RetainedAssets.Emplace(Asset);
+		}
+	}
+
+	TArray<TStrongObjectPtr<UObject>> RetainedAssets;
 	FWSFBattleInitContext Context;
 	TMap<FName, FWSFTroopTableRow> Troops;
 	TMap<FName, FWSFHeroTableRow> Heroes;

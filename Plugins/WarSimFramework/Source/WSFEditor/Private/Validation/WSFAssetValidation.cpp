@@ -2,15 +2,11 @@
 
 #include "Validation/WSFAssetValidation.h"
 
-#include "Animation/AnimInstance.h"
 #include "Battle/WSFBattleScenario.h"
 #include "EngineUtils.h"
 #include "Data/WSFHeroTypes.h"
 #include "Data/WSFTroopTypes.h"
 #include "Engine/DataTable.h"
-#include "Engine/SkeletalMesh.h"
-#include "Engine/StaticMesh.h"
-#include "Materials/MaterialInterface.h"
 #include "Misc/DataValidation.h"
 #include "Misc/PackageName.h"
 #include "Simulation/WSFBattleSimulation.h"
@@ -106,7 +102,8 @@ namespace WSFAssetValidation
 		if (!Target && !Reference.IsNull())
 		{
 			const FSoftObjectPath Path = Reference.ToSoftObjectPath();
-			if (FPackageName::DoesPackageExist(Path.GetLongPackageName()))
+			const FString PackageName = Path.GetLongPackageName();
+			if (FPackageName::IsValidLongPackageName(PackageName, true) && FPackageName::DoesPackageExist(PackageName))
 			{
 				Target = Reference.LoadSynchronous();
 			}
@@ -178,16 +175,22 @@ namespace WSFAssetValidation
 			}
 			else
 			{
-				CheckNumbers(Asset, Report, Asset.GetClass(), &Asset);
+				// 是否允许缺省整份表现由剧本决定。已经选中的表现资产按正式绑定要求逐字段检查。
+				const auto ReportField = [&](const TCHAR* Field, const FString& Reason)
+				{
+					Report.Add(Asset, Field, Reason);
+				};
 				if (const auto* Hero = Cast<UWSFHeroVisualAsset>(&Asset))
 				{
-					Resolve(Hero->HeroSkeletalMesh, Asset, TEXT("HeroSkeletalMesh"), Report);
-					Resolve(Hero->AnimBlueprintClass, Asset, TEXT("AnimBlueprintClass"), Report);
+					WSFScenarioValidation::CheckVisual(*Hero, ReportField);
 				}
 				else if (const auto* Troop = Cast<UWSFTroopVisualAsset>(&Asset))
 				{
-					Resolve(Troop->VATStaticMesh, Asset, TEXT("VATStaticMesh"), Report);
-					Resolve(Troop->VATMaterial, Asset, TEXT("VATMaterial"), Report);
+					WSFScenarioValidation::CheckVisual(*Troop, ReportField);
+				}
+				else
+				{
+					CheckNumbers(Asset, Report, Asset.GetClass(), &Asset);
 				}
 			}
 			const bool bValid = Report.NumErrors == Before;

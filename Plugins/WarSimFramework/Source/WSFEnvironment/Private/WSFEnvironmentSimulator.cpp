@@ -17,7 +17,7 @@ void FWSFEnvironmentSimulator::ReserveBuffers(int32 NumCells)
 	ElementCells.Reset();
 	ElementCells.SetNum(SafeCells);
 	++HazardCostRevision;
-	bHazardCostsDirty = false;
+	RecordHazardSettings();
 	CellHazardCosts.Reset();
 	CellHazardCosts.SetNumZeroed(SafeCells);
 
@@ -96,7 +96,7 @@ void FWSFEnvironmentSimulator::RefreshHazardCosts(
 	}
 
 	// 只消耗一次全场扫描。相同代价的深水、冰面或元素无需重新铺设集结点流场。
-	bHazardCostsDirty = false;
+	RecordHazardSettings();
 	if (bChanged)
 	{
 		++HazardCostRevision;

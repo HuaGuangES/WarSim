@@ -8,6 +8,7 @@
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "Tags/WSFBattleTags.h"
 #include "Tags/WSFUnitTags.h"
 
 /**
@@ -128,6 +129,116 @@ bool FWSFDeploymentClockTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("清除军令和单位"), !Sim.GetSquadMarch(Scene.First) && Sim.GetUnits().NumUnits == 0);
 	TestEqual(TEXT("战局时钟归零"), System->GetStepAccumulator().CurrentTickIndex, int64(0));
 	TestFalse(TEXT("已结束无法单步"), System->StepPausedBattle());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFDeploymentManagedClockTest,
+	"WarSim.M2.Battle.DeploymentManagedClock", WSFDeploymentOrderTests::Flags)
+
+bool FWSFDeploymentManagedClockTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFDeploymentOrderTests;
+	FDeployment Scene;
+	Scene.Context.ParticipatingSquads.Add({ Scene.Second, Scene.Context.RightSideFactionId, Scene.RowName, 1, Scene.Goal, 180 });
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+	auto* System = World->GetSubsystem<UWSFBattleWorldSubsystem>();
+	if (!System || !System->StartNewBattleSession(Scene.Context, Scene.Field, {{ Scene.RowName, Scene.Row }}, {}))
+	{
+		return false;
+	}
+
+	auto& Sim = System->GetSimulation();
+	int32 Events = 0;
+	const auto Ticket = System->OnBattleStep.AddLambda([&Events]() { ++Events; });
+	System->SetBattlePaused(true);
+	if (!TestTrue(TEXT("无行军令时直接开战"), System->BeginCombatPhase()))
+	{
+		return false;
+	}
+	Sim.StepFixedTick(Dt);
+	TestTrue(TEXT("原生步进不能绕过暂停"), Sim.GetElapsedCombatSeconds() == 0 && Events == 0
+		&& System->GetStepAccumulator().CurrentTickIndex == 0);
+	TestTrue(TEXT("通过子系统单步，时间与事件同步"), System->StepPausedBattle() && Events == 1
+		&& Sim.GetElapsedCombatSeconds() == Dt && System->GetStepAccumulator().CurrentTickIndex == 1);
+	System->SetBattlePaused(false);
+	Sim.StepFixedTick(Dt);
+	TestTrue(TEXT("播放期间也不接受第二个时钟"), Sim.GetElapsedCombatSeconds() == Dt && Events == 1);
+	System->OnBattleStep.Remove(Ticket);
+
+	FWSFBattleSimulation Independent;
+	if (!Scene.Initialize(Independent) || !Independent.StartCombat())
+	{
+		return false;
+	}
+	Independent.StepFixedTick(Dt);
+	TestEqual(TEXT("独立仿真可直接步进"), Independent.GetElapsedCombatSeconds(), Dt);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFDeploymentPreviewTest,
+	"WarSim.M2.Battle.DeploymentPreview", WSFDeploymentOrderTests::Flags)
+
+bool FWSFDeploymentPreviewTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFDeploymentOrderTests;
+	FDeployment Scene;
+	auto* Surface = NewObject<UWSFTerrainProfile>();
+	Surface->TraversalCostByMoveType.Add(Scene.Row.MovementTypeTag, -1.0f);
+	Scene.Context.TerrainPalette.Add(NewObject<UWSFTerrainProfile>());
+	Scene.Context.TerrainPalette.Add(Surface);
+	FWSFBattleSimulation Sim;
+	const FWSFBattleSimulation& ReadOnly = Sim;
+	FWSFSquadMarch Preview;
+	if (!Scene.Initialize(Sim) || !Sim.PlanSquadMarch(Scene.First, Scene.Start, Preview)
+		|| !Sim.RequestSquadMarch(Scene.First, Scene.Start))
+	{
+		return false;
+	}
+
+	const auto& Field = Sim.GetBattleField();
+	const FIntPoint Cell = Field.WorldToCell(Scene.Goal);
+	const int32 Index = Field.GetCellIndex(Cell.X, Cell.Y);
+	auto& Env = Sim.GetEnvironmentSimulator();
+	auto RejectAndKeep = [&]()
+	{
+		return !ReadOnly.PlanSquadMarch(Scene.First, Scene.Goal, Preview)
+			&& !Sim.PlanSquadMarch(Scene.First, Scene.Goal, Preview)
+			&& !Sim.RequestSquadMarch(Scene.First, Scene.Goal)
+			&& Preview.GetGoal() == Scene.Start && Sim.GetSquadMarch(Scene.First)->GetGoal() == Scene.Start;
+	};
+	Env.SetWaterDepth(Index, 600);
+	TestTrue(TEXT("目标刚被淹没，预览与正式下令都保留旧目标"), RejectAndKeep());
+	Env.SetWaterDepth(Index, 0);
+	Sim.GetBattleFieldMutable().GetCellMutable(Cell).TerrainPaletteIndex = 1;
+	TestTrue(TEXT("同帧变为禁行地表"), RejectAndKeep());
+	Surface->TraversalCostByMoveType.Add(Scene.Row.MovementTypeTag, 1.0f);
+	TestTrue(TEXT("旧调色板不能用于只读预览"), !ReadOnly.PlanSquadMarch(Scene.First, Scene.Goal, Preview));
+	TestTrue(TEXT("刷新后只读、可写与正式入口一致"), Sim.PlanSquadMarch(Scene.First, Scene.Goal, Preview)
+		&& ReadOnly.PlanSquadMarch(Scene.First, Scene.Goal, Preview) && Sim.RequestSquadMarch(Scene.First, Scene.Goal));
+
+	// 只修改默认参数，不再写水深。整条水带应同步切换为深水，原军令保留并等待恢复。
+	for (int32 Y = 0; Y < Field.GridHeight; ++Y)
+	{
+		Env.SetWaterDepth(Field, 25, Y, 80);
+	}
+	const int32 Middle = Field.GetCellIndex(25, 12);
+	TestTrue(TEXT("浅水仍可通过"), Sim.RefreshDeploymentMarches() && !Sim.GetSquadMarch(Scene.First)->GetMembers()[0].IsBlocked());
+	const float Wading = Env.GetCellHazardCosts()[Middle];
+	Env.DefaultLiquidWadingCostScale *= 2;
+	TestTrue(TEXT("涉水倍率修改后重新生成代价"), Sim.IsSquadMarchDirty(Scene.First)
+		&& Sim.RefreshDeploymentMarches() && Env.GetCellHazardCosts()[Middle] == 2 * Wading);
+	Env.DefaultDeepWaterThreshold = 60;
+	TestTrue(TEXT("环境已判深水，行军快照失效"), Env.IsCellDeepLiquidWater(Middle) && Sim.IsSquadMarchDirty(Scene.First));
+	TestTrue(TEXT("预览与正式命令都识别新的深水阻断"), Sim.PlanSquadMarch(Scene.First, Scene.Goal, Preview)
+		&& Preview.GetMembers()[0].IsBlocked() && Sim.RefreshDeploymentMarches()
+		&& Sim.GetSquadMarch(Scene.First)->GetMembers()[0].IsBlocked());
+	Env.DefaultDeepWaterThreshold = 120;
+	TestTrue(TEXT("阈值恢复后原令续行"), Sim.RefreshDeploymentMarches() && !Sim.GetSquadMarch(Scene.First)->GetMembers()[0].IsBlocked());
+	const auto Revision = Env.GetHazardCostRevision();
+	Env.ActiveElementPathHazardPenalty += 1;
+	TestTrue(TEXT("无活跃元素时刷新不引起多余的路线失效"), Env.AreHazardCostsDirty()
+		&& Sim.RefreshDeploymentMarches() && !Env.AreHazardCostsDirty() && Env.GetHazardCostRevision() == Revision);
 	return true;
 }
 
@@ -336,6 +447,221 @@ bool FWSFDeploymentTransitionTest::RunTest(const FString& Parameters)
 		Sim.StepFixedTick(Dt);
 	}
 	TestTrue(TEXT("全军推进不继承布阵后撤目标"), Units.Pos2D[0].X > AtStart);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFInitialFormationTest,
+	"WarSim.M2.Battle.DeploymentFormation", WSFDeploymentOrderTests::Flags)
+
+bool FWSFInitialFormationTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFDeploymentOrderTests;
+	FDeployment Scene(2);
+	Scene.Row.CollisionRadius = 40;
+	Scene.Row.FormationSlotSpacing = 70;
+	Scene.Context.bStrictDeployment = true;
+	auto& First = Scene.Context.ParticipatingSquads[0];
+	First.InitialFormation = EWSFFormationType::LooseSkirmish;
+	First.InitialFacingYaw = 90;
+	FWSFBattleSimulation Sim;
+	if (!TestTrue(TEXT("以最终疏阵入场"), Scene.Initialize(Sim)))
+	{
+		return false;
+	}
+	const auto& Units = Sim.GetUnits();
+	TestEqual(TEXT("重叠检查使用最终槽位"), Sim.GetInitialOverlapCount(), 0);
+	TestEqual(TEXT("间距随疏阵与朝向旋转"), FMath::Abs(Units.Pos2D[0].X - Units.Pos2D[1].X), 101.5f, 0.01f);
+	TestTrue(TEXT("初始快照以部署坐标为准"), Units.PrevPos2D == Units.Pos2D);
+
+	// 锚点在图内，向左展开的士兵却只有不足一个半径的净空。失败时不能提前替换旧战局。
+	First.DeployOffset2D.X = Scene.Field.Origin2D.X + 60;
+	TestFalse(TEXT("拒绝越界的实际槽位"), Scene.Initialize(Sim));
+	TestTrue(TEXT("保留旧的合法部署"), Sim.GetSquads()[0].AnchorPos2D == Scene.Start);
+	First.InitialSoldierCount = 1;
+	First.DeployOffset2D.X = Scene.Field.Origin2D.X + 41;
+	TestTrue(TEXT("半径净空足够即保留原位置"), Scene.Initialize(Sim) && Units.Pos2D[0] == First.DeployOffset2D);
+	First.DeployOffset2D.X = Scene.Field.Origin2D.X + 10;
+	TestFalse(TEXT("严格模式拒绝贴边"), Scene.Initialize(Sim));
+	Scene.Context.bStrictDeployment = false;
+	TestTrue(TEXT("旧宿主仍使用兼容内缩"), Scene.Initialize(Sim) && Units.Pos2D[0].X == Scene.Field.Origin2D.X + 45);
+
+	First.DeployOffset2D = Scene.Start;
+	First.InitialSoldierCount = 2;
+	First.InitialFormation = EWSFFormationType::CloseLine;
+	TestTrue(TEXT("旧快照仍可查询初始重叠"), Scene.Initialize(Sim) && Sim.GetInitialOverlapCount() == 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFDeploymentCasualtyTest,
+	"WarSim.M2.Battle.DeploymentCasualty", WSFDeploymentOrderTests::Flags)
+
+bool FWSFDeploymentCasualtyTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFDeploymentOrderTests;
+	FDeployment Scene(3);
+	Scene.Row.FormationSlotSpacing = 110;
+	auto& Hero = Scene.Context.ParticipatingHeroes.AddDefaulted_GetRef();
+	Hero.HeroId = FWSFHeroId(10);
+	Hero.FactionId = Scene.Context.RightSideFactionId;
+	Hero.HeroRowName = TEXT("Officer");
+	auto* Skill = NewObject<UWSFSkillDataAsset>();
+	Skill->ManaCost = 0;
+	Skill->bInfiniteCastRange = true;
+	Skill->AllowedPhaseTags.AddTag(WSFTags::Phase::PreBattle.GetTag());
+	auto& Hit = Skill->HitboxTrack.AddDefaulted_GetRef();
+	Hit.BaseDamage = 50000;
+	Hit.BoxExtentsOrRadiusAngle = FVector2f(8, 0);
+	Hero.EquippedSkillIds.Add(Skill->GetPrimaryAssetId());
+	Scene.Context.ResolvedSkills.Add(Skill->GetPrimaryAssetId(), Skill);
+
+	// 首位和中间成员分别阵亡。暂停下立即改令、手动刷新和直接开战都不能依赖下一逻辑步。
+	FWSFBattleSimulation Sim;
+	for (const int32 Fallen : {0, 1})
+	{
+		for (int32 Mode = 0; Mode < 3; ++Mode)
+		{
+			if (!TestTrue(TEXT("建立战前军团"), Scene.Initialize(Sim)
+				&& (Mode == 2 || Sim.RequestSquadMarch(Scene.First, Scene.Goal))))
+			{
+				return false;
+			}
+			const auto& Squad = Sim.GetSquads()[0];
+			const auto& Units = Sim.GetUnits();
+			const uint64 Revision = Squad.DeploymentRevision;
+			if (!TestTrue(TEXT("单次技能精确减员"), Sim.TryCastHeroSkill(Hero.HeroId, 0, Units.Pos2D[Fallen])
+				&& !Units.bAlive[Fallen] && Squad.AliveCount == 2))
+			{
+				return false;
+			}
+			if (Mode != 2)
+			{
+				const auto Goal = Mode == 0 ? Scene.Goal + FVector2f(0, 300) : Scene.Goal;
+				TestTrue(TEXT("阵亡后立即改令或刷新"), Mode == 0
+					? Sim.RequestSquadMarch(Scene.First, Goal) : Sim.RefreshDeploymentMarches());
+				const auto* March = Sim.GetSquadMarch(Scene.First);
+				if (!TestTrue(TEXT("军令立即排除阵亡成员"), March && March->GetGoal() == Goal && March->GetMembers().Num() == 2))
+				{
+					return false;
+				}
+				TestEqual(TEXT("首名存活者接替零号位"), March->GetMembers()[0].UnitIndex, 1 - Fallen);
+			}
+			TestTrue(TEXT("开战时阵型版本与人数同步"), Sim.StartCombat() && Squad.DeploymentRevision > Revision
+				&& Squad.LocalSlotOffsets.Num() == 2);
+			TestTrue(TEXT("两个存活成员各有槽位"), Units.SlotIndexInSquad[1 - Fallen] == 0 && Units.SlotIndexInSquad[2] == 1);
+		}
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFDeploymentPassingTest,
+	"WarSim.M2.Battle.DeploymentPassing", WSFDeploymentOrderTests::Flags)
+
+bool FWSFDeploymentPassingTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFDeploymentOrderTests;
+	FDeployment Scene;
+	Scene.Row.CollisionRadius = 40;
+	Scene.Context.ParticipatingSquads[0].DeployOffset2D = FVector2f(-350, 0);
+	Scene.Context.ParticipatingSquads.Add({Scene.Second, Scene.Context.LeftSideFactionId, Scene.RowName, 1, FVector2f(350, 0), 180});
+	FWSFBattleSimulation Sim;
+	auto Start = [&](bool bReverse, bool bMirror = false)
+	{
+		const FVector2f Goal(bMirror ? -800 : 800, 0);
+		Scene.Context.ParticipatingSquads[0].DeployOffset2D.X = bMirror ? 350 : -350;
+		Scene.Context.ParticipatingSquads[1].DeployOffset2D.X = bMirror ? -350 : 350;
+		return Scene.Initialize(Sim)
+			&& Sim.RequestSquadMarch(bReverse ? Scene.Second : Scene.First, bReverse ? -Goal : Goal)
+			&& Sim.RequestSquadMarch(bReverse ? Scene.First : Scene.Second, bReverse ? Goal : -Goal);
+	};
+	auto BothArrived = [&]()
+	{
+		return Sim.GetSquadMarch(Scene.First)->GetMembers()[0].IsArrived()
+			&& Sim.GetSquadMarch(Scene.Second)->GetMembers()[0].IsArrived();
+	};
+
+	// 对穿时的每一帧都应与命令提交顺序无关，不允许依靠重叠穿过对方。
+	TArray<FVector2f> Trace;
+	for (bool bReverse : {false, true})
+	{
+		if (!TestTrue(TEXT("正面对行"), Start(bReverse)))
+		{
+			return false;
+		}
+		for (int32 Step = 0; Step < 240; ++Step)
+		{
+			Sim.StepFixedTick(Dt);
+			const auto& Positions = Sim.GetUnits().Pos2D;
+			if (!bReverse)
+			{
+				Trace.Append(Positions);
+			}
+			else if (Positions[0] != Trace[Step * 2] || Positions[1] != Trace[Step * 2 + 1])
+			{
+				AddError(TEXT("发令顺序改变了避让轨迹"));
+				return false;
+			}
+			if (FVector2f::DistSquared(Positions[0], Positions[1]) < FMath::Square(79.99f))
+			{
+				AddError(TEXT("会车过程中出现重叠"));
+				return false;
+			}
+		}
+		TestTrue(TEXT("开阔地双方都能到达"), BothArrived());
+	}
+
+	if (!TestTrue(TEXT("镜像位置与目标"), Start(false, true)))
+	{
+		return false;
+	}
+	for (int32 Step = 0; Step < 240; ++Step)
+	{
+		Sim.StepFixedTick(Dt);
+		const auto& Positions = Sim.GetUnits().Pos2D;
+		if (!Positions[0].Equals(-Trace[Step * 2], 0.01f) || !Positions[1].Equals(-Trace[Step * 2 + 1], 0.01f))
+		{
+			AddError(TEXT("镜像场地的让行方向或时序与原轨迹不一致"));
+			return false;
+		}
+	}
+	TestTrue(TEXT("镜像场地双方都能到达"), BothArrived());
+
+	// 100 厘米宽的通道只能容纳一人。静态规划均可达，互锁后须显示受阻，拆墙后原令继续执行。
+	if (!TestTrue(TEXT("准备单行通道"), Start(false)))
+	{
+		return false;
+	}
+	TArray<FWSFObstacleId> Walls;
+	for (float Y : {-100.0f, 100.0f})
+	{
+		const auto Box = FWSFObstacleShape25D::MakeGroundRelativeBox(
+			Scene.Field, FVector2f(0, Y), FVector2f(1400, 50), 0, -100, 300);
+		Walls.Add(Sim.GetObstacleFieldMutable().AddObstacle(Scene.Field, Box));
+	}
+	for (int32 Step = 0; Step < 150; ++Step)
+	{
+		Sim.StepFixedTick(Dt);
+		const auto& Positions = Sim.GetUnits().Pos2D;
+		if (FMath::Abs(Positions[0].Y) > 10.01f || FMath::Abs(Positions[1].Y) > 10.01f
+			|| Positions[0].X > Positions[1].X)
+		{
+			AddError(TEXT("无法让行时不得越过墙壁或迎面穿透"));
+			return false;
+		}
+	}
+	for (FWSFSquadId Id : {Scene.First, Scene.Second})
+	{
+		const auto& Member = Sim.GetSquadMarch(Id)->GetMembers()[0];
+		TestTrue(TEXT("静态有路但持续受阻"), Member.Route.IsSuccess() && Member.IsBlocked());
+	}
+	for (const auto Id : Walls)
+	{
+		Sim.GetObstacleFieldMutable().SetObstacleEnabled(Scene.Field, Id, false);
+	}
+	for (int32 Step = 0; Step < 240; ++Step)
+	{
+		Sim.StepFixedTick(Dt);
+	}
+	TestTrue(TEXT("解除阻挡后双方按原令到达"), BothArrived());
 	return true;
 }
 

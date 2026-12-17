@@ -86,7 +86,7 @@ const FString& AWSFMarchSandboxController::GetFeedback() const
 bool AWSFMarchSandboxController::AwaitingDestination() const
 {
 	const auto* Entry = Scenario.Get();
-	if (!Entry || !Entry->IsReady() || !Entry->Preset->bPauseOnArrival || !Entry->GetBattle()->IsBattlePaused())
+	if (!Entry || !Entry->IsReady() || !Entry->GetActivePreset()->bPauseOnArrival || !Entry->GetBattle()->IsBattlePaused())
 	{
 		return false;
 	}
@@ -123,13 +123,13 @@ void AWSFMarchSandboxController::RecordInput(const FString& Command, int64 Input
 	const WSFMarchSandbox::FReadout State(*Entry);
 	const auto& Gates = Entry->GetGates();
 	const auto& Costs = State.Navigation.Costs.PaletteTraversalCosts;
-	const int32 Index = Entry->Preset->CostPaletteIndex;
+	const int32 Index = Entry->GetActivePreset()->CostPaletteIndex;
 	const float Climb = State.Navigation.Body.MaxClimbHeightDelta;
 	const float Slope = Climb < 0 ? -1.0f : FMath::RadiansToDegrees(FMath::Atan(Climb / State.Field.CellSize));
 	const auto Progress = Entry->GetMarchProgress(Entry->GetPrimarySquad());
 	UE_LOG(LogWSFSandbox, Display,
-		TEXT("行军实验 | %s | 种子 %d | 输入帧 %lld | %s | %s | 当前帧 %lld | %s %.1fx | %s | 半径 %.0f | 坡度 %.1f | 门宽 %.0f | 地表 %.2f | 归一 %d | F3 %d | 路线 %d | 到达 %d/%d | 无路 %d | %s"),
-		*Entry->Preset->GetName(), Entry->Preset->RandomSeed, InputFrame, *Command, bAccepted ? TEXT("已受理") : TEXT("已拒绝"),
+		TEXT("行军实验 | %s | 种子 %d | 输入帧 %lld | %s | %s | 当前帧 %lld | %s %.1fx | %s | 半径 %.0f | 坡度 %.1f | 门宽 %.0f | 地表 %.2f | 归一 %d | F3 %d | 路线 %d | 到达 %d/%d | 受阻 %d | %s"),
+		*Entry->GetActivePreset()->GetName(), Entry->GetActivePreset()->RandomSeed, InputFrame, *Command, bAccepted ? TEXT("已受理") : TEXT("已拒绝"),
 		State.Battle.GetStepAccumulator().CurrentTickIndex, State.Battle.IsBattlePaused() ? TEXT("暂停") : TEXT("行军"),
 		State.Battle.GetUserBattleTimeScale(), *Entry->GetTroopName().ToString(), State.Navigation.Body.Radius, Slope,
 		Gates.IsEmpty() ? 0.0f : Gates[0].Width, Costs.IsValidIndex(Index) ? Costs[Index] : -1.0f, Entry->Options.bUniformCost,
@@ -259,7 +259,7 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 		Setup.TerrainCost = Setup.bUniformCost ? 1.0f : -1.0f;
 		break;
 	case EAction::Cost:
-		if (!Battle->GetSimulation().GetTerrainPalette().IsValidIndex(Entry->Preset->CostPaletteIndex))
+		if (!Battle->GetSimulation().GetTerrainPalette().IsValidIndex(Entry->GetActivePreset()->CostPaletteIndex))
 		{
 			return;
 		}
@@ -305,13 +305,30 @@ void AWSFMarchSandboxController::FitView()
 {
 	FIntPoint Size;
 	GetViewportSize(Size.X, Size.Y);
-	if (!Scenario.IsValid() || !Scenario->IsReady() || !Camera.IsValid()
-		|| Size.X <= 0 || Size.Y <= 0 || Size == LastSize)
+	if (!Scenario.IsValid() || !Scenario->IsReady() || !Camera.IsValid() || Size.X <= 0 || Size.Y <= 0)
+	{
+		return;
+	}
+	const auto* Battle = Scenario->GetBattle();
+	const auto& Field = Battle->GetSimulation().GetBattleField();
+	if (LastSession != Battle->GetSessionRevision())
+	{
+		// 使用场地的实际基面，防止高原地图的全景镜头钻入地下。只在场地装配时扫描格子。
+		LastSession = Battle->GetSessionRevision();
+		float Low = MAX_flt, High = -MAX_flt;
+		for (const auto& Cell : Field.Cells)
+		{
+			Low = FMath::Min(Low, Cell.BaseHeight);
+			High = FMath::Max(High, Cell.BaseHeight);
+		}
+		GroundBase = Low;
+		GroundRange = static_cast<double>(High) - Low;
+	}
+	else if (Size == LastSize)
 	{
 		return;
 	}
 	LastSize = Size;
-	const auto& Field = Scenario->GetBattle()->GetSimulation().GetBattleField();
 	const FVector2f Extent(Field.GridWidth * Field.CellSize, Field.GridHeight * Field.CellSize);
 	const FVector2f Center = Field.Origin2D + Extent * 0.5f;
 	const float Aspect = static_cast<float>(Size.X) / Size.Y;
@@ -320,8 +337,9 @@ void AWSFMarchSandboxController::FitView()
 	Lens->bOverrideAspectRatioAxisConstraint = true;
 	Lens->SetAspectRatioAxisConstraint(EAspectRatioAxisConstraint::AspectRatio_MaintainXFOV);
 	const float HalfFov = FMath::DegreesToRadians(FMath::Clamp(Lens->FieldOfView * 0.5f, 1.0f, 85.0f));
-	const float Distance = Width * 0.5f / Zoom / FMath::Tan(HalfFov);
-	const FVector Focus(Center.X, Center.Y + Extent.Y * 0.0735f / Zoom, 0.0f);
+	const double Distance = Width * 0.5 / Zoom / FMath::Tan(HalfFov);
+	const FVector Focus(Center.X, Center.Y + Extent.Y * 0.0735f / Zoom,
+		GroundBase + FMath::Max(0.0, GroundRange + Field.CellSize + Camera->GetActorForwardVector().Z * Distance));
 	Camera->SetActorLocation(Focus + Offset - Camera->GetActorForwardVector() * Distance);
 }
 
@@ -346,7 +364,7 @@ void AWSFMarchSandboxController::PlayerTick(float DeltaSeconds)
 			const auto& Field = Scenario->GetBattle()->GetSimulation().GetBattleField();
 			const FVector2f Point = Field.CellToWorldCenter(Cell.X, Cell.Y);
 			const FVector2f Center = Field.Origin2D + FVector2f(Field.GridWidth, Field.GridHeight) * Field.CellSize * 0.5f;
-			const FVector Focus(Point.X - Center.X, Point.Y - Center.Y, Field.SampleGroundHeight(Point));
+			const FVector Focus(Point.X - Center.X, Point.Y - Center.Y, Field.SampleGroundHeight(Point) - GroundBase);
 			Offset = FMath::Lerp(Offset, Focus, 1 - Zoom / NextZoom);
 		}
 		else if (bOut)

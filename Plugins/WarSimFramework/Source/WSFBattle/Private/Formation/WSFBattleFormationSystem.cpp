@@ -120,6 +120,81 @@ void FWSFSquadRuntime::RebuildFormationSlots()
 	}
 }
 
+bool FWSFBattleSimulation::PrepareInitialSlots(const FWSFBattleField25D& Field, const FWSFSquadSpawnSnapshot& Snapshot,
+	const FWSFTroopTableRow& Row, TArray<FVector2f>& OutOffsets)
+{
+	if (!Field.IsValidGrid() || Field.Origin2D.ContainsNaN() || !FMath::IsFinite(Field.CellSize)
+		|| Snapshot.InitialFormation > EWSFFormationType::LooseSkirmish)
+	{
+		return false;
+	}
+
+	// 兵种参数与正式入场使用同一套导表修正。先排除场地面积连所有圆盘都容不下的编制，再分配槽位。
+	auto Troop = Row;
+	Troop.NormalizeParameters();
+	const float Radius = Troop.CollisionRadius;
+	const FVector2f Size(Field.GridWidth * Field.CellSize, Field.GridHeight * Field.CellSize);
+	if (Size.ContainsNaN() || static_cast<double>(Radius) * Radius * UE_DOUBLE_PI * Snapshot.InitialSoldierCount
+		> static_cast<double>(Size.X) * Size.Y)
+	{
+		return false;
+	}
+	const FVector2f Min = Field.Origin2D + FVector2f(Radius, Radius);
+	const FVector2f Max = Field.Origin2D + Size - FVector2f(Radius, Radius);
+	float Sin, Cos;
+	WSFFloatMath::SinCosRad(FMath::DegreesToRadians(Snapshot.InitialFacingYaw), Sin, Cos);
+	FWSFSquadRuntime Candidate;
+	Candidate.AliveCount = Snapshot.InitialSoldierCount;
+	Candidate.Formation = Snapshot.InitialFormation;
+	Candidate.BaseSlotSpacing = Troop.FormationSlotSpacing;
+	Candidate.RebuildFormationSlots();
+	for (const FVector2f& Offset : Candidate.LocalSlotOffsets)
+	{
+		const FVector2f Pos = Snapshot.DeployOffset2D + WSFBattleSimInternal::RotateVector2D(Offset, Cos, Sin);
+		if (Pos.ContainsNaN() || Pos.X < Min.X || Pos.Y < Min.Y || Pos.X > Max.X || Pos.Y > Max.Y)
+		{
+			return false;
+		}
+	}
+	OutOffsets = MoveTemp(Candidate.LocalSlotOffsets);
+	return true;
+}
+
+void FWSFBattleSimulation::RefreshDeploymentSlots(FWSFSquadRuntime& Squad)
+{
+	if (Squad.LocalSlotOffsets.Num() == Squad.AliveCount)
+	{
+		return;
+	}
+
+	// 编制索引供结算追溯，不能移除死者。战前减员只更新存活者的连续槽号、重心和目标阵型。
+	FVector2f Sum = FVector2f::ZeroVector;
+	int32 Slot = 0;
+	for (int32 Index : Squad.MemberUnitIndices)
+	{
+		if (Units.bAlive[Index])
+		{
+			Units.SlotIndexInSquad[Index] = Slot++;
+			Sum += Units.Pos2D[Index];
+		}
+		else
+		{
+			Units.SlotIndexInSquad[Index] = INDEX_NONE;
+		}
+	}
+	if (Slot > 0)
+	{
+		Squad.AnchorPos2D = Sum / static_cast<float>(Slot);
+		if (!GetSquadMarch(Squad.SquadId))
+		{
+			Squad.TargetAnchorPos2D = Squad.AnchorPos2D;
+		}
+	}
+	Squad.AliveCount = Slot;
+	Squad.RebuildFormationSlots();
+	++Squad.DeploymentRevision;
+}
+
 bool FWSFBattleSimulation::SetSquadDeploymentPosition(FWSFSquadId SquadId, FVector2f NewWorldPos2D)
 {
 	if (NewWorldPos2D.ContainsNaN()

@@ -110,6 +110,10 @@ bool AWSFBattleScenario::IsGateOccupied(FName Key) const
 
 bool AWSFBattleScenario::SetGateClosed(FName Key, bool bClosed)
 {
+	if (!CanApplyCommand())
+	{
+		return false;
+	}
 	const int32 Index = GateStates.IndexOfByPredicate([Key](const auto& Gate) { return Gate.Key == Key; });
 	if (!IsReady() || !GateHandles.IsValidIndex(Index))
 	{
@@ -131,7 +135,10 @@ bool AWSFBattleScenario::SetGateClosed(FName Key, bool bClosed)
 	++Revision;
 	LastMessage = Gate.Label.ToString() + (bClosed ? TEXT("已关，路线已重算") : TEXT("已开，路线已重算"));
 	RefreshBarriers();
+	// 门先改变，行军状态随之更新。两种通知共用同一队列，回调重新开门时仍按实际顺序送达。
+	auto& Event = EnqueueNotification(ENotification::Gate);
+	Event.Gate = Key;
+	Event.bClosed = bClosed;
 	ObserveMarches(false);
-	OnGateChanged.Broadcast(Key, bClosed);
 	return true;
 }

@@ -7,6 +7,7 @@
 #include "Battle/WSFBattleScenario.h"
 #include "Components/SceneComponent.h"
 #include "Engine/Level.h"
+#include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "GameFramework/WorldSettings.h"
 #include "HAL/FileManager.h"
@@ -74,12 +75,19 @@ namespace WSFMarchTests
 		const AWSFMarchSandboxMode* Mode = nullptr;
 		TArray<FName> Troops;
 
+		FTestScene()
+		{
+			// 场景会在重开时销毁旧表现，临时游戏世界也要有自己的引擎上下文。
+			GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+		}
+
 		~FTestScene()
 		{
 			if (Scene)
 			{
 				Scene->StopScenario();
 			}
+			GEngine->DestroyWorldContext(World);
 			World->DestroyWorld(false);
 		}
 

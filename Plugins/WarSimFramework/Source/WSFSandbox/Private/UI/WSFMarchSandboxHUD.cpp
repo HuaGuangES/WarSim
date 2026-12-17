@@ -116,11 +116,11 @@ void AWSFMarchSandboxHUD::DrawField(const WSFMarchSandbox::FReadout& Lab, bool b
 			DrawRect(FLinearColor(0.018f, 0.045f, 0.049f, 0.83f), P.X - 45 * Scale, P.Y - 11 * Scale, 90 * Scale, 22 * Scale);
 			Label(Caption, P.X, P.Y, 14 * Scale, Paper, true, 86 * Scale);
 		};
-		for (const auto& Sample : Lab.Scenario.Preset->TerrainSamples)
+		for (const auto& Sample : Lab.Scenario.GetActivePreset()->TerrainSamples)
 		{
 			TerrainLabel(FVector2f(Sample), false);
 		}
-		for (const auto& Sample : Lab.Scenario.Preset->SlopeSamples)
+		for (const auto& Sample : Lab.Scenario.GetActivePreset()->SlopeSamples)
 		{
 			TerrainLabel(FVector2f(Sample), true);
 		}
@@ -130,9 +130,9 @@ void AWSFMarchSandboxHUD::DrawField(const WSFMarchSandbox::FReadout& Lab, bool b
 	{
 		for (const auto& Member : View.March->GetMembers())
 		{
-			if (bFlow || Member.bPushed || !Member.Route.IsSuccess())
+			if (bFlow || Member.bPushed || Member.IsBlocked())
 			{
-				Ring(Member.Position, View.Body.Radius, !Member.Route.IsSuccess() ? Coral : Member.bPushed ? Gold : Jade);
+				Ring(Member.Position, View.Body.Radius, Member.IsBlocked() ? Coral : Member.bPushed ? Gold : Jade);
 			}
 		}
 		View.VisitRoute([&](FVector2f A, FVector2f B)
@@ -183,11 +183,11 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 	const auto& Options = Scene.Options;
 	auto* Player = CastChecked<AWSFMarchSandboxController>(PlayerOwner);
 	const auto Progress = Scene.GetMarchProgress(Scene.GetPrimarySquad());
-	const auto& Preset = *Scene.Preset;
+	const auto& Preset = *Scene.GetActivePreset();
 	DrawRect(Ink, 0, 0, W, 82 * U);
 	DrawRect(Jade, 24 * U, 15 * U, 4 * U, 23 * U);
 	Label(Preset.Title.IsEmpty() ? TEXT("行军实验") : Preset.Title.ToString(), 42 * U, 26 * U, 22 * U, Paper, false, 255 * U);
-	Label(FString::Printf(TEXT("帧 %04lld     路线 %02d     到达 %d / %d     无路 %d     推挤 %d 帧"),
+	Label(FString::Printf(TEXT("帧 %04lld     路线 %02d     到达 %d / %d     受阻 %d     推挤 %d 帧"),
 		Lab.Battle.GetStepAccumulator().CurrentTickIndex, Scene.Revision, Progress.Arrived, Progress.Total,
 		Progress.Stranded, Scene.PushFrames), W * 0.5f, 25 * U, 17 * U, Progress.Stranded ? Gold : Paper, true, 580 * U);
 	Label(Player->GetFeedback(), W - 174 * U, 25 * U, 16 * U, Gold, true, 320 * U);

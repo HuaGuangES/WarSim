@@ -46,7 +46,7 @@
 
 ---
 
-## 2. 现有自动化测试回归基线（无头 193 / 193 通过）
+## 2. 现有自动化测试回归基线（无头 210 / 210 通过）
 
 2026-12-16 本地审查分支完成句柄反射、源码审计覆盖、跨场净空缓存、流场导向、正交通道、动态造障、异构推挤、兵种通行、冰封决堤、烟雾和火把视野、残局 AI 修复。战斗和环境分别使用确定性随机流，旧种子的具体战况可能变化。
 
@@ -245,8 +245,25 @@
 191. `WarSim.M3.Navigation.Variant`（替换兵种表、增设开口、移动门位与改变坡度）
 192. `WarSim.M2.Scenario.Hero`（独立工程解析武将装备技能与空槽）
 193. `WarSim.M3.Examples.ReimportSources`（在完整仓库与重建副本验证四个 FBX 文件可从本工程重新导入）
+194. `WarSim.M2.Battle.DeploymentCasualty`（战前减员后的连续槽位和行军版本）
+195. `WarSim.M2.Battle.DeploymentFormation`（严格部署与旧宿主边界兼容）
+196. `WarSim.M2.Battle.DeploymentManagedClock`（交战与空命令列表的唯一时钟）
+197. `WarSim.M2.Battle.DeploymentPassing`（镜像与反向发令、狭路互锁和解除阻挡）
+198. `WarSim.M2.Battle.DeploymentPreview`（通行快照失效、预览与正式军令一致）
+199. `WarSim.M2.BattleView.ScenarioMarch`（正式玩家发令的权限、委托及拒绝）
+200. `WarSim.M2.BattleView.TerrainRay`（双线性地表首个交点和边界）
+201. `WarSim.M2.Editor.ScenarioVisual`（必需表现资源的字段定位）
+202. `WarSim.M2.Scenario.ActivePreset`（失败重开保留原局操作和暂停规则）
+203. `WarSim.M2.Scenario.CandidateVisual`（显式与隐式候选兵种的表现校验）
+204. `WarSim.M2.Scenario.Controller`（正式控制器、接管清理和旧军团句柄）
+205. `WarSim.M2.Scenario.Deployment`（实际阵型净空和边界拒绝）
+206. `WarSim.M2.Scenario.MarchRadius`（实际与候选半径、四格上限）
+207. `WarSim.M2.Scenario.Notifications`（回调中发令与切门的通知顺序）
+208. `WarSim.M2.Scenario.Passing`（场景内同阵营迎面通行）
+209. `WarSim.M2.Scenario.SessionBoundary`（技能通知内停止与阶段回调内开战）
+210. `WarSim.M2.Scenario.TerrainCost`（代价覆盖对导航及实际耗时的影响）
 
-另有 `WarSim.Interactive.Navigation`，需要渲染视口，单独验证 PIE 输入及界面与实验状态的绑定，不计入上述无头用例。
+另有 `WarSim.Interactive.Navigation` 和 `WarSim.Interactive.ScenarioCamera`，分别验证实验模式与正式模式的 PIE 输入、视点和地表拾取，需要渲染视口，不计入上述无头用例。
 
 长局测试使用小型战场，验证 2700 帧超时结算和人数守恒。无头命令额外传入 `-NullRHI -WSFTestGC` 时在第 1800 帧执行全量垃圾回收并验证资产存活。本次已启用。1600 人 Demo 仍使用独立的短时回归。
 
@@ -271,7 +288,10 @@
 - **插件变更**。WSFBattle 增加布阵期军团定点行军，复用交战时的坡度、地表、速度、空间哈希和推挤求解。多个圆盘争抢同一路点时，在一个体宽内检查下一段净空，允许先向可通行的短段前移。未实际入槽不计到达。WSFSandbox 只负责交互、实验配置与观察，WSFEditor 从同一布局生成网格与高度场，详见[公开接口评审](Architecture.md#01-地形与寻路及共用行军能力)。新依赖集中在 Scenario、Sandbox 和 Editor，无需宿主设置。
 - **对照**。种子 101，默认步兵第 722 帧全员到达。第 16 帧关闭中门后改走北门，第 802 帧到达。连续切换中门十次仍为 722 帧。步兵在草原、上坡和下坡的实测水平速度分别为 3.50、1.56 和 3.82 米/秒。骑兵关中门走北路，地表配表下为 597 帧，统一代价后为 439 帧。
 - **碰撞边界**。步兵走 1.3 米窄门，北门关闭，第 771 帧全员入槽。288 个逻辑帧发生推挤，直径 80 厘米的单位最小中心距 70.47 厘米，压缩超过一成最长连续 2 帧。有限迭代允许短暂压缩。继续观察自由选点、掉头和更多军团同时行军时的拥堵。
-- **十一模块迁移验收（2026-12-17）**。宿主及无宿主代码的空白 UE 5.9 工程分别以 Win64 Development 编译通过。宿主使用 `-NullRHI -WSFTestGC` 回归 M1 29 项、M2 150 项、M3 14 项，193/193 通过，第 1800 帧强制 GC 通过。宿主 D3D12 离屏复验 BattleView、CampaignView、Editor、Scenario、布阵、M3 及 PIE，73/73 通过。空白工程无头回归 91/91（M1 9 项、M2 70 项、M3 12 项，包含本轮 21 项专项），另有 1 项 D3D12 离屏 PIE 通过。核对了输入、投影拾取、门与路线联动、F3、重试、正确的网格与实例数、超过四个兵种的翻页和到达后等待目标。派生副本另验证更换表行、坡度和第三扇门，原资产不变。
+- **接入复审（2026-12-17）**。以 `d76e1fe` 为基线，三轮处理 8 项 P1 和 6 项 P2。[逐项回归索引](ScenarioRefactor.md#十一模块接入复审与回归索引)记录原始触发条件与对应断言。新增 17 项 M2 和 1 项正式模式 PIE。UE 5.9 Win64 Development 宿主副本无头 M1 29 项、M2 167 项、M3 14 项，共 210/210 通过，包含第 1800 帧全量 GC。宿主 D3D12 离屏全量加两项交互测试，212/212 通过。在空白工程中，无头 M1 9 项、M2 87 项、M3 12 项，共 108/108 通过。D3D12 离屏全量加两项交互测试，110/110 通过。正式模式验证实际玩家视点和投影拾取，沙盒验证抬升 4500 cm 后的镜头焦点，均使用原地图的 PIE 副本。
+- **补充验收**。两个工程的四个自动化队列均以 0 退出，发现用例后未记录警告或错误。无头启动前仍有既有的 13 条 `Condition failed` 和 AI Assistant 浏览器初始化错误。另用 `-game` 直接加载 01 并覆盖为正式模式，两个工程中 ViewTarget 与控制器 Pawn 均为同一 `WSFBattlePawn`。未配置默认输入类的空白工程仍会记录两条 Enhanced Input 初始化错误，命令行临时指定宿主的两个默认输入类后不再出现。未修改项目配置，详见[接入指南](Examples.md#用现有能力搭建战术场景)。本轮未进行打包、长时间人工试玩或性能定标。
+- **本轮接口变化**。重新启动后使用 `GetPrimarySquad` 或 `GetSquadByNumber` 获取本局句柄。运行中读取 `GetActivePreset`。托管战局一律通过世界子系统推进，暂停单步使用 `StepPausedBattle`。原生独立仿真可以直接调用 `StepFixedTick`。既有十一个模块的依赖方向不变，未新建地图或修改范例资产。
+- **十一模块首次迁移验收（2026-12-17）**。宿主及无宿主代码的空白 UE 5.9 工程分别以 Win64 Development 编译通过。宿主使用 `-NullRHI -WSFTestGC` 回归 M1 29 项、M2 150 项、M3 14 项，193/193 通过，第 1800 帧强制 GC 通过。宿主 D3D12 离屏复验 BattleView、CampaignView、Editor、Scenario、布阵、M3 及 PIE，73/73 通过。空白工程无头回归 91/91（M1 9 项、M2 70 项、M3 12 项，包含本轮 21 项专项），另有 1 项 D3D12 离屏 PIE 通过。核对了输入、投影拾取、门与路线联动、F3、重试、正确的网格与实例数、超过四个兵种的翻页和到达后等待目标。派生副本另验证更换表行、坡度和第三扇门，原资产不变。
 - **兼容与限制**。旧版宿主入口仍可直接启动战局。会话被宿主接管后，旧场景不能再推进或关闭新战局。已重存首关四个包，运行时不再引用旧专属类。无头进程在发现用例前仍有 13 条 `Condition failed` 和 AI Assistant 浏览器初始化失败，测试队列没有错误，退出码为 0。PIE 由自动化驱动，未进行长时间自由试玩或打包验证。
 - **迁移前的 UE 5.9 验证**。本地 WarSimEditor Win64 Development 编译通过。独立空白工程中 1 项通用行军、5 项导航回归和 1 项离屏 PIE 交互测试全部通过。WarSim 独立副本以 `-NullRHI -WSFTestGC` 运行 M1 29 项、M2 137 项、M3 11 项，177/177 通过。以 `-RenderOffscreen` 运行 BattleView、CampaignView、Editor、通用行军、M3 和交互用例，56/56 通过。队列退出码均为 0。无头启动仍有 13 条 `Condition failed` 及 AI Assistant 浏览器初始化失败，均在发现用例之前。
 - **恢复开发后**建议复玩 01，重点检查临时改目标、兵种切换与门槛拥堵，再接入 [00 交互入口](ExampleLevels.md#00-交互入口)。保留直接打开 01 的默认行为，同时验证预设传递、关卡返回和同条件重试。

@@ -32,7 +32,7 @@ namespace WSFMarchSandbox
 		/** 兵种表的本地化名称优先，允许新建表行还未填写显示名。 */
 		FString TroopLabel(FName Name) const
 		{
-			const auto* Table = Scenario.Preset->TroopTable.Get();
+			const auto* Table = Scenario.GetActivePreset()->TroopTable.Get();
 			const auto* Row = Table ? Table->FindRow<FWSFTroopTableRow>(Name, TEXT("WSFMarchSandbox"), false) : nullptr;
 			return Row && !Row->DisplayName.IsEmpty() ? Row->DisplayName.ToString() : Name.ToString();
 		}

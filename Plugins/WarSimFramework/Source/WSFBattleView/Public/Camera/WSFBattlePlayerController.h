@@ -13,6 +13,9 @@ class UWSFSkillDataAsset;
 
 DECLARE_MULTICAST_DELEGATE(FOnWSFRequestRestartScenario);
 
+/** 场景入口接管布阵行军，返回本次军令是否受理。坐标使用战场的世界平面厘米值。 */
+DECLARE_DELEGATE_RetVal_TwoParams(bool, FWSFSubmitScenarioMarch, FWSFSquadId, FVector2D);
+
 /**
  * 战场调试图层位标记，可组合开启。
  */
@@ -50,8 +53,11 @@ public:
 	virtual void SetupInputComponent() override;
 	virtual void PlayerTick(float DeltaTime) override;
 
-	/** 优先拾取地面碰撞，未命中时回退到高度场投影。 */
+	/** 接入场景后直接拾取连续地表。独立宿主先检查可见性遮挡，未命中时再回退到高度场。 */
 	bool TraceCursorToBattleGround(FVector2f& OutWorldPos2D, FVector& OutWorldPos3D) const;
+
+	/** 从视口像素坐标拾取，鼠标和自定义输入使用相同的遮挡规则。 */
+	bool TraceScreenToBattleGround(FVector2D Screen, FVector2f& OutWorldPos2D, FVector& OutWorldPos3D) const;
 
 	/** 仅影响布阵阶段的空地点选。默认瞬时部署，开启后提交整队行军，交战时仍只允许宏观军令。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle|Control")
@@ -116,6 +122,9 @@ public:
 public:
 	/** 结算界面点击再来一局时触发。 */
 	FOnWSFRequestRestartScenario OnRequestRestartScenario;
+
+	/** 场景启动时绑定，结束时解除。未绑定的宿主仍可直接向战局提交行军。 */
+	FWSFSubmitScenarioMarch OnSubmitScenarioMarch;
 
 private:
 	void HandleLeftMousePressed();

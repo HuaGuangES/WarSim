@@ -9,6 +9,7 @@
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Navigation/WSFTacticalPathfinder25D.h"
 #include "Internationalization/Internationalization.h"
+#include "Misc/ScopeExit.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "Weather/WSFWeatherSystem.h"
 
@@ -274,6 +275,15 @@ bool FWSFBattleSimulation::TryCastHeroSkill(
 		return A.TimeSeconds < B.TimeSeconds;
 	});
 
+	// 后构造的派发保护先退出。帧内由世界时钟在整步完成后处理，暂停时的战前施法无需等待下一帧。
+	ON_SCOPE_EXIT
+	{
+		if (!bInFixedTick)
+		{
+			OnSkillDispatchComplete.ExecuteIfBound();
+		}
+	};
+
 	// 载荷只在施放成功后触发一次。按资产顺序派发，未注册类型不得执行任意仿真逻辑。
 	TGuardValue<bool> DispatchGuard(bDispatchingSkill, true);
 	for (const FInstancedStruct& Payload : Skill->CustomPayloads)
@@ -295,6 +305,13 @@ bool FWSFBattleSimulation::TryCastHeroSkill(
 	if (!Exec.bFinished)
 	{
 		ActiveSkills.Add(MoveTemp(Exec));
+	}
+	if (CurrentPhase == EWSFBattlePhase::PreBattleDeployment)
+	{
+		// 战前施法可能发生在暂停期间。一次施放的全部伤亡落定后，再重排军团和更新原令。
+		// 退出派发保护后宿主便能结束本局，不能把快照更新留到结束通知之后。
+		UpdateOwnedMarches();
+		RefreshVisibility();
 	}
 	return true;
 }

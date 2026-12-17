@@ -4,11 +4,13 @@
 
 #include "Animation/AnimMontage.h"
 #include "Battle/WSFScenarioPlan.h"
+#include "Camera/CameraActor.h"
 #include "Camera/WSFBattlePawn.h"
 #include "Camera/WSFBattlePlayerController.h"
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "GameFramework/PlayerStart.h"
 #include "Rendering/WSFBattleCrowdRendererActor.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "WSFBattleWorldSubsystem.h"
@@ -20,6 +22,35 @@ AWSFBattleScenarioMode::AWSFBattleScenarioMode()
 {
 	DefaultPawnClass = AWSFBattlePawn::StaticClass();
 	PlayerControllerClass = AWSFBattlePlayerController::StaticClass();
+}
+
+void AWSFBattleScenarioMode::StartPlay()
+{
+	Super::StartPlay();
+
+	// 复制行军对照场切换为正式模式时，范例全景相机会在自身 BeginPlay 中抢占视角。
+	// 等全部摆放对象启动后再处理，仅接管生成时与玩家出生点同址的原生自动相机。
+	// 自定义观战目标、相机蓝图和不带对照标记的正式地图均保留作者指定的视角。
+	auto* Player = Cast<AWSFBattlePlayerController>(GetWorld()->GetFirstPlayerController());
+	auto* Pawn = Player ? Cast<AWSFBattlePawn>(Player->GetPawn()) : nullptr;
+	const auto* Camera = Pawn ? Cast<ACameraActor>(Player->GetViewTarget()) : nullptr;
+	if (!Camera || Camera->GetClass() != ACameraActor::StaticClass() || Camera->GetAutoActivatePlayerIndex() != 0)
+	{
+		return;
+	}
+	const auto* Scene = AWSFBattleScenario::Find(this);
+	if (!Scene || !Scene->ActorHasTag(TEXT("WSF.MarchComparison")))
+	{
+		return;
+	}
+	for (TActorIterator<APlayerStart> It(GetWorld()); It; ++It)
+	{
+		if (It->GetClass() == APlayerStart::StaticClass() && It->GetActorLocation().Equals(Camera->GetActorLocation(), 0.1))
+		{
+			Player->SetViewTarget(Pawn);
+			break;
+		}
+	}
 }
 
 AWSFBattleScenario::AWSFBattleScenario()
@@ -73,25 +104,92 @@ void AWSFBattleScenario::BeginPlay()
 void AWSFBattleScenario::EndPlay(const EEndPlayReason::Type Reason)
 {
 	ReleaseSession();
+	// Actor 终止后弱委托不会再被调用。仿真若仍在派发，由世界子系统独立处理已受理的结束请求。
+	DetachSession();
 	Super::EndPlay(Reason);
 }
 
 bool AWSFBattleScenario::Reject(FString Reason)
 {
 	LastMessage = MoveTemp(Reason);
-	if (!bDispatching)
+	if (!bReportingRejection)
 	{
-		TGuardValue<bool> Guard(bDispatching, true);
-		OnRejected.Broadcast(LastMessage);
+		EnqueueNotification(ENotification::Rejected).Reason = LastMessage;
+		DispatchNotifications();
 	}
 	return false;
+}
+
+AWSFBattleScenario::FNotification& AWSFBattleScenario::EnqueueNotification(ENotification Kind)
+{
+	auto& Event = Notifications.AddDefaulted_GetRef();
+	Event.Kind = Kind;
+	Event.Depth = DispatchDepth + 1;
+	return Event;
+}
+
+bool AWSFBattleScenario::CanApplyCommand()
+{
+	// 只限制同一串回调里的递归下令，单步同时变化的军团数量不受限制。先拒绝再修改，避免漏发已生效的状态。
+	constexpr int32 MaxCallbackDepth = 64;
+	return DispatchDepth < MaxCallbackDepth || Reject(TEXT("场景回调连续下令过多，请检查事件是否循环触发"));
+}
+
+void AWSFBattleScenario::DispatchNotifications()
+{
+	if (bDispatching)
+	{
+		return;
+	}
+
+	// 广播时蓝图可以追加通知、结束会话或销毁入口。每次都取值副本，不能跨回调保留数组内地址。
+	TGuardValue<bool> Guard(bDispatching, true);
+	for (int32 Index = 0; Index < Notifications.Num(); ++Index)
+	{
+		const FNotification Event = MoveTemp(Notifications[Index]);
+		TGuardValue<int32> DepthGuard(DispatchDepth, Event.Depth);
+		switch (Event.Kind)
+		{
+		case ENotification::Ready:
+			OnReady.Broadcast();
+			break;
+		case ENotification::March:
+			OnMarchChanged.Broadcast(Event.Squad, Event.Status);
+			break;
+		case ENotification::Gate:
+			OnGateChanged.Broadcast(Event.Gate, Event.bClosed);
+			break;
+		case ENotification::Rejected:
+		{
+			TGuardValue<bool> Reporting(bReportingRejection, true);
+			OnRejected.Broadcast(Event.Reason);
+			break;
+		}
+		}
+	}
+	Notifications.Reset();
+}
+
+FWSFSquadId AWSFBattleScenario::GetSquadByNumber(int32 SquadNumber) const
+{
+	if (IsReady())
+	{
+		for (const auto& Squad : GetBattle()->GetSimulation().GetSquads())
+		{
+			if (Squad.SquadId.GetIndex() == SquadNumber)
+			{
+				return Squad.SquadId;
+			}
+		}
+	}
+	return FWSFSquadId();
 }
 
 bool AWSFBattleScenario::StartPresentation(const FWSFScenarioPlan& Plan)
 {
 	// 先建立战局，再创建表现对象。布阵阶段的重置通知不能清空本局刚绑定的兵种和武将。
 	auto* World = GetWorld();
-	if (Preset->bDynamicTerrain)
+	if (ActivePreset->bDynamicTerrain)
 	{
 		Terrain = World->SpawnActor<AWSFDynamicBattleTerrainActor>();
 		if (!Terrain)
@@ -131,7 +229,7 @@ bool AWSFBattleScenario::StartPresentation(const FWSFScenarioPlan& Plan)
 	for (const auto& Hero : GetBattle()->GetSimulation().GetHeroes())
 	{
 		const auto& Link = Plan.Heroes.FindChecked(Hero.HeroRowName).VisualAsset;
-		if (!Link.IsNull() && (!Link.Get() || !Crowd->BindHeroVisual(Hero.HeroId, *Link.Get(), Preset->SkillMontage)))
+		if (!Link.IsNull() && (!Link.Get() || !Crowd->BindHeroVisual(Hero.HeroId, *Link.Get(), ActivePreset->SkillMontage)))
 		{
 			return false;
 		}
@@ -142,31 +240,48 @@ bool AWSFBattleScenario::StartPresentation(const FWSFScenarioPlan& Plan)
 
 void AWSFBattleScenario::ReleaseSession()
 {
+	// 技能通知可能仍在访问本局数组。待子系统确认会话结束后再拆表现和输入。
+	if (IsReady() && GetBattle()->RequestEndBattleSession(OwnedSession) && IsReady())
+	{
+		return;
+	}
+	DetachSession();
+}
+
+void AWSFBattleScenario::HandlePhaseChanged(EWSFBattlePhase Phase)
+{
+	if (bReady && !IsReady())
+	{
+		DetachSession();
+	}
+}
+
+void AWSFBattleScenario::DetachSession()
+{
 	if (!bReady && !Crowd && !Terrain)
 	{
 		return;
 	}
-	const bool bOwnsBattle = IsReady();
 	bReady = false;
 	OwnedSession = 0;
-	if (auto* Player = Cast<AWSFBattlePlayerController>(GetWorld()->GetFirstPlayerController()))
+	Notifications.Reset();
+	if (auto* Player = BoundPlayer.Get())
 	{
 		Player->OnRequestRestartScenario.RemoveAll(this);
-		if (bOwnsBattle)
+		if (Player->OnSubmitScenarioMarch.IsBoundToObject(this))
 		{
 			Player->CancelSkillAiming();
-			Player->SetSelectedSquadId(FWSFSquadId());
-			Player->SetDeploymentMarchEnabled(false);
+			RestorePlayer(*Player);
 		}
 	}
+	BoundPlayer.Reset();
+	RestorePlayer = nullptr;
+	ActivePreset = nullptr;
 	if (auto* Battle = GetBattle())
 	{
+		Battle->OnBattlePhaseChanged.RemoveAll(this);
 		Battle->OnBattleStep.RemoveAll(this);
 		Battle->OnBattleFinished.RemoveAll(this);
-		if (bOwnsBattle)
-		{
-			Battle->EndBattleSession();
-		}
 	}
 	for (const auto& Wall : Walls)
 	{
@@ -205,11 +320,7 @@ void AWSFBattleScenario::ReleaseSession()
 
 void AWSFBattleScenario::StopScenario()
 {
-	if (!bDispatching)
-	{
-		TGuardValue<bool> Guard(bDispatching, true);
-		ReleaseSession();
-	}
+	ReleaseSession();
 }
 
 void AWSFBattleScenario::Retry()
@@ -220,7 +331,7 @@ void AWSFBattleScenario::Retry()
 bool AWSFBattleScenario::RestartScenario(FWSFScenarioOptions NewOptions)
 {
 	auto* Battle = GetBattle();
-	if (bDispatching || !Battle || (Battle->IsBattleActive() && !IsReady()))
+	if (bDispatching || bChangingSession || !Battle || !Battle->CanReplaceSession() || (Battle->IsBattleActive() && !IsReady()))
 	{
 		return Reject(TEXT("当前世界没有可用的战局入口"));
 	}
@@ -232,37 +343,45 @@ bool AWSFBattleScenario::RestartScenario(FWSFScenarioOptions NewOptions)
 		return Reject(MoveTemp(Error));
 	}
 
-	// 预检失败时保留当前局。可运行战局只初始化一次，依赖仿真结果的错误统一回到未启动状态。
+	// 保留候选配置，直到旧局退出。阶段监听者可以改写下一次的 Preset，但不能改变本次部署。
+	// 只复制剧本属性，场地、技能和表格沿用原资产引用，避免把编辑器资产标志和整个子对象树带入本局。
+	TStrongObjectPtr<UWSFBattleScenarioAsset> Candidate(NewObject<UWSFBattleScenarioAsset>(
+		this, Preset->GetClass(), MakeUniqueObjectName(this, Preset->GetClass(), Preset->GetFName()), RF_Transient, Preset.Get()));
 	{
-		TGuardValue<bool> Guard(bDispatching, true);
+		TGuardValue<bool> Guard(bChangingSession, true);
 		ReleaseSession();
-		// 阶段通知允许宿主切换会话。只有本次启动的战局仍在运行时才能继续装配。
+
+		// 业务编号只表达关卡中的军团。世界会话号提供世代，旧局留下的延迟命令不能命中新局同号军团。
 		const uint64 Expected = Battle->GetSessionRevision() + 1;
+		const int32 Generation = static_cast<int32>((Expected - 1) & MAX_int32);
+		for (int32 Index = 0; Index < Plan.Deployments.Num(); ++Index)
+		{
+			auto& Id = Plan.Context.ParticipatingSquads[Index].SquadId;
+			Id = FWSFSquadId(Id.GetIndex(), Generation);
+			Plan.Deployments[Index].Squad = Id;
+		}
+		auto Deploy = [&](FWSFBattleSimulation& Simulation) { return Plan.Deploy(Simulation, Error); };
 		if (!Battle->IsBattleActive()
-			&& Battle->StartNewBattleSession(Plan.Context, Preset->FieldAsset->Field, Plan.Troops, Plan.Heroes, Preset->ReactionMatrix)
+			&& Battle->StartNewBattleSession(Plan.Context, Candidate->FieldAsset->Field, Plan.Troops, Plan.Heroes,
+				Candidate->ReactionMatrix, Deploy)
 			&& Battle->IsBattleActive() && Battle->GetSessionRevision() == Expected)
 		{
 			OwnedSession = Expected;
 			bReady = true;
+			ActivePreset = Candidate.Get();
+			Battle->OnBattlePhaseChanged.AddUObject(this, &AWSFBattleScenario::HandlePhaseChanged);
 			PrimarySquad = Plan.Context.ParticipatingSquads[0].SquadId;
 			PrimaryTroop = Plan.Context.ParticipatingSquads[0].TroopRowName;
-			if (!Plan.Deploy(Battle->GetSimulation(), Error))
+			GateStates = MoveTemp(Plan.Gates);
+			GateHandles = MoveTemp(Plan.GateHandles);
+			for (auto& Wall : Plan.Walls)
 			{
-				ReleaseSession();
+				Walls.Add({Wall.Source, MoveTemp(Wall.Handles)});
 			}
-			else
+			if (!StartPresentation(Plan))
 			{
-				GateStates = MoveTemp(Plan.Gates);
-				GateHandles = MoveTemp(Plan.GateHandles);
-				for (auto& Wall : Plan.Walls)
-				{
-					Walls.Add({Wall.Source, MoveTemp(Wall.Handles)});
-				}
-				if (!StartPresentation(Plan))
-				{
-					Error = TEXT("无法创建战场地形、军团或武将表现");
-					ReleaseSession();
-				}
+				Error = TEXT("无法创建战场地形、军团或武将表现");
+				ReleaseSession();
 			}
 		}
 	}
@@ -273,13 +392,22 @@ bool AWSFBattleScenario::RestartScenario(FWSFScenarioOptions NewOptions)
 
 	Options = NewOptions;
 	Revision = 1;
-	Battle->SetBattlePaused(Preset->bStartPaused);
+	Battle->SetBattlePaused(ActivePreset->bStartPaused);
 	Battle->OnBattleStep.AddUObject(this, &AWSFBattleScenario::HandleStep);
 	Battle->OnBattleFinished.AddUObject(this, &AWSFBattleScenario::HandleFinish);
 	if (auto* Player = Cast<AWSFBattlePlayerController>(GetWorld()->GetFirstPlayerController()))
 	{
+		BoundPlayer = Player;
+		RestorePlayer = [Submit = Player->OnSubmitScenarioMarch, Selection = Player->GetSelectedSquadId(),
+			bEnabled = Player->IsDeploymentMarchEnabled()](AWSFBattlePlayerController& Controller)
+		{
+			Controller.OnSubmitScenarioMarch = Submit;
+			Controller.SetSelectedSquadId(Selection);
+			Controller.SetDeploymentMarchEnabled(bEnabled);
+		};
+		Player->OnSubmitScenarioMarch.BindUObject(this, &AWSFBattleScenario::RequestMarch);
 		Player->OnRequestRestartScenario.AddUObject(this, &AWSFBattleScenario::Retry);
-		Player->SetDeploymentMarchEnabled(Preset->bAllowMarch);
+		Player->SetDeploymentMarchEnabled(ActivePreset->bAllowMarch);
 		for (const auto& Squad : Plan.Context.ParticipatingSquads)
 		{
 			if (Squad.FactionId == Plan.Context.LeftSideFactionId)
@@ -290,8 +418,7 @@ bool AWSFBattleScenario::RestartScenario(FWSFScenarioOptions NewOptions)
 		}
 	}
 	LastMessage = TEXT("场景已就绪");
+	EnqueueNotification(ENotification::Ready);
 	ObserveMarches(false);
-	TGuardValue<bool> Guard(bDispatching, true);
-	OnReady.Broadcast();
-	return true;
+	return IsReady();
 }

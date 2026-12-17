@@ -33,17 +33,27 @@ public:
 	virtual TStatId GetStatId() const override;
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
-	/** 在当前世界中初始化并启动一局新的战术单局会话。 */
+	/**
+	 * 初始化战局。可选的部署函数只用于空闲世界，在首次阶段通知前同步装配障碍和指令。
+	 * 部署失败时丢弃尚未发布的仿真，外部监听者不会收到半成品战局。
+	 */
 	bool StartNewBattleSession(
 		const FWSFBattleInitContext& InContext,
 		const FWSFBattleField25D& InField,
 		const TMap<FName, FWSFTroopTableRow>& InTroopTable,
 		const TMap<FName, FWSFHeroTableRow>& InHeroTable,
-		const UWSFElementReactionMatrix* InReactionMatrix = nullptr);
+		const UWSFElementReactionMatrix* InReactionMatrix = nullptr,
+		TFunction<bool(FWSFBattleSimulation&)> PrepareDeployment = nullptr);
 
 	/** 显式结束当前会话，不生成战报。用于退出场景和准备新的实验。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle")
 	void EndBattleSession();
+
+	/** 仅接受指定会话的结束请求。时间轴派发和固定步内延迟到本次操作退出，完成以阶段通知为准。 */
+	bool RequestEndBattleSession(uint64 ExpectedSession);
+
+	/** 返回当前是否允许同步更换会话，避免回调重开时先拆掉正在运行的战局。 */
+	bool CanReplaceSession() const;
 
 	/** 暂停时只提交一个完整的固定步，保持原倍率与暂停状态。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle")
@@ -154,6 +164,12 @@ private:
 
 	/** 会话是否已成功初始化。 */
 	bool bHasActiveSession = false;
+
+	void FlushPendingEnd();
+
+	/** 未发布的初始部署和正在遍历的仿真状态均不能被嵌套初始化覆盖。 */
+	bool bPreparingDeployment = false;
+	uint64 PendingEndSession = 0;
 
 	/** 防止后续世界帧重复派发同一局的结算通知。 */
 	bool bBroadcastedFinish = false;

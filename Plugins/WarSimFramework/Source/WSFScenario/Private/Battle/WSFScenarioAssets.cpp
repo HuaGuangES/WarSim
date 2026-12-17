@@ -2,10 +2,106 @@
 
 #include "Battle/WSFScenarioAssets.h"
 
+#include "Animation/AnimInstance.h"
 #include "Data/WSFTroopTypes.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInterface.h"
+#include "Misc/PackageName.h"
+#include "Navigation/WSFTacticalPathfinder25D.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "UObject/StrongObjectPtr.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFScenarioAssets)
+
+namespace WSFScenarioValidation
+{
+	/** 瞬态对象可以没有包。磁盘上缺包时直接报告原始路径，避免编辑器在加载器里重复报错。 */
+	template<typename TReference>
+	static auto Resolve(const TReference& Reference)
+	{
+		auto* Target = Reference.Get();
+		if (!Target && !Reference.IsNull())
+		{
+#if WITH_EDITOR
+			const FString PackageName = Reference.ToSoftObjectPath().GetLongPackageName();
+			if (!FPackageName::IsValidLongPackageName(PackageName, true) || !FPackageName::DoesPackageExist(PackageName))
+			{
+				return Target;
+			}
+#endif
+			Target = Reference.LoadSynchronous();
+		}
+		return Target;
+	}
+
+	template<typename TReference>
+	static void CheckResource(const TReference& Reference, const TCHAR* Field, FReportIssue Report)
+	{
+		if (Reference.IsNull())
+		{
+			Report(Field, TEXT("表现资产缺少必填资源"));
+		}
+		else if (!Resolve(Reference))
+		{
+			Report(Field, FString::Printf(TEXT("引用不存在或类型不匹配  %s"), *Reference.ToString()));
+		}
+	}
+
+	void CheckVisual(const UWSFTroopVisualAsset& Visual, FReportIssue Report)
+	{
+		if (!FMath::IsFinite(Visual.MeshScale) || Visual.MeshScale < 0.01f)
+		{
+			Report(TEXT("MeshScale"), TEXT("兵种模型缩放须为不小于 0.01 的有限值"));
+		}
+		CheckResource(Visual.VATStaticMesh, TEXT("VATStaticMesh"), Report);
+		CheckResource(Visual.VATMaterial, TEXT("VATMaterial"), Report);
+	}
+
+	void CheckVisual(const UWSFHeroVisualAsset& Visual, FReportIssue Report)
+	{
+		if (!FMath::IsFinite(Visual.ActorScale) || Visual.ActorScale < 0.01f)
+		{
+			Report(TEXT("ActorScale"), TEXT("武将模型缩放须为不小于 0.01 的有限值"));
+		}
+		CheckResource(Visual.HeroSkeletalMesh, TEXT("HeroSkeletalMesh"), Report);
+		if (!Visual.AnimBlueprintClass.IsNull())
+		{
+			CheckResource(Visual.AnimBlueprintClass, TEXT("AnimBlueprintClass"), Report);
+		}
+	}
+
+	/** 原型可省略整份表现。主动选择了资产就按正式绑定所需的字段检查，不能用占位物掩盖残缺引用。 */
+	template<typename T>
+	static bool CheckRowVisual(const UDataTable& Table, FName Name, const TSoftObjectPtr<T>& Reference,
+		bool bAllowFallback, FString& OutError)
+	{
+		if (Reference.IsNull() && bAllowFallback)
+		{
+			return true;
+		}
+		TStrongObjectPtr<T> Visual(Resolve(Reference));
+		if (!Visual.IsValid())
+		{
+			OutError = FString::Printf(TEXT("%s 行 %s.VisualAsset 未指定或无法加载  %s"),
+				*Table.GetPathName(), *Name.ToString(), *Reference.ToString());
+			return false;
+		}
+
+		// 场景入口返回首条错误，独立编辑表现资产时可展开全部错误。
+		bool bValid = true;
+		CheckVisual(*Visual.Get(), [&](const TCHAR* Field, const FString& Reason)
+		{
+			if (bValid)
+			{
+				OutError = FString::Printf(TEXT("%s 行 %s.VisualAsset 指向 %s.%s，%s"),
+					*Table.GetPathName(), *Name.ToString(), *Visual->GetPathName(), Field, *Reason);
+				bValid = false;
+			}
+		});
+		return bValid;
+	}
+}
 
 bool UWSFBattleFieldAsset::ValidateField(FString& OutError) const
 {
@@ -33,7 +129,7 @@ bool UWSFBattleFieldAsset::ValidateField(FString& OutError) const
 	return true;
 }
 
-bool UWSFBattleScenarioAsset::ValidatePreset(FString& OutError) const
+bool UWSFBattleScenarioAsset::ValidateReferences(FString& OutError) const
 {
 	if (!FieldAsset)
 	{
@@ -59,7 +155,7 @@ bool UWSFBattleScenarioAsset::ValidatePreset(FString& OutError) const
 	{
 		if (Seen.Contains(Name) || !TroopTable->FindRow<FWSFTroopTableRow>(Name, TEXT("Scenario"), false))
 		{
-			OutError = FString::Printf(TEXT("候选兵种 %s 重复或不存在"), *Name.ToString());
+			OutError = FString::Printf(TEXT("%s 候选兵种 %s 重复或不存在"), *TroopTable->GetPathName(), *Name.ToString());
 			return false;
 		}
 		Seen.Add(Name);
@@ -70,6 +166,89 @@ bool UWSFBattleScenarioAsset::ValidatePreset(FString& OutError) const
 			|| !HeroTable->FindRow<FWSFHeroTableRow>(Hero.HeroRowName, TEXT("Scenario"), false))
 		{
 			OutError = FString::Printf(TEXT("找不到武将表行 %s"), *Hero.HeroRowName.ToString());
+			return false;
+		}
+	}
+	return true;
+}
+
+TArray<FName> UWSFBattleScenarioAsset::CollectTroopNames() const
+{
+	if (!TroopTable)
+	{
+		return {};
+	}
+	if (!TroopChoices.IsEmpty())
+	{
+		return TroopChoices;
+	}
+	auto Names = TroopTable->GetRowNames();
+	Names.Sort(FNameLexicalLess());
+	return Names;
+}
+
+bool UWSFBattleScenarioAsset::ValidateTroop(FName Name, const FWSFTroopTableRow& Row, bool bOverrideCost, FString& OutError) const
+{
+	// 地表以有效移动标签为键。普通剧本可沿用默认代价，请求覆盖时须有实际可命中的键。
+	if (bOverrideCost && !Row.MovementTypeTag.IsValid())
+	{
+		OutError = FString::Printf(TEXT("%s 行 %s.MovementTypeTag 为空，无法覆盖地表代价"),
+			*TroopTable->GetPathName(), *Name.ToString());
+		return false;
+	}
+	if (bAllowMarch)
+	{
+		const float Limit = FieldAsset->Field.CellSize * FWSFTacticalPathfinder25D::MaxSupportedRadiusInCells;
+		if (!FMath::IsFinite(Row.CollisionRadius) || Row.CollisionRadius < 1.0f || Row.CollisionRadius > Limit)
+		{
+			OutError = FString::Printf(TEXT("%s 行 %s.CollisionRadius 为 %g cm，当前格长允许的行军半径为 1 至 %g cm"),
+				*TroopTable->GetPathName(), *Name.ToString(), Row.CollisionRadius, Limit);
+			return false;
+		}
+	}
+	return WSFScenarioValidation::CheckRowVisual(*TroopTable, Name, Row.VisualAsset, bAllowFallbackVisuals, OutError);
+}
+
+bool UWSFBattleScenarioAsset::ValidateHero(FName Name, const FWSFHeroTableRow& Row, FString& OutError) const
+{
+	return WSFScenarioValidation::CheckRowVisual(*HeroTable, Name, Row.VisualAsset, bAllowFallbackVisuals, OutError);
+}
+
+bool UWSFBattleScenarioAsset::ValidateCandidates(const FWSFScenarioOptions& Settings, FString& OutError) const
+{
+	// 切换兵种时主军团保留实验参数。候选行使用相同的半径和地表代价覆盖，原始表行保持不变。
+	for (const FName Name : CollectTroopNames())
+	{
+		const auto* Source = TroopTable->FindRow<FWSFTroopTableRow>(Name, TEXT("Scenario"), false);
+		if (!Source)
+		{
+			OutError = FString::Printf(TEXT("%s 无法读取候选兵种 %s"), *TroopTable->GetPathName(), *Name.ToString());
+			return false;
+		}
+		auto Row = *Source;
+		if (Settings.CollisionRadius > 0)
+		{
+			Row.CollisionRadius = Settings.CollisionRadius;
+		}
+		if (!ValidateTroop(Name, Row, Settings.TerrainCost > 0, OutError))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+bool UWSFBattleScenarioAsset::ValidatePreset(FString& OutError) const
+{
+	if (!ValidateReferences(OutError) || !ValidateCandidates({}, OutError))
+	{
+		return false;
+	}
+	for (const auto& Hero : Heroes)
+	{
+		const auto* Row = HeroTable->FindRow<FWSFHeroTableRow>(Hero.HeroRowName, TEXT("Scenario"), false);
+		if (!Row || !ValidateHero(Hero.HeroRowName, *Row, OutError))
+		{
 			return false;
 		}
 	}

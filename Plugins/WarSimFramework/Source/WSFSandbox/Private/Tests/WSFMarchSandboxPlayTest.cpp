@@ -10,10 +10,12 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "InputCoreTypes.h"
 #include "InputKeyEventArgs.h"
 #include "Misc/AutomationTest.h"
 #include "Tests/AutomationCommon.h"
+#include "UObject/StrongObjectPtr.h"
 #include "UnrealClient.h"
 
 /**
@@ -84,7 +86,14 @@ namespace WSFMarchTests
 					FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / Name, false, false);
 				}
 			};
-			// 首次加载新工程可能触发较长的着色器编译。按有限帧序列驱动，不把编译等待计入操作时间。
+			// 截图和着色器准备期间编辑器仍可能推进自动化命令，PIE 世界却尚未消费按键。
+			// 只发送一次空格，等实际逻辑时钟启动后再点击门。超时仍按原始条件判定失败。
+			if (Frame == 29 && (Battle->IsBattlePaused() || Battle->GetStepAccumulator().CurrentTickIndex == 0)
+				&& ++WaitForMarch <= 120)
+			{
+				return false;
+			}
+
 			switch (++Frame)
 			{
 			case 1:
@@ -102,7 +111,7 @@ namespace WSFMarchTests
 				break;
 			case 30:
 			{
-				Test.TestFalse(TEXT("空格启动"), Battle->IsBattlePaused());
+				Test.TestTrue(TEXT("空格启动并推进战局"), !Battle->IsBattlePaused() && Battle->GetStepAccumulator().CurrentTickIndex > 0);
 				Click(FVector2D(0.22f * W, H - 82 * Scale));
 				Test.TestTrue(TEXT("点击按钮关闭中门"), Gates[0].bClosed);
 				break;
@@ -190,6 +199,7 @@ namespace WSFMarchTests
 			case 86:
 			{
 				// 仅派生 PIE 世界中的运行时副本，临时加入第五个可选兵种，验证翻页和点击使用全表下标。
+				OriginalPreset.Reset(Scene->Preset.Get());
 				auto* Variant = DuplicateObject(Scene->Preset.Get(), Scene);
 				Variant->TroopTable = DuplicateObject(Scene->Preset->TroopTable.Get(), Variant);
 				const auto* Row = Scene->Preset->TroopTable->FindRow<FWSFTroopTableRow>(Names[0], TEXT("MarchPIE"));
@@ -228,6 +238,34 @@ namespace WSFMarchTests
 				Test.TestTrue(TEXT("到达后行军与单步均提示改目标且不推进"),
 					Player->GetFeedback().Contains(TEXT("新目标")) && Battle->IsBattlePaused()
 					&& Battle->GetStepAccumulator().CurrentTickIndex == ArrivedFrame);
+
+				// 使用本用例派生的剧本，抬升场地及墙体绝对高程。仅重开战局，不调整视口尺寸。
+				OriginalEyeZ = Player->GetViewTarget()->GetActorLocation().Z;
+				auto* Elevated = DuplicateObject(Scene->Preset->FieldAsset.Get(), Scene->Preset.Get());
+				for (auto& Cell : Elevated->Field.Cells)
+				{
+					Cell.BaseHeight += Lift;
+				}
+				Scene->Preset->FieldAsset = Elevated;
+				for (TActorIterator<AWSFScenarioBarrier> Wall(World); Wall; ++Wall)
+				{
+					Wall->BottomZ += Lift;
+					Wall->TopZ += Lift;
+				}
+				Test.TestTrue(TEXT("抬升场地后可以重开"), Scene->RestartScenario({}));
+				break;
+			}
+			case 100:
+			{
+				const double EyeZ = Player->GetViewTarget()->GetActorLocation().Z;
+				Test.TestTrue(TEXT("视口不变时全景镜头仍跟随场地高程"), FMath::IsNearlyEqual(EyeZ - OriginalEyeZ, double(Lift), 0.1));
+				for (TActorIterator<AWSFScenarioBarrier> Wall(World); Wall; ++Wall)
+				{
+					Wall->BottomZ -= Lift;
+					Wall->TopZ -= Lift;
+				}
+				Scene->Preset = OriginalPreset.Get();
+				Test.TestTrue(TEXT("恢复对照场原始剧本与地表"), Scene->RestartScenario({}));
 				return true;
 			}
 			}
@@ -237,6 +275,10 @@ namespace WSFMarchTests
 	private:
 		FAutomationTestBase& Test;
 		const FName ExtraTroop = TEXT("AdditionalPIETroop");
+		static constexpr float Lift = 4500.0f;
+		TStrongObjectPtr<UWSFBattleScenarioAsset> OriginalPreset;
+		double OriginalEyeZ = 0.0;
+		int32 WaitForMarch = 0;
 		int32 Frame = 0;
 	};
 

@@ -95,6 +95,19 @@ private:
 	bool bHazardCostsDirty = false;
 	uint64 HazardCostRevision = 0;
 
+	/** 默认参数允许在布阵期直接调整。记录生成代价表时的参数，兼容一次性显式刷新使用的覆盖值。 */
+	float CachedDeepWaterThreshold = DefaultDeepWaterThreshold;
+	float CachedWadingCostScale = DefaultLiquidWadingCostScale;
+	float CachedElementPenalty = ActiveElementPathHazardPenalty;
+
+	void RecordHazardSettings()
+	{
+		CachedDeepWaterThreshold = DefaultDeepWaterThreshold;
+		CachedWadingCostScale = DefaultLiquidWadingCostScale;
+		CachedElementPenalty = ActiveElementPathHazardPenalty;
+		bHazardCostsDirty = false;
+	}
+
 	/** 旧引用接口的越界写入只落到本实例的临时空格，不进入仿真图层或校验指纹。 */
 	FWSFCellElementState DiscardedCell;
 
@@ -138,7 +151,12 @@ public:
 	}
 
 	/** 可写视图仅在本批修改中有效，刷新后继续编辑需要重新获取。 */
-	bool AreHazardCostsDirty() const { return bHazardCostsDirty; }
+	bool AreHazardCostsDirty() const
+	{
+		return bHazardCostsDirty || CachedDeepWaterThreshold != DefaultDeepWaterThreshold
+			|| CachedWadingCostScale != DefaultLiquidWadingCostScale || CachedElementPenalty != ActiveElementPathHazardPenalty;
+	}
+
 	uint64 GetHazardCostRevision() const { return HazardCostRevision; }
 
 	TConstArrayView<float> GetCellHazardCosts() const { return CellHazardCosts; }

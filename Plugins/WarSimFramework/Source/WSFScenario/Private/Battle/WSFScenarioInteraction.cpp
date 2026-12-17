@@ -1,6 +1,7 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Battle/WSFBattleScenario.h"
+#include "Camera/WSFBattleTerrainPicking.h"
 
 #include "GameFramework/PlayerController.h"
 #include "Simulation/WSFSquadMarch.h"
@@ -13,7 +14,11 @@
 
 bool AWSFBattleScenario::RequestMarch(FWSFSquadId SquadId, FVector2D Goal)
 {
-	if (!IsReady() || !Preset->bAllowMarch || Goal.ContainsNaN())
+	if (!CanApplyCommand())
+	{
+		return false;
+	}
+	if (!IsReady() || !ActivePreset->bAllowMarch || Goal.ContainsNaN())
 	{
 		return Reject(TEXT("当前场景不允许行军或目标坐标无效"));
 	}
@@ -37,6 +42,10 @@ bool AWSFBattleScenario::RequestMarch(FWSFSquadId SquadId, FVector2D Goal)
 
 bool AWSFBattleScenario::CancelMarch(FWSFSquadId SquadId)
 {
+	if (!CanApplyCommand())
+	{
+		return false;
+	}
 	if (!IsReady() || !GetBattle()->GetSimulation().CancelSquadMarch(SquadId))
 	{
 		return Reject(TEXT("未找到可取消的行军指令"));
@@ -49,6 +58,10 @@ bool AWSFBattleScenario::CancelMarch(FWSFSquadId SquadId)
 
 bool AWSFBattleScenario::SetFormation(FWSFSquadId SquadId, EWSFFormationType Formation)
 {
+	if (!CanApplyCommand())
+	{
+		return false;
+	}
 	if (!IsReady() || !GetBattle()->GetSimulation().SetSquadFormation(SquadId, Formation))
 	{
 		return Reject(TEXT("当前阶段或部署空间不允许调整队形"));
@@ -71,6 +84,10 @@ bool AWSFBattleScenario::IssueCommand(FWSFFactionId Side, EWSFMacroCommandType C
 
 bool AWSFBattleScenario::StepOnce()
 {
+	if (!CanApplyCommand())
+	{
+		return false;
+	}
 	if (!IsReady())
 	{
 		return Reject(TEXT("尚未启动场景"));
@@ -90,7 +107,7 @@ FWSFMarchProgress AWSFBattleScenario::GetMarchProgress(FWSFSquadId SquadId) cons
 		for (const auto& Member : March->GetMembers())
 		{
 			Result.Arrived += Member.IsArrived() ? 1 : 0;
-			Result.Stranded += Member.Route.IsSuccess() ? 0 : 1;
+			Result.Stranded += Member.IsBlocked() ? 1 : 0;
 			Result.bPushed |= Member.bPushed;
 		}
 		Result.Status = Result.Arrived == Result.Total ? EWSFMarchStatus::Arrived
@@ -114,7 +131,7 @@ void AWSFBattleScenario::HandleFinish(const FWSFBattleResult& Result)
 
 void AWSFBattleScenario::ObserveMarches(bool bCountFrame)
 {
-	if (!IsReady() || bDispatching)
+	if (!IsReady())
 	{
 		return;
 	}
@@ -122,11 +139,11 @@ void AWSFBattleScenario::ObserveMarches(bool bCountFrame)
 	const auto& Sim = Battle->GetSimulation();
 	if (Sim.GetPhase() != EWSFBattlePhase::PreBattleDeployment && StatusBySquad.IsEmpty())
 	{
+		DispatchNotifications();
 		return;
 	}
 
 	// 先取得所有军团的同帧结果，再派发状态变化。回调不能在数组迭代中重开战局。
-	TArray<TPair<FWSFSquadId, EWSFMarchStatus>, TInlineAllocator<8>> Changes;
 	bool bAny = false;
 	bool bComplete = true;
 	bool bNewArrival = false;
@@ -154,90 +171,28 @@ void AWSFBattleScenario::ObserveMarches(bool bCountFrame)
 			{
 				StatusBySquad.Add(Id, Progress.Status);
 			}
-			Changes.Emplace(Id, Progress.Status);
+			auto& Event = EnqueueNotification(ENotification::March);
+			Event.Squad = Id;
+			Event.Status = Progress.Status;
 		}
 	}
-	if (bAny && bComplete && bNewArrival && Preset->bPauseOnArrival)
+	if (bAny && bComplete && bNewArrival && ActivePreset->bPauseOnArrival)
 	{
 		Battle->SetBattlePaused(true);
 		LastMessage = TEXT("全员到达，可指定新目标");
 	}
-	TGuardValue<bool> Guard(bDispatching, true);
-	for (const auto& Change : Changes)
-	{
-		OnMarchChanged.Broadcast(Change.Key, Change.Value);
-	}
+	DispatchNotifications();
 }
 
 bool AWSFBattleScenario::PickGround(APlayerController* Player, FVector2D Screen, FVector2D& OutPoint) const
 {
-	FVector Start, Direction;
+	FVector Start, Direction, Hit;
 	if (!IsReady() || !IsValid(Player) || Player->GetWorld() != GetWorld() || Screen.ContainsNaN()
 		|| !Player->DeprojectScreenPositionToWorld(Screen.X, Screen.Y, Start, Direction)
-		|| Direction.Z >= -KINDA_SMALL_NUMBER)
+		|| !WSFBattleGroundPicking::IntersectHeightField(GetBattle()->GetSimulation().GetBattleField(), Start, Direction, Hit))
 	{
 		return false;
 	}
-	const auto& Field = GetBattle()->GetSimulation().GetBattleField();
-	// 在 XY 投影与场地的交段内查找首次穿过连续地表的位置。拾取不依赖装饰物碰撞。
-	double Near = 0, Far = WORLD_MAX;
-	for (int32 I = 0; I < 2; ++I)
-	{
-		const double Low = Field.Origin2D[I];
-		const double High = Low + (I ? Field.GridHeight : Field.GridWidth) * Field.CellSize;
-		if (FMath::IsNearlyZero(Direction[I]))
-		{
-			if (Start[I] < Low || Start[I] >= High)
-			{
-				return false;
-			}
-			continue;
-		}
-		const double A = (Low - Start[I]) / Direction[I];
-		const double B = (High - Start[I]) / Direction[I];
-		Near = FMath::Max(Near, FMath::Min(A, B));
-		Far = FMath::Min(Far, FMath::Max(A, B));
-	}
-	if (Near >= Far)
-	{
-		return false;
-	}
-	auto Height = [&](double T)
-	{
-		const FVector Point = Start + Direction * T;
-		return Point.Z - Field.SampleGroundHeight(FVector2f(Point.X, Point.Y));
-	};
-	if (Height(Near) < 0)
-	{
-		return false;
-	}
-	const double Stride = Field.CellSize * 0.5 / FMath::Max(1.e-8, Direction.Size2D());
-	while (Near < Far)
-	{
-		const double Next = FMath::Min(Far, Near + Stride);
-		if (Height(Next) <= 0)
-		{
-			Far = Next;
-			for (int32 I = 0; I < 32; ++I)
-			{
-				const double Mid = (Near + Far) * 0.5;
-				if (Height(Mid) > 0)
-				{
-					Near = Mid;
-				}
-				else
-				{
-					Far = Mid;
-				}
-			}
-			OutPoint = FVector2D(Start + Direction * Far);
-			return Field.IsValidCell(Field.WorldToCell(FVector2f(OutPoint)));
-		}
-		if (Next <= Near)
-		{
-			break;
-		}
-		Near = Next;
-	}
-	return false;
+	OutPoint = FVector2D(Hit);
+	return true;
 }

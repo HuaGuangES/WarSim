@@ -42,7 +42,7 @@
 
 六人同步接受军令，复用战斗模块的运动、推挤及障碍裁剪。在布阵阶段行军，暂不索敌和攻击。推挤允许短暂压缩，持续重叠、穿墙或卡死请反馈。输出日志检索 `行军实验`，请附上种子、配置、帧号、路线修订号和操作顺序。
 
-**如何复测**。在 UE 自动化测试面板运行 `WarSim.M3.Navigation` 验证净空、动态障碍、目标、地表与推挤。运行 `WarSim.M2.Battle.DeploymentMarch` 可以独立检查脱离地图的军团行军。在有渲染的空白工程单独运行 `WarSim.Interactive.Navigation`，自动化会打开关卡进入 PIE，注入键盘、分发 HUD 按钮点击并验证场地选点。命令行追加 `-WSFNavCapture` 可将初始、改道、断路截图写入该工程的 `Saved` 目录。需要用仓库脚本打开同一关卡时可运行 `python Tools/Art/preview.py --map Navigation`。
+**如何复测**。在 UE 自动化测试面板运行 `WarSim.M3.Navigation` 验证净空、动态障碍、目标、地表与推挤。运行 `WarSim.M2.Battle.DeploymentMarch` 可以独立检查脱离地图的军团行军。在有渲染的空白工程运行 `WarSim.Interactive`。其中 `Navigation` 验证沙盒按键、HUD 按钮、地表选点和场地高程变化，`ScenarioCamera` 在同一地图的 PIE 副本中切换正式模式，验证实际玩家视角、地表拾取和军令反馈。命令行追加 `-WSFNavCapture` 可将初始、改道、断路截图写入该工程的 `Saved` 目录。需要用仓库脚本打开同一关卡时可运行 `python Tools/Art/preview.py --map Navigation`。
 
 ## 用现有能力搭建战术场景
 
@@ -53,9 +53,9 @@
 1. 在内容浏览器的 **WSF 战场配置** 分类下新建 **战术场地**。先给 Palette 添加地表资产，设置宽、高、格长和地表编号，按 **创建平地**。预览中单击第一格，按住 Shift 单击对角格，使用 **涂地表** 或 **沿 X 铺坡 / 沿 Y 铺坡**。铺坡只改高程，首尾高度以厘米计。地表编号从 0 开始，已有格子会继续使用原下标。
 2. 新建 **战术剧本**，指定场地与兵种表。Troop Choices 为空时按行名排序。兵种表行指向对应表现资产。原型可显式打开 Allow Fallback Visuals。配置武将时一并指定武将表、阵营与表现。独立工程可在 Extra Skills 引用模板外的装备技能。可按需设置规则、环境、随机种子、开局暂停和到达暂停。
 3. 在世界设置中选择 `WSFBattleScenarioMode` 使用正式战场镜头与控制器。若要使用本页的对照按钮和 F3，选择 `WSFMarchSandboxMode`。放置一个 `WSFBattleScenario` 并指定 Preset，开启 Auto Start。场地采用绝对世界 XY 厘米坐标，移动入口不会平移场地。保留地图照明。编辑高程后启用 Dynamic Terrain，运行时会自动隐藏带 `WSF.ScenarioGround` 标签的原静态地面。
-4. 放置至少一个 `WSFSquadSpawner`。Squad Number 是唯一正数，编号最小者为实验主军团。填写 Troop Row、Count 和 Formation，用朝向控制部署方向。放置 `WSFMarchTarget` 并将其 Key 填入军团的 Initial Target 即可预设目标。留空则原地等待。允许行军时打开 Allow March。
+4. 放置至少一个 `WSFSquadSpawner`。Squad Number 是唯一正数，编号最小者为实验主军团。填写 Troop Row、Count 和 Formation，用朝向控制部署方向。槽位中心到边界的距离至少要等于单位半径。检查展开后的阵型，边界外的成员会导致整队部署失败。放置 `WSFMarchTarget` 并将其 Key 填入军团的 Initial Target 即可预设目标。留空则原地等待。允许行军时打开 Allow March。
 5. 按需放置 `WSFScenarioBarrier`，填写唯一的 Barrier Number、半长、半厚、高度和围栏网格。墙沿本地 Y 轴延伸，使用水平旋转、单位缩放。Gates 中每扇门须有全场唯一的 Key，Offset 相对墙中心，Width 是净开口全宽。空列表表示整段实墙。
-6. 打开 **工具 → WSF 配表校验台 → 校验当前战术场景**。确认未缺表行、整队部署有效、开口不相交后直接 PIE。修改模板后重开使其生效。行军实验的换兵种、门宽、代价和坡度对照只改变本局，不写回源资产。
+6. 打开 **工具 → WSF 配表校验台 → 校验当前战术场景**。确认未缺表行、整队部署有效、开口不相交后直接 PIE。校验会遍历 Troop Choices 指定的候选，留空时检查整张兵种表。启用行军的兵种半径最多为四格。需要覆盖地表代价时必须填写 Movement Type Tag。允许原型回退时可以不填表现资产，填了就要补齐其必需的网格和材质。修改模板后重开使其生效。行军实验的换兵种、门宽、代价和坡度对照只改变本局，不写回源资产。
 
 ### 蓝图操作
 
@@ -63,10 +63,16 @@
 
 | 目的 | 调用及反馈 |
 | --- | --- |
-| 指定集结点 | `GetPrimarySquad` 获取完整句柄，`PickGround` 将屏幕位置转为世界 XY，交给 `RequestMarch`。用 `GetMarchProgress` 查看已到达人数、无路人数和推挤。 |
+| 指定集结点 | `GetPrimarySquad` 取主军团，也可以用 `GetSquadByNumber` 按编号取本局句柄。`PickGround` 将屏幕位置转为世界 XY，交给 `RequestMarch`。用 `GetMarchProgress` 查看已到达人数、受阻人数和推挤。受阻包括静态无路和持续互相顶住。 |
 | 改变条件 | `SetGateClosed`、`SetFormation`、`CancelMarch` 返回是否接受。绑定 `OnRejected` 或读取 Last Message 查看原因。门和行军状态变化由 `OnGateChanged`、`OnMarchChanged` 通知。 |
 | 控制时间和战斗 | `StepOnce` 暂停并前进一步。通过 `GetBattle` 暂停、调速或开战。交战后使用 `IssueCommand` 下达阵营军令，`OnFinished` 传出战报。 |
-| 重放同一配置 | 保留 Options 调用 `RestartScenario`。等待 `OnReady` 后重新查询句柄。静态预检失败保留当前局，启动后部署失败则释放局内对象。结束调用 `StopScenario`。 |
+| 重放同一配置 | 保留 Options 调用 `RestartScenario`。等待 `OnReady` 后重新获取完整句柄，旧句柄不能跨局使用。用 `GetActivePreset` 读取本局配置。静态预检失败保留当前局，启动后部署失败则释放局内对象。结束调用 `StopScenario`，在技能回调内请求停止会等当前技能派发或逻辑步结束。 |
+
+复制对照场并换为正式模式后，入口标签 `WSF.MarchComparison`、原生自动相机和同址出生点共同标明原全景镜头。正式模式启动时将视角交给战场 Pawn。要保留自定义镜头，可取消这个入口标签，或使用自己的相机蓝图。
+
+**空白工程的输入配置**。UE 5.9 启用 Enhanced Input 且未设置默认输入类时，直接用 `-game` 启动可能出现两条 `Null player input`。在项目设置的 Input 页面核对 Default Player Input Class 和 Default Input Component Class。WarSim 分别使用 `EnhancedPlayerInput`、`EnhancedInputComponent`。以这两个值复测空白工程后，两条错误消失。插件不会改写项目的输入设置。
+
+正式场景、蓝图和行军实验按场地高度场拾取，选取从镜头出发的首个地表交点。静态地板和装饰物不改变结果。未接入场景的原生控制器仍按原有可见性碰撞过滤遮挡。可在 `OnReady` 中直接下达命令。回调里改变门和军令时，后续通知按操作顺序送达。请避免在事件里无条件反复切换同一个开关。
 
 批量重建只用于仓库的内容生产。已有其他依赖资产时可在空输出位置使用 `-run=WSFEditor.WSFBuildExamples -Stage=Scenario -Layout=01_Navigation -Input=<包含 Layouts 的目录>` 重建这一份布局。日常制作不要求运行脚本。
 

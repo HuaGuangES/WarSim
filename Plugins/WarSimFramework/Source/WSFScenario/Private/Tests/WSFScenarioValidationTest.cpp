@@ -1,0 +1,199 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "Battle/WSFBattleScenario.h"
+#include "Data/WSFTroopTypes.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "Misc/AutomationTest.h"
+#include "Tags/WSFUnitTags.h"
+#include "Terrain/WSFTerrainProfile.h"
+#include "WSFBattleWorldSubsystem.h"
+
+/**
+ * @file WSFScenarioValidationTest.cpp
+ * @brief 从无初始军令的场景核对候选表行、覆盖参数与第一次发令，预检不能依赖已建好的路线。
+ */
+
+namespace WSFScenarioValidationTests
+{
+	constexpr auto Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext
+		| EAutomationTestFlags::ProductFilter;
+
+	/** 单兵从平地中央出发，地表和兵种表只由本用例持有。 */
+	struct FFixture
+	{
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+		AWSFBattleScenario* Entry = World->SpawnActor<AWSFBattleScenario>();
+		AWSFSquadSpawner* Start = World->SpawnActor<AWSFSquadSpawner>();
+		UWSFBattleScenarioAsset* Preset = NewObject<UWSFBattleScenarioAsset>(Entry);
+
+		FFixture()
+		{
+			// 重开和接管都会销毁旧表现，保持上下文有效直到最后一次清理结束。
+			GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+			Entry->Preset = Preset;
+			Preset->bAllowFallbackVisuals = true;
+			Preset->bStartPaused = true;
+			Preset->bDynamicTerrain = false;
+			Preset->FieldAsset = NewObject<UWSFBattleFieldAsset>(Preset);
+			Preset->FieldAsset->Field.Initialize(41, 17, 100, FVector2f(-2050, -850));
+			Preset->FieldAsset->Palette.Add(NewObject<UWSFTerrainProfile>(Preset));
+			Preset->CostPaletteIndex = 0;
+			Preset->TroopTable = NewObject<UDataTable>(Preset);
+			Preset->TroopTable->RowStruct = FWSFTroopTableRow::StaticStruct();
+			Start->TroopRow = TEXT("First");
+			Preset->TroopTable->AddRow(Start->TroopRow, FWSFTroopTableRow());
+		}
+
+		~FFixture()
+		{
+			Entry->StopScenario();
+			GEngine->DestroyWorldContext(World);
+			World->DestroyWorld(false);
+		}
+
+		/** 只比较同场地、同兵种、相同路程的固定步数，与宿主帧率无关。 */
+		int32 March(FWSFScenarioOptions Options, float ExpectedCost)
+		{
+			if (!Entry->RestartScenario(Options))
+			{
+				return INDEX_NONE;
+			}
+			const auto Id = Entry->GetPrimarySquad();
+			FWSFNavTerrainCostProfile Costs;
+			Entry->GetBattle()->GetSimulation().GetSquadMovementBody(Id, Costs);
+			if (!Costs.PaletteTraversalCosts.IsValidIndex(0) || Costs.PaletteTraversalCosts[0] != ExpectedCost
+				|| !Entry->RequestMarch(Id, FVector2D(900, 0)))
+			{
+				return INDEX_NONE;
+			}
+			for (int32 Frame = 1; Frame <= 450 && Entry->StepOnce(); ++Frame)
+			{
+				if (Entry->GetMarchProgress(Id).Status == EWSFMarchStatus::Arrived)
+				{
+					return Frame;
+				}
+			}
+			return INDEX_NONE;
+		}
+	};
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTerrainCost, "WarSim.M2.Scenario.TerrainCost", Flags)
+
+	bool FTerrainCost::RunTest(const FString&)
+	{
+		FFixture Scene;
+		auto& Entry = *Scene.Entry;
+		if (!TestTrue(TEXT("未覆盖代价时允许默认移动类型"), Entry.RestartScenario({})))
+		{
+			return false;
+		}
+		const uint64 Initial = Entry.GetBattle()->GetSessionRevision();
+		FString Error;
+		FWSFScenarioOptions Override;
+		Override.TerrainCost = 3;
+		Entry.Options = Override;
+		TestTrue(TEXT("单类地表覆盖要求有效移动标签"), !Entry.ValidateScenario(Error)
+			&& Error.Contains(TEXT("First")) && Error.Contains(TEXT("MovementTypeTag")));
+		Override.bUniformCost = true;
+		TestTrue(TEXT("统一代价同样拒绝空标签且保留原局"), !Entry.RestartScenario(Override)
+			&& Entry.LastMessage.Contains(TEXT("MovementTypeTag")) && Entry.IsReady()
+			&& Entry.GetBattle()->GetSessionRevision() == Initial);
+
+		FWSFTroopTableRow Row;
+		Row.MovementTypeTag = WSFTags::MoveType::Infantry;
+		Scene.Preset->TroopTable->AddRow(Scene.Start->TroopRow, Row);
+		FWSFScenarioOptions Options;
+		const int32 Normal = Scene.March(Options, 1);
+		Options.TerrainCost = 3;
+		const int32 Selected = Scene.March(Options, 3);
+		Options.bUniformCost = true;
+		const int32 Uniform = Scene.March(Options, 3);
+		TestTrue(TEXT("导航与实际行进时间都反映地表代价"), Normal > 0 && Selected > Normal && Uniform == Selected);
+		TestTrue(TEXT("代价覆盖不修改共享地表"), !Scene.Preset->FieldAsset->Palette[0]->TraversalCostByMoveType.Contains(Row.MovementTypeTag));
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMarchRadius, "WarSim.M2.Scenario.MarchRadius", Flags)
+
+	bool FMarchRadius::RunTest(const FString&)
+	{
+		FFixture Scene;
+		auto& Entry = *Scene.Entry;
+		auto& Preset = *Scene.Preset;
+		Preset.FieldAsset->Field.Initialize(64, 64, 8, FVector2f(-256, -256));
+		FString Error;
+		TestTrue(TEXT("无初始目标也检查半径"), !Entry.ValidateScenario(Error)
+			&& Error.Contains(TEXT("First")) && Error.Contains(TEXT("CollisionRadius")));
+		TestFalse(TEXT("启动与预检共用半径上限"), Entry.RestartScenario({}));
+		Preset.bAllowMarch = false;
+		TestTrue(TEXT("禁用布阵行军不受战术寻路半径限制"), Entry.ValidateScenario(Error));
+		Preset.bAllowMarch = true;
+
+		FWSFTroopTableRow Row;
+		Row.CollisionRadius = 32;
+		Preset.TroopTable->AddRow(Scene.Start->TroopRow, Row);
+		Preset.TroopChoices.Add(Scene.Start->TroopRow);
+		TestTrue(TEXT("恰好四格半径支持首次行军"), Entry.ValidateScenario(Error) && Entry.RestartScenario({})
+			&& Entry.RequestMarch(Entry.GetPrimarySquad(), FVector2D(100, 0)));
+		FWSFScenarioOptions Options;
+		Options.CollisionRadius = 33;
+		TestTrue(TEXT("半径覆盖同样预检，失败不覆盖旧目标"), !Entry.RestartScenario(Options)
+			&& Entry.LastMessage.Contains(TEXT("CollisionRadius"))
+			&& Entry.GetMarchProgress(Entry.GetPrimarySquad()).Goal == FVector2D(100, 0));
+
+		Preset.TroopTable->AddRow(TEXT("Large"), FWSFTroopTableRow());
+		Preset.TroopChoices.Add(TEXT("Large"));
+		TestTrue(TEXT("显式候选尚未上场也检查半径"), !Preset.ValidatePreset(Error)
+			&& Error.Contains(TEXT("Large")) && Error.Contains(TEXT("CollisionRadius")));
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCandidateVisual, "WarSim.M2.Scenario.CandidateVisual", Flags)
+
+	bool FCandidateVisual::RunTest(const FString&)
+	{
+		FFixture Scene;
+		auto& Preset = *Scene.Preset;
+		FString Error;
+		Preset.TroopChoices = { Scene.Start->TroopRow, TEXT("Reserve") };
+		FWSFTroopTableRow Row;
+		Preset.TroopTable->AddRow(TEXT("Reserve"), Row);
+		TestTrue(TEXT("允许原型不指定表现"), Scene.Entry->ValidateScenario(Error));
+		Row.VisualAsset = NewObject<UWSFTroopVisualAsset>(&Preset);
+		Preset.TroopTable->AddRow(TEXT("Reserve"), Row);
+		TestTrue(TEXT("原型不允许指定不完整的表现"), !Preset.ValidatePreset(Error)
+			&& Error.Contains(TEXT("Reserve")) && Error.Contains(TEXT("VATStaticMesh"))
+			&& Error.Contains(Preset.TroopTable->GetPathName()));
+		TestTrue(TEXT("场景预检检查未选中的显式候选"), !Scene.Entry->ValidateScenario(Error)
+			&& Error.Contains(TEXT("Reserve")));
+		Preset.TroopChoices.Reset();
+		TestTrue(TEXT("隐式候选与界面枚举的整张表一致"), !Preset.ValidatePreset(Error)
+			&& !Scene.Entry->ValidateScenario(Error) && Error.Contains(TEXT("Reserve")));
+		TestTrue(TEXT("实际开局只解析出阵兵种"), Scene.Entry->RestartScenario({}));
+		FWSFScenarioOptions Switch;
+		Switch.TroopRow = TEXT("Reserve");
+		TestTrue(TEXT("切换时拒绝不完整表现并保留原军团"), !Scene.Entry->RestartScenario(Switch)
+			&& Scene.Entry->LastMessage.Contains(TEXT("Reserve")) && Scene.Entry->IsReady()
+			&& Scene.Entry->GetTroopName() == Scene.Start->TroopRow);
+		Preset.TroopChoices.Add(Scene.Start->TroopRow);
+		TestTrue(TEXT("候选范围外未部署的表行不影响本局"), Scene.Entry->ValidateScenario(Error));
+		Preset.bAllowFallbackVisuals = false;
+		TestTrue(TEXT("正式表现要求显式引用"), !Preset.ValidatePreset(Error) && Error.Contains(TEXT("VisualAsset")));
+
+		Preset.bAllowFallbackVisuals = true;
+		Preset.HeroTable = NewObject<UDataTable>(&Preset);
+		Preset.HeroTable->RowStruct = FWSFHeroTableRow::StaticStruct();
+		FWSFHeroTableRow Hero;
+		Hero.VisualAsset = NewObject<UWSFHeroVisualAsset>(&Preset);
+		Preset.HeroTable->AddRow(TEXT("Leader"), Hero);
+		Preset.Heroes.AddDefaulted_GetRef().HeroRowName = TEXT("Leader");
+		TestTrue(TEXT("武将已指定表现时须有骨骼模型"), !Preset.ValidatePreset(Error)
+			&& Error.Contains(TEXT("Leader")) && Error.Contains(TEXT("HeroSkeletalMesh")));
+		return true;
+	}
+}
+
+#endif

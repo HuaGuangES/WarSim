@@ -5,6 +5,7 @@
 #include "BattleField/WSFBattleField25D.h"
 #include "Camera/WSFBattlePawn.h"
 #include "Camera/WSFBattleGroundPicking.h"
+#include "Camera/WSFBattleTerrainPicking.h"
 #include "Components/InputComponent.h"
 #include "Engine/EngineTypes.h"
 #include "Engine/World.h"
@@ -272,15 +273,24 @@ bool AWSFBattlePlayerController::ProjectCursorOntoHorizontalPlane(float PlaneZ, 
 
 bool AWSFBattlePlayerController::TraceCursorToBattleGround(FVector2f& OutWorldPos2D, FVector& OutWorldPos3D) const
 {
+	float X, Y;
+	return GetMousePosition(X, Y) && TraceScreenToBattleGround(FVector2D(X, Y), OutWorldPos2D, OutWorldPos3D);
+}
+
+bool AWSFBattlePlayerController::TraceScreenToBattleGround(FVector2D Screen, FVector2f& OutWorldPos2D, FVector& OutWorldPos3D) const
+{
 	const UWSFBattleWorldSubsystem* Subsystem = GetBattleSubsystem();
-	if (!Subsystem || !Subsystem->IsBattleActive())
+	if (!Subsystem || !Subsystem->IsBattleActive() || Screen.ContainsNaN())
 	{
 		return false;
 	}
 
 	const FWSFBattleField25D& Field = Subsystem->GetSimulation().GetBattleField();
 	FHitResult Hit;
-	if (GetHitResultUnderCursor(ECC_Visibility, /*bTraceComplex=*/true, Hit) && Hit.bBlockingHit)
+	// 场景入口与蓝图、实验模式共用仿真地表，静态地板和装饰物不参与求交。
+	// 原生宿主保留可见性遮挡规则，命中非地面组件时仍拒绝穿过该组件发令。
+	if (!OnSubmitScenarioMarch.IsBound()
+		&& GetHitResultAtScreenPosition(Screen, ECC_Visibility, /*bTraceComplex=*/true, Hit) && Hit.bBlockingHit)
 	{
 		if (!WSFBattleGroundPicking::IsGroundHit(Field, Hit))
 		{
@@ -291,25 +301,13 @@ bool AWSFBattlePlayerController::TraceCursorToBattleGround(FVector2f& OutWorldPo
 		return true;
 	}
 
-	// 碰撞尚未就绪时迭代估算地面高度，最终交点必须落在战场内。
-	float ApproxPlaneZ = 0.0f;
-	FVector HitPoint = FVector::ZeroVector;
-	for (int32 Iter = 0; Iter < 3; ++Iter)
-	{
-		if (!ProjectCursorOntoHorizontalPlane(ApproxPlaneZ, HitPoint) || HitPoint.ContainsNaN())
-		{
-			return false;
-		}
-		ApproxPlaneZ = Field.SampleGroundHeight(FVector2f(HitPoint.X, HitPoint.Y));
-	}
-
-	HitPoint.Z = ApproxPlaneZ;
-	if (!WSFBattleGroundPicking::IsInsideField(Field, HitPoint))
+	FVector Start, Direction;
+	if (!DeprojectScreenPositionToWorld(Screen.X, Screen.Y, Start, Direction)
+		|| !WSFBattleGroundPicking::IntersectHeightField(Field, Start, Direction, OutWorldPos3D))
 	{
 		return false;
 	}
-	OutWorldPos3D = HitPoint;
-	OutWorldPos2D = FVector2f(static_cast<float>(HitPoint.X), static_cast<float>(HitPoint.Y));
+	OutWorldPos2D = FVector2f(OutWorldPos3D.X, OutWorldPos3D.Y);
 	return true;
 }
 
@@ -438,6 +436,12 @@ bool AWSFBattlePlayerController::SubmitDeploymentTarget(FVector2f GroundPos2D)
 	if (!bDeploymentMarchEnabled)
 	{
 		return Sim.SetSquadDeploymentPosition(SelectedSquadId, GroundPos2D);
+	}
+
+	// 场景统一管理军令修订、拒绝原因与状态通知。即使场景拒绝，也不能再绕过入口向战局补发。
+	if (OnSubmitScenarioMarch.IsBound())
+	{
+		return OnSubmitScenarioMarch.Execute(SelectedSquadId, FVector2D(GroundPos2D));
 	}
 
 	FString Reason;

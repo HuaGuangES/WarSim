@@ -10,6 +10,7 @@
 
 class UWSFBattleWorldSubsystem;
 class AWSFBattleCrowdRendererActor;
+class AWSFBattlePlayerController;
 class AWSFDynamicBattleTerrainActor;
 struct FWSFScenarioPlan;
 
@@ -26,6 +27,7 @@ class WSFSCENARIO_API AWSFBattleScenarioMode : public AGameModeBase
 
 public:
 	AWSFBattleScenarioMode();
+	virtual void StartPlay() override;
 };
 
 /** 只在行军状态变化时通知蓝图，成员的连续变化由调用者按需查询。 */
@@ -135,6 +137,14 @@ public:
 
 	AWSFBattleCrowdRendererActor* GetCrowd() const;
 
+	/** 运行中只读取本局采用的配置。编辑器可修改下一次启动的 Preset，预检失败不会替换此快照。 */
+	UFUNCTION(BlueprintPure, Category = "WSF|Scenario")
+	const UWSFBattleScenarioAsset* GetActivePreset() const { return ActivePreset.Get(); }
+
+	/** 以关卡中的稳定编号查询当前局句柄。延迟指令应保留发起时的完整句柄，重开后重新获取。 */
+	UFUNCTION(BlueprintPure, Category = "WSF|Scenario")
+	FWSFSquadId GetSquadByNumber(int32 SquadNumber) const;
+
 	UFUNCTION(BlueprintPure, Category = "WSF|Scenario")
 	FWSFSquadId GetPrimarySquad() const { return PrimarySquad; }
 
@@ -179,15 +189,54 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
+	enum class ENotification : uint8;
+	struct FNotification;
+
 	bool Assemble(const FWSFScenarioOptions& Settings, FWSFScenarioPlan& Plan, FString& Error) const;
 	bool StartPresentation(const FWSFScenarioPlan& Plan);
 	void ReleaseSession();
+	void DetachSession();
+	void HandlePhaseChanged(EWSFBattlePhase Phase);
+	void DispatchNotifications();
+	FNotification& EnqueueNotification(ENotification Kind);
+	bool CanApplyCommand();
 	void RefreshBarriers();
 	void ObserveMarches(bool bCountFrame);
 	void HandleStep();
 	void HandleFinish(const FWSFBattleResult& Result);
 	void Retry();
 	bool Reject(FString Reason);
+
+	/** 同步回调可以继续下令。先把变化按提交顺序放入队列，再逐条交给蓝图，避免嵌套广播颠倒顺序。 */
+	enum class ENotification : uint8
+	{
+		Ready,
+		March,
+		Gate,
+		Rejected
+	};
+
+	struct FNotification
+	{
+		ENotification Kind = ENotification::Ready;
+		FWSFSquadId Squad;
+		EWSFMarchStatus Status = EWSFMarchStatus::Idle;
+		FName Gate;
+		bool bClosed = false;
+		int32 Depth = 0;
+		FString Reason;
+	};
+
+	TArray<FNotification> Notifications;
+	int32 DispatchDepth = 0;
+	TWeakObjectPtr<AWSFBattlePlayerController> BoundPlayer;
+	/** 保留宿主原有的命令入口和选中状态，避免场景公共头暴露 BattleView 的私有委托类型。 */
+	TFunction<void(AWSFBattlePlayerController&)> RestorePlayer;
+	bool bChangingSession = false;
+	bool bReportingRejection = false;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UWSFBattleScenarioAsset> ActivePreset;
 
 	UPROPERTY(Transient)
 	TObjectPtr<AWSFBattleCrowdRendererActor> Crowd;

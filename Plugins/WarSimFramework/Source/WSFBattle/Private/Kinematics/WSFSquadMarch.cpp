@@ -5,6 +5,7 @@
 #include "Determinism/WSFFloatDeterminism.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Simulation/WSFBattleSimulationInternal.h"
+#include "Terrain/WSFTerrainProfile.h"
 
 /**
  * @file WSFSquadMarch.cpp
@@ -105,6 +106,7 @@ bool FWSFBattleSimulation::RequestSquadMarch(FWSFSquadId Id, FVector2f Goal, FSt
 	}
 
 	// 先验证新目标，成功后才替换旧路线。重复改令复用同一支军团的流场与寻路器。
+	RefreshDeploymentSlots(*Squad);
 	PrepareMarchNavigation();
 	auto* March = DeploymentMarches.FindByPredicate([Id](const FWSFSquadMarch& Item) { return Item.SquadId == Id; });
 	const bool bNew = !March;
@@ -183,7 +185,7 @@ bool FWSFBattleSimulation::IsMarchRouteDirty(const FWSFSquadMarch& March) const
 bool FWSFBattleSimulation::IsSquadMarchDirty(FWSFSquadId Id) const
 {
 	const auto* March = GetSquadMarch(Id);
-	return !March || IsMarchRouteDirty(*March);
+	return !March || IsMarchRouteDirty(*March) || !IsMarchPaletteCurrent();
 }
 
 void FWSFBattleSimulation::UpdateMarchRoutes(TArrayView<FWSFSquadMarch> Marches)
@@ -202,19 +204,14 @@ void FWSFBattleSimulation::UpdateMarchRoutes(TArrayView<FWSFSquadMarch> Marches)
 
 void FWSFBattleSimulation::UpdateOwnedMarches()
 {
-	// 战前技能也可能导致减员，撤销已全灭军团的命令，减少人数的军团再按存活顺序重排。
+	// 战前减员也影响没有军令的军团。槽位版本改变后只让对应军团重算路线。
+	for (auto& Squad : Squads)
+	{
+		RefreshDeploymentSlots(Squad);
+	}
 	DeploymentMarches.RemoveAll([this](const FWSFSquadMarch& March)
 	{
-		auto& Squad = Squads[Units.SquadIndex[March.Members[0].UnitIndex]];
-		if (Squad.AliveCount <= 0)
-		{
-			return true;
-		}
-		if (March.Members.Num() != Squad.AliveCount)
-		{
-			Squad.RebuildFormationSlots();
-		}
-		return false;
+		return Squads[Units.SquadIndex[March.Members[0].UnitIndex]].AliveCount <= 0;
 	});
 	UpdateMarchRoutes(DeploymentMarches);
 }
@@ -230,10 +227,53 @@ bool FWSFBattleSimulation::RefreshDeploymentMarches()
 	return true;
 }
 
+bool FWSFBattleSimulation::IsMarchPaletteCurrent() const
+{
+	// 资产热改没有写入通知。只读查询核对各通行组的小型调色板，避免扫描整个战场。
+	if (PaletteClimbScales.Num() != TerrainPalette.Num())
+	{
+		return false;
+	}
+	for (int32 Index = 0; Index < TerrainPalette.Num(); ++Index)
+	{
+		const UWSFTerrainProfile* Profile = TerrainPalette[Index];
+		const float Scale = Profile ? FMath::Max(0.0f, Profile->MaxClimbScale) : 1.0f;
+		if (PaletteClimbScales[Index] != Scale)
+		{
+			return false;
+		}
+		for (const auto& Group : NavigationGroups)
+		{
+			const float Cost = Profile ? Profile->GetTraversalCostForMoveType(Group.MoveType) : 1.0f;
+			if (!Group.PaletteCosts.IsValidIndex(Index) || Group.PaletteCosts[Index] != Cost)
+			{
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+bool FWSFBattleSimulation::PlanSquadMarch(FWSFSquadId Id, FVector2f Goal, FWSFSquadMarch& March)
+{
+	if (CurrentPhase != EWSFBattlePhase::PreBattleDeployment || bInFixedTick || bDispatchingSkill)
+	{
+		return false;
+	}
+	PrepareMarchNavigation();
+	const auto* Squad = Squads.FindByPredicate([Id](const FWSFSquadRuntime& Item) { return Item.SquadId == Id; });
+	return Squad && BuildSquadMarch(*Squad, Goal, March, true);
+}
+
 bool FWSFBattleSimulation::PlanSquadMarch(FWSFSquadId Id, FVector2f Goal, FWSFSquadMarch& March) const
 {
+	if (CurrentPhase != EWSFBattlePhase::PreBattleDeployment || bInFixedTick || bDispatchingSkill
+		|| bDeploymentTerrainDirty || EnvironmentSimulator.AreHazardCostsDirty() || !IsMarchPaletteCurrent())
+	{
+		return false;
+	}
 	const auto* Squad = Squads.FindByPredicate([Id](const FWSFSquadRuntime& Item) { return Item.SquadId == Id; });
-	return CurrentPhase == EWSFBattlePhase::PreBattleDeployment && Squad && BuildSquadMarch(*Squad, Goal, March, true);
+	return Squad && BuildSquadMarch(*Squad, Goal, March, true);
 }
 
 bool FWSFBattleSimulation::BuildSquadMarch(const FWSFSquadRuntime& Squad, FVector2f Goal, FWSFSquadMarch& March,
@@ -300,6 +340,8 @@ bool FWSFBattleSimulation::BuildSquadMarch(const FWSFSquadRuntime& Squad, FVecto
 		Member.Facing = FMath::RadiansToDegrees(Units.FacingRad[Index]);
 		Member.bMoving = Member.bPushed = false;
 		Member.ActualSpeed = 0;
+		Member.StalledTicks = 0;
+		Member.YieldOffset = FVector2f::ZeroVector;
 		const FVector2f Destination = Goal + Member.Offset;
 		March.Pathfinder.PlanRoute(BattleField, ObstacleField, Member.Position, Destination, Params, Member.Route);
 		Member.Next = Member.Position.Equals(Destination, 0.1f) ? Member.Route.Waypoints.Num() : 0;
@@ -344,6 +386,81 @@ bool FWSFBattleSimulation::StepDeploymentMarch(TArrayView<FWSFSquadMarch> Marche
 	AdvanceDeploymentMarches(Marches, FixedDt);
 	RefreshVisibility();
 	return true;
+}
+
+FVector2f FWSFBattleSimulation::FindMarchYieldOffset(int32 UnitIndex)
+{
+	// 只查接触中的友军。并排行进、队尾追赶及隔墙单位都不参与迎面让行。
+	const FVector2f Position = Units.Pos2D[UnitIndex];
+	const auto Direction = [](FVector2f Vector)
+	{
+		const float LengthSq = Vector.SizeSquared();
+		return LengthSq > SMALL_NUMBER ? Vector / FMath::Sqrt(LengthSq) : FVector2f::ZeroVector;
+	};
+	const FVector2f Heading = Direction(MarchScratch[UnitIndex]);
+	QueryNeighborScratch.Reset();
+	SpatialHash.QueryOverlappingDiscs(Position, Units.Radius[UnitIndex] + 0.1f,
+		Units.Pos2D, Units.Radius, QueryNeighborScratch, UnitIndex);
+	for (int32 Other : QueryNeighborScratch)
+	{
+		if (!Units.bAlive[Other] || Units.FactionId[UnitIndex] != Units.FactionId[Other]
+			|| !Squads.IsValidIndex(Units.SquadIndex[Other]))
+		{
+			continue;
+		}
+		const FVector2f Opposite = Units.Pos2D[Other];
+		const FVector2f Normal = Direction(Opposite - Position);
+		if (FVector2f::DotProduct(Heading, Normal) < 0.9f
+			|| FVector2f::DotProduct(Direction(MarchScratch[Other]), Normal) > -0.9f
+			|| !ObstacleField.CanInteractLocally(BattleField, Position, Opposite))
+		{
+			continue;
+		}
+
+		// 两人都从本步结束时的只读快照仲裁。先由编号较大的军团让行，同军团则按槽号。
+		const auto Id = Squads[Units.SquadIndex[UnitIndex]].SquadId;
+		const auto OtherId = Squads[Units.SquadIndex[Other]].SquadId;
+		const bool bYield = Id == OtherId ? Units.SlotIndexInSquad[UnitIndex] > Units.SlotIndexInSquad[Other] : OtherId < Id;
+		const FVector2f Side = FVector2f(-Normal.Y, Normal.X) * (Units.Radius[UnitIndex] + Units.Radius[Other]);
+		FWSFNavTerrainCostProfile Costs, OtherCosts;
+		const auto Body = GetMovementBody(UnitIndex, Costs);
+		const auto OtherBody = GetMovementBody(Other, OtherCosts);
+		auto FreeSide = [&](FVector2f Start, const FWSFMovementBodySpec& Probe)
+		{
+			for (const FVector2f Offset : {Side, -Side})
+			{
+				if (ObstacleField.IsCorridorClear(BattleField, Start, Start + Offset, Probe))
+				{
+					return Offset;
+				}
+			}
+			return FVector2f::ZeroVector;
+		};
+		const FVector2f Offset = FreeSide(Position, Body);
+		if (!bYield && !FreeSide(Opposite, OtherBody).IsNearlyZero())
+		{
+			return FVector2f::ZeroVector;
+		}
+		if (!Offset.IsNearlyZero())
+		{
+			return Offset;
+		}
+		if (bYield && !FreeSide(Opposite, OtherBody).IsNearlyZero())
+		{
+			return FVector2f::ZeroVector;
+		}
+
+		// 通道两侧分别只够让出半个身位时，双方沿各自前进方向的同一侧错身。
+		for (const FVector2f Half : {Side * 0.5f, Side * -0.5f})
+		{
+			if (ObstacleField.IsCorridorClear(BattleField, Position, Position + Half, Body)
+				&& ObstacleField.IsCorridorClear(BattleField, Opposite, Opposite - Half, OtherBody))
+			{
+				return Half;
+			}
+		}
+	}
+	return FVector2f::ZeroVector;
 }
 
 void FWSFBattleSimulation::AdvanceDeploymentMarches(TArrayView<FWSFSquadMarch> Marches, float FixedDt)
@@ -402,7 +519,9 @@ void FWSFBattleSimulation::AdvanceDeploymentMarches(TArrayView<FWSFSquadMarch> M
 						Aim = Exit;
 					}
 				}
-				MarchScratch[Member.UnitIndex] = Aim - Position;
+				// 让行只修正一步期望方向，随后继续原路线，不能直接改坐标或跳过圆盘扫掠。
+				MarchScratch[Member.UnitIndex] = Member.YieldOffset.IsNearlyZero() ? Aim - Position : Member.YieldOffset;
+				Member.YieldOffset = FVector2f::ZeroVector;
 			}
 		}
 	}
@@ -437,6 +556,25 @@ void FWSFBattleSimulation::AdvanceDeploymentMarches(TArrayView<FWSFSquadMarch> M
 				{
 					++Member.Next;
 				}
+			}
+
+			// 短暂挤压不改变路线状态。连续八步几乎原地踏步才检查让行，持续受阻后每秒重试一次。
+			if (Member.bPushed && Member.Route.IsSuccess() && !Member.IsArrived()
+				&& Member.ActualSpeed <= Units.MoveSpeed[Index] * 0.01f)
+			{
+				if (++Member.StalledTicks == 8 || Member.StalledTicks == 2 * FWSFMarchMember::BlockedThreshold)
+				{
+					Member.YieldOffset = FindMarchYieldOffset(Index);
+					Member.StalledTicks = FMath::Min(Member.StalledTicks, FWSFMarchMember::BlockedThreshold);
+				}
+				if (Member.IsBlocked())
+				{
+					Units.AnimState[Index] = EWSFUnitAnimState::Idle;
+				}
+			}
+			else
+			{
+				Member.StalledTicks = 0;
 			}
 		}
 		auto& Squad = Squads[Units.SquadIndex[March.Members[0].UnitIndex]];

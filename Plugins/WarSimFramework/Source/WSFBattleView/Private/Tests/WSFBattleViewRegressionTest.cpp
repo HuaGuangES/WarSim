@@ -9,6 +9,7 @@
 #include "Camera/WSFBattleGroundPicking.h"
 #include "Camera/WSFBattlePawn.h"
 #include "Camera/WSFBattlePlayerController.h"
+#include "Camera/WSFBattleTerrainPicking.h"
 #include "Components/DynamicMeshComponent.h"
 #include "Components/InputComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -342,6 +343,54 @@ bool FWSFViewDeploymentMarchTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewScenarioMarchTest,
+	"WarSim.M2.BattleView.ScenarioMarch", WSFBattleViewTests::Flags)
+
+bool FWSFViewScenarioMarchTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	if (!TestTrue(TEXT("初始化布阵场景"), Scene.Deploy({}, {}, 1, 1200)))
+	{
+		return false;
+	}
+
+	auto* PC = Scene.World->SpawnActor<AWSFBattlePlayerController>();
+	const auto& Sim = Scene.Sub->GetSimulation();
+	const FWSFSquadId First(11);
+	const FVector2f Goal(800.25f, -120.5f);
+	int32 Calls = 0;
+	bool bAccept = false;
+	auto Submit = [&](FWSFSquadId Squad, FVector2D Point)
+	{
+		++Calls;
+		TestTrue(TEXT("原样转交己方军团与连续坐标"), Squad == First && Point == FVector2D(Goal));
+		return bAccept;
+	};
+	PC->OnSubmitScenarioMarch.BindLambda(Submit);
+	PC->SetSelectedSquadId(First);
+	TestTrue(TEXT("即时布阵不调用行军入口"), PC->SubmitDeploymentTarget(FVector2f(-900, 0)) && Calls == 0);
+	PC->SetDeploymentMarchEnabled(true);
+	PC->SetSelectedSquadId(FWSFSquadId(22));
+	TestFalse(TEXT("敌方军团不能发令"), PC->SubmitDeploymentTarget(Goal));
+	TestEqual(TEXT("转发前已校验阵营"), Calls, 0);
+
+	// 委托只记录参数并返回结果，便于发现控制器在转发前后重复提交的军令。
+	PC->SetSelectedSquadId(First);
+	TestFalse(TEXT("遵守场景拒绝结果"), PC->SubmitDeploymentTarget(Goal));
+	TestTrue(TEXT("被拒绝的军令不直达战局"), Calls == 1 && !Sim.GetSquadMarch(First));
+	bAccept = true;
+	TestTrue(TEXT("受理后也只调用一次入口"), PC->SubmitDeploymentTarget(Goal) && Calls == 2 && !Sim.GetSquadMarch(First));
+	PC->OnSubmitScenarioMarch.Unbind();
+	TestTrue(TEXT("解绑后恢复原生行军"), PC->SubmitDeploymentTarget(Goal) && Sim.GetSquadMarch(First));
+
+	PC->OnSubmitScenarioMarch.BindLambda(Submit);
+	TestTrue(TEXT("切入交战"), Scene.Sub->BeginCombatPhase());
+	TestFalse(TEXT("交战后禁止行军"), PC->SubmitDeploymentTarget(Goal));
+	TestEqual(TEXT("交战时不向场景转发"), Calls, 2);
+	PC->OnSubmitScenarioMarch.Unbind();
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewAimMissTest,
 	"WarSim.M2.BattleView.AimMiss", WSFBattleViewTests::Flags)
 
@@ -461,6 +510,46 @@ bool FWSFViewBannerVisibilityTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("敌军阵心进入视野"), Scene.Deploy({}, {}, 36, 250.0f));
 	Crowd->Tick(0.01f);
 	TestEqual(TEXT("阵心可见时恢复军旗"), Crowd->RightBannerFlagISM->GetInstanceCount(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewTerrainRayTest,
+	"WarSim.M2.BattleView.TerrainRay", WSFBattleViewTests::Flags)
+
+bool FWSFViewTerrainRayTest::RunTest(const FString& Parameters)
+{
+	using WSFBattleGroundPicking::IntersectHeightField;
+	FWSFBattleField25D Field;
+	Field.Initialize(2, 2, 100.0f, FVector2f::ZeroVector);
+	Field.GetCellMutable(1, 0).BaseHeight = 100.0f;
+	Field.GetCellMutable(0, 1).BaseHeight = 100.0f;
+	FVector Hit;
+	TestTrue(TEXT("垂直视线命中双线性曲面"), IntersectHeightField(Field, FVector(100, 100, 8003.25),
+		FVector(0, 0, -1), Hit) && Hit.Equals(FVector(100, 100, 50), 0.001));
+	TestTrue(TEXT("负向进入时跨越格心且边缘半格保持高度"), IntersectHeightField(Field,
+		FVector(250, 50, 210), FVector(-1, 0, -1), Hit) && Hit.Equals(FVector(40, 50, 0), 0.001));
+
+	// 沿两格中心连线，地表高度是 200t(1-t)，射线高度是 60.48-20t。
+	// 两个交点相距不足三厘米，按半格步进会同时错过两个交点。
+	TestTrue(TEXT("两个交点取较近的一个"), IntersectHeightField(Field, FVector(50, 50, 60.48),
+		FVector(100, 100, -20), Hit) && Hit.Equals(FVector(104, 104, 49.68), 0.001));
+	TestTrue(TEXT("反向穿越格心交点也取首根"), IntersectHeightField(Field, FVector(150, 150, 60.48),
+		FVector(-100, -100, -20), Hit) && Hit.Equals(FVector(96, 96, 49.68), 0.001));
+	TestTrue(TEXT("相切时不能漏掉接触点"), IntersectHeightField(Field, FVector(50, 50, 60.5),
+		FVector(100, 100, -20), Hit) && Hit.Equals(FVector(105, 105, 49.5), 0.001));
+	TestFalse(TEXT("掠过峰顶不误判"), IntersectHeightField(Field, FVector(50, 50, 60.52), FVector(100, 100, -20), Hit));
+	TestFalse(TEXT("上边界不在网格内"), IntersectHeightField(Field, FVector(200, 100, 150), FVector(0, 0, -1), Hit));
+	TestFalse(TEXT("地表下方不接受背面命中"), IntersectHeightField(Field, FVector(100, 100, 30), FVector(0, 0, -1), Hit));
+	TestFalse(TEXT("向上的视线不发令"), IntersectHeightField(Field, FVector(100, 100, 150), FVector(0, 0, 1), Hit));
+
+	// 沿 X 方向掠过窄脊。第一个交点满足 445-X=2(X-150)，跳过峰顶会误选背后的 X=445。
+	Field.Initialize(6, 5, 100.0f, FVector2f::ZeroVector);
+	for (int32 Y = 0; Y < Field.GridHeight; ++Y)
+	{
+		Field.GetCellMutable(2, Y).BaseHeight = 200.0f;
+	}
+	TestTrue(TEXT("窄脊取正面的首次命中"), IntersectHeightField(Field, FVector(25, 350, 420),
+		FVector(1, 0, -1), Hit) && Hit.Equals(FVector(745.0 / 3.0, 350, 590.0 / 3.0), 0.001));
 	return true;
 }
 

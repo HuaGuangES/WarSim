@@ -30,17 +30,6 @@
  */
 
 /**
- * 军团阵型预设。各阵型使用不同的局部槽位分布，供布阵校验与行军转向共用。
- */
-UENUM(BlueprintType)
-enum class EWSFFormationType : uint8
-{
-	CloseLine     UMETA(DisplayName = "Close Phalanx Line (严整方阵)"),
-	ChargeWedge   UMETA(DisplayName = "Assault Wedge (锋矢冲阵)"),
-	LooseSkirmish UMETA(DisplayName = "Loose Skirmish (散开疏阵)")
-};
-
-/**
  * 单位动作状态。数值直接提供给实例渲染与武将表现，新增状态时须保持既有编号稳定。
  */
 UENUM(BlueprintType)
@@ -548,7 +537,7 @@ public:
 	/** 请求从布阵切换到交战阶段，返回是否成功切换。 */
 	bool StartCombat();
 
-	/** 推进一个固定逻辑步，FixedDt 以秒计，默认由宿主传入 1/30 秒。 */
+	/** 独立仿真推进一个固定步，单位为秒。受管实例只接受世界时钟或 StepPausedBattle 的步进。 */
 	void StepFixedTick(float FixedDt);
 
 	/** 按未缩放的真实时间衰减顿帧、公告与受击闪烁。 */
@@ -578,7 +567,10 @@ public:
 	/** 布阵时启闭已有障碍。占用时拒绝关闭，成功后即刻重建受影响的路线与视野。 */
 	bool SetDeploymentObstacleEnabled(FWSFObstacleId ObstacleId, bool bEnabled, FString* OutFailReason = nullptr);
 
-	/** 供纯仿真构造外部指令批次，规划成功不代表已加入战局的自动步进。 */
+	/** 先同步通行数据，再构造独立预览。成功不代表已下令，失败保留原批次。 */
+	bool PlanSquadMarch(FWSFSquadId Id, FVector2f Goal, FWSFSquadMarch& March);
+
+	/** 只读调用无法重建脏缓存，通行条件有变化时拒绝使用旧快照。 */
 	bool PlanSquadMarch(FWSFSquadId Id, FVector2f Goal, FWSFSquadMarch& March) const;
 
 	/**
@@ -856,6 +848,17 @@ private:
 	/** 同一兵种使用相同碰撞半径，整队提交前还须检查候选槽位之间的距离。 */
 	static bool HasSlotOverlap(const TArray<FVector2f>& Positions, float Radius);
 
+	/** 严格部署在替换旧局前检查入场边界，成功后直接复用同一批局部槽位。 */
+	static bool PrepareInitialSlots(const FWSFBattleField25D& Field, const FWSFSquadSpawnSnapshot& Snapshot,
+		const FWSFTroopTableRow& Row, TArray<FVector2f>& OutOffsets);
+
+	/** 未提供预检槽位时，按兼容快照或战中增援的规则生成。 */
+	FWSFSquadId SpawnPreparedSquad(const FWSFSquadSpawnSnapshot& Snapshot, const FWSFTroopTableRow& Row,
+		TArray<FVector2f> PreparedOffsets);
+
+	/** 战前减员后按编制顺序压紧存活者的槽号，不移动成员的实际位置。 */
+	void RefreshDeploymentSlots(FWSFSquadRuntime& Squad);
+
 	/** 检查候选槽位是否可用，整队重新部署时排除本队原位置。 */
 	bool CanOccupySlot(FVector2f Position, const FWSFMovementBodySpec& Body, int32 MovingSquad = INDEX_NONE);
 
@@ -904,10 +907,14 @@ private:
 
 	/** 合并同帧地形和水文修改，只在输入有变时重建屏障与代价。 */
 	void PrepareMarchNavigation();
+	bool IsMarchPaletteCurrent() const;
 	bool IsMarchRouteDirty(const FWSFSquadMarch& March) const;
 	void UpdateMarchRoutes(TArrayView<FWSFSquadMarch> Marches);
 	void UpdateOwnedMarches();
 	void AdvanceDeploymentMarches(TArrayView<FWSFSquadMarch> Marches, float FixedDt);
+
+	/** 只在对向接触持续抵消位移时检查侧向净空，下一步仍由共用运动学求解。 */
+	FVector2f FindMarchYieldOffset(int32 UnitIndex);
 
 	/** 每次成功启动生成独立标识，区分重复使用同一军团编号的不同战局。 */
 	TSharedPtr<FWSFSquadMarch::FSession> MarchSession;
@@ -915,6 +922,9 @@ private:
 	uint64 PaletteRevision = 0;
 	bool bDeploymentTerrainDirty = false;
 	bool bManagedByWorld = false;
+
+	/** 仅用于通知世界子系统处理暂停期间的结束请求，独立仿真不绑定。 */
+	FSimpleDelegate OnSkillDispatchComplete;
 	bool bMovedDuringDeployment = false;
 
 	/** 按单位索引复用行军剩余位移，零向量表示本步无主动移动。 */

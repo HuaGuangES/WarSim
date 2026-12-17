@@ -80,8 +80,10 @@ struct FWSFSandboxTestScene
 		{
 			return false;
 		}
-		Sub->GetSimulation().StepFixedTick(1.0f / 30.0f);
-		return true;
+		Sub->SetBattlePaused(true);
+		const bool bStepped = Sub->StepPausedBattle();
+		Sub->SetBattlePaused(false);
+		return bStepped;
 	}
 
 	void CheckElements(FAutomationTestBase& Test)
@@ -347,10 +349,10 @@ struct FWSFSandboxTestScene
 			// 等待初始随机冷却结束，再额外推进一步验证冷却期间的目标保留。
 			for (int32 Step = 0; Step < 24 && Sim.GetUnits().LastTargetUnitIndex[0] == INDEX_NONE; ++Step)
 			{
-				Sim.StepFixedTick(1.0f / 30.0f);
+				Sub->Tick(1.0f / 30.0f);
 			}
 			Test.TestEqual(TEXT("候选筛选不受绝对海拔影响"), Sim.GetUnits().LastTargetUnitIndex[0], 1);
-			Sim.StepFixedTick(1.0f / 30.0f);
+			Sub->Tick(1.0f / 30.0f);
 			Test.TestEqual(TEXT("冷却期仍保留目标"), Sim.GetUnits().LastTargetUnitIndex[0], 1);
 		}
 	}
@@ -377,7 +379,7 @@ struct FWSFSandboxTestScene
 			return WSFSandboxNavigation::Classify(Sim, Body, Sim.GetSquadFlowField(Id), X, Y);
 		};
 		Sub->BeginCombatPhase();
-		Sim.StepFixedTick(1.0f / 30.0f);
+		Sub->Tick(1.0f / 30.0f);
 		Test.TestTrue(TEXT("决堤前可以绕行"), StateAt(44, 24) == ECellState::Reachable);
 		Sub->SetBattlePaused(true);
 		Panel->OnClickSandboxBreachDamFlood();
@@ -385,7 +387,7 @@ struct FWSFSandboxTestScene
 		Test.TestTrue(TEXT("暂停期屏蔽旧路径"), StateAt(44, 24) == ECellState::Unknown);
 		Test.TestTrue(TEXT("暂停时仍可判断实际禁行格"), StateAt(55, 2) == ECellState::Blocked);
 		Sub->SetBattlePaused(false);
-		Sim.StepFixedTick(1.0f / 30.0f);
+		Sub->Tick(1.0f / 30.0f);
 		Test.TestTrue(TEXT("重建后确认不可达"), StateAt(44, 24) == ECellState::Unreachable);
 	}
 

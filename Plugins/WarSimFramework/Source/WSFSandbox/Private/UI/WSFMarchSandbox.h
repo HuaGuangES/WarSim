@@ -50,6 +50,10 @@ private:
 	TWeakObjectPtr<AWSFBattleScenario> Scenario;
 	TWeakObjectPtr<ACameraActor> Camera;
 	FIntPoint LastSize = FIntPoint::ZeroValue;
+	/** 每次新战局重新测量高程范围，平移、缩放和视口尺寸变化复用同一基面。 */
+	uint64 LastSession = 0;
+	double GroundBase = 0.0;
+	double GroundRange = 0.0;
 	bool bFlow = false;
 	float Zoom = 1.0f;
 	FVector Offset = FVector::ZeroVector;

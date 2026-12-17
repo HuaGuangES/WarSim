@@ -26,6 +26,15 @@ struct FWSFMarchMember
 	bool bMoving = false;
 
 	bool IsArrived() const { return Route.IsSuccess() && Next == Route.Waypoints.Num(); }
+
+	/** 静态路线无效或接触后持续一秒没有进展。动态受阻时仍保留原路线，通行后自动恢复。 */
+	bool IsBlocked() const { return !Route.IsSuccess() || StalledTicks >= BlockedThreshold; }
+
+private:
+	friend class FWSFBattleSimulation;
+	static constexpr int32 BlockedThreshold = 30;
+	int32 StalledTicks = 0;
+	FVector2f YieldOffset = FVector2f::ZeroVector;
 };
 
 /** 指令持有自己的集结点流场和槽位路径，正常推进时复用缓存，不跨帧持有通行组视图。 */

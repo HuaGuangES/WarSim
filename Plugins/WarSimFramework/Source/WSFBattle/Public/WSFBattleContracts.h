@@ -137,6 +137,15 @@ public:
 	bool IsSkillCategoryAllowedInPhase(EWSFBattlePhase Phase, const FGameplayTag& SkillCategoryTag) const;
 };
 
+/** 军团入场和战中变阵使用同一组阵型及槽位生成规则。 */
+UENUM(BlueprintType)
+enum class EWSFFormationType : uint8
+{
+	CloseLine     UMETA(DisplayName = "Close Phalanx Line (严整方阵)"),
+	ChargeWedge   UMETA(DisplayName = "Assault Wedge (锋矢冲阵)"),
+	LooseSkirmish UMETA(DisplayName = "Loose Skirmish (散开疏阵)")
+};
+
 /**
  * 军团入场快照。兵种基础属性由行名解析，编制与部署位置由场景或战略层指定。
  */
@@ -168,6 +177,10 @@ struct WSFBATTLE_API FWSFSquadSpawnSnapshot
 	/** 部署时的初始偏航角（度），入场时转换为弧度。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Setup")
 	float InitialFacingYaw = 0.0f;
+
+	/** 首次落位前确定阵型，未指定时沿用旧快照的严整方阵。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Setup")
+	EWSFFormationType InitialFormation = EWSFFormationType::CloseLine;
 };
 
 /**
@@ -217,6 +230,10 @@ struct WSFBATTLE_API FWSFBattleInitContext
 	/** 宿主在入战前解析装备技能。独立仿真也可直接传入内存资产，无需依赖资产管理器。 */
 	UPROPERTY(Transient)
 	TMap<FPrimaryAssetId, TObjectPtr<UWSFSkillDataAsset>> ResolvedSkills;
+
+	/** 按原始锚点检查所有军团槽位的边界净空，禁止逐兵内缩。场景障碍装配后再检查通行与重叠。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Init")
+	bool bStrictDeployment = false;
 };
 
 /**

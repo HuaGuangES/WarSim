@@ -215,7 +215,10 @@ bool FWSFEditorBrokenReferencesTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("缺失技能定位到槽位"), WSFEditorTests::HasLocation(Report, TEXT("Row.InitialSkills[0]")));
 	TestTrue(TEXT("缺失网格定位到表现资产"), WSFEditorTests::HasLocation(Report, TEXT("HeroSkeletalMesh")));
 	TestTrue(TEXT("表现错误回溯到武将行"), WSFEditorTests::HasLocation(Report, TEXT("Row.VisualAsset")));
-	TestEqual(TEXT("未指定表现允许回退"), WSFEditorTests::Check({ NewObject<UWSFTroopVisualAsset>() }).NumErrors, 0);
+	auto* Troops = NewObject<UDataTable>();
+	Troops->RowStruct = FWSFTroopTableRow::StaticStruct();
+	Troops->AddRow(TEXT("Prototype"), FWSFTroopTableRow());
+	TestEqual(TEXT("表行可未指定表现，回退由剧本决定"), WSFEditorTests::Check({ Troops }).NumErrors, 0);
 	return true;
 }
 

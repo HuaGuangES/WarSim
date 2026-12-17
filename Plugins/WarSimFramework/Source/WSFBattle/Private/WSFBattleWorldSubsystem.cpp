@@ -17,6 +17,7 @@ void UWSFBattleWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
 	Simulation.bManagedByWorld = true;
+	Simulation.OnSkillDispatchComplete.BindUObject(this, &UWSFBattleWorldSubsystem::FlushPendingEnd);
 
 	FallbackRuleConfig = NewObject<UWSFBattleRuleConfig>(this);
 	StepAccumulator.Reset(1.0f / 30.0f);
@@ -31,6 +32,7 @@ void UWSFBattleWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 void UWSFBattleWorldSubsystem::Deinitialize()
 {
 	// 世界卸载期间其他子系统可能已经销毁，不再派发会话结束事件。
+	Simulation.OnSkillDispatchComplete.Unbind();
 	OnBattleStep.Clear();
 	OnBattlePhaseChanged.Clear();
 	OnBattleFinished.Clear();
@@ -57,8 +59,14 @@ bool UWSFBattleWorldSubsystem::StartNewBattleSession(
 	const FWSFBattleField25D& InField,
 	const TMap<FName, FWSFTroopTableRow>& InTroopTable,
 	const TMap<FName, FWSFHeroTableRow>& InHeroTable,
-	const UWSFElementReactionMatrix* InReactionMatrix)
+	const UWSFElementReactionMatrix* InReactionMatrix,
+	TFunction<bool(FWSFBattleSimulation&)> PrepareDeployment)
 {
+	if (!CanReplaceSession() || (PrepareDeployment && bHasActiveSession))
+	{
+		return false;
+	}
+
 	// 每局只修改自己的规则。未指定资产时由仿真创建默认实例，世界默认值仅供未开局时查询。
 	FWSFBattleInitContext EffectiveContext = InContext;
 	if (InContext.RuleConfigOverride)
@@ -83,6 +91,16 @@ bool UWSFBattleWorldSubsystem::StartNewBattleSession(
 		return false;
 	}
 
+	if (PrepareDeployment)
+	{
+		TGuardValue<bool> Guard(bPreparingDeployment, true);
+		if (!PrepareDeployment(Simulation))
+		{
+			Simulation.ReleaseSession();
+			return false;
+		}
+	}
+
 	StepAccumulator.Reset(1.0f / 30.0f);
 	UserTimeScale = 1.0f;
 	bIsAimingSlowMo = false;
@@ -98,9 +116,36 @@ bool UWSFBattleWorldSubsystem::StartNewBattleSession(
 	return true;
 }
 
+bool UWSFBattleWorldSubsystem::CanReplaceSession() const
+{
+	return !bPreparingDeployment && !Simulation.bInFixedTick && !Simulation.bDispatchingSkill;
+}
+
 void UWSFBattleWorldSubsystem::EndBattleSession()
 {
-	if (!bHasActiveSession || Simulation.bInFixedTick || Simulation.bDispatchingSkill)
+	RequestEndBattleSession(SessionRevision);
+}
+
+bool UWSFBattleWorldSubsystem::RequestEndBattleSession(uint64 ExpectedSession)
+{
+	if (!bHasActiveSession || ExpectedSession != SessionRevision)
+	{
+		return false;
+	}
+	PendingEndSession = ExpectedSession;
+	FlushPendingEnd();
+	return true;
+}
+
+void UWSFBattleWorldSubsystem::FlushPendingEnd()
+{
+	if (!PendingEndSession || !CanReplaceSession())
+	{
+		return;
+	}
+	const uint64 Expected = PendingEndSession;
+	PendingEndSession = 0;
+	if (!bHasActiveSession || Expected != SessionRevision)
 	{
 		return;
 	}
@@ -221,6 +266,11 @@ bool UWSFBattleWorldSubsystem::AdvanceOneStep()
 	const EWSFBattlePhase Before = Simulation.GetPhase();
 	++StepAccumulator.CurrentTickIndex;
 	Simulation.AdvanceFixedTick(StepAccumulator.FixedDeltaSeconds);
+	FlushPendingEnd();
+	if (Revision != SessionRevision)
+	{
+		return false;
+	}
 	bHoldCurrentSnapshot = StepAccumulator.IsPaused();
 	const EWSFBattlePhase After = Simulation.GetPhase();
 	if (After != Before)
@@ -236,7 +286,7 @@ bool UWSFBattleWorldSubsystem::AdvanceOneStep()
 
 void UWSFBattleWorldSubsystem::Tick(float DeltaTime)
 {
-	if (!bHasActiveSession || bAdvancing || !FMath::IsFinite(DeltaTime) || DeltaTime <= 0.0f)
+	if (!bHasActiveSession || bAdvancing || !CanReplaceSession() || !FMath::IsFinite(DeltaTime) || DeltaTime <= 0.0f)
 	{
 		return;
 	}

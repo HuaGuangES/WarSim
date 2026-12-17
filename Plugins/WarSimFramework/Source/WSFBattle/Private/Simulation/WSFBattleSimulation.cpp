@@ -178,6 +178,7 @@ bool FWSFBattleSimulation::InitializeBattle(
 	}
 
 	TSet<FWSFSquadId> ReservedSquadIds;
+	TArray<TArray<FVector2f>> InitialSlots;
 	int64 RequiredCapacity = static_cast<int64>(InContext.ParticipatingHeroes.Num()) + 64;
 	for (const FWSFSquadSpawnSnapshot& Snapshot : InContext.ParticipatingSquads)
 	{
@@ -191,6 +192,14 @@ bool FWSFBattleSimulation::InitializeBattle(
 		if (RequiredCapacity > MAX_int32 - 256)
 		{
 			return false;
+		}
+		if (InContext.bStrictDeployment)
+		{
+			const auto* Row = InTroopTable.Find(Snapshot.TroopRowName);
+			if (!Row || !PrepareInitialSlots(InField, Snapshot, *Row, InitialSlots.AddDefaulted_GetRef()))
+			{
+				return false;
+			}
 		}
 		if (Snapshot.SquadId.IsValid())
 		{
@@ -302,6 +311,7 @@ bool FWSFBattleSimulation::InitializeBattle(
 	FWSFTroopTableRow FallbackTroopRow;
 	FallbackTroopRow.DisplayName = NSLOCTEXT("WSFBattle", "DefaultTroopName", "Vanguard Infantry");
 
+	int32 DeploymentIndex = 0;
 	for (const FWSFSquadSpawnSnapshot& Snapshot : InContext.ParticipatingSquads)
 	{
 		const FWSFTroopTableRow* FoundTroop = InTroopTable.Find(Snapshot.TroopRowName);
@@ -314,7 +324,9 @@ bool FWSFBattleSimulation::InitializeBattle(
 			}
 			Resolved.SquadId = FWSFSquadId(NextDynamicSquadSerial++);
 		}
-		SpawnSquad(Resolved, FoundTroop ? *FoundTroop : FallbackTroopRow);
+		SpawnPreparedSquad(Resolved, FoundTroop ? *FoundTroop : FallbackTroopRow,
+			InContext.bStrictDeployment ? MoveTemp(InitialSlots[DeploymentIndex]) : TArray<FVector2f>());
+		++DeploymentIndex;
 	}
 
 	// 武将独立占用单位槽位，通过运行时索引与技能、资源数据关联。
@@ -711,7 +723,7 @@ void FWSFBattleSimulation::RefreshVisibility(bool bForce)
 
 bool FWSFBattleSimulation::StartCombat()
 {
-	if (!LeftFactionId.IsValid() || !RightFactionId.IsValid())
+	if (bInFixedTick || bDispatchingSkill || !LeftFactionId.IsValid() || !RightFactionId.IsValid())
 	{
 		return false;
 	}
@@ -719,6 +731,15 @@ bool FWSFBattleSimulation::StartCombat()
 		&& CurrentPhase != EWSFBattlePhase::EnvironmentSetup)
 	{
 		return false;
+	}
+
+	// 暂停期间的最后一批编辑可能尚未触发逻辑步，交战前先同步通行快照。
+	PrepareMarchNavigation();
+
+	// 即使军团从未领到行军命令，战前减员也会改变接战时使用的槽位。
+	for (auto& Squad : Squads)
+	{
+		RefreshDeploymentSlots(Squad);
 	}
 
 	// 行军目标是布阵期的暂存值。开战时以实际重心接管，避免未达终点的后撤令影响全军推进。
@@ -746,8 +767,8 @@ bool FWSFBattleSimulation::StartCombat()
 
 void FWSFBattleSimulation::StepFixedTick(float FixedDt)
 {
-	// 保留纯仿真和原有脚本的步进入口。世界接管布阵行军后，只允许子系统推进这批指令。
-	if (!bManagedByWorld || DeploymentMarches.IsEmpty())
+	// 托管关系贯穿整个会话。即使尚未收到军令或已进入交战，也只能由世界时钟提交逻辑帧。
+	if (!bManagedByWorld)
 	{
 		AdvanceFixedTick(FixedDt);
 	}
@@ -1127,6 +1148,12 @@ void FWSFBattleSimulation::SandboxSetWeatherAndWind(
 
 FWSFSquadId FWSFBattleSimulation::SpawnSquad(const FWSFSquadSpawnSnapshot& Snapshot, const FWSFTroopTableRow& InTroopRow)
 {
+	return SpawnPreparedSquad(Snapshot, InTroopRow, {});
+}
+
+FWSFSquadId FWSFBattleSimulation::SpawnPreparedSquad(const FWSFSquadSpawnSnapshot& Snapshot,
+	const FWSFTroopTableRow& InTroopRow, TArray<FVector2f> PreparedOffsets)
+{
 	const bool bInitial = CurrentPhase == EWSFBattlePhase::EnvironmentSetup;
 	if ((!bInitial && CurrentPhase != EWSFBattlePhase::PreBattleDeployment && CurrentPhase != EWSFBattlePhase::CombatActive)
 		|| !Snapshot.FactionId.IsValid() || (Snapshot.FactionId != LeftFactionId && Snapshot.FactionId != RightFactionId)
@@ -1170,7 +1197,7 @@ FWSFSquadId FWSFBattleSimulation::SpawnSquad(const FWSFSquadSpawnSnapshot& Snaps
 		: TroopRow.DisplayName;
 	Candidate.TroopCategoryTag = TroopRow.TroopCategoryTag;
 	Candidate.MovementTypeTag = TroopRow.MovementTypeTag;
-	Candidate.Formation = EWSFFormationType::CloseLine;
+	Candidate.Formation = Snapshot.InitialFormation;
 	Candidate.TrajectoryType = TroopRow.TrajectoryType;
 	Candidate.ProjectileSpeed = TroopRow.ProjectileSpeed;
 	Candidate.bIsMountedCavalry = WSFBattleSimInternal::IsMountedCavalryArchetype(
@@ -1198,7 +1225,15 @@ FWSFSquadId FWSFBattleSimulation::SpawnSquad(const FWSFSquadSpawnSnapshot& Snaps
 	Candidate.CounterBonusTargets = TroopRow.CounterBonusTargets;
 
 	Candidate.MemberUnitIndices.Reserve(Candidate.InitialCount);
-	Candidate.RebuildFormationSlots();
+	const bool bVerified = !PreparedOffsets.IsEmpty();
+	if (bVerified)
+	{
+		Candidate.LocalSlotOffsets = MoveTemp(PreparedOffsets);
+	}
+	else
+	{
+		Candidate.RebuildFormationSlots();
+	}
 
 	// 首帧即满足边界净空，避免大体积单位以非法起点进入连续运动裁剪而卡死。
 	const float UnitRadius = TroopRow.CollisionRadius;
@@ -1275,11 +1310,14 @@ FWSFSquadId FWSFBattleSimulation::SpawnSquad(const FWSFSquadSpawnSnapshot& Snaps
 		FVector2f SpawnPos;
 		if (bInitial)
 		{
-			// 初始关卡快照沿用原始布阵与边界内缩，战前重新布阵和动态增援另行校验。
+			// 严格部署已按实际半径检查整队边界。只有兼容旧宿主快照时才逐兵内缩。
 			SpawnPos = Squad.AnchorPos2D
 				+ WSFBattleSimInternal::RotateVector2D(Squad.LocalSlotOffsets[SlotIdx], CosFacing, SinFacing);
-			SpawnPos.X = FMath::Clamp(SpawnPos.X, FieldMin.X, FieldMax.X);
-			SpawnPos.Y = FMath::Clamp(SpawnPos.Y, FieldMin.Y, FieldMax.Y);
+			if (!bVerified)
+			{
+				SpawnPos.X = FMath::Clamp(SpawnPos.X, FieldMin.X, FieldMax.X);
+				SpawnPos.Y = FMath::Clamp(SpawnPos.Y, FieldMin.Y, FieldMax.Y);
+			}
 		}
 		else
 		{

@@ -12,11 +12,23 @@
 class UWSFElementReactionMatrix;
 class UAnimMontage;
 class UWSFSkillDataAsset;
+class UWSFTroopVisualAsset;
+struct FWSFTroopTableRow;
+struct FWSFScenarioOptions;
 
 /**
  * @file WSFScenarioAssets.h
  * @brief 关卡制作数据。格子与地表索引表共同保存，同一块场地可供多套战术预设使用。
  */
+
+/** 表现子资源由剧本和编辑器共用同一套检查。逐字段报告，便于作者一次定位全部缺项。 */
+namespace WSFScenarioValidation
+{
+	using FReportIssue = TFunctionRef<void(const TCHAR* Field, const FString& Reason)>;
+
+	WSFSCENARIO_API void CheckVisual(const UWSFTroopVisualAsset& Visual, FReportIssue Report);
+	WSFSCENARIO_API void CheckVisual(const UWSFHeroVisualAsset& Visual, FReportIssue Report);
+}
 
 /** 仿真与地表表现共用厘米坐标，原点对应左下格的最小角。 */
 UCLASS(BlueprintType)
@@ -112,7 +124,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Inspection")
 	TArray<FVector2D> SlopeSamples;
 
+	/** 完整资产预检包括所有可切换的候选兵种，未指定列表时按行名排序检查全表。 */
 	bool ValidatePreset(FString& OutError) const;
+
+private:
+	friend class AWSFBattleScenario;
+
+	/** 运行时只解析本局实际部署的表现，编辑器预检再检查候选列表，避免每次重开加载整表。 */
+	TArray<FName> CollectTroopNames() const;
+	bool ValidateReferences(FString& OutError) const;
+	bool ValidateCandidates(const FWSFScenarioOptions& Settings, FString& OutError) const;
+	bool ValidateTroop(FName Name, const FWSFTroopTableRow& Row, bool bOverrideCost, FString& OutError) const;
+	bool ValidateHero(FName Name, const FWSFHeroTableRow& Row, FString& OutError) const;
 };
 
 /**
