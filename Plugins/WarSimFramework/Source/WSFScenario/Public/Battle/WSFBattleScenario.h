@@ -71,7 +71,8 @@ enum class EWSFScenarioTacticChange : uint8
 	Leader,
 	HeroLeader,
 	Formation,
-	Capability
+	Capability,
+	Strength
 };
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FWSFScenarioReady);
@@ -186,6 +187,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
 	bool RequestMarch(FWSFSquadId SquadId, FVector2D Goal);
 
+	/** 交互式行军，容许两格内就近集结和临时收紧阵型。实际落点从行军进度读取。 */
+	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
+	bool RequestNearbyMarch(FWSFSquadId SquadId, FVector2D Goal);
+
 	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
 	bool CancelMarch(FWSFSquadId SquadId);
 
@@ -198,6 +203,10 @@ public:
 	/** 由布阵进入正式战斗并恢复时间。战术编组和已切换的配置继续生效，战前行军目标失效。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
 	bool BeginCombat();
+
+	/** 调整本局主军团的在场人数，-1 恢复地图摆放人数。沿用现有军令、领袖和时钟。 */
+	UFUNCTION(BlueprintCallable, Category = "WSF|Tactics")
+	bool SetPrimarySquadSize(int32 Count);
 
 	/** 将指定军团的成员设为所在编组的领袖。Member 从零起算，-1 表示解除当前领袖。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Tactics")
@@ -258,6 +267,7 @@ private:
 	FNotification& EnqueueNotification(ENotification Kind);
 	bool CanApplyCommand();
 	void RefreshBarriers();
+	bool SubmitMarch(FWSFSquadId SquadId, FVector2D Goal, bool bAllowAdjustment);
 	void ObserveMarches(bool bCountFrame);
 	void ObserveLeaders();
 	void AcceptTactic(FWSFSquadId Squad, EWSFScenarioTacticChange Change, const TCHAR* Message, int32 Member = INDEX_NONE);
@@ -335,6 +345,7 @@ private:
 	TMap<FWSFSquadId, EWSFLeaderState> LeaderBySquad;
 	FWSFSquadId PrimarySquad;
 	FName PrimaryTroop;
+	int32 PrimarySpawnCount = 0;
 	/** 上一次成功开局时记下的会话编号。宿主直接开新局后，旧入口只能释放自己的表现对象。 */
 	uint64 OwnedSession = 0;
 	bool bReady = false;

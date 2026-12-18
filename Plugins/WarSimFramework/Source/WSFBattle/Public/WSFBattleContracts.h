@@ -238,6 +238,10 @@ struct WSFBATTLE_API FWSFBattleInitContext
 	/** 按原始锚点检查所有军团槽位的边界净空，禁止逐兵内缩。场景障碍装配后再检查通行与重叠。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Init")
 	bool bStrictDeployment = false;
+
+	/** 持续演练可关闭交战时限。全灭、溃败和追击仍使用常规结算。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Init")
+	bool bUnlimitedCombat = false;
 };
 
 /**

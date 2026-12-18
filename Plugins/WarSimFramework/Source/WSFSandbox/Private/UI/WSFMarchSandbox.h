@@ -43,6 +43,10 @@ public:
 	void ExecuteAction(WSFMarchSandbox::EAction Action, int32 Index = INDEX_NONE);
 	bool ResolveCell(FVector2D Screen, FIntPoint& Cell);
 	void PickDestination(FVector2D Screen);
+	virtual bool InputKey(const FInputKeyEventArgs& Params) override;
+
+	/** 只显示本场最近一次点击，金色目标圈仍指向实际集结位置。 */
+	bool GetClickFeedback(FVector2f& Point, bool& bAccepted) const;
 	virtual void PlayerTick(float DeltaSeconds) override;
 	AWSFBattleScenario* GetScenario() const { return Scenario.Get(); }
 	bool ShowFlow() const { return bFlow; }
@@ -59,6 +63,20 @@ private:
 	void ResetView();
 	bool ExecuteTactic(WSFMarchSandbox::EAction Action, int32 Index, AWSFBattleScenario& Entry);
 	void RecordInput(const FString& Command, int64 InputFrame, bool bAccepted);
+
+	/** 一帧内只消费最后一次场地按下。保存按下时的坐标，防止鼠标移走改变目的地。 */
+	TOptional<FVector2D> PendingClick;
+	uint64 PendingSession = 0;
+	FVector2f ClickPosition = FVector2f::ZeroVector;
+	bool bClickAccepted = false;
+	uint64 ClickSession = 0;
+	double ClickUntil = 0.0;
+	double LastSlowFrame = 0.0;
+
+	/** 切阵失败也允许下一次点击尝试后续阵型。重开、换兵或外部切阵后丢弃上次失败位置。 */
+	int32 FailedFormation = INDEX_NONE;
+	int32 PreviousFormation = INDEX_NONE;
+	uint64 FormationSession = 0;
 
 	/** 局部提示只在下一次场景反馈前有效，蓝图触发的到达或拒绝仍可直接显示。 */
 	FString LocalFeedback;

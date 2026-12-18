@@ -37,7 +37,7 @@ bool UWSFFormationProfile::Validate(FString& OutError) const
 	return true;
 }
 
-bool UWSFFormationProfile::BuildSlots(int32 Count, int32 LeaderSlot, TArray<FVector2f>& OutSlots) const
+bool UWSFFormationProfile::BuildSlots(int32 Count, int32 LeaderSlot, TArray<FVector2f>& OutSlots, float UnitRadius) const
 {
 	FString Error;
 	const bool bHasLeader = LeaderSlot != INDEX_NONE;
@@ -48,12 +48,14 @@ bool UWSFFormationProfile::BuildSlots(int32 Count, int32 LeaderSlot, TArray<FVec
 		return false;
 	}
 
-	// 环上相邻槽位的弦长不能小于指定间距。人数增加时扩大半径，避免将任意人数挤在固定圆周上。
-	float Radius = Spacing;
-	if (Layout == EWSFSlotLayout::Ring && Followers >= 3)
-	{
-		Radius = FMath::Max(Radius, Spacing / (2.0f * WSFFloatMath::SinRad(UE_PI / Followers)));
-	}
+	// 纵队维持纵深，楔阵逐排填实，环阵每多一层增加六个位置。三种阵型的跨度都随人数平方根增长。
+	const float Clearance = bFitUnitRadius && UnitRadius > 0.0f ? UnitRadius * 2.0f + 8.0f : 0.0f;
+	const float Lateral = FMath::Max(Spacing, Clearance);
+	const float Depth = FMath::Max(RowSpacing, Clearance);
+	const int32 Files = Count <= 6 ? 1 : FMath::CeilToInt(FMath::Sqrt(0.5f * Count));
+	int32 Layer = 1;
+	int32 First = 0;
+	int32 RingCount = FMath::Min(6, Followers);
 
 	OutSlots.Reset(Count);
 	int32 Rank = 0;
@@ -71,20 +73,48 @@ bool UWSFFormationProfile::BuildSlots(int32 Count, int32 LeaderSlot, TArray<FVec
 		case EWSFSlotLayout::Ring:
 			if (bHasLeader || Followers > 1)
 			{
+				if (Rank == First + RingCount)
+				{
+					First = Rank;
+					++Layer;
+					RingCount = FMath::Min(6 * Layer, Followers - First);
+				}
+				// 相邻圈的半径差至少为指定间距。每圈均匀排满，外圈错开半个角距。
+				const float Phase = (Layer % 2 == 0 ? 0.5f : 0.0f);
 				float Sin, Cos;
-				WSFFloatMath::SinCosRad((UE_TWO_PI * Rank) / Followers, Sin, Cos);
+				WSFFloatMath::SinCosRad(UE_TWO_PI * (Rank - First + Phase) / RingCount, Sin, Cos);
+				const float Inner = bFitUnitRadius ? FMath::Max(Lateral, Depth) : Lateral;
+				const float Radius = Inner + (Layer - 1) * Lateral;
 				Slot = FVector2f(Cos, Sin) * Radius;
 			}
 			break;
 		case EWSFSlotLayout::Column:
-			Slot.X = -RowSpacing * (bHasLeader ? Rank + 1 : Rank - 0.5f * (Followers - 1));
+		{
+			// 奇数列让领袖占据首排中央，两侧对称排满。偶数列的首排少一人，避免半格错位。
+			const int32 Front = bHasLeader ? (Files - 1) / 2 * 2 : 0;
+			if (Rank < Front)
+			{
+				Slot.Y = Lateral * (Rank < Front / 2 ? Rank - Front / 2 : Rank - Front / 2 + 1);
+				break;
+			}
+			const int32 Tail = Rank - Front;
+			const int32 Row = Tail / Files;
+			const int32 Width = FMath::Min(Files, Followers - Front - Row * Files);
+			const int32 Rows = FMath::DivideAndRoundUp(Followers, Files);
+			Slot.X = -Depth * (bHasLeader ? Row + 1 : Row - 0.5f * (Rows - 1));
+			Slot.Y = Lateral * (Tail % Files - 0.5f * (Width - 1));
 			break;
+		}
 		case EWSFSlotLayout::Wedge:
 		{
-			// 第一位是楔尖，其余按左右交替沿两翼展开。领袖离任时由首名存活者补上尖端。
 			const int32 Ordinal = Rank + (bHasLeader ? 1 : 0);
-			const int32 Row = (Ordinal + 1) / 2;
-			Slot = FVector2f(-Row * RowSpacing, (Ordinal % 2 ? -Row : Row) * Spacing);
+			if (Ordinal == First + Layer)
+			{
+				First = Ordinal;
+				++Layer;
+			}
+			const int32 Width = FMath::Min(Layer, Count - First);
+			Slot = FVector2f(-(Layer - 1) * Depth, (Ordinal - First - 0.5f * (Width - 1)) * Lateral);
 			break;
 		}
 		case EWSFSlotLayout::Custom:
@@ -96,8 +126,8 @@ bool UWSFFormationProfile::BuildSlots(int32 Count, int32 LeaderSlot, TArray<FVec
 			const int32 Width = FMath::Min(Columns, Followers - Row * Columns);
 			const int32 Rows = FMath::DivideAndRoundUp(Followers, Columns);
 			const float Scale = Layout == EWSFSlotLayout::Loose ? 1.5f : 1.0f;
-			Slot.X = -RowSpacing * (bHasLeader ? Row + 1 : Row - 0.5f * (Rows - 1));
-			Slot.Y = Spacing * ((Rank % Columns) - 0.5f * (Width - 1));
+			Slot.X = -Depth * (bHasLeader ? Row + 1 : Row - 0.5f * (Rows - 1));
+			Slot.Y = Lateral * ((Rank % Columns) - 0.5f * (Width - 1));
 			Slot *= Scale;
 			break;
 		}

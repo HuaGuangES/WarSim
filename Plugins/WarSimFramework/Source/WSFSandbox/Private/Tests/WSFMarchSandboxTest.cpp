@@ -176,7 +176,9 @@ namespace WSFMarchTests
 					return false;
 				}
 			}
-			else if (Lab.Members()[0].Position.X > Gate.Center.X && Lab.Members().Last().Position.X < Gate.Center.X)
+			// 转向后最后一名编制成员不一定在队尾，必须按实际位置判定队伍分居门两侧。
+			else if (Lab.Members().ContainsByPredicate([&](const auto& M) { return M.Position.X > Gate.Center.X; })
+				&& Lab.Members().ContainsByPredicate([&](const auto& M) { return M.Position.X < Gate.Center.X; }))
 			{
 				bSplit = Lab.ToggleGate(0);
 				break;

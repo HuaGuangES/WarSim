@@ -240,7 +240,7 @@ struct WSFBATTLE_API FWSFSquadRuntime
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	bool bVisibleToEnemy = true;
 
-	/** 入场编制人数，作为士气损失归一化的基数。 */
+	/** 累计入场人数，含原编制与后续增援。减员不扣减，供士气归一化与战后伤亡统计。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	int32 InitialCount = 0;
 
@@ -267,6 +267,23 @@ struct WSFBATTLE_API FWSFSquadRuntime
 	/** 普通攻击可获得克制加成的目标类别。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	FGameplayTagContainer CounterBonusTargets;
+
+	/** 军团建立即锁定新兵的基础数值。增援不复制伤员的体力、冷却、硬直或个人能力修饰。 */
+	struct FSoldierDefaults
+	{
+		float Radius = 0.0f;
+		float Mass = 0.0f;
+		float BraceMultiplier = 0.0f;
+		float ChargeMultiplier = 0.0f;
+		float MoveSpeed = 0.0f;
+		float MaxHealth = 0.0f;
+		float AttackDamage = 0.0f;
+		float Armor = 0.0f;
+		float AttackRange = 0.0f;
+		float AttackInterval = 0.0f;
+		bool bCarriesTorch = false;
+	};
+	FSoldierDefaults SoldierDefaults;
 
 	/** 同兵种共享固有能力。临时授权只为实际发生变化的成员分配副本。 */
 	FWSFCapabilitySet BaseCapabilities;
@@ -559,8 +576,8 @@ public:
 	/** 环境准备或布阵时移动军团，整队通过部署校验后才提交。 */
 	bool SetSquadDeploymentPosition(FWSFSquadId SquadId, FVector2f NewWorldPos2D);
 
-	/** 布阵与交战均可整队移动。校验全队落点后才替换旧令，交战时到位即交还自主决策。 */
-	bool RequestSquadMarch(FWSFSquadId Id, FVector2f Goal, FString* OutFailReason = nullptr);
+	/** 布阵与交战均可整队移动。默认精确校验全队落点。显式允许调整时才就近集结，交战到位后交还自主决策。 */
+	bool RequestSquadMarch(FWSFSquadId Id, FVector2f Goal, FString* OutFailReason = nullptr, bool bAllowAdjustment = false);
 
 	/** 布阵时保留到达快照，战时到达快照仅保留到下一步。返回值仅供即时读取，重新下令、换阵或切换阶段后需重新查询。 */
 	const FWSFSquadMarch* GetSquadMarch(FWSFSquadId Id) const;
@@ -644,6 +661,12 @@ public:
 	/** 按快照追加军团，失败时返回无效句柄。 */
 	FWSFSquadId SpawnSquad(const FWSFSquadSpawnSnapshot& Snapshot, const FWSFTroopTableRow& TroopRow);
 
+	/**
+	 * 在两个逻辑步之间调整原军团的在场人数。正数从队员身边增援，负数从编制末尾依次结算无击杀归属的阵亡。
+	 * 保留现任领袖和至少一名在场成员。整批增援需通过阵型、行军目标及入场净空检查，失败时不消耗随机数。
+	 */
+	bool ChangeSquadStrength(FWSFSquadId Id, int32 Delta, FString& OutError);
+
 	/** 在圆形区域施加地表元素，持续时间以环境更新步数计。 */
 	void ApplySurfaceElementCircle(FVector2f Center2D, float Radius, EWSFBuiltinElementType Element, int32 DurationTicks,
 		FGameplayTag SourceTag = FGameplayTag());
@@ -681,7 +704,7 @@ public:
 	/** 读取正式交战用时（秒），不含布阵与追击。 */
 	float GetElapsedCombatSeconds() const { return static_cast<float>(ElapsedCombatSeconds); }
 
-	/** 交战与追击分别返回本阶段剩余秒数，结算后返回零。 */
+	/** 交战与追击分别返回本阶段剩余秒数，不限时返回 -1，结算后返回零。 */
 	float GetRemainingCombatSeconds() const;
 
 	/** 只读访问当前高度场，不触发地形刷新。 */
@@ -858,7 +881,8 @@ public:
 	/** 只在逻辑步之间交接。Member 为原编制下标，INDEX_NONE 主动解除领袖。 */
 	bool SetGroupLeader(FWSFSquadId Squad, int32 Member);
 	bool SetGroupHero(FWSFSquadId Squad, FWSFHeroId Hero);
-	bool SetSquadLayout(FWSFSquadId Squad, UWSFFormationProfile* Formation);
+	/** 校验新阵型和原军令，失败时保留原槽位、路线和行为状态。 */
+	bool SetSquadLayout(FWSFSquadId Squad, UWSFFormationProfile* Formation, FString* OutError = nullptr);
 	UWSFBehaviorProfile* GetSquadBehavior(FWSFSquadId Squad) const;
 	UWSFFormationProfile* GetSquadLayout(FWSFSquadId Squad) const;
 
@@ -892,6 +916,11 @@ private:
 		TArray<FTacticalSquad> Members;
 		int32 Leader = INDEX_NONE;
 		float Heading = 0.0f;
+
+		/** 累积可见转角后才重排，消除领袖细微转向造成的反复换位。停转时再按最终朝向匹配。 */
+		float LastSlotHeading = 0.0f;
+		bool bMatchSlots = false;
+		bool bTurning = false;
 		float SeparationDistance = 0.0f;
 		float RegroupDistance = 0.0f;
 		float GuardRadius = 0.0f;
@@ -986,11 +1015,20 @@ private:
 	int32 FindTacticalSquad(FWSFSquadId Id) const;
 	const FTacticalSquad* FindGroupMember(FWSFSquadId Id) const;
 	const FWSFCapabilitySet& UnitCapabilities(int32 Index) const;
-	bool ApplyGroup(FTacticalGroup Candidate, int32 GroupIndex, FString& OutError);
+	bool ApplyGroup(FTacticalGroup Candidate, int32 GroupIndex, FString& OutError, bool bChangeLayout = false);
+	bool BuildGroupSlots(const FTacticalGroup& Candidate, TArray<TArray<FVector2f>>& Pending, FString& OutError,
+		int32 ReinforcedSquad = INDEX_NONE, int32 ExtraCount = 0, bool bRefit = false) const;
 	/** 不为每名士兵常驻一张寻路网格。直达受阻时共享一次搜索的工作区，仅保留下一路点。 */
 	FWSFTacticalPathfinder25D FollowPlanner;
 	FWSFTacticalRoute25D FollowRoute;
 	void RebuildTacticalSlots(FWSFSquadRuntime& Squad);
+	/** 正式槽号始终由阵型维护。这里只为受阻成员生成本步的局部归队目标。 */
+	void ResolveBlockedSlots(const FWSFSquadRuntime& Squad, const FTacticalGroup& Group, FVector2f Center,
+		float Cos, float Sin, float Scale, const FWSFMovementBodySpec& Body, bool bAutonomous);
+	void MatchTacticalSlots(FWSFSquadRuntime& Squad, int32 Leader, FVector2f Center,
+		float Cos, float Sin, FWSFSquadMarch* March);
+	/** 按本帧圆盘净空分流，返回是否已允许整队恢复正式槽位。 */
+	bool UpdateMarchPassage(FWSFSquadMarch& March, const FWSFMovementBodySpec& Body);
 	FVector2f FollowWaypoint(int32 Unit, FVector2f Goal, FVector2f Fallback, float Contact = 0.0f);
 	void UpdateTacticalOrders(float FixedDt, bool bCombat, TArrayView<FWSFSquadMarch> Marches = {});
 	void EvaluateTactics(int32 Index, const FTacticalSquad& Member, const FTacticalGroup& Group, bool bCombat);
@@ -1039,6 +1077,10 @@ private:
 	void ResolveReactionEvents();
 
 	/** 向单位及所在军团结算环境伤害与士气损失。 */
+	/** 初次部署、整队召唤和原队补员共用的入场初始化。槽号只在存活成员之间连续。 */
+	void SpawnSoldier(int32 SquadIndex, int32 Slot, FVector2f Position);
+	bool FindReinforcementPositions(const FWSFSquadRuntime& Squad, int32 Count, TArray<FVector2f>& Positions);
+	void ResolveUnitDeath(int32 UnitIdx, float MoraleShockMult);
 	void ApplyEnvironmentImpact(int32 UnitIdx, float Damage, float MoraleLoss);
 
 	/** 复用未变化的光照缓存，更新双方对军团和武将的可见性。 */
@@ -1067,7 +1109,10 @@ private:
 
 	/** 新目标严格校验整队终点。通行变化导致的重规划仍保留旧令，直至阻挡解除或调用者取消。 */
 	bool BuildSquadMarch(const FWSFSquadRuntime& Squad, FVector2f Goal, FWSFSquadMarch& March,
-		bool bCheckGoal, FString* OutFailReason = nullptr) const;
+		bool bCheckGoal, FString* OutFailReason = nullptr, float SlotScale = 1.0f) const;
+
+	/** 就近调整单军团的临时集结位置。多军团保持共享锚点，由原校验统一裁决。 */
+	float AdjustMarchGoal(const FWSFSquadRuntime& Squad, FVector2f& Goal) const;
 
 	/** 合并同帧地形和水文修改，只在输入有变时重建屏障与代价。 */
 	void PrepareMarchNavigation();
@@ -1217,6 +1262,13 @@ private:
 		/** 右侧阵营面向左侧目标的流场。 */
 		FWSFFlowField25D ToLeft;
 
+		/** 周期刷新只重算种子变化的一侧。任一通行条件变化都必须使双向缓存失效。 */
+		TArray<FIntPoint> RightSeeds;
+		TArray<FIntPoint> LeftSeeds;
+		uint64 GeometryRevision = MAX_uint64;
+		uint64 HazardRevision = MAX_uint64;
+		uint64 PaletteRevision = MAX_uint64;
+
 		/** 根据出发阵营选取行军方向。 */
 		const FWSFFlowField25D& Flow(bool bLeft) const { return bLeft ? ToRight : ToLeft; }
 	};
@@ -1256,6 +1308,9 @@ private:
 
 	/** 正式交战用时（秒）。双精度累积避免默认 30 Hz 下第 2700 步仍未达到 90 秒。 */
 	double ElapsedCombatSeconds = 0.0;
+
+	/** 仅当前场次免除交战倒计时。 */
+	bool bUnlimitedCombat = false;
 
 	/** 追击阶段单独累计的用时（秒）。 */
 	double PursuitElapsedSeconds = 0.0;

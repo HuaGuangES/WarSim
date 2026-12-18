@@ -44,11 +44,16 @@ public:
 	const TArray<FWSFMarchMember>& GetMembers() const { return Members; }
 	const FWSFFlowField25D& GetFlow() const { return Directions; }
 	FVector2f GetGoal() const { return Goal; }
+	bool IsCompact() const { return SlotScale < 1.0f; }
 
 private:
 	friend class FWSFBattleSimulation;
 	FWSFSquadId SquadId;
 	FVector2f Goal = FVector2f::ZeroVector;
+	/** 只收紧本次行军的终点。抵达后恢复原编队，不能污染兵种或阵型配置。 */
+	float SlotScale = 1.0f;
+	/** 受阻期间按成员路线通行。队尾脱离瓶颈后只重排一次，换令或重建路线时重新判断。 */
+	bool bPassing = false;
 	FWSFFlowField25D Directions;
 	FWSFTacticalPathfinder25D Pathfinder;
 	TArray<FWSFMarchMember> Members;

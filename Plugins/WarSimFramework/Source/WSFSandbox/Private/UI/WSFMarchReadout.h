@@ -22,13 +22,13 @@ namespace WSFMarchSandbox
 		const TCHAR* Name;
 	};
 
-	/** 调整人数从开局编制算起，伤亡和撤离不能悄悄改变下一局的对照条件。 */
-	inline int32 InitialMemberCount(const AWSFBattleScenario& Scene)
+	/** 按钮、操作记录与增减差额统一使用当前在场人数，不把已阵亡和撤离的成员算入。 */
+	inline int32 ActiveMemberCount(const AWSFBattleScenario& Scene)
 	{
 		const auto Id = Scene.GetPrimarySquad();
 		const auto& Squads = Scene.GetBattle()->GetSimulation().GetSquads();
 		const auto* Squad = Squads.FindByPredicate([Id](const auto& Item) { return Item.SquadId == Id; });
-		return Squad ? Squad->InitialCount : 0;
+		return Squad ? Squad->AliveCount : 0;
 	}
 
 	inline TConstArrayView<FCapability> CombatCapabilities()

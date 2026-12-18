@@ -121,6 +121,18 @@ public:
 		const FWSFTacticalPathParams& Params,
 		FWSFTacticalRoute25D& OutRoute);
 
+	/** 同一通行规格的一批端点。结果由调用方持有，仅在同步规划期间写入。 */
+	struct FRouteRequest
+	{
+		FVector2f Start;
+		FVector2f Goal;
+		FWSFTacticalRoute25D& Route;
+	};
+
+	/** 共享本批次的地表代价和有向格边净空，每个成员仍独立选择最小代价路径。 */
+	void PlanRoutes(const FWSFBattleField25D& Field, const FWSFObstacleField25D& Obstacles,
+		const FWSFTacticalPathParams& Params, TConstArrayView<FRouteRequest> Requests);
+
 	EWSFEscapeOutcome PlanEscapeFromShape(
 		const FWSFBattleField25D& Field,
 		const FWSFObstacleField25D& CurrentObstacles,
@@ -195,6 +207,13 @@ private:
 	TArray<int32> OpenHeapCells;
 
 private:
+	/** 低八位记录已测方向，高八位记录对应方向是否可通行。单次寻路不分配。 */
+	TArray<uint16> CorridorMasks;
+
+	bool PlanRouteInternal(const FWSFBattleField25D& Field, const FWSFObstacleField25D& ObstacleField,
+		FVector2f Start2D, FVector2f Goal2D, const FWSFTacticalPathParams& Params,
+		FWSFTacticalRoute25D& OutRoute, float& MinPositiveMultiplier, bool bBatch);
+
 	const TArray<uint8>& GetOrBuildClearanceMap(
 		const FWSFBattleField25D& Field,
 		const FWSFObstacleField25D& ObstacleField,

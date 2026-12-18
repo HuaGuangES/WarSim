@@ -54,9 +54,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Formation", meta = (ClampMin = "1"))
 	float Spacing = 210.0f;
 
-	/** 前后排间距，纵队按此值向后延展，单位厘米。 */
+	/** 纵向排距，启用体径适配的环阵用作中心留空半径，单位厘米。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Formation", meta = (ClampMin = "1"))
 	float RowSpacing = 210.0f;
+
+	/** 启用后自动阵型至少保留一个体径和 8 厘米余隙。自定义槽位仍严格使用作者坐标。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Formation")
+	bool bFitUnitRadius = false;
 
 	/** 横阵与散阵每排最多容纳的人数，末排居中。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Formation", meta = (ClampMin = "1"))
@@ -70,14 +74,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Formation", meta = (ClampMin = "0.1"))
 	float TurnRate = 5.0f;
 
-	/** 允许通道内暂时收拢。出口恢复原有槽号，无需重新分配编制。 */
+	/** 允许受阻时沿成员路线收拢通行。出口按当前位置重新匹配常规阵型，自定义阵型保留指定槽号。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Formation")
 	bool bCompressAtObstacles = true;
 
 	bool Validate(FString& OutError) const;
 
 	/** 仅在部署、换阵、领袖交接或减员时生成。输出按存活顺序排列，可用于静态预览。 */
-	bool BuildSlots(int32 Count, int32 LeaderSlot, TArray<FVector2f>& OutSlots) const;
+	bool BuildSlots(int32 Count, int32 LeaderSlot, TArray<FVector2f>& OutSlots, float UnitRadius = 0.0f) const;
 };
 
 /** 一个军团占据一处上层槽位。实际领袖所在军团以领袖为原点，其他军团使用 Offset。 */

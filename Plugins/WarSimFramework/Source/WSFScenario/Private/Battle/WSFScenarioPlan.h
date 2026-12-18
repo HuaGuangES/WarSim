@@ -42,6 +42,9 @@ struct FWSFScenarioPlan
 
 	/** 只有关卡摆放能确定主军团是否入组，供预检判断其全部候选兵种是否都需要行为资产。 */
 	bool bPrimaryGrouped = false;
+
+	/** 主军团在地图中原本的摆放人数，独立于本次启动选项。 */
+	int32 PrimarySpawnCount = 0;
 	TArray<FBarrier> Walls;
 	TArray<FWSFScenarioGateState> Gates;
 	TArray<FWSFObstacleId> GateHandles;

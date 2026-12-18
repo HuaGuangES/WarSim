@@ -71,7 +71,6 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 	const float LowToHighAccPenalty = ActiveRuleConfig ? ActiveRuleConfig->LowToHighAccuracyPenalty : 0.25f;
 	const float FlankShockMult = ActiveRuleConfig ? ActiveRuleConfig->FlankMoraleShockMultiplier : 1.5f;
 	const float RearShockMult = ActiveRuleConfig ? ActiveRuleConfig->RearMoraleShockMultiplier : 2.2f;
-	const float HeroFallenShock = ActiveRuleConfig ? ActiveRuleConfig->HeroFallenArmyMoraleShock : 24.0f;
 	const float SurroundStaggerMax = ActiveRuleConfig ? ActiveRuleConfig->SurroundStaggerVulnerabilityMax : 1.75f;
 	const float DownwindArcBonus = ActiveRuleConfig ? ActiveRuleConfig->DownwindArcRangeBonus : 0.15f;
 
@@ -100,7 +99,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 	};
 
 	auto ApplyCombatDamageToUnit =
-		[this, FlankShockMult, RearShockMult, HeroFallenShock, SurroundStaggerMax, &GrantCombatRage](
+		[this, FlankShockMult, RearShockMult, SurroundStaggerMax, &GrantCombatRage](
 		int32 AttackerIdx,
 		FWSFFactionId AttackerFaction,
 		FVector2f AttackSourcePos,
@@ -208,37 +207,13 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 
 		if (Units.Health[TargetIdx] <= 0.0f)
 		{
-			Units.Health[TargetIdx] = 0.0f;
-			Units.bAlive[TargetIdx] = 0;
-			Units.Vel2D[TargetIdx] = FVector2f::ZeroVector;
-			Units.AnimState[TargetIdx] = EWSFUnitAnimState::Dead;
-			Units.LastTargetUnitIndex[TargetIdx] = INDEX_NONE;
-
+			ResolveUnitDeath(TargetIdx, MoraleShockMult);
 			if (bEnemyHit && AttackerIdx != INDEX_NONE)
 			{
 				const int32 AttackerSqIdx = Units.SquadIndex[AttackerIdx];
 				if (Squads.IsValidIndex(AttackerSqIdx))
 				{
 					Squads[AttackerSqIdx].KillCount += 1;
-				}
-			}
-
-			if (Squads.IsValidIndex(TargetSqIdx))
-			{
-				const float InvInitialSize = 1.0f / static_cast<float>(FMath::Max(10, Squads[TargetSqIdx].InitialCount));
-				Squads[TargetSqIdx].AliveCount = FMath::Max(0, Squads[TargetSqIdx].AliveCount - 1);
-				Squads[TargetSqIdx].CurrentMorale = FMath::Max(
-					0.0f, Squads[TargetSqIdx].CurrentMorale - 58.0f * MoraleShockMult * InvInitialSize);
-			}
-			else if (Units.bIsHero[TargetIdx] != 0)
-			{
-				const FWSFFactionId FallenFaction = Units.FactionId[TargetIdx];
-				for (FWSFSquadRuntime& AlliedSquad : Squads)
-				{
-					if (AlliedSquad.FactionId == FallenFaction && AlliedSquad.AliveCount > 0)
-					{
-						AlliedSquad.CurrentMorale = FMath::Max(0.0f, AlliedSquad.CurrentMorale - HeroFallenShock);
-					}
 				}
 			}
 		}

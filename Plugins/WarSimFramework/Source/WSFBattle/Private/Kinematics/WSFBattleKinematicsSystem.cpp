@@ -1,5 +1,6 @@
 // Copyright WarSim Team. All Rights Reserved.
 
+#include "Algo/Compare.h"
 #include "Simulation/WSFBattleSimulation.h"
 
 #include "Determinism/WSFFloatDeterminism.h"
@@ -297,8 +298,24 @@ void FWSFBattleSimulation::RebuildSideFlowFields()
 		Params.MaxClimbHeightDelta = Group.MaxClimb;
 		Params.ObstacleProbeRadius = Group.Radius;
 		Params.ObstacleField = &ObstacleField;
-		Group.ToRight.GenerateFlowField(BattleField, RightSideGoals, Params);
-		Group.ToLeft.GenerateFlowField(BattleField, LeftSideGoals, Params);
+		const uint64 Geometry = ObstacleField.GetGeometryRevision();
+		const uint64 Hazard = EnvironmentSimulator.GetHazardCostRevision();
+		const bool bInvalidate = bFlowFieldsDirty || Group.GeometryRevision != Geometry
+			|| Group.HazardRevision != Hazard || Group.PaletteRevision != PaletteRevision;
+		auto Refresh = [&](auto& Flow, auto& Seeds, const auto& Goals)
+		{
+			if (bInvalidate || Seeds.Num() != Goals.Num() || !Algo::Compare(Seeds, Goals))
+			{
+				Flow.GenerateFlowField(BattleField, Goals, Params);
+				Seeds.Reset(Goals.Num());
+				Seeds.Append(Goals);
+			}
+		};
+		Refresh(Group.ToRight, Group.RightSeeds, RightSideGoals);
+		Refresh(Group.ToLeft, Group.LeftSeeds, LeftSideGoals);
+		Group.GeometryRevision = Geometry;
+		Group.HazardRevision = Hazard;
+		Group.PaletteRevision = PaletteRevision;
 	}
 }
 

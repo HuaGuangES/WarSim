@@ -167,6 +167,32 @@ void AWSFMarchSandboxHUD::DrawField(const WSFMarchSandbox::FReadout& Lab, bool b
 		Ring(Goal, Field.CellSize * 0.4f, Gold);
 	}
 
+	// 点击位置与最终落点分开绘制。拒绝时保留旧军令，叉号确保不依赖颜色也能辨认。
+	FVector2f Click;
+	bool bAccepted;
+	const auto* Controller = Cast<AWSFMarchSandboxController>(PlayerOwner);
+	if (Controller && Controller->GetClickFeedback(Click, bAccepted))
+	{
+		const FVector2D Center = Screen(Click);
+		if (bAccepted)
+		{
+			Ring(Click, Field.CellSize * 0.8f, Jade);
+			if (View.March && !Click.Equals(View.March->GetGoal()))
+			{
+				Line(Center, Screen(View.March->GetGoal()), Jade, 2);
+			}
+		}
+		else
+		{
+			for (float Sign : {-1.0f, 1.0f})
+			{
+				const FVector2D Arm(10 * Scale, Sign * 10 * Scale);
+				Line(Center - Arm, Center + Arm, Ink, 5);
+				Line(Center - Arm, Center + Arm, Coral, 3);
+			}
+		}
+	}
+
 	if (Lab.Tactics.Profile)
 	{
 		DrawTactics(Lab);
@@ -364,7 +390,7 @@ void AWSFMarchSandboxHUD::DrawInspector(const WSFMarchSandbox::FReadout& Lab)
 		Label(Caption, Left + (X + Span * 0.5f) * U, 111 * U, 14 * U, Muted, true, (Span - 3) * U);
 	};
 	const int32 Count = Team.Squad ? Team.Squad->MemberUnitIndices.Num() : 0;
-	// 换编制或重开后，旧页码及所指成员均属于上一局。
+	// 同局增援和阵亡保留原编制编号及当前页，只有重开才返回首页。
 	if (MemberSession != Lab.Battle.GetSessionRevision())
 	{
 		MemberSession = Lab.Battle.GetSessionRevision();
@@ -482,9 +508,9 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 	DrawRect(Jade, 24 * U, 15 * U, 4 * U, 23 * U);
 	Label(Preset.Title.IsEmpty() ? TEXT("行军实验") : Preset.Title.ToString(), 42 * U, 26 * U, 22 * U, Paper, false, 151 * U);
 
-	// 人数和兵种分开调整。中间的数字恢复关卡原始编制，所有操作复用参数重开的校验入口。
+	// 人数按钮只改变本局在场人数，点中间的数字可通过同一增援或阵亡流程恢复摆放人数。
 	using WSFMarchSandbox::EAction;
-	const int32 Roster = WSFMarchSandbox::InitialMemberCount(Scene);
+	const int32 Roster = WSFMarchSandbox::ActiveMemberCount(Scene);
 	auto SizeButton = [&](EAction Action, float X, float Width, const FString& Title, FLinearColor Tint)
 	{
 		const FName Id(*FString::FromInt(1 + static_cast<int32>(Action)));
@@ -656,7 +682,7 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 			Lab.SlopeDegrees(Field.CellToWorldCenter(Cell.X, Cell.Y)), *Cost, bFlow ? *Legend : TEXT("右键移动    滚轮缩放    金圈 推挤"));
 	}
 	Label(TEXT("WASD 平移    ·    ") + Hint, 24 * U, Top + 21 * U, 15 * U, Muted, false, W - 270 * U);
-	Label(TEXT("改人数、兵种或参数会重开"), W - 226 * U, Top + 21 * U, 15 * U, Muted);
+	Label(TEXT("调人数保留战局，换兵种重开"), W - 226 * U, Top + 21 * U, 15 * U, Muted);
 
 	const auto& Gates = Scene.GetGates();
 	const int32 QuickGates = bDeployment ? FMath::Min(Gates.Num(), 9) : 0;

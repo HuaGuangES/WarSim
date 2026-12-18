@@ -71,6 +71,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 	Context.RandomSeed = Preset->RandomSeed;
 	// 关卡的摆放坐标即部署契约，不能通过裁剪士兵位置来掩盖越界或重叠。
 	Context.bStrictDeployment = true;
+	Context.bUnlimitedCombat = Preset->bUnlimitedCombat;
 	Context.Environment = Preset->Environment;
 	Context.RuleConfigOverride = Preset->Rules;
 	Context.TerrainPalette = Preset->FieldAsset->Palette;
@@ -138,6 +139,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		Error = TEXT("未放置军团起点");
 		return false;
 	}
+	Plan.PrimarySpawnCount = Spawns[0]->Count;
 	Plan.bPrimaryGrouped = GroupedSquads.Contains(Spawns[0]->SquadNumber);
 	const FName Primary = Settings.TroopRow.IsNone() ? Spawns[0]->TroopRow : Settings.TroopRow;
 	if (!Settings.TroopRow.IsNone() && !Preset->TroopChoices.IsEmpty() && !Preset->TroopChoices.Contains(Primary))

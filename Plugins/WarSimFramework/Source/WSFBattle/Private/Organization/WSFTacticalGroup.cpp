@@ -123,7 +123,132 @@ bool FWSFBattleSimulation::ConfigureGroup(const UWSFGroupDefinition& Definition,
 	return ApplyGroup(MoveTemp(Candidate), INDEX_NONE, OutError);
 }
 
-bool FWSFBattleSimulation::ApplyGroup(FTacticalGroup Candidate, int32 GroupIndex, FString& OutError)
+bool FWSFBattleSimulation::BuildGroupSlots(const FTacticalGroup& Candidate, TArray<TArray<FVector2f>>& Pending,
+	FString& OutError, int32 ReinforcedSquad, int32 ExtraCount, bool bRefit) const
+{
+	const int32 Leader = Candidate.Leader;
+	const bool bActiveLeader = Units.bAlive.IsValidIndex(Leader) && Units.bAlive[Leader];
+
+	// 军令可能下给编组中的另一军团。先按受令军团的朝向和偏移反推领袖落点，
+	// 补员或变阵时再用各军团自己的体型检查终点，避免只验证直接受令的那一队。
+	TOptional<FVector2f> GroupGoal;
+	float GroupSin = 0.0f;
+	float GroupCos = 1.0f;
+	if (bActiveLeader)
+	{
+		for (const auto& Member : Candidate.Members)
+		{
+			const auto& Owner = Squads[Member.Index];
+			if (const auto* Order = GetSquadMarch(Owner.SquadId))
+			{
+				WSFFloatMath::SinCosRad(Owner.FacingRad, GroupSin, GroupCos);
+				GroupGoal = Member.Index == Units.SquadIndex[Leader] ? Order->GetGoal()
+					: Order->GetGoal() - WSFBattleSimInternal::RotateVector2D(Member.Offset, GroupCos, GroupSin);
+				break;
+			}
+		}
+	}
+
+	// 将各军团圆盘投影到同一领袖坐标系，统一检查内外两层槽位。领袖是普通成员时只计一次。
+	struct FDisc
+	{
+		FVector2f Pos;
+		float Radius;
+	};
+	TArray<FDisc> Discs;
+	float MaxRadius = 0.0f;
+	if (bActiveLeader && Units.bIsHero[Leader])
+	{
+		MaxRadius = Units.Radius[Leader];
+		Discs.Add({FVector2f::ZeroVector, MaxRadius});
+	}
+	for (const auto& Member : Candidate.Members)
+	{
+		const auto& Squad = Squads[Member.Index];
+		int32 Alive = 0;
+		int32 LeaderSlot = INDEX_NONE;
+		for (int32 Unit : Squad.MemberUnitIndices)
+		{
+			if (Units.bAlive[Unit])
+			{
+				if (Leader == Unit)
+				{
+					LeaderSlot = Alive;
+				}
+				++Alive;
+			}
+		}
+		// 增援只在编制末尾追加，原领袖的存活槽号不变。先用候选人数试排，不修改任何单位。
+		if (Member.Index == ReinforcedSquad)
+		{
+			Alive += ExtraCount;
+		}
+		auto& Slots = Pending.AddDefaulted_GetRef();
+		if (Alive == 0)
+		{
+			continue;
+		}
+		const float Radius = Units.Radius[Squad.MemberUnitIndices[0]];
+		if (!Member.Formation->BuildSlots(Alive, LeaderSlot, Slots, Radius)
+			|| (!bActiveLeader && HasSlotOverlap(Slots, Radius)))
+		{
+			OutError = FString::Printf(TEXT("军团 %d 缺少合法槽位或阵型间距不足"), Squad.SquadId.Value);
+			return false;
+		}
+
+		TOptional<FVector2f> Goal = GroupGoal;
+		float Sin = GroupSin;
+		float Cos = GroupCos;
+		if (!bActiveLeader)
+		{
+			if (const auto* Order = GetSquadMarch(Squad.SquadId))
+			{
+				Goal = Order->GetGoal();
+				WSFFloatMath::SinCosRad(Squad.FacingRad, Sin, Cos);
+			}
+		}
+		FWSFNavTerrainCostProfile Costs;
+		const auto Body = GetSquadMovementBody(Squad.SquadId, Costs);
+		MaxRadius = FMath::Max(MaxRadius, Radius);
+		for (const FVector2f& Slot : Slots)
+		{
+			const FVector2f Position = bActiveLeader && LeaderSlot == INDEX_NONE ? Member.Offset + Slot : Slot;
+			if (bActiveLeader)
+			{
+				if (Position.ContainsNaN())
+				{
+					OutError = TEXT("上层阵型偏移超出范围");
+					return false;
+				}
+				Discs.Add({Position, Radius});
+			}
+			if (!bRefit && Goal.IsSet() && !ObstacleField.IsFree(BattleField, *Goal
+				+ WSFBattleSimInternal::RotateVector2D(Position, Cos, Sin), Body))
+			{
+				OutError = TEXT("原行军目标无法容纳新阵型，请先更改目标");
+				return false;
+			}
+		}
+	}
+	Discs.Sort([](const FDisc& A, const FDisc& B) { return A.Pos.X < B.Pos.X; });
+	for (int32 I = 0; I < Discs.Num(); ++I)
+	{
+		const auto& A = Discs[I];
+		for (int32 J = I + 1; J < Discs.Num() && Discs[J].Pos.X - A.Pos.X < A.Radius + MaxRadius; ++J)
+		{
+			const auto& B = Discs[J];
+			if (FVector2f::DistSquared(A.Pos, B.Pos) < FMath::Square(A.Radius + B.Radius - KINDA_SMALL_NUMBER))
+			{
+				OutError = TEXT("战术编组的槽位相交，请检查领袖留空、军团偏移和成员间距");
+				return false;
+			}
+		}
+	}
+
+	return true;
+}
+
+bool FWSFBattleSimulation::ApplyGroup(FTacticalGroup Candidate, int32 GroupIndex, FString& OutError, bool bChangeLayout)
 {
 	const int32 Leader = Candidate.Leader;
 	const bool bActiveLeader = Units.bAlive.IsValidIndex(Leader) && Units.bAlive[Leader];
@@ -153,85 +278,30 @@ bool FWSFBattleSimulation::ApplyGroup(FTacticalGroup Candidate, int32 GroupIndex
 		}
 	}
 
-	// 将各军团圆盘投影到同一领袖坐标系，统一检查内外两层槽位。领袖是普通成员时只计一次。
-	struct FDisc
-	{
-		FVector2f Pos;
-		float Radius;
-	};
-	TArray<FDisc> Discs;
-	float MaxRadius = 0.0f;
-	if (bActiveLeader && Units.bIsHero[Leader])
-	{
-		MaxRadius = Units.Radius[Leader];
-		Discs.Add({FVector2f::ZeroVector, MaxRadius});
-	}
 	TArray<TArray<FVector2f>> Pending;
-	for (const auto& Member : Candidate.Members)
+	const bool bRefit = bChangeLayout && Candidate.Members.Num() == 1;
+	if (!BuildGroupSlots(Candidate, Pending, OutError, INDEX_NONE, 0, bRefit))
 	{
-		const auto& Squad = Squads[Member.Index];
-		int32 Alive = 0;
-		int32 LeaderSlot = INDEX_NONE;
-		for (int32 Unit : Squad.MemberUnitIndices)
-		{
-			if (Units.bAlive[Unit])
-			{
-				if (Leader == Unit)
-				{
-					LeaderSlot = Alive;
-				}
-				++Alive;
-			}
-		}
-		auto& Slots = Pending.AddDefaulted_GetRef();
-		if (Alive == 0)
-		{
-			continue;
-		}
-		const float Radius = Units.Radius[Squad.MemberUnitIndices[0]];
-		if (!Member.Formation->BuildSlots(Alive, LeaderSlot, Slots)
-			|| (!bActiveLeader && HasSlotOverlap(Slots, Radius)))
-		{
-			OutError = FString::Printf(TEXT("军团 %d 缺少合法槽位或阵型间距不足"), Squad.SquadId.Value);
-			return false;
-		}
-
-		const auto* March = GetSquadMarch(Squad.SquadId);
-		FWSFNavTerrainCostProfile Costs;
-		const auto Body = GetSquadMovementBody(Squad.SquadId, Costs);
-		float Sin, Cos;
-		WSFFloatMath::SinCosRad(Squad.FacingRad, Sin, Cos);
-		MaxRadius = FMath::Max(MaxRadius, Radius);
-		for (const FVector2f& Slot : Slots)
-		{
-			if (bActiveLeader)
-			{
-				const FVector2f Position = LeaderSlot != INDEX_NONE ? Slot : Member.Offset + Slot;
-				if (Position.ContainsNaN())
-				{
-					OutError = TEXT("上层阵型偏移超出范围");
-					return false;
-				}
-				Discs.Add({Position, Radius});
-			}
-			if (March && !ObstacleField.IsFree(BattleField, March->GetGoal()
-				+ WSFBattleSimInternal::RotateVector2D(Slot, Cos, Sin), Body))
-			{
-				OutError = TEXT("原行军目标无法容纳新阵型，请先更改目标");
-				return false;
-			}
-		}
+		return false;
 	}
-	Discs.Sort([](const FDisc& A, const FDisc& B) { return A.Pos.X < B.Pos.X; });
-	for (int32 I = 0; I < Discs.Num(); ++I)
+
+	// 单军团切阵也允许和交互改令相同的就近集结。先用候选阵型试算，失败时不替换原军令。
+	FWSFSquadMarch* Active = nullptr;
+	FWSFSquadMarch Replacement;
+	if (bRefit)
 	{
-		const auto& A = Discs[I];
-		for (int32 J = I + 1; J < Discs.Num() && Discs[J].Pos.X - A.Pos.X < A.Radius + MaxRadius; ++J)
+		const auto& Squad = Squads[Candidate.Members[0].Index];
+		Active = MarchOrders.FindByPredicate([&](const auto& Order) { return Order.SquadId == Squad.SquadId; });
+		if (Active)
 		{
-			const auto& B = Discs[J];
-			if (FVector2f::DistSquared(A.Pos, B.Pos) < FMath::Square(A.Radius + B.Radius - KINDA_SMALL_NUMBER))
+			PrepareMarchNavigation();
+			auto Preview = Squad;
+			Preview.LocalSlotOffsets = Pending[0];
+			++Preview.DeploymentRevision;
+			FVector2f Goal = Active->Goal;
+			const float Scale = AdjustMarchGoal(Preview, Goal);
+			if (!BuildSquadMarch(Preview, Goal, Replacement, true, &OutError, Scale))
 			{
-				OutError = TEXT("战术编组的槽位相交，请检查领袖留空、军团偏移和成员间距");
 				return false;
 			}
 		}
@@ -244,6 +314,9 @@ bool FWSFBattleSimulation::ApplyGroup(FTacticalGroup Candidate, int32 GroupIndex
 	}
 	FTacticalGroup& Group = TacticalGroups[GroupIndex];
 	Group = MoveTemp(Candidate);
+	Group.LastSlotHeading = Group.Heading;
+	Group.bTurning = false;
+	Group.bMatchSlots = bChangeLayout;
 	TacticalUnits.SetNum(Units.NumUnits);
 	for (int32 I = 0; I < Group.Members.Num(); ++I)
 	{
@@ -260,9 +333,18 @@ bool FWSFBattleSimulation::ApplyGroup(FTacticalGroup Candidate, int32 GroupIndex
 			TacticalUnits[Unit] = FTacticalUnit();
 		}
 	}
-	if (CurrentPhase == EWSFBattlePhase::PreBattleDeployment && !MarchOrders.IsEmpty())
+	if (Active)
 	{
-		RefreshDeploymentMarches();
+		*Active = MoveTemp(Replacement);
+		Squads[Group.Members[0].Index].TargetAnchorPos2D = Active->Goal;
+	}
+	if (!MarchOrders.IsEmpty())
+	{
+		UpdateOwnedMarches();
+		if (CurrentPhase == EWSFBattlePhase::PreBattleDeployment)
+		{
+			RefreshVisibility();
+		}
 	}
 	UpdateTacticalOrders(0.0f, CurrentPhase == EWSFBattlePhase::CombatActive, MarchOrders);
 	return true;
@@ -325,7 +407,7 @@ UWSFFormationProfile* FWSFBattleSimulation::GetSquadLayout(FWSFSquadId Id) const
 	return Item ? Item->Formation.Get() : nullptr;
 }
 
-bool FWSFBattleSimulation::SetSquadLayout(FWSFSquadId Id, UWSFFormationProfile* Formation)
+bool FWSFBattleSimulation::SetSquadLayout(FWSFSquadId Id, UWSFFormationProfile* Formation, FString* OutError)
 {
 	const int32 Index = FindTacticalSquad(Id);
 	if (!CanChangeTactics() || Index == INDEX_NONE || !IsValid(Formation) || !Squads[Index].AliveCount)
@@ -336,7 +418,12 @@ bool FWSFBattleSimulation::SetSquadLayout(FWSFSquadId Id, UWSFFormationProfile* 
 	FTacticalGroup Candidate = TacticalGroups[GroupIndex];
 	Candidate.Members.FindByPredicate([Index](const auto& Item) { return Item.Index == Index; })->Formation = Formation;
 	FString Error;
-	return ApplyGroup(MoveTemp(Candidate), GroupIndex, Error);
+	const bool bApplied = ApplyGroup(MoveTemp(Candidate), GroupIndex, Error, true);
+	if (OutError)
+	{
+		*OutError = MoveTemp(Error);
+	}
+	return bApplied;
 }
 
 const FWSFCapabilitySet& FWSFBattleSimulation::UnitCapabilities(int32 Index) const
@@ -361,31 +448,52 @@ bool FWSFBattleSimulation::ChangeCapability(FWSFSquadId Id, int32 Member, FGamep
 		return false;
 	}
 
-	const int32 First = Member == INDEX_NONE ? 0 : Member;
-	const int32 Last = Member == INDEX_NONE ? Members.Num() : Member + 1;
-	TArray<FWSFCapabilitySet, TInlineAllocator<1>> Pending;
-	for (int32 I = First; I < Last; ++I)
+	const auto Apply = [Capability, Change](FWSFCapabilitySet& Set)
 	{
-		auto& Set = Pending.Add_GetRef(UnitCapabilities(Members[I]));
-		bool bChanged = false;
 		switch (Change)
 		{
-		case EWSFCapabilityChange::Grant:   bChanged = Set.Grant(Capability); break;
-		case EWSFCapabilityChange::Revoke:  bChanged = Set.Revoke(Capability); break;
-		case EWSFCapabilityChange::Disable: bChanged = Set.Disable(Capability); break;
-		case EWSFCapabilityChange::Enable:  bChanged = Set.Enable(Capability); break;
-		default: break;
+		case EWSFCapabilityChange::Grant:   return Set.Grant(Capability);
+		case EWSFCapabilityChange::Revoke:  return Set.Revoke(Capability);
+		case EWSFCapabilityChange::Disable: return Set.Disable(Capability);
+		case EWSFCapabilityChange::Enable:  return Set.Enable(Capability);
+		default: return false;
 		}
-		if (!bChanged)
+	};
+
+	// 全队指令同时更新共享授权和已有的个人副本。新兵继承全队状态，个人临时修饰不传给后来者。
+	auto& Shared = Squads[Index].BaseCapabilities;
+	auto PendingShared = Shared;
+	if (Member == INDEX_NONE && !Apply(PendingShared))
+	{
+		return false;
+	}
+	const int32 First = Member == INDEX_NONE ? 0 : Member;
+	const int32 Last = Member == INDEX_NONE ? Members.Num() : Member + 1;
+	TArray<TPair<int32, FWSFCapabilitySet>, TInlineAllocator<1>> Pending;
+	for (int32 I = First; I < Last; ++I)
+	{
+		const int32 Unit = Members[I];
+		if (Member == INDEX_NONE && (!Units.bAlive[Unit] || !CapabilityOverrides.Contains(Unit)))
+		{
+			continue;
+		}
+		auto& Item = Pending.Emplace_GetRef(Unit, UnitCapabilities(Unit));
+		if (!Units.bAlive[Unit] || !Apply(Item.Value))
 		{
 			return false;
 		}
 	}
+	if (Member == INDEX_NONE)
+	{
+		Shared = MoveTemp(PendingShared);
+	}
+	for (auto& Item : Pending)
+	{
+		CapabilityOverrides.Add(Item.Key, MoveTemp(Item.Value));
+	}
 	for (int32 I = First; I < Last; ++I)
 	{
-		const int32 Unit = Members[I];
-		CapabilityOverrides.Add(Unit, MoveTemp(Pending[I - First]));
-		TacticalUnits[Unit].bDirty = true;
+		TacticalUnits[Members[I]].bDirty = true;
 	}
 	UpdateTacticalOrders(0.0f, CurrentPhase == EWSFBattlePhase::CombatActive, MarchOrders);
 	return true;

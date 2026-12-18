@@ -311,6 +311,7 @@ void AWSFBattleScenario::DetachSession()
 	StatusBySquad.Reset();
 	LeaderBySquad.Reset();
 	PrimarySquad.Invalidate();
+	PrimarySpawnCount = 0;
 	PrimaryTroop = NAME_None;
 	Revision = PushFrames = 0;
 	if (IsValid(Crowd))
@@ -381,6 +382,7 @@ bool AWSFBattleScenario::RestartScenario(FWSFScenarioOptions NewOptions)
 			ActivePreset = Candidate.Get();
 			Battle->OnBattlePhaseChanged.AddUObject(this, &AWSFBattleScenario::HandlePhaseChanged);
 			PrimarySquad = Plan.Context.ParticipatingSquads[0].SquadId;
+			PrimarySpawnCount = Plan.PrimarySpawnCount;
 			PrimaryTroop = Plan.Context.ParticipatingSquads[0].TroopRowName;
 			GateStates = MoveTemp(Plan.Gates);
 			GateHandles = MoveTemp(Plan.GateHandles);

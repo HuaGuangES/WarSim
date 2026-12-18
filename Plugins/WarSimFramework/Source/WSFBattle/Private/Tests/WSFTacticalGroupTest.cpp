@@ -62,6 +62,71 @@ namespace WSFTacticalTests
 		}
 	};
 
+	/** 两面临时墙只遮住一部分槽位。检查补位净空、占位稳定性以及撤墙后正式阵型的恢复。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGroupCornerSlots, "WarSim.M2.Battle.Tactics.CornerSlots", Flags)
+
+	bool FGroupCornerSlots::RunTest(const FString& Parameters)
+	{
+		FScene Scene;
+		if (!TestTrue(TEXT("建立有领袖的六人环阵"), Scene.Start() && Scene.Configure()))
+		{
+			return false;
+		}
+		auto& Sim = Scene.Sim;
+		const auto& Field = Sim.GetBattleField();
+		const auto& Units = Sim.GetUnits();
+		const auto Center = Units.Pos2D[0];
+		FWSFNavTerrainCostProfile Costs;
+		const auto Body = Sim.GetSquadMovementBody(Scene.Id, Costs);
+		const auto Original = Units.SlotIndexInSquad;
+		const auto AddWall = [&](FVector2f Offset, FVector2f HalfSize)
+		{
+			return Sim.GetObstacleFieldMutable().AddObstacle(Field,
+				FWSFObstacleShape25D::MakeGroundRelativeBox(Field, Center + Offset, HalfSize, 0, -100, 300));
+		};
+		const auto East = AddWall(FVector2f(320, 0), FVector2f(200, 600));
+		const auto North = AddWall(FVector2f(0, 320), FVector2f(600, 200));
+		TArray<FVector2D> First;
+		int32 Replaced = 0;
+		for (int32 Step = 0; Step < 3; ++Step)
+		{
+			Scene.Step(1);
+			for (int32 I = 0; I < 6; ++I)
+			{
+				FWSFTacticalStatus Status;
+				if (!Sim.GetTacticalStatus(Scene.Id, I, Status))
+				{
+					return false;
+				}
+				TestTrue(TEXT("墙角补位保持身体净空"), Sim.GetObstacleField().IsFree(Field, FVector2f(Status.Slot), Body));
+				if (Step == 0)
+				{
+					Replaced += Status.bCompressed ? 1 : 0;
+					for (const auto& Point : First)
+					{
+						TestTrue(TEXT("每个成员独占可站立的位置"), (Point - Status.Slot).Size() >= Body.Radius * 2.0f);
+					}
+					First.Add(Status.Slot);
+				}
+				else
+				{
+					TestTrue(TEXT("墙体未变化时不交换补位"), Status.Slot.Equals(First[I], 0.1));
+				}
+			}
+		}
+		TestTrue(TEXT("多名受阻成员补位，原有空位仍保留"), Replaced >= 2 && Replaced < 5);
+		Sim.GetObstacleFieldMutable().RemoveObstacle(Field, East);
+		Sim.GetObstacleFieldMutable().RemoveObstacle(Field, North);
+		Scene.Step(1);
+		for (int32 I = 0; I < 6; ++I)
+		{
+			FWSFTacticalStatus Status;
+			TestTrue(TEXT("撤墙恢复原槽号"), Sim.GetTacticalStatus(Scene.Id, I, Status)
+				&& !Status.bCompressed && Units.SlotIndexInSquad[I] == Original[I]);
+		}
+		return true;
+	}
+
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGroupAssembly, "WarSim.M2.Battle.Tactics.Assembly", Flags)
 
 	bool FGroupAssembly::RunTest(const FString&)
@@ -140,6 +205,129 @@ namespace WSFTacticalTests
 		Scene.Troop.BehaviorProfile = nullptr;
 		TestTrue(TEXT("未绑定的旧兵种仍可参与传统战局"), Scene.Start());
 		TestFalse(TEXT("缺少行为时拒绝编组"), Scene.Configure());
+		return true;
+	}
+
+	/** 以五名随员的全部 120 种排法作为独立对照，核对转身和切阵时的全队最短总距离。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSlotAssignment, "WarSim.M2.Battle.Tactics.SlotAssignment", Flags)
+
+	bool FSlotAssignment::RunTest(const FString&)
+	{
+		FScene Scene;
+		auto& Sim = Scene.Sim;
+		Scene.Layout->TurnRate = 30.0f;
+		if (!Scene.Start() || !Scene.Configure() || !Sim.RequestSquadMarch(Scene.Id, FVector2f(-2500, 0)))
+		{
+			return false;
+		}
+		const auto& Units = Sim.GetUnits();
+		const auto Check = [&](const TArray<FVector2f>& Before)
+		{
+			FVector2D Goals[5];
+			double Actual = 0.0;
+			for (int32 I = 0; I < 5; ++I)
+			{
+				FWSFTacticalStatus Status;
+				if (!Sim.GetTacticalStatus(Scene.Id, I + 1, Status) || Status.bCompressed)
+				{
+					return false;
+				}
+				Goals[I] = Status.Slot;
+				Actual += FVector2D::Distance(FVector2D(Before[I + 1]), Goals[I]);
+			}
+			double Best = TNumericLimits<double>::Max();
+			auto Visit = [&](auto&& Self, int32 Depth, uint32 Used, double Cost) -> void
+			{
+				if (Depth == 5)
+				{
+					Best = FMath::Min(Best, Cost);
+					return;
+				}
+				for (uint32 I = 0; I < 5; ++I)
+				{
+					if ((Used & (1u << I)) == 0)
+					{
+						Self(Self, Depth + 1, Used | (1u << I), Cost + FVector2D::Distance(FVector2D(Before[Depth + 1]), Goals[I]));
+					}
+				}
+			};
+			Visit(Visit, 0, 0, 0.0);
+			return FMath::Abs(Actual - Best) < 0.01 && Units.SlotIndexInSquad[0] == 0;
+		};
+
+		bool bTurned = false;
+		for (int32 Tick = 0; Tick < 60; ++Tick)
+		{
+			const auto Before = Units.Pos2D;
+			const auto Slots = Units.SlotIndexInSquad;
+			Scene.Step(1);
+			if (Slots != Units.SlotIndexInSquad)
+			{
+				bTurned = true;
+				TestTrue(TEXT("转向重分配与穷举最优解一致"), Check(Before));
+				break;
+			}
+		}
+		TestTrue(TEXT("反向行军时不强迫随员绕回原编号"), bTurned);
+		const auto Before = Units.Pos2D;
+		auto* Wedge = NewObject<UWSFFormationProfile>();
+		Wedge->Layout = EWSFSlotLayout::Wedge;
+		TestTrue(TEXT("变阵按总距离分配，不瞬移领袖和成员"), Sim.SetSquadLayout(Scene.Id, Wedge)
+			&& Units.Pos2D == Before && Check(Before));
+		const auto* Order = Sim.GetSquadMarch(Scene.Id);
+		if (!Order)
+		{
+			return false;
+		}
+		for (const auto& Member : Order->GetMembers())
+		{
+			const int32 Slot = Units.SlotIndexInSquad[Member.UnitIndex];
+			TestTrue(TEXT("行军路线终点与新槽号相符"), Member.Offset.Equals(Sim.GetSquads()[0].LocalSlotOffsets[Slot], 0.01f)
+				&& Member.Route.Goal2D.Equals(Order->GetGoal() + Member.Offset, 0.01f));
+		}
+		return true;
+	}
+
+	/** 人数跨排、跨圈和领袖离任时，检查体径、占地与槽位数量。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDenseRanks, "WarSim.M2.Battle.Tactics.DenseRanks", Flags)
+
+	bool FDenseRanks::RunTest(const FString&)
+	{
+		auto* Profile = NewObject<UWSFFormationProfile>();
+		Profile->Spacing = Profile->RowSpacing = 126.0f;
+		Profile->bFitUnitRadius = true;
+		TArray<FVector2f> Slots;
+		for (auto Layout : {EWSFSlotLayout::Column, EWSFSlotLayout::Ring, EWSFSlotLayout::Wedge})
+		{
+			Profile->Layout = Layout;
+			for (int32 Count : {1, 2, 6, 7, 8, 18, 19, 20, 35, 64, 128})
+			{
+				for (int32 Leader : {int32(INDEX_NONE), Count - 1})
+				{
+					if (!Profile->BuildSlots(Count, Leader, Slots, 88.0f) || Slots.Num() != Count
+						|| (Leader >= 0 && !Slots[Leader].IsZero()))
+					{
+						return false;
+					}
+					for (int32 I = 0; I < Count; ++I)
+					{
+						if (Count >= 35 && Slots[I].Size() > 2.0f * FMath::Sqrt(float(Count)) * 184.0f)
+						{
+							AddError(TEXT("阵型跨度随人数线性膨胀"));
+							return false;
+						}
+						for (int32 J = 0; J < I; ++J)
+						{
+							if ((Slots[I] - Slots[J]).Size() < 183.9f)
+							{
+								AddError(TEXT("相邻排或相邻环未留足圆盘直径和余隙"));
+								return false;
+							}
+						}
+					}
+				}
+			}
+		}
 		return true;
 	}
 
@@ -546,6 +734,134 @@ namespace WSFTacticalTests
 		TestTrue(TEXT("直达恢复后无须等待重算"), Units.Vel2D[0].X > 0.0f);
 		Scene.Step(50);
 		TestTrue(TEXT("恢复冲锋并造成伤害"), Units.Health[1] < Scene.Enemy.MaxHealth);
+		return true;
+	}
+
+	/** 原军团补员必须沿用共享授权。阵亡后保留原编制号，个人修饰及未到期的攻击冷却不传给新兵。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGroupStrength, "WarSim.M2.Battle.Tactics.Strength", Flags)
+
+	bool FGroupStrength::RunTest(const FString&)
+	{
+		FScene Scene;
+		auto& Sim = Scene.Sim;
+		const auto Id = Scene.Id;
+		Scene.Troop.MaxHealth = 175.0f;
+		Scene.Troop.CollisionRadius = 48.0f;
+		if (!TestTrue(TEXT("以最后一名成员领队"), Scene.Start() && Scene.Configure() && Sim.SetGroupLeader(Id, 5)))
+		{
+			return false;
+		}
+
+		const auto& Squad = Sim.GetSquads()[0];
+		const auto& Units = Sim.GetUnits();
+		const auto Before = Units.Pos2D;
+		const auto Leader = Squad.MemberUnitIndices.Last();
+		const int32 FirstNew = Units.NumUnits;
+		const FGameplayTag Move = WSFTags::Capability::Move;
+		const FGameplayTag Melee = WSFTags::Capability::Melee;
+		FString Error;
+		auto Stale = Id;
+		++Stale.Generation;
+		TestTrue(TEXT("过期句柄和整队移除都不改动战局"), !Sim.ChangeSquadStrength(Stale, 1, Error)
+			&& !Sim.ChangeSquadStrength(Id, -6, Error) && !Sim.ChangeSquadStrength(Id, MAX_int32, Error)
+			&& Units.NumUnits == FirstNew && Squad.AliveCount == 6);
+
+		if (!TestTrue(TEXT("首名成员禁行，全队禁用近战，随后补入五人"),
+			Sim.ChangeCapability(Id, 0, Move, EWSFCapabilityChange::Disable)
+			&& Sim.ChangeCapability(Id, INDEX_NONE, Melee, EWSFCapabilityChange::Disable)
+			&& Sim.ChangeSquadStrength(Id, 5, Error)))
+		{
+			AddError(Error);
+			return false;
+		}
+		TestTrue(TEXT("没有创建新军团或改写初始成员"), Sim.GetSquads().Num() == 2 && Units.NumUnits == FirstNew + 5
+			&& Squad.AliveCount == 11 && Squad.InitialCount == 11 && Squad.MemberUnitIndices.Num() == 11);
+		for (int32 I = 0; I < FirstNew; ++I)
+		{
+			TestTrue(TEXT("场上旧成员不瞬移"), Units.Pos2D[I] == Before[I]);
+		}
+		for (int32 I = FirstNew; I < Units.NumUnits; ++I)
+		{
+			const int32 Member = I - FirstNew + 6;
+			TestTrue(TEXT("增援使用同兵种的初始数值与独立的个人状态"), Units.Health[I] == Scene.Troop.MaxHealth
+				&& Units.Radius[I] == Scene.Troop.CollisionRadius && Units.Pos2D[I] == Units.PrevPos2D[I]
+				&& Sim.IsCapabilityEnabled(Id, Member, Move) && !Sim.IsCapabilityEnabled(Id, Member, Melee));
+			for (int32 J = 0; J < I; ++J)
+			{
+				TestTrue(TEXT("同批援军和原有单位之间没有重叠"),
+					FVector2f::DistSquared(Units.Pos2D[I], Units.Pos2D[J]) >= FMath::Square(Units.Radius[I] + Units.Radius[J]));
+			}
+		}
+		TestTrue(TEXT("解除全队禁用仍保留个人禁行"), Sim.ChangeCapability(Id, INDEX_NONE, Melee, EWSFCapabilityChange::Enable)
+			&& Sim.IsCapabilityEnabled(Id, 10, Melee) && !Sim.IsCapabilityEnabled(Id, 0, Move));
+
+		const float Morale = Squad.CurrentMorale;
+		FWSFTacticalStatus Status;
+		TestTrue(TEXT("从编制末端减员，跳过领袖并压紧槽位"), Sim.ChangeSquadStrength(Id, -6, Error)
+			&& Squad.AliveCount == 5 && Squad.InitialCount == 11 && Units.SlotIndexInSquad[Leader] == 4
+			&& Sim.GetTacticalStatus(Id, 5, Status) && Status.bLeaderSelf);
+		TestTrue(TEXT("减员走阵亡结算，士气下降且不送出击杀"), !Units.bAlive[4] && !Units.bWithdrawn[4]
+			&& Units.Health[4] == 0.0f && Units.AnimState[4] == EWSFUnitAnimState::Dead
+			&& Squad.CurrentMorale < Morale && Sim.GetSquads()[1].KillCount == 0);
+		TestTrue(TEXT("再次增援追加新编号，旧成员保持阵亡"), Sim.ChangeSquadStrength(Id, 1, Error)
+			&& Squad.AliveCount == 6 && Squad.MemberUnitIndices.Last() == FirstNew + 5
+			&& !Units.bAlive[4] && !Units.bAlive[FirstNew]);
+		return true;
+	}
+
+	/** 空间预检拒绝整批增援，不能留下半批单位、破坏军令或提前消耗随机流。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGroupStrengthBlocked, "WarSim.M2.Battle.Tactics.StrengthBlocked", Flags)
+
+	bool FGroupStrengthBlocked::RunTest(const FString&)
+	{
+		FScene Scene;
+		FScene Control;
+		if (!Scene.Start() || !Scene.Configure() || !Control.Start() || !Control.Configure())
+		{
+			return false;
+		}
+		auto& Sim = Scene.Sim;
+		const auto& Field = Sim.GetBattleField();
+		const auto& Units = Sim.GetUnits();
+		const int32 Count = Units.NumUnits;
+		const auto Box = FWSFObstacleShape25D::MakeGroundRelativeBox(Field, FVector2f(-1400, 0),
+			FVector2f(900, 900), 0, -100, 300);
+		const auto Wall = Sim.GetObstacleFieldMutable().AddObstacle(Field, Box);
+		FString Error;
+		TestTrue(TEXT("被封住时拒绝且不留下单位"), !Sim.ChangeSquadStrength(Scene.Id, 5, Error)
+			&& !Error.IsEmpty() && Units.NumUnits == Count && Sim.GetSquads()[0].AliveCount == 6);
+		Sim.GetObstacleFieldMutable().SetObstacleEnabled(Field, Wall, false);
+		TestTrue(TEXT("解除阻挡后落点和初始冷却与对照组一致"), Sim.ChangeSquadStrength(Scene.Id, 5, Error)
+			&& Control.Sim.ChangeSquadStrength(Control.Id, 5, Error) && Units.Pos2D == Control.Sim.GetUnits().Pos2D
+			&& Units.AttackCooldown == Control.Sim.GetUnits().AttackCooldown);
+		return true;
+	}
+
+	/** 给领袖军团下令后，侧翼补员也要按整队最终站位检查净空。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGroupStrengthGoal, "WarSim.M2.Battle.Tactics.StrengthGoal", Flags)
+
+	bool FGroupStrengthGoal::RunTest(const FString&)
+	{
+		FScene Scene;
+		const FWSFSquadId Wing(3);
+		Scene.Context.ParticipatingSquads.Add({Wing, FWSFFactionId(1), TEXT("Friend"), 1, FVector2f(-2400, 0), 0});
+		Scene.Group->Squads.Add({Wing.Value, FVector2D(-900, 0), Scene.Layout});
+		auto& Sim = Scene.Sim;
+		if (!Scene.Start() || !Scene.Configure() || !Sim.RequestSquadMarch(Scene.Id, FVector2f::ZeroVector))
+		{
+			return false;
+		}
+
+		const auto& Field = Sim.GetBattleField();
+		const auto Box = FWSFObstacleShape25D::MakeGroundRelativeBox(Field, FVector2f(-900 - Scene.Layout->Spacing, 0),
+			FVector2f(20, 20), 0, -100, 300);
+		const auto Wall = Sim.GetObstacleFieldMutable().AddObstacle(Field, Box);
+		FString Error;
+		TestTrue(TEXT("仅新增的侧翼槽位受阻，整批拒绝且主队军令保留"), !Sim.ChangeSquadStrength(Wing, 1, Error)
+			&& Sim.GetSquads()[2].AliveCount == 1 && Sim.GetSquadMarch(Scene.Id));
+		Sim.GetObstacleFieldMutable().SetObstacleEnabled(Field, Wall, false);
+		TestTrue(TEXT("终点留出空间后侧翼可增援"), Sim.ChangeSquadStrength(Wing, 1, Error)
+			&& Sim.GetSquads()[2].AliveCount == 2 && Sim.GetSquadMarch(Scene.Id));
 		return true;
 	}
 

@@ -58,6 +58,39 @@ void AWSFBattleScenario::AcceptTactic(FWSFSquadId Squad, EWSFScenarioTacticChang
 	ObserveMarches(false);
 }
 
+bool AWSFBattleScenario::SetPrimarySquadSize(int32 Count)
+{
+	if (!CanApplyCommand())
+	{
+		return false;
+	}
+	const int32 Target = Count == INDEX_NONE ? PrimarySpawnCount : Count;
+	if (!IsReady() || Target < 1)
+	{
+		return Reject(TEXT("请指定至少一名成员，或恢复地图摆放人数"));
+	}
+
+	auto& Sim = GetBattle()->GetSimulation();
+	const auto* Squad = Sim.GetSquads().FindByPredicate([this](const auto& Item) { return Item.SquadId == PrimarySquad; });
+	if (!Squad || (Sim.GetPhase() != EWSFBattlePhase::PreBattleDeployment && Sim.GetPhase() != EWSFBattlePhase::CombatActive))
+	{
+		return Reject(TEXT("只有布阵和交战期间可以调整人数"));
+	}
+
+	// 以在场人数计算差额。即使人数相同，恢复摆放值也应清除下次部署的人数覆盖。
+	const int32 Delta = Target - Squad->AliveCount;
+	FString Error;
+	if (Delta != 0 && !Sim.ChangeSquadStrength(PrimarySquad, Delta, Error))
+	{
+		return Reject(Error);
+	}
+	Options.PrimarySquadSize = Count;
+	const FString Message = Delta == 0 ? FString::Printf(TEXT("当前在场 %d 人"), Target)
+		: FString::Printf(TEXT("%s %d 人，当前在场 %d 人"), Delta > 0 ? TEXT("增援") : TEXT("阵亡"), FMath::Abs(Delta), Target);
+	AcceptTactic(PrimarySquad, EWSFScenarioTacticChange::Strength, *Message);
+	return true;
+}
+
 bool AWSFBattleScenario::SetLeader(FWSFSquadId Squad, int32 Member)
 {
 	if (!CanApplyCommand())
@@ -94,12 +127,17 @@ bool AWSFBattleScenario::SetFormationProfile(FWSFSquadId Squad, UWSFFormationPro
 		return false;
 	}
 	if (!IsReady() || !IsValid(Profile)
-		|| (!ActivePreset->FormationChoices.IsEmpty() && !ActivePreset->FormationChoices.Contains(Profile))
-		|| !GetBattle()->GetSimulation().SetSquadLayout(Squad, Profile))
+		|| (!ActivePreset->FormationChoices.IsEmpty() && !ActivePreset->FormationChoices.Contains(Profile)))
 	{
-		return Reject(TEXT("当前军团无法切换到指定阵型，请检查编组、净空及阵型候选"));
+		return Reject(TEXT("当前场景未配置此阵型"));
 	}
-	AcceptTactic(Squad, EWSFScenarioTacticChange::Formation, TEXT("已切换编队阵型"));
+	FString Error;
+	if (!GetBattle()->GetSimulation().SetSquadLayout(Squad, Profile, &Error))
+	{
+		return Reject(Error.IsEmpty() ? TEXT("当前阶段或军团状态不允许切阵") : MoveTemp(Error));
+	}
+	const FString Message = FString::Printf(TEXT("已切换至%s"), *Profile->DisplayName.ToString());
+	AcceptTactic(Squad, EWSFScenarioTacticChange::Formation, *Message);
 	return true;
 }
 

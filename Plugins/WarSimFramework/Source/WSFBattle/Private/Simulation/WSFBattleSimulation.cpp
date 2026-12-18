@@ -157,6 +157,7 @@ void FWSFBattleSimulation::ReleaseSession()
 	FeelFeedback = FWSFBattleFeelFeedback();
 	FinalResult = FWSFBattleResult();
 	ElapsedCombatSeconds = 0.0;
+	bUnlimitedCombat = false;
 	PursuitElapsedSeconds = 0.0;
 	InitialOverlapCount = 0;
 	LeftFactionId.Invalidate();
@@ -324,6 +325,7 @@ bool FWSFBattleSimulation::InitializeBattle(
 	EnvironmentStepAccumulator = 0.0f;
 	FlowFieldRefreshAccumulator = 0.0f;
 	bFlowFieldsDirty = true;
+	bUnlimitedCombat = InContext.bUnlimitedCombat;
 	TerrainRenderRevision = 1;
 	NextDynamicSquadSerial = 1000;
 	FeelFeedback = FWSFBattleFeelFeedback();
@@ -1076,30 +1078,37 @@ void FWSFBattleSimulation::ApplyEnvironmentImpact(int32 UnitIdx, float Damage, f
 	}
 	Units.Health[UnitIdx] -= Damage;
 	Units.HitFlashTimer[UnitIdx] = FMath::Max(Units.HitFlashTimer[UnitIdx], 0.14f);
-	const float HeroFallenShock = ActiveRuleConfig ? ActiveRuleConfig->HeroFallenArmyMoraleShock : 24.0f;
 	if (Units.Health[UnitIdx] <= 0.0f)
 	{
-		Units.Health[UnitIdx] = 0.0f;
-		Units.bAlive[UnitIdx] = 0;
-		Units.Vel2D[UnitIdx] = FVector2f::ZeroVector;
-		Units.AnimState[UnitIdx] = EWSFUnitAnimState::Dead;
-		Units.LastTargetUnitIndex[UnitIdx] = INDEX_NONE;
+		ResolveUnitDeath(UnitIdx, 1.0f);
+	}
+}
 
-		if (Squads.IsValidIndex(SqIdx))
+void FWSFBattleSimulation::ResolveUnitDeath(int32 UnitIdx, float MoraleShockMult)
+{
+	// 伤害来源分别结算击杀、怒气与受击反馈。阵亡只改变在场状态及士气，保留原索引供弹道和战报追溯。
+	const int32 SqIdx = Units.SquadIndex[UnitIdx];
+	Units.Health[UnitIdx] = 0.0f;
+	Units.bAlive[UnitIdx] = 0;
+	Units.Vel2D[UnitIdx] = FVector2f::ZeroVector;
+	Units.AnimState[UnitIdx] = EWSFUnitAnimState::Dead;
+	Units.LastTargetUnitIndex[UnitIdx] = INDEX_NONE;
+
+	if (Squads.IsValidIndex(SqIdx))
+	{
+		const float InvInitialSize = 1.0f / static_cast<float>(FMath::Max(10, Squads[SqIdx].InitialCount));
+		Squads[SqIdx].AliveCount = FMath::Max(0, Squads[SqIdx].AliveCount - 1);
+		Squads[SqIdx].CurrentMorale = FMath::Max(0.0f, Squads[SqIdx].CurrentMorale - 58.0f * MoraleShockMult * InvInitialSize);
+	}
+	else if (Units.bIsHero[UnitIdx] != 0)
+	{
+		const float HeroFallenShock = ActiveRuleConfig ? ActiveRuleConfig->HeroFallenArmyMoraleShock : 24.0f;
+		const FWSFFactionId FallenFaction = Units.FactionId[UnitIdx];
+		for (FWSFSquadRuntime& AlliedSquad : Squads)
 		{
-			const float InvInitialSize = 1.0f / static_cast<float>(FMath::Max(10, Squads[SqIdx].InitialCount));
-			Squads[SqIdx].AliveCount = FMath::Max(0, Squads[SqIdx].AliveCount - 1);
-			Squads[SqIdx].CurrentMorale = FMath::Max(0.0f, Squads[SqIdx].CurrentMorale - 58.0f * InvInitialSize);
-		}
-		else if (Units.bIsHero[UnitIdx] != 0)
-		{
-			const FWSFFactionId FallenFaction = Units.FactionId[UnitIdx];
-			for (FWSFSquadRuntime& AlliedSquad : Squads)
+			if (AlliedSquad.FactionId == FallenFaction && AlliedSquad.AliveCount > 0)
 			{
-				if (AlliedSquad.FactionId == FallenFaction && AlliedSquad.AliveCount > 0)
-				{
-					AlliedSquad.CurrentMorale = FMath::Max(0.0f, AlliedSquad.CurrentMorale - HeroFallenShock);
-				}
+				AlliedSquad.CurrentMorale = FMath::Max(0.0f, AlliedSquad.CurrentMorale - HeroFallenShock);
 			}
 		}
 	}
@@ -1317,6 +1326,19 @@ FWSFSquadId FWSFBattleSimulation::SpawnPreparedSquad(const FWSFSquadSpawnSnapsho
 	Candidate.NightVisionRadius = TroopRow.NightVisionRadius;
 	Candidate.CounterBonusTargets = TroopRow.CounterBonusTargets;
 
+	auto& Defaults = Candidate.SoldierDefaults;
+	Defaults.Radius = TroopRow.CollisionRadius;
+	Defaults.Mass = TroopRow.UnitMass;
+	Defaults.BraceMultiplier = TroopRow.BracingMassMultiplier;
+	Defaults.ChargeMultiplier = TroopRow.ChargeBonusMultiplier;
+	Defaults.MoveSpeed = TroopRow.MoveSpeed;
+	Defaults.MaxHealth = TroopRow.MaxHealth;
+	Defaults.AttackDamage = TroopRow.AttackDamage;
+	Defaults.Armor = TroopRow.Armor;
+	Defaults.AttackRange = TroopRow.AttackRange;
+	Defaults.AttackInterval = TroopRow.AttackInterval;
+	Defaults.bCarriesTorch = TroopRow.bCarriesTorchAtNight;
+
 	Candidate.MemberUnitIndices.Reserve(Candidate.InitialCount);
 	const bool bVerified = !PreparedOffsets.IsEmpty();
 	if (bVerified)
@@ -1392,14 +1414,8 @@ FWSFSquadId FWSFBattleSimulation::SpawnPreparedSquad(const FWSFSquadSpawnSnapsho
 	FWSFSquadRuntime& Squad = Squads[NewSquadIndex];
 	Squad.NavigationGroup = RegisterNavigationGroup(TroopRow.MovementTypeTag, MaxClimb, UnitRadius);
 
-	const float UnitMaxHP = TroopRow.MaxHealth;
-	const float UnitAttackInterval = TroopRow.AttackInterval;
-
 	for (int32 SlotIdx = 0; SlotIdx < Squad.InitialCount; ++SlotIdx)
 	{
-		const int32 UnitIdx = Units.AllocateUnit();
-		Squad.MemberUnitIndices.Add(UnitIdx);
-
 		FVector2f SpawnPos;
 		if (bInitial)
 		{
@@ -1417,33 +1433,7 @@ FWSFSquadId FWSFBattleSimulation::SpawnPreparedSquad(const FWSFSquadSpawnSnapsho
 			SpawnPos = ValidatedPositions[SlotIdx];
 		}
 
-		Units.PrevPos2D[UnitIdx] = SpawnPos;
-		Units.Pos2D[UnitIdx] = SpawnPos;
-		Units.Vel2D[UnitIdx] = FVector2f::ZeroVector;
-		Units.FacingRad[UnitIdx] = Squad.FacingRad;
-		Units.Radius[UnitIdx] = UnitRadius;
-		Units.BaseMass[UnitIdx] = TroopRow.UnitMass;
-		Units.BracingMassMult[UnitIdx] = TroopRow.BracingMassMultiplier;
-		Units.ChargeBonusMult[UnitIdx] = TroopRow.ChargeBonusMultiplier;
-		Units.MoveSpeed[UnitIdx] = TroopRow.MoveSpeed;
-
-		Units.MaxHealth[UnitIdx] = UnitMaxHP;
-		Units.Health[UnitIdx] = UnitMaxHP;
-		Units.AttackDamage[UnitIdx] = TroopRow.AttackDamage;
-		Units.Armor[UnitIdx] = TroopRow.Armor;
-		Units.AttackRange[UnitIdx] = TroopRow.AttackRange;
-		Units.AttackInterval[UnitIdx] = UnitAttackInterval;
-		Units.AttackCooldown[UnitIdx] = RandomStream.RandRangeFloat(0.0f, UnitAttackInterval * 0.35f);
-
-		Units.SquadIndex[UnitIdx] = NewSquadIndex;
-		Units.SlotIndexInSquad[UnitIdx] = SlotIdx;
-		Units.HeroRuntimeIndex[UnitIdx] = INDEX_NONE;
-		Units.LastTargetUnitIndex[UnitIdx] = INDEX_NONE;
-		Units.FactionId[UnitIdx] = Squad.FactionId;
-		Units.AnimState[UnitIdx] = EWSFUnitAnimState::Idle;
-		Units.bAlive[UnitIdx] = 1;
-		Units.bIsHero[UnitIdx] = 0;
-		Units.bCarriesTorch[UnitIdx] = TroopRow.bCarriesTorchAtNight ? 1 : 0;
+		SpawnSoldier(NewSquadIndex, SlotIdx, SpawnPos);
 	}
 
 	if (!bInitial && SpatialHash.IsInitialized())
@@ -1458,6 +1448,192 @@ FWSFSquadId FWSFBattleSimulation::SpawnPreparedSquad(const FWSFSquadSpawnSnapsho
 		RefreshVisibility();
 	}
 	return AssignedId;
+}
+
+void FWSFBattleSimulation::SpawnSoldier(int32 SquadIndex, int32 Slot, FVector2f Position)
+{
+	auto& Squad = Squads[SquadIndex];
+	const auto& Defaults = Squad.SoldierDefaults;
+	const int32 Unit = Units.AllocateUnit();
+	Squad.MemberUnitIndices.Add(Unit);
+	Units.PrevPos2D[Unit] = Position;
+	Units.Pos2D[Unit] = Position;
+	Units.FacingRad[Unit] = Squad.FacingRad;
+	Units.Radius[Unit] = Defaults.Radius;
+	Units.BaseMass[Unit] = Defaults.Mass;
+	Units.BracingMassMult[Unit] = Defaults.BraceMultiplier;
+	Units.ChargeBonusMult[Unit] = Defaults.ChargeMultiplier;
+	Units.MoveSpeed[Unit] = Defaults.MoveSpeed;
+
+	Units.MaxHealth[Unit] = Defaults.MaxHealth;
+	Units.Health[Unit] = Defaults.MaxHealth;
+	Units.AttackDamage[Unit] = Defaults.AttackDamage;
+	Units.Armor[Unit] = Defaults.Armor;
+	Units.AttackRange[Unit] = Defaults.AttackRange;
+	Units.AttackInterval[Unit] = Defaults.AttackInterval;
+	Units.AttackCooldown[Unit] = RandomStream.RandRangeFloat(0.0f, Defaults.AttackInterval * 0.35f);
+
+	Units.SquadIndex[Unit] = SquadIndex;
+	Units.SlotIndexInSquad[Unit] = Slot;
+	Units.FactionId[Unit] = Squad.FactionId;
+	Units.bCarriesTorch[Unit] = Defaults.bCarriesTorch ? 1 : 0;
+}
+
+bool FWSFBattleSimulation::FindReinforcementPositions(const FWSFSquadRuntime& Squad, int32 Count, TArray<FVector2f>& Positions)
+{
+	FWSFNavTerrainCostProfile Costs;
+	const auto Body = GetSquadMovementBody(Squad.SquadId, Costs);
+	const float Diameter = Body.Radius * 2.0f;
+	const float Step = Diameter + 1.0f;
+
+	// 先向队尾展开，再检查两侧和前方。只沿本兵种可以直接走通的短段扩展，不能隔墙或跨崖召入。
+	// 同一批已预留的点也可作为下一层起点，单人队因此能一次接收多名援兵。
+	float Sin, Cos;
+	WSFFloatMath::SinCosRad(Squad.FacingRad, Sin, Cos);
+	const FVector2f Back(-Cos, -Sin);
+	const FVector2f Side(-Sin, Cos);
+	const float Diagonal = Step / FMath::Sqrt(2.0f);
+	const FVector2f Offsets[] = {
+		Back * Step, (Back + Side) * Diagonal, (Back - Side) * Diagonal, Side * Step,
+		-Side * Step, (Side - Back) * Diagonal, -(Side + Back) * Diagonal, -Back * Step
+	};
+	const auto Expand = [&](FVector2f Origin)
+	{
+		for (const auto& Offset : Offsets)
+		{
+			const FVector2f Point = Origin + Offset;
+			if (Positions.ContainsByPredicate([&](FVector2f Other)
+				{
+					return FVector2f::DistSquared(Other, Point) < FMath::Square(Diameter);
+				})
+				|| !CanOccupySlot(Point, Body)
+				|| !ObstacleField.IsCorridorClear(BattleField, Origin, Point, Body))
+			{
+				continue;
+			}
+			Positions.Add(Point);
+			if (Positions.Num() == Count)
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+
+	for (int32 Unit : Squad.MemberUnitIndices)
+	{
+		if (Units.bAlive[Unit] && Expand(Units.Pos2D[Unit]))
+		{
+			return true;
+		}
+	}
+	for (int32 I = 0; I < Positions.Num(); ++I)
+	{
+		if (Expand(Positions[I]))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool FWSFBattleSimulation::ChangeSquadStrength(FWSFSquadId Id, int32 Delta, FString& OutError)
+{
+	OutError.Reset();
+	const int32 Index = Squads.IndexOfByPredicate([Id](const auto& Item) { return Item.SquadId == Id; });
+	if (!CanChangeTactics() || Index == INDEX_NONE || Delta == 0 || Delta > MAX_int32 - 256 - Units.NumUnits)
+	{
+		OutError = TEXT("当前阶段、军团或增减人数无效");
+		return false;
+	}
+
+	auto& Squad = Squads[Index];
+	if (Squad.AliveCount <= 0 || Delta <= -Squad.AliveCount)
+	{
+		OutError = TEXT("须保留至少一名在场成员");
+		return false;
+	}
+	const int32 GroupIndex = Squad.TacticalGroup;
+	if (Delta > 0)
+	{
+		// 先按场地总面积排除不可能容纳的请求，再为当前编制试排。整个预检阶段不分配单位、不消耗随机数。
+		const double Radius = Squad.SoldierDefaults.Radius;
+		const double Area = static_cast<double>(BattleField.GetNumCells()) * FMath::Square(static_cast<double>(BattleField.CellSize));
+		if ((Squad.AliveCount + Delta) * UE_DOUBLE_PI * Radius * Radius > Area)
+		{
+			OutError = TEXT("场地无法容纳请求的增援人数");
+			return false;
+		}
+		PrepareMarchNavigation();
+		if (GroupIndex != INDEX_NONE)
+		{
+			TArray<TArray<FVector2f>> Slots;
+			if (!BuildGroupSlots(TacticalGroups[GroupIndex], Slots, OutError, Index, Delta))
+			{
+				return false;
+			}
+		}
+		else if (const auto* Order = GetSquadMarch(Id))
+		{
+			auto Candidate = Squad;
+			Candidate.AliveCount += Delta;
+			Candidate.RebuildFormationSlots();
+			FWSFSquadMarch Preview;
+			if (!BuildSquadMarch(Candidate, Order->GetGoal(), Preview, true, &OutError))
+			{
+				return false;
+			}
+		}
+
+		TArray<FVector2f> Positions;
+		if (!FindReinforcementPositions(Squad, Delta, Positions))
+		{
+			OutError = TEXT("队伍附近没有足够的可达空位");
+			return false;
+		}
+		for (const FVector2f& Position : Positions)
+		{
+			SpawnSoldier(Index, Squad.AliveCount, Position);
+			++Squad.AliveCount;
+		}
+		Squad.InitialCount += Delta;
+		if (GroupIndex != INDEX_NONE)
+		{
+			TacticalUnits.SetNum(Units.NumUnits);
+		}
+		SpatialHash.ReserveAgents(Units.NumUnits + 128);
+		SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
+	}
+	else
+	{
+		// 不移除编制记录，也不复用阵亡者的单位索引。即使最后一名队员刚被任为领袖也要跳过。
+		const int32 Leader = GroupIndex == INDEX_NONE ? INDEX_NONE : TacticalGroups[GroupIndex].Leader;
+		int32 Remaining = -Delta;
+		for (int32 I = Squad.MemberUnitIndices.Num() - 1; I >= 0 && Remaining > 0; --I)
+		{
+			const int32 Unit = Squad.MemberUnitIndices[I];
+			if (Units.bAlive[Unit] && Unit != Leader)
+			{
+				ResolveUnitDeath(Unit, 1.0f);
+				--Remaining;
+			}
+		}
+	}
+
+	// 自然减员后可能恰好补回原人数。即使数量相同，也须把原路径上的死者换成新成员。
+	const FVector2f Target = Squad.TargetAnchorPos2D;
+	Squad.LocalSlotOffsets.Reset();
+	RefreshDeploymentSlots(Squad);
+	if (CurrentPhase == EWSFBattlePhase::CombatActive)
+	{
+		// 战中即使没有定点行军令，也不能把架阵或追击锚点改到新重心。
+		Squad.TargetAnchorPos2D = Target;
+	}
+	UpdateOwnedMarches();
+	bFlowFieldsDirty = true;
+	RefreshVisibility();
+	UpdateTacticalOrders(0.0f, CurrentPhase == EWSFBattlePhase::CombatActive, MarchOrders);
+	return true;
 }
 
 void FWSFBattleSimulation::ApplySurfaceElementCircle(
@@ -1700,7 +1876,7 @@ void FWSFBattleSimulation::EvaluatePhaseTransitions(float FixedDt)
 
 		// 先处理本步胜负，再检查时限，避免最后一个逻辑步产生的胜负被超时覆盖。
 		const float MaxBattleDuration = ActiveRuleConfig ? ActiveRuleConfig->MaxBattleDurationSeconds : 90.0f;
-		if (ElapsedCombatSeconds >= MaxBattleDuration)
+		if (!bUnlimitedCombat && ElapsedCombatSeconds >= MaxBattleDuration)
 		{
 			BuildSettlementResult(FWSFFactionId::Invalid(), EWSFBattleEndReason::Timeout);
 			CurrentPhase = EWSFBattlePhase::Settlement;
@@ -1804,6 +1980,10 @@ float FWSFBattleSimulation::GetRemainingCombatSeconds() const
 	{
 		const float PursuitCap = ActiveRuleConfig ? ActiveRuleConfig->PursuitPhaseDurationSeconds : 10.0f;
 		return FMath::Max(0.0f, PursuitCap - static_cast<float>(PursuitElapsedSeconds));
+	}
+	if (bUnlimitedCombat)
+	{
+		return -1.0f;
 	}
 	const float MaxDuration = ActiveRuleConfig ? ActiveRuleConfig->MaxBattleDurationSeconds : 90.0f;
 	return FMath::Max(0.0f, MaxDuration - GetElapsedCombatSeconds());

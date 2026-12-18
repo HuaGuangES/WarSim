@@ -88,7 +88,59 @@ bool FWSFBattleSimulation::SetDeploymentObstacleEnabled(FWSFObstacleId ObstacleI
 	return RefreshDeploymentMarches();
 }
 
-bool FWSFBattleSimulation::RequestSquadMarch(FWSFSquadId Id, FVector2f Goal, FString* OutFailReason)
+float FWSFBattleSimulation::AdjustMarchGoal(const FWSFSquadRuntime& Squad, FVector2f& Goal) const
+{
+	if (Goal.ContainsNaN() || !BattleField.IsValidCell(BattleField.WorldToCell(Goal)) || Squad.AliveCount <= 0 || Squad.LocalSlotOffsets.Num() < Squad.AliveCount
+		|| (Squad.TacticalGroup != INDEX_NONE && TacticalGroups[Squad.TacticalGroup].Members.Num() > 1))
+	{
+		return 1.0f;
+	}
+
+	FWSFNavTerrainCostProfile Costs;
+	const auto Body = GetSquadMovementBody(Squad.SquadId, Costs);
+	float Sin, Cos;
+	WSFFloatMath::SinCosRad(Squad.FacingRad, Sin, Cos);
+	const bool bFree = ObstacleField.IsFree(BattleField, Goal, Body);
+	TArray<FVector2f> Slots;
+	Slots.Reserve(Squad.AliveCount);
+	for (int32 I = 0; I < Squad.AliveCount; ++I)
+	{
+		Slots.Add(WSFBattleSimInternal::RotateVector2D(Squad.LocalSlotOffsets[I], Cos, Sin));
+	}
+
+	// 每个候选点先试原阵，再收紧间距。固定枚举方向打破等距平局，不能把合法点击吸到隔墙另一侧。
+	static constexpr int32 Steps[][2] = {
+		{0, 0}, {1, 0}, {0, 1}, {-1, 0}, {0, -1}, {1, 1}, {-1, 1}, {-1, -1}, {1, -1},
+		{2, 0}, {0, 2}, {-2, 0}, {0, -2}
+	};
+	for (const auto& Step : Steps)
+	{
+		const FVector2f Candidate = Goal + FVector2f(Step[0], Step[1]) * BattleField.CellSize;
+		if (!ObstacleField.IsFree(BattleField, Candidate, Body)
+			|| (bFree && Candidate != Goal && !ObstacleField.IsCorridorClear(BattleField, Goal, Candidate, Body)))
+		{
+			continue;
+		}
+		for (float Scale : {1.0f, 0.85f, 0.7f, 0.55f})
+		{
+			if (Slots.ContainsByPredicate([&](FVector2f Offset)
+				{ return !ObstacleField.IsFree(BattleField, Candidate + Offset * Scale, Body); }))
+			{
+				continue;
+			}
+			// 用等价放大的圆盘检查原槽位，保证临时缩阵仍保有真实体径。
+			if (Scale < 1.0f && HasSlotOverlap(Slots, (Body.Radius + 0.1f) / Scale))
+			{
+				break;
+			}
+			Goal = Candidate;
+			return Scale;
+		}
+	}
+	return 1.0f;
+}
+
+bool FWSFBattleSimulation::RequestSquadMarch(FWSFSquadId Id, FVector2f Goal, FString* OutFailReason, bool bAllowAdjustment)
 {
 	using WSFSquadMarchInternal::Reject;
 	if (OutFailReason)
@@ -130,13 +182,14 @@ bool FWSFBattleSimulation::RequestSquadMarch(FWSFSquadId Id, FVector2f Goal, FSt
 	// 先验证新目标，成功后才替换旧路线。重复改令复用同一支军团的流场与寻路器。
 	RefreshDeploymentSlots(*Squad);
 	PrepareMarchNavigation();
+	const float SlotScale = bAllowAdjustment ? AdjustMarchGoal(*Squad, Goal) : 1.0f;
 	auto* March = MarchOrders.FindByPredicate([Id](const FWSFSquadMarch& Item) { return Item.SquadId == Id; });
 	const bool bNew = !March;
 	if (bNew)
 	{
 		March = &MarchOrders.AddDefaulted_GetRef();
 	}
-	if (!BuildSquadMarch(*Squad, Goal, *March, true, OutFailReason))
+	if (!BuildSquadMarch(*Squad, Goal, *March, true, OutFailReason, SlotScale))
 	{
 		if (bNew)
 		{
@@ -219,7 +272,8 @@ void FWSFBattleSimulation::UpdateMarchRoutes(TArrayView<FWSFSquadMarch> Marches)
 		if (IsMarchRouteDirty(March) || March.DeploymentRevision != Squad.DeploymentRevision
 			|| March.Members.Num() != Squad.AliveCount)
 		{
-			BuildSquadMarch(Squad, March.Goal, March, false);
+			const float Scale = March.DeploymentRevision == Squad.DeploymentRevision ? March.SlotScale : 1.0f;
+			BuildSquadMarch(Squad, March.Goal, March, false, nullptr, Scale);
 		}
 	}
 }
@@ -308,7 +362,7 @@ bool FWSFBattleSimulation::PlanSquadMarch(FWSFSquadId Id, FVector2f Goal, FWSFSq
 }
 
 bool FWSFBattleSimulation::BuildSquadMarch(const FWSFSquadRuntime& Squad, FVector2f Goal, FWSFSquadMarch& March,
-	bool bCheckGoal, FString* OutFailReason) const
+	bool bCheckGoal, FString* OutFailReason, float SlotScale) const
 {
 	using WSFSquadMarchInternal::Reject;
 	if (Squad.AliveCount <= 0 || Squad.LocalSlotOffsets.Num() < Squad.AliveCount)
@@ -369,7 +423,7 @@ bool FWSFBattleSimulation::BuildSquadMarch(const FWSFSquadRuntime& Squad, FVecto
 		}
 		for (int32 I = 0; I < Squad.AliveCount; ++I)
 		{
-			const FVector2f Destination = Goal + WSFBattleSimInternal::RotateVector2D(Squad.LocalSlotOffsets[I], Cos, Sin);
+			const FVector2f Destination = Goal + WSFBattleSimInternal::RotateVector2D(Squad.LocalSlotOffsets[I], Cos, Sin) * SlotScale;
 			if (!ObstacleField.IsFree(BattleField, Destination, Params.BodySpec))
 			{
 				return Reject(OutFailReason, TEXT("目标附近无法容纳全队"));
@@ -383,7 +437,14 @@ bool FWSFBattleSimulation::BuildSquadMarch(const FWSFSquadRuntime& Squad, FVecto
 	Costs.ObstacleField = &ObstacleField;
 	Costs.ObstacleProbeRadius = Params.BodySpec.Radius;
 	const FIntPoint Target = BattleField.WorldToCell(Goal);
-	March.Directions.GenerateFlowField(BattleField, MakeArrayView(&Target, 1), Costs);
+	// 同格改令只改变连续槽位。几何、编制或代价版本变化后必须重建集结点流场。
+	if (March.Session != MarchSession || March.SquadId != Squad.SquadId || IsMarchRouteDirty(March)
+		|| March.DeploymentRevision != Squad.DeploymentRevision || BattleField.WorldToCell(March.Goal) != Target)
+	{
+		March.Directions.GenerateFlowField(BattleField, MakeArrayView(&Target, 1), Costs);
+	}
+	March.SlotScale = SlotScale;
+	March.bPassing = false;
 	March.SquadId = Squad.SquadId;
 	March.Session = MarchSession;
 	March.DeploymentRevision = Squad.DeploymentRevision;
@@ -393,6 +454,8 @@ bool FWSFBattleSimulation::BuildSquadMarch(const FWSFSquadRuntime& Squad, FVecto
 	March.GeometryRevision = ObstacleField.GetGeometryRevision();
 	March.Pathfinder.ReserveForGrid(BattleField.GridWidth, BattleField.GridHeight);
 	March.Members.SetNum(Squad.AliveCount, EAllowShrinking::No);
+	TArray<FWSFTacticalPathfinder25D::FRouteRequest, TInlineAllocator<32>> Routes;
+	Routes.Reserve(Squad.AliveCount);
 
 	int32 Slot = 0;
 	for (int32 Index : Squad.MemberUnitIndices)
@@ -404,15 +467,25 @@ bool FWSFBattleSimulation::BuildSquadMarch(const FWSFSquadRuntime& Squad, FVecto
 		auto& Member = March.Members[Slot];
 		Member.UnitIndex = Index;
 		Member.Position = Units.Pos2D[Index];
-		Member.Offset = WSFBattleSimInternal::RotateVector2D(Squad.LocalSlotOffsets[Slot++], Cos, Sin);
+		// 名册顺序只决定快照下标。转向后的槽位属于对应成员，不能因改令回到旧编号。
+		// 试排尚未提交的新编制时，旧槽号属于上一套阵型，先按名册生成候选路径。
+		const bool bAssigned = Squad.TacticalGroup != INDEX_NONE
+			&& Squad.DeploymentRevision == Squads[Units.SquadIndex[Index]].DeploymentRevision;
+		const int32 Assigned = bAssigned ? Units.SlotIndexInSquad[Index] : Slot;
+		Member.Offset = WSFBattleSimInternal::RotateVector2D(Squad.LocalSlotOffsets[Assigned], Cos, Sin) * SlotScale;
+		++Slot;
 		Member.Facing = FMath::RadiansToDegrees(Units.FacingRad[Index]);
 		Member.bMoving = Member.bPushed = false;
 		Member.ActualSpeed = 0;
 		Member.StalledTicks = 0;
 		Member.YieldOffset = FVector2f::ZeroVector;
 		const FVector2f Destination = Goal + Member.Offset;
-		March.Pathfinder.PlanRoute(BattleField, ObstacleField, Member.Position, Destination, Params, Member.Route);
-		Member.Next = Member.Position.Equals(Destination, 0.1f) ? Member.Route.Waypoints.Num() : 0;
+		Routes.Add({Member.Position, Destination, Member.Route});
+	}
+	March.Pathfinder.PlanRoutes(BattleField, ObstacleField, Params, Routes);
+	for (auto& Member : March.Members)
+	{
+		Member.Next = Member.Position.Equals(Goal + Member.Offset, 0.1f) ? Member.Route.Waypoints.Num() : 0;
 	}
 	return true;
 }
@@ -454,6 +527,73 @@ bool FWSFBattleSimulation::StepDeploymentMarch(TArrayView<FWSFSquadMarch> Marche
 	AdvanceMarches(Marches, FixedDt);
 	RefreshVisibility();
 	return true;
+}
+
+bool FWSFBattleSimulation::UpdateMarchPassage(FWSFSquadMarch& March, const FWSFMovementBodySpec& Body)
+{
+	// 路点是通道内的可行样本，并非所有人的必经点。前方一段已有净空时，
+	// 保留成员当前的横向位置，允许多个圆盘并排通过。只在临近拐角时探测，不能抄近路跳过远处的绕行。
+	const float Width = 2.0f * Body.Radius;
+	bool bClear = true;
+	for (auto& Member : March.Members)
+	{
+		const auto& Points = Member.Route.Waypoints;
+		if (!Member.Route.IsSuccess() || !Points.IsValidIndex(Member.Next + 1))
+		{
+			continue;
+		}
+		const int32 Unit = Member.UnitIndex;
+		const FVector2f From = Units.Pos2D[Unit];
+		const FVector2f Corner = Points[Member.Next];
+		if (FVector2f::DistSquared(From, Corner) > FMath::Square(3.0f * Width))
+		{
+			// 远处的下一道弯不能让整队在两处瓶颈之间一直脱离领袖。
+			continue;
+		}
+
+		auto& Step = MarchScratch[Unit];
+		const FVector2f Next = Points[Member.Next + 1];
+		if (ObstacleField.IsCorridorClear(BattleField, From, Next, Body))
+		{
+			++Member.Next;
+			Step = Next - From;
+			bClear &= !Points.IsValidIndex(Member.Next + 1)
+				|| FVector2f::DistSquared(From, Next) > FMath::Square(3.0f * Width);
+			continue;
+		}
+
+		bClear = false;
+		const FVector2f Forward = (Next - Corner).GetSafeNormal();
+		const float Ahead = FVector2f::DotProduct(Next - From, Forward);
+		const FVector2f Lane = From + Forward * FMath::Min(Width, Ahead);
+		if (Ahead > 0.0f && FVector2f::DotProduct(Corner - From, Forward) > 0.0f
+			&& ObstacleField.IsCorridorClear(BattleField, From, Lane, Body)
+			&& ObstacleField.IsCorridorClear(BattleField, Lane, Next, Body))
+		{
+			Step = Lane - From;
+		}
+
+		// 净空收窄时仅给同向、同列且实际更靠前的成员让路。前排离开后立即跟进，
+		// 不按名册编号向后补位，也不阻止反向军令或相邻列从侧面通过。
+		const FVector2f Direction = Step.GetSafeNormal();
+		QueryNeighborScratch.Reset();
+		SpatialHash.QueryOverlappingDiscs(From, Body.Radius + Width * 0.25f,
+			Units.Pos2D, Units.Radius, QueryNeighborScratch, Unit);
+		for (int32 Other : QueryNeighborScratch)
+		{
+			const FVector2f Gap = Units.Pos2D[Other] - From;
+			if (Units.bAlive[Other] && Units.SquadIndex[Other] == Units.SquadIndex[Unit]
+				&& FVector2f::DotProduct(Gap, Direction) > Width * 0.75f
+				&& FMath::Abs(FVector2f::CrossProduct(Gap, Direction)) < Body.Radius
+				&& FVector2f::DotProduct(MarchScratch[Other], Direction) > 0.0f
+				&& ObstacleField.CanInteractLocally(BattleField, From, Units.Pos2D[Other]))
+			{
+				Step = FVector2f::ZeroVector;
+				break;
+			}
+		}
+	}
+	return bClear;
 }
 
 FVector2f FWSFBattleSimulation::FindMarchYieldOffset(int32 UnitIndex)

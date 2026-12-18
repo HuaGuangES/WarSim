@@ -117,6 +117,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Interaction")
 	bool bStartPaused = false;
 
+	/** 持续演练可关闭交战时限。全灭、溃败和追击仍使用常规结算。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Interaction")
+	bool bUnlimitedCombat = false;
+
 	/** 全部仍有效的行军命令到达后暂停一次。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Interaction")
 	bool bPauseOnArrival = false;

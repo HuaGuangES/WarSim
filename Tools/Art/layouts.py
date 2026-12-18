@@ -327,7 +327,7 @@ def navigation():
     b.scenario = {
         "mode": "/Script/WSFSandbox.WSFMarchSandboxMode",
         "title": "01   地形与寻路", "tags": ["WSF.MarchComparison"],
-        "seed": 101, "dynamicTerrain": False, "startPaused": False, "pauseOnArrival": False,
+        "seed": 101, "unlimitedCombat": True, "dynamicTerrain": False, "startPaused": False, "pauseOnArrival": False,
         "tacticalContactDistance": 800,
         "troops": "Examples/Data/DT_Troops", "heroes": "Examples/Data/DT_Heroes",
         "rules": "Battle/DA_BattleRules", "reactions": "Environment/DA_Reactions",
@@ -338,9 +338,9 @@ def navigation():
         # 编组指定队形和领袖，行为从兵种行读取。玩家换兵种后仍能沿同一条路线对照。
         "tactics": {
             "formations": [
-                {"layout": "Ring", "label": "环阵", "spacing": 230, "rowSpacing": 210},
-                {"layout": "Column", "label": "纵队", "spacing": 210, "rowSpacing": 210},
-                {"layout": "Wedge", "label": "楔阵", "spacing": 210, "rowSpacing": 210},
+                {"layout": "Ring", "label": "环阵", "spacing": 168, "rowSpacing": 230, "fitUnitRadius": True},
+                {"layout": "Column", "label": "纵队", "spacing": 168, "rowSpacing": 168, "fitUnitRadius": True},
+                {"layout": "Wedge", "label": "楔阵", "spacing": 168, "rowSpacing": 168, "fitUnitRadius": True},
             ],
             "groups": [{"leaderSquad": 1, "leaderMember": 0,
                         "squads": [{"number": 1, "formation": 0}]},

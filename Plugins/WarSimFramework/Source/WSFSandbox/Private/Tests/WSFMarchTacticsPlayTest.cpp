@@ -277,13 +277,15 @@ namespace WSFMarchTests
 			case 97:
 				// 上一段右键后撤前已收起调试栏。重开和调整人数均应保留这个显示偏好。
 				Test.TestFalse(TEXT("重置不强制展开面板"), Player->ShowInspector());
+				InspectSession = Battle->GetSessionRevision();
+				InspectFrame = Battle->GetStepAccumulator().CurrentTickIndex;
 				Click(FName(*FString::FromInt(1 + static_cast<int32>(EAction::MoreMembers))), 24 * Scale);
 				break;
 			case 98:
 				Player->ExecuteAction(EAction::Inspect);
 				break;
 			case 100:
-				Test.TestTrue(TEXT("增加一人后仍为弓手，出现第二页"), WSFMarchSandbox::InitialMemberCount(*Scene) == 7
+				Test.TestTrue(TEXT("增加一人后仍为弓手，出现第二页"), WSFMarchSandbox::ActiveMemberCount(*Scene) == 7
 					&& Scene->GetTroopName() == Scene->GetTroopNames()[3] && HUD->GetHitBoxWithName(TEXT("NextMembers")));
 				Click(TEXT("NextMembers"), 111 * Scale);
 				break;
@@ -293,10 +295,13 @@ namespace WSFMarchTests
 				Click(FName(*FString::FromInt(1 + static_cast<int32>(EAction::FewerMembers))), 24 * Scale);
 				break;
 			case 106:
-				Test.TestTrue(TEXT("缩编清理旧观察对象与多余页码"), Player->GetObservedMember() == INDEX_NONE
-					&& WSFMarchSandbox::InitialMemberCount(*Scene) == 6 && !HUD->GetHitBoxWithName(TEXT("NextMembers")));
+				Test.TestTrue(TEXT("减员后清理观察对象，保留原成员编号和阵亡记录"), Player->GetObservedMember() == INDEX_NONE
+					&& WSFMarchSandbox::ActiveMemberCount(*Scene) == 6 && !HUD->GetHitBoxWithName(TEXT("Member6"))
+					&& Sim.GetSquads()[0].MemberUnitIndices.Num() == 7 && !Sim.GetUnits().bAlive[Sim.GetSquads()[0].MemberUnitIndices.Last()]);
 				Click(FName(*FString::FromInt(1 + static_cast<int32>(EAction::DefaultMembers))), 24 * Scale);
 				Test.TestEqual(TEXT("点击人数恢复摆放设置"), Scene->Options.PrimarySquadSize, -1);
+				Test.TestTrue(TEXT("加减人数和恢复默认都沿用当前会话"), Battle->GetSessionRevision() == InspectSession
+					&& Battle->GetStepAccumulator().CurrentTickIndex >= InspectFrame);
 				Test.TestTrue(TEXT("恢复原剧本"), Scene->RestartScenario({}));
 				return true;
 			}

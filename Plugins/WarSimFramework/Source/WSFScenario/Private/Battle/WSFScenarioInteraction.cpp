@@ -6,6 +6,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Simulation/WSFSquadMarch.h"
 #include "WSFBattleWorldSubsystem.h"
+#include "WSFScenarioModule.h"
 
 /**
  * @file WSFScenarioInteraction.cpp
@@ -13,6 +14,16 @@
  */
 
 bool AWSFBattleScenario::RequestMarch(FWSFSquadId SquadId, FVector2D Goal)
+{
+	return SubmitMarch(SquadId, Goal, false);
+}
+
+bool AWSFBattleScenario::RequestNearbyMarch(FWSFSquadId SquadId, FVector2D Goal)
+{
+	return SubmitMarch(SquadId, Goal, true);
+}
+
+bool AWSFBattleScenario::SubmitMarch(FWSFSquadId SquadId, FVector2D Goal, bool bAllowAdjustment)
 {
 	if (!CanApplyCommand())
 	{
@@ -30,12 +41,16 @@ bool AWSFBattleScenario::RequestMarch(FWSFSquadId SquadId, FVector2D Goal)
 		return Reject(TEXT("目标位于场地外"));
 	}
 	FString Error;
-	if (!Sim.RequestSquadMarch(SquadId, FVector2f(Goal), &Error))
+	if (!Sim.RequestSquadMarch(SquadId, FVector2f(Goal), &Error, bAllowAdjustment))
 	{
 		return Reject(MoveTemp(Error));
 	}
 	++Revision;
-	LastMessage = FString::Printf(TEXT("目标已改为 (%.0f, %.0f)"), Goal.X, Goal.Y);
+	const auto* March = Sim.GetSquadMarch(SquadId);
+	const FVector2f Target = March->GetGoal();
+	const TCHAR* Action = March->IsCompact() ? TEXT("收紧阵型") :
+		(Target == FVector2f(Goal) ? TEXT("目标已改为") : TEXT("就近集结"));
+	LastMessage = FString::Printf(TEXT("%s (%.0f, %.0f)"), Action, Target.X, Target.Y);
 	ObserveMarches(false);
 	return true;
 }
@@ -136,6 +151,11 @@ void AWSFBattleScenario::HandleFinish(const FWSFBattleResult& Result)
 {
 	if (IsReady())
 	{
+		// 在通知前更新场景反馈。仅切换调试显示时，界面也能读到结算状态，避免沿用接敌提示。
+		LastMessage = TEXT("战斗结束");
+		UE_LOG(LogWSFScenario, Display, TEXT("战局结束 | 帧 %lld | 原因 %s | 交战 %.2f 秒"),
+			GetBattle()->GetStepAccumulator().CurrentTickIndex,
+			*UEnum::GetValueAsString(Result.EndReason), Result.ElapsedBattleSeconds);
 		OnFinished.Broadcast(Result);
 	}
 }

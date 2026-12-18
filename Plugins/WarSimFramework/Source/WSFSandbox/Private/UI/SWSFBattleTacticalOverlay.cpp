@@ -956,14 +956,18 @@ FText SWSFBattleTacticalOverlay::GetCountdownText() const
 		return FText::FromString(TEXT("90.0s"));
 	}
 
-	const float Remaining = FMath::Max(0.0f, Sub->GetSimulation().GetRemainingCombatSeconds());
+	const float Remaining = Sub->GetSimulation().GetRemainingCombatSeconds();
+	if (Remaining < 0.0f)
+	{
+		return FText::FromString(TEXT("不限时"));
+	}
 	return FText::FromString(FString::Printf(TEXT("%04.1fs"), Remaining));
 }
 
 FSlateColor SWSFBattleTacticalOverlay::GetCountdownColor() const
 {
 	const UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
-	if (Sub && Sub->IsBattleActive() && Sub->GetSimulation().GetRemainingCombatSeconds() <= 15.0f)
+	if (Sub && Sub->IsBattleActive() && FMath::IsWithinInclusive(Sub->GetSimulation().GetRemainingCombatSeconds(), 0.0f, 15.0f))
 	{
 		return FSlateColor(FLinearColor(1.0f, 0.30f, 0.22f, 1.0f));
 	}

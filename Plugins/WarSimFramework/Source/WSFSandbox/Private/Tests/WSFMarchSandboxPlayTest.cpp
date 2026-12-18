@@ -176,6 +176,15 @@ namespace WSFMarchTests
 						&& !Gates[0].bClosed && !Gates[1].bClosed
 						&& Scene->GetMarchProgress(Scene->GetPrimarySquad()).Goal == Progress.Goal);
 					ExpectedGoal = FVector2D(Center);
+					// 同一帧先点击旧目标再点击新目标，只允许最后一次场地输入改变路线。
+					FVector2D Earlier;
+					if (Player->ProjectWorldLocationToScreen(FVector(Progress.Goal.X, Progress.Goal.Y,
+						Field.SampleGroundHeight(FVector2f(Progress.Goal))), Earlier))
+					{
+						Player->SetMouseLocation(FMath::RoundToInt(Earlier.X), FMath::RoundToInt(Earlier.Y));
+						Key(EKeys::RightMouseButton, IE_Pressed);
+						Key(EKeys::RightMouseButton, IE_Released);
+					}
 					Player->SetMouseLocation(FMath::RoundToInt(Screen.X), FMath::RoundToInt(Screen.Y));
 					Key(EKeys::RightMouseButton, IE_Pressed);
 				}
@@ -186,7 +195,13 @@ namespace WSFMarchTests
 				break;
 			case 68:
 				Test.TestTrue(TEXT("右键按实际格心发令，自动开始行军"),
-					Progress.Goal.Equals(ExpectedGoal) && !Battle->IsBattlePaused() && Progress.Stranded == 0);
+					Scene->Revision == 2 && Progress.Goal.Equals(ExpectedGoal) && !Battle->IsBattlePaused() && Progress.Stranded == 0);
+				Test.TestTrue(TEXT("同帧连点只反馈最后一个点击位置"), [&]()
+				{
+					FVector2f Point;
+					bool bAccepted;
+					return Player->GetClickFeedback(Point, bAccepted) && bAccepted && Point == FVector2f(ExpectedGoal);
+				}());
 				Test.TestTrue(TEXT("坡顶投影"), [&]()
 				{
 					FVector2D Screen;

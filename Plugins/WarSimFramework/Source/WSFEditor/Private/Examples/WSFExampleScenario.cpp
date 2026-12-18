@@ -140,6 +140,7 @@ namespace WSFExamples
 					return false;
 				}
 				(*Row)->TryGetNumberField(TEXT("columns"), Formation->Columns);
+				(*Row)->TryGetBoolField(TEXT("fitUnitRadius"), Formation->bFitUnitRadius);
 				Formation->Layout = static_cast<EWSFSlotLayout>(Type);
 				Formation->DisplayName = FText::FromString(Label);
 				Preset.FormationChoices.Add(Formation);
@@ -189,6 +190,7 @@ namespace WSFExamples
 			{
 				return false;
 			}
+			Data.TryGetBoolField(TEXT("unlimitedCombat"), Preset.bUnlimitedCombat);
 			Data.TryGetNumberField(TEXT("costPalette"), Preset.CostPaletteIndex);
 			Data.TryGetNumberField(TEXT("tacticalContactDistance"), Preset.TacticalContactDistance);
 			Preset.Title = FText::FromString(Title);

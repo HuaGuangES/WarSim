@@ -105,12 +105,18 @@ void AWSFMarchSandboxController::RecordInput(const FString& Command, int64 Input
 	const int32 Index = Entry->GetActivePreset()->CostPaletteIndex;
 	const float Climb = State.Navigation.Body.MaxClimbHeightDelta;
 	const float Slope = Climb < 0 ? -1.0f : FMath::RadiansToDegrees(FMath::Atan(Climb / State.Field.CellSize));
+	// 结算后时钟可能仍未标记为暂停。保留日志字段顺序，按实际阶段记录，方便对照重放。
+	const auto Phase = State.Battle.GetSimulation().GetPhase();
+	const TCHAR* Status = Phase == EWSFBattlePhase::Settlement ? TEXT("结算")
+		: State.Battle.IsBattlePaused() ? TEXT("暂停")
+		: Phase == EWSFBattlePhase::Pursuit ? TEXT("追击")
+		: Phase == EWSFBattlePhase::CombatActive ? TEXT("交战") : TEXT("行军");
 	const auto Progress = Entry->GetMarchProgress(Entry->GetPrimarySquad());
 	UE_LOG(LogWSFSandbox, Display,
 		TEXT("行军实验 | %s | 种子 %d | 输入帧 %lld | %s | %s | 当前帧 %lld | %s %.1fx | %s | 编制 %d | 半径 %.0f | 坡度 %.1f | 门宽 %.0f | 地表 %.2f | 归一 %d | F3 %d | 路线 %d | 到达 %d/%d | 受阻 %d | %s"),
 		*Entry->GetActivePreset()->GetName(), Entry->GetActivePreset()->RandomSeed, InputFrame, *Command, bAccepted ? TEXT("已受理") : TEXT("已拒绝"),
-		State.Battle.GetStepAccumulator().CurrentTickIndex, State.Battle.IsBattlePaused() ? TEXT("暂停") : TEXT("行军"),
-		State.Battle.GetUserBattleTimeScale(), *Entry->GetTroopName().ToString(), WSFMarchSandbox::InitialMemberCount(*Entry), State.Navigation.Body.Radius, Slope,
+		State.Battle.GetStepAccumulator().CurrentTickIndex, Status,
+		State.Battle.GetUserBattleTimeScale(), *Entry->GetTroopName().ToString(), WSFMarchSandbox::ActiveMemberCount(*Entry), State.Navigation.Body.Radius, Slope,
 		Gates.IsEmpty() ? 0.0f : Gates[0].Width, Costs.IsValidIndex(Index) ? Costs[Index] : -1.0f, Entry->Options.bUniformCost,
 		bFlow, Entry->Revision, Progress.Arrived, Progress.Total, Progress.Stranded, *GetFeedback());
 }
@@ -229,21 +235,24 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 	}
 	case EAction::FewerMembers:
 	case EAction::MoreMembers:
-	{
-		const int32 Count = WSFMarchSandbox::InitialMemberCount(*Entry);
-		const int32 Step = IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift) ? 5 : 1;
-		Setup.PrimarySquadSize = Action == EAction::MoreMembers ? Count + Step : FMath::Max(1, Count - Step);
-		if (Count == Setup.PrimarySquadSize)
-		{
-			LocalFeedback = TEXT("至少保留一名成员");
-			return;
-		}
-		Command += FString::Printf(TEXT(" 至 %d 人"), Setup.PrimarySquadSize);
-		break;
-	}
 	case EAction::DefaultMembers:
-		Setup.PrimarySquadSize = -1;
-		break;
+	{
+		const int32 Count = WSFMarchSandbox::ActiveMemberCount(*Entry);
+		const int32 Step = IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift) ? 5 : 1;
+		int32 Target = INDEX_NONE;
+		if (Action != EAction::DefaultMembers)
+		{
+			Target = Action == EAction::MoreMembers ? Count + Step : FMath::Max(1, Count - Step);
+			if (Count <= 0 || Target == Count)
+			{
+				LocalFeedback = TEXT("至少保留一名在场成员");
+				return;
+			}
+			Command += FString::Printf(TEXT(" 至 %d 人"), Target);
+		}
+		bAccepted = Entry->SetPrimarySquadSize(Target);
+		return;
+	}
 	case EAction::Radius:
 		Setup.CollisionRadius = Setup.CollisionRadius >= 0 ? -1 : Mode->ComparisonRadius;
 		break;
@@ -273,7 +282,7 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 		return;
 	}
 
-	// 改变人数、半径、地表或门宽后从同一预设重新部署，场景负责整体验证与失败反馈。
+	// 改变兵种、半径、地表或门宽后从同一预设重新部署，场景负责整体验证与失败反馈。
 	bAccepted = Entry->RestartScenario(Setup);
 }
 
@@ -300,7 +309,14 @@ void AWSFMarchSandboxController::PickDestination(FVector2D Screen)
 		const int64 Frame = Scenario->GetBattle()->GetStepAccumulator().CurrentTickIndex;
 		LocalFeedback.Reset();
 		const uint64 Session = Scenario->GetBattle()->GetSessionRevision();
-		const bool bAccepted = Scenario->RequestMarch(Scenario->GetPrimarySquad(), Goal);
+		const double Start = FPlatformTime::Seconds();
+		const bool bAccepted = Scenario->RequestNearbyMarch(Scenario->GetPrimarySquad(), Goal);
+		const double End = FPlatformTime::Seconds();
+		ClickPosition = FVector2f(Goal);
+		ClickSession = Session;
+		bClickAccepted = bAccepted;
+		ClickUntil = End + 0.65;
+		UE_LOG(LogWSFSandbox, Display, TEXT("行军改令 | 帧 %lld | 耗时 %.2f ms"), Frame, (End - Start) * 1000.0);
 		// 右键表示立即执行。拒绝、回调重开或切换战局时，不改变原有的暂停状态。
 		if (bAccepted && Scenario.IsValid() && Scenario->IsReady() && Scenario->GetBattle()->GetSessionRevision() == Session)
 		{
@@ -320,7 +336,13 @@ void AWSFMarchSandboxController::ResetView()
 
 int32 AWSFMarchSandboxController::GetObservedMember() const
 {
-	return Scenario.IsValid() && Scenario->IsReady() && ObservedSession == Scenario->GetBattle()->GetSessionRevision()
+	if (ObservedMember == INDEX_NONE || !Scenario.IsValid() || !Scenario->IsReady()
+		|| ObservedSession != Scenario->GetBattle()->GetSessionRevision())
+	{
+		return INDEX_NONE;
+	}
+	FWSFTacticalStatus Status;
+	return Scenario->GetTacticalStatus(Scenario->GetPrimarySquad(), ObservedMember, Status) && Status.bAlive
 		? ObservedMember : INDEX_NONE;
 }
 
@@ -373,7 +395,22 @@ bool AWSFMarchSandboxController::ExecuteTactic(WSFMarchSandbox::EAction Action, 
 	{
 		const auto& Choices = Preset.FormationChoices;
 		const int32 Current = Choices.IndexOfByKey(Entry.GetFormationProfile(Id));
-		return !Choices.IsEmpty() && Entry.SetFormationProfile(Id, Choices[(Current + 1) % Choices.Num()]);
+		if (Choices.IsEmpty())
+		{
+			return false;
+		}
+		const uint64 Session = Entry.GetBattle()->GetSessionRevision();
+		const bool bContinue = Session == FormationSession && Current == PreviousFormation && Choices.IsValidIndex(FailedFormation);
+		int32 Next = ((bContinue ? FailedFormation : Current) + 1) % Choices.Num();
+		if (Next == Current)
+		{
+			Next = (Next + 1) % Choices.Num();
+		}
+		const bool bApplied = Entry.SetFormationProfile(Id, Choices[Next]);
+		FormationSession = Session;
+		PreviousFormation = Current;
+		FailedFormation = bApplied ? INDEX_NONE : Next;
+		return bApplied;
 	}
 
 	const FTacticalView View(Entry, GetObservedMember());
@@ -508,16 +545,10 @@ void AWSFMarchSandboxController::FitView(float DeltaSeconds)
 	Camera->SetActorLocation(Focus + Offset + Shift - Camera->GetActorForwardVector() * Distance);
 }
 
-void AWSFMarchSandboxController::PlayerTick(float DeltaSeconds)
+bool AWSFMarchSandboxController::InputKey(const FInputKeyEventArgs& Params)
 {
-	Super::PlayerTick(DeltaSeconds);
-	if (!Scenario.IsValid())
-	{
-		return;
-	}
-
-	// 右键只在场地热区下达整队军令。门和面板拥有更高的命中优先级，不能穿透它们改令。
-	if (WasInputKeyJustPressed(EKeys::RightMouseButton))
+	if (Params.Key == EKeys::RightMouseButton && (Params.Event == IE_Pressed || Params.Event == IE_DoubleClick)
+		&& Scenario.IsValid() && Scenario->IsReady())
 	{
 		float X, Y;
 		const auto* HUD = GetHUD();
@@ -527,9 +558,54 @@ void AWSFMarchSandboxController::PlayerTick(float DeltaSeconds)
 			const auto* Hit = HUD->GetHitBoxAtCoordinates(Screen, true);
 			if (Hit && Hit->GetName() == TEXT("Field"))
 			{
-				PickDestination(Screen);
+				PendingClick = Screen;
+				PendingSession = Scenario->GetBattle()->GetSessionRevision();
 			}
 		}
+	}
+	return Super::InputKey(Params);
+}
+
+bool AWSFMarchSandboxController::GetClickFeedback(FVector2f& Point, bool& bAccepted) const
+{
+	if (!Scenario.IsValid() || !Scenario->IsReady() || FPlatformTime::Seconds() >= ClickUntil
+		|| Scenario->GetBattle()->GetSessionRevision() != ClickSession)
+	{
+		return false;
+	}
+	Point = ClickPosition;
+	bAccepted = bClickAccepted;
+	return true;
+}
+
+void AWSFMarchSandboxController::PlayerTick(float DeltaSeconds)
+{
+	Super::PlayerTick(DeltaSeconds);
+	if (!Scenario.IsValid())
+	{
+		return;
+	}
+
+	if (PendingClick.IsSet())
+	{
+		const FVector2D Screen = PendingClick.GetValue();
+		PendingClick.Reset();
+		if (Scenario->IsReady() && Scenario->GetBattle()->GetSessionRevision() == PendingSession)
+		{
+			PickDestination(Screen);
+			if (!Scenario.IsValid())
+			{
+				return;
+			}
+		}
+	}
+
+	// 只记录明显慢帧，每秒最多一次。墙钟仅用于诊断，不参与仿真步长或军令裁决。
+	if (DeltaSeconds >= 0.05f && Scenario->IsReady() && FPlatformTime::Seconds() - LastSlowFrame >= 1.0)
+	{
+		LastSlowFrame = FPlatformTime::Seconds();
+		UE_LOG(LogWSFSandbox, Display, TEXT("行军慢帧 | 帧 %lld | 帧间隔 %.1f ms | 路线 %d"),
+			Scenario->GetBattle()->GetStepAccumulator().CurrentTickIndex, DeltaSeconds * 1000.0f, Scenario->Revision);
 	}
 
 	// 以指针所在的地面格为缩放中心，退到全景后恢复原构图。镜头不参与逻辑推进。
