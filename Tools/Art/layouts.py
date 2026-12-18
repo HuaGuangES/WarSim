@@ -326,7 +326,7 @@ def navigation():
     }
     b.scenario = {
         "mode": "/Script/WSFSandbox.WSFMarchSandboxMode",
-        "title": "01   地形与寻路", "tags": ["WSF.MarchComparison"],
+        "title": "01   单军团行动与阵型", "tags": ["WSF.MarchComparison"],
         "seed": 101, "unlimitedCombat": True, "dynamicTerrain": False, "startPaused": False, "pauseOnArrival": False,
         "tacticalContactDistance": 800,
         "troops": "Examples/Data/DT_Troops", "heroes": "Examples/Data/DT_Heroes",
@@ -430,10 +430,86 @@ def navigation():
     return b
 
 
+def formation():
+    """三支独立军团在开阔地交换位置，再通过有两处门洞的短墙。场地全程等高、同地表。"""
+    b = Board("02_Formation", 129, 81, 156, 50, -90, 102, lawn=False)
+    width, depth = 121, 73
+    b.field = {
+        "width": width, "height": depth, "cellSize": 100,
+        "cells": [[0, 0] for _ in range(width * depth)],
+        "palette": ["Environment/Terrain/DA_Plain"],
+    }
+    # 第一列是给玩家的固定军团编号。编组各自持有一名领袖，联合选中也保留独立的行军令。
+    # 同一兵种可能被选到不同军团，起点间距必须一致，实际成阵由阵型资产按身体半径复核。
+    teams = [(1, "Guard", 18, -3900, -2050, 0), (2, "Archer", 15, -3900, 0, 1),
+             (3, "Cavalry", 12, -3900, 2050, 2), (4, "WoodenDummy", 5, 5150, 0, 4)]
+    profiles = [("Line", "横阵", 168, 168, 9), ("Loose", "散阵", 168, 168, 5),
+                ("Wedge", "楔阵", 168, 168, 3), ("Column", "纵队", 168, 168, 3),
+                ("Ring", "环阵", 168, 230, 3), ("Line", "方阵", 152, 152, 4)]
+    b.scenario = {
+        "mode": "/Script/WSFSandbox.WSFMarchSandboxMode",
+        "title": "02   多军团协同与阵型对抗", "tags": ["WSF.FormationComparison"],
+        "seed": 102, "unlimitedCombat": True, "dynamicTerrain": False,
+        "startPaused": False, "pauseOnArrival": False, "tacticalContactDistance": 0,
+        "troops": "Examples/Data/Tactics/DT_TacticalTroops", "heroes": "Examples/Data/DT_Heroes",
+        "rules": "Battle/DA_BattleRules", "reactions": "Environment/DA_Reactions",
+        "choices": ["Guard", "Archer", "Cavalry", "Infantry"],
+        "tactics": {
+            "formations": [{"layout": layout, "label": label, "spacing": spacing,
+                            "rowSpacing": row, "columns": columns, "fitUnitRadius": True}
+                           for layout, label, spacing, row, columns in profiles],
+            "groups": [{"leaderSquad": number if number != 4 else 0, "leaderMember": 0,
+                        "squads": [{"number": number, "formation": style}]}
+                       for number, _, _, _, _, style in teams],
+        },
+        "squads": [{"number": number, "rightSide": number == 4, "troop": troop, "count": count,
+                    "spacing": 210, "x": x, "y": y, "yaw": 180 if number == 4 else 0}
+                   for number, troop, count, x, y, _ in teams],
+        "targets": [],
+        "barriers": [{"number": 1, "x": 900, "y": 0, "yaw": 0, "halfLength": 2150,
+                      "halfThickness": 50, "bottomZ": -100, "topZ": 900,
+                      "mesh": "Environment/Props/SM_Palisade", "gates": [
+                          {"key": "MainGate", "label": "中门", "offset": 0, "width": 700, "closed": False},
+                          {"key": "NorthGate", "label": "北门", "offset": -1450, "width": 500, "closed": False},
+                      ]}],
+    }
+
+    # 以错落的修剪草带显示移动距离。两端的边线与仿真边界对齐，所有有体积的布景放在边界外。
+    for j in range(-40, 41):
+        for i in range(-64, 65):
+            inside = abs(i) <= 60 and abs(j) <= 36
+            color = "#82A05B" if inside else "#54794C"
+            light = (.97 if (i // 10) % 2 else 1.03) + b.rng.uniform(-.023, .023)
+            light += .04 * math.sin(.21 * i + .19 * j)
+            b.quad(*(b.point((i+dx, j+dy, 0)) for dx, dy in
+                     ((-.5, -.5), (.5, -.5), (.5, .5), (-.5, .5))), tint(color, light))
+
+    # 三条训练道的起点与对岸对应。地表粉线只作对照标记，不改变通行代价或提供隐形目标。
+    for _, _, _, _, y, _ in teams[:3]:
+        lane = -y / 100
+        for x, color in ((-42, "#B8E1D1"), (32, "#F2D897")):
+            for side in (-1, 1):
+                for end in (-1, 1):
+                    b.box(x + side*5, lane + end*8.5, .01, 2, .16, .025, color)
+                    b.box(x + side*6, lane + end*7.5, .01, .16, 2, .025, color)
+        for x in range(-32, 27, 4):
+            b.box(x, lane, .008, .9, .13, .02, "#CED097")
+        b.add("Banner", -62, lane, -80, 1.25)
+    for side in (-1, 1):
+        for i in range(-60, 61, 5):
+            b.box(i, side * 36.5, .01, .18, 1.4 if i % 10 == 0 else .7, .025, "#E3D394")
+            b.add(b.rng.choice(("Pine", "Oak", "Rocks")), i+b.rng.uniform(-1, 1),
+                  side*b.rng.uniform(38.5, 39.6), b.rng.randrange(360), b.rng.uniform(.6, 1.0))
+        for j in range(-34, 35, 6):
+            if side > 0 or min(abs(j+y/100) for _, _, _, _, y, _ in teams[:3]) > 3:
+                b.add(b.rng.choice(("Oak", "Rocks")), side*62.8, j, 90, .86)
+    return b
+
+
 if __name__ == "__main__":
     target = Path(sys.argv[1])
     target.mkdir(parents=True, exist_ok=True)
-    for build in (campaign, city, battle, elements, navigation):
+    for build in (campaign, city, battle, elements, navigation, formation):
         board = build()
         board.write(target)
         print(board.name, len(board.props), len(board.faces))

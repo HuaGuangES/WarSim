@@ -23,9 +23,9 @@ namespace WSFMarchSandbox
 	};
 
 	/** 按钮、操作记录与增减差额统一使用当前在场人数，不把已阵亡和撤离的成员算入。 */
-	inline int32 ActiveMemberCount(const AWSFBattleScenario& Scene)
+	inline int32 ActiveMemberCount(const AWSFBattleScenario& Scene, FWSFSquadId Selected = {})
 	{
-		const auto Id = Scene.GetPrimarySquad();
+		const auto Id = Selected.IsValid() ? Selected : Scene.GetPrimarySquad();
 		const auto& Squads = Scene.GetBattle()->GetSimulation().GetSquads();
 		const auto* Squad = Squads.FindByPredicate([Id](const auto& Item) { return Item.SquadId == Id; });
 		return Squad ? Squad->AliveCount : 0;
@@ -48,14 +48,15 @@ namespace WSFMarchSandbox
 	struct FTacticalView
 	{
 		const FWSFSquadRuntime* Squad = nullptr;
+		FWSFTacticStatus Tactic;
 		const UWSFBehaviorProfile* Profile = nullptr;
 		TArray<FWSFTacticalStatus, TInlineAllocator<8>> Members;
 		int32 Leader = INDEX_NONE;
 		int32 Observer = INDEX_NONE;
 
-		explicit FTacticalView(const AWSFBattleScenario& Scene, int32 ObservedMember = INDEX_NONE)
+		explicit FTacticalView(const AWSFBattleScenario& Scene, int32 ObservedMember = INDEX_NONE, FWSFSquadId Selected = {})
 		{
-			const auto Id = Scene.GetPrimarySquad();
+			const auto Id = Selected.IsValid() ? Selected : Scene.GetPrimarySquad();
 			Profile = Scene.GetBehaviorProfile(Id);
 			if (!Profile)
 			{
@@ -67,6 +68,7 @@ namespace WSFMarchSandbox
 			{
 				return;
 			}
+			Scene.GetSquadTactic(Id, Tactic);
 			const auto& Units = Sim.GetUnits();
 			Members.Reserve(Squad->AliveCount);
 			int32 Requested = INDEX_NONE;
@@ -131,6 +133,8 @@ namespace WSFMarchSandbox
 		static FString ExecutionLabel(const FWSFTacticalStatus& Status);
 
 		/** 从原始条件表和上次决策命中序号读取，显示层不再次调用条件处理器。 */
+		/** 只读策略进入时的采样。既有单兵规则仍按本次执行对应的阶段查找。 */
+		FString TacticReason() const;
 		FString ConditionLabel() const;
 		void DescribeConditions(FString& All, FString& Any) const;
 	};
@@ -143,12 +147,12 @@ namespace WSFMarchSandbox
 		WSFSandboxNavigation::FFlowView Navigation;
 		FTacticalView Tactics;
 
-		explicit FReadout(const AWSFBattleScenario& InScenario, int32 ObservedMember = INDEX_NONE)
+		explicit FReadout(const AWSFBattleScenario& InScenario, int32 ObservedMember = INDEX_NONE, FWSFSquadId Selected = {})
 			: Scenario(InScenario)
 			, Battle(*InScenario.GetBattle())
 			, Field(Battle.GetSimulation().GetBattleField())
-			, Navigation(Battle.GetSimulation(), InScenario.GetPrimarySquad())
-			, Tactics(InScenario, ObservedMember)
+			, Navigation(Battle.GetSimulation(), Selected.IsValid() ? Selected : InScenario.GetPrimarySquad())
+			, Tactics(InScenario, ObservedMember, Selected)
 		{
 		}
 

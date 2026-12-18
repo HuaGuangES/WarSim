@@ -191,4 +191,12 @@ struct WSFSCENARIO_API FWSFScenarioOptions
 	/** 主军团的入场人数（含军团内领袖）。-1 沿用摆放对象，正数只覆盖本次部署，不更改同兵种的其他军团。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario", meta = (ClampMin = "-1"))
 	int32 PrimarySquadSize = -1;
+
+	/** 其余军团按关卡摆放编号指定兵种，省略时沿用地图。主军团仍由 TroopRow 单独管理。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	TMap<int32, FName> SquadTroops;
+
+	/** 其余军团按摆放编号指定正数入场人数。重开后句柄世代改变，编号与地图的对应关系不变。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	TMap<int32, int32> SquadSizes;
 };

@@ -51,6 +51,7 @@ namespace WSFExamples
 	bool BuildMeshes(const FString& Input);
 	bool BuildHero(const FString& Input);
 	bool BuildData();
+	bool BuildTactics();
 	bool BuildElements(const FString& Input);
 	bool BuildElementMaterial();
 	bool BuildGround(const FString& Input, const FString& Name);

@@ -191,6 +191,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
 	bool RequestNearbyMarch(FWSFSquadId SquadId, FVector2D Goal);
 
+	/** 向独立友军同时下达集结令，成功后各军团的实际目标由 GetMarchProgress 返回。 */
+	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
+	bool RequestSquadsMarch(const TArray<FWSFSquadId>& Squads, FVector2D Goal);
+
+	/** 为一支或多支军团指定到达时的世界朝向。方向向量无需归一化，不能为零。 */
+	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
+	bool RequestFacingMarch(const TArray<FWSFSquadId>& Squads, FVector2D Goal, FVector2D Forward);
+
 	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
 	bool CancelMarch(FWSFSquadId SquadId);
 
@@ -207,6 +215,18 @@ public:
 	/** 调整本局主军团的在场人数，-1 恢复地图摆放人数。沿用现有军令、领袖和时钟。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Tactics")
 	bool SetPrimarySquadSize(int32 Count);
+
+	/** 只调整指定军团在场人数。传入 -1 恢复该军团的原始摆放人数，其他军团的覆盖不变。 */
+	UFUNCTION(BlueprintCallable, Category = "WSF|Tactics")
+	bool SetSquadSize(FWSFSquadId Squad, int32 Count);
+
+	/** 从当前战局读取实际兵种，失效句柄返回空行名。 */
+	UFUNCTION(BlueprintPure, Category = "WSF|Tactics")
+	FName GetSquadTroop(FWSFSquadId Squad) const;
+
+	/** 保留其他军团的启动参数，预检通过后重新部署全场。空行名恢复摆放值，成功后需重新取得句柄。 */
+	UFUNCTION(BlueprintCallable, Category = "WSF|Tactics")
+	bool SetSquadTroop(FWSFSquadId Squad, FName Name);
 
 	/** 将指定军团的成员设为所在编组的领袖。Member 从零起算，-1 表示解除当前领袖。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Tactics")
@@ -241,8 +261,16 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WSF|Tactics")
 	bool GetTacticalStatus(FWSFSquadId Squad, int32 Member, FWSFTacticalStatus& Out) const;
 
+	/** 读取该军团最近一次决策。未启用策略或受军令接管时策略名称为空。 */
+	UFUNCTION(BlueprintPure, Category = "WSF|Scenario")
+	bool GetSquadTactic(FWSFSquadId Squad, FWSFTacticStatus& Out) const;
+
 	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
 	bool IssueCommand(FWSFFactionId Side, EWSFMacroCommandType Command);
+
+	/** 临时交接对手指挥权。接管时解除驻守，保留当前军团行军路线，重开时恢复自动指挥。 */
+	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
+	bool SetOpponentManualControl(bool bManual);
 
 	UFUNCTION(BlueprintCallable, Category = "WSF|Scenario")
 	bool StepOnce();
@@ -255,6 +283,8 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
+	bool SubmitSquadsMarch(const TArray<FWSFSquadId>& Squads, FVector2D Goal, TOptional<float> Facing);
+
 	enum class ENotification : uint8;
 	struct FNotification;
 
@@ -345,7 +375,8 @@ private:
 	TMap<FWSFSquadId, EWSFLeaderState> LeaderBySquad;
 	FWSFSquadId PrimarySquad;
 	FName PrimaryTroop;
-	int32 PrimarySpawnCount = 0;
+	/** 本局开始时的地图编制，按摆放编号查询，不随增援、伤亡或兵种覆盖变化。 */
+	TMap<int32, int32> SpawnCounts;
 	/** 上一次成功开局时记下的会话编号。宿主直接开新局后，旧入口只能释放自己的表现对象。 */
 	uint64 OwnedSession = 0;
 	bool bReady = false;

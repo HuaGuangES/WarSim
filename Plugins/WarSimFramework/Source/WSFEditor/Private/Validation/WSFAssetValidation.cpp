@@ -2,6 +2,7 @@
 
 #include "Validation/WSFAssetValidation.h"
 
+#include "Behavior/WSFTactic.h"
 #include "Battle/WSFBattleScenario.h"
 #include "EngineUtils.h"
 #include "Data/WSFHeroTypes.h"
@@ -49,7 +50,8 @@ namespace WSFAssetValidation
 		return Asset->IsA<UWSFSkillDataAsset>() || Asset->IsA<UWSFBattleRuleConfig>()
 			|| Asset->IsA<UWSFTroopVisualAsset>() || Asset->IsA<UWSFHeroVisualAsset>()
 			|| Asset->IsA<UWSFBattleFieldAsset>() || Asset->IsA<UWSFBattleScenarioAsset>()
-			|| Asset->IsA<UWSFBehaviorProfile>() || Asset->IsA<UWSFFormationProfile>() || Asset->IsA<UWSFGroupDefinition>();
+			|| Asset->IsA<UWSFBehaviorProfile>() || Asset->IsA<UWSFTactic>()
+			|| Asset->IsA<UWSFFormationProfile>() || Asset->IsA<UWSFGroupDefinition>();
 	}
 
 	/** 按字段声明检查浮点与整型边界。轨道时间由执行窗口单独处理，负时间只警告。 */
@@ -327,6 +329,13 @@ namespace WSFAssetValidation
 				if (!Group->Validate(Error))
 				{
 					Batch.Report.Add(*Group, TEXT("战术编组"), Error);
+				}
+			}
+			else if (const auto* Strategy = Cast<UWSFTactic>(Asset))
+			{
+				if (!Strategy->Validate(Error))
+				{
+					Batch.Report.Add(*Strategy, TEXT("军团战术策略"), Error);
 				}
 			}
 			else if (const auto* Behavior = Cast<UWSFBehaviorProfile>(Asset))

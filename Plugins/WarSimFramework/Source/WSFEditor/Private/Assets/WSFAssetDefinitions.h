@@ -143,6 +143,32 @@ public:
 		UObject* Context, FFeedbackContext* Warn) override;
 };
 
+/** 军团战术策略的资产类型、名称与筛选分类。 */
+UCLASS()
+class UAssetDefinition_WSFTactic final : public UAssetDefinition_DataAsset
+{
+	GENERATED_BODY()
+
+public:
+	virtual FText GetAssetDisplayName() const override;
+	virtual FText GetAssetDisplayName(const FAssetData& AssetData) const override { return GetAssetDisplayName(); }
+	virtual TSoftClassPtr<UObject> GetAssetClass() const override;
+	virtual FLinearColor GetAssetColor() const override;
+	virtual TConstArrayView<FAssetCategoryPath> GetAssetCategories() const override;
+};
+
+/** 从内容浏览器直接创建军团战术策略，无需手动查找数据资产子类。 */
+UCLASS()
+class UWSFTacticFactory final : public UFactory
+{
+	GENERATED_BODY()
+
+public:
+	UWSFTacticFactory();
+	virtual UObject* FactoryCreateNew(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags,
+		UObject* Context, FFeedbackContext* Warn) override;
+};
+
 /** 战术阵型的资产类型、名称与筛选分类。 */
 UCLASS()
 class UAssetDefinition_WSFFormation final : public UAssetDefinition_DataAsset

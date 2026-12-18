@@ -65,6 +65,50 @@ namespace WSFScenarioTests
 		}
 	};
 
+	/** 两支军团共用初始表行。增员不重开，换兵重开后只保留按地图编号记录的配置。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FScenarioSquadOverrides, "WarSim.M2.Scenario.SquadOverrides", Flags)
+
+	bool FScenarioSquadOverrides::RunTest(const FString&)
+	{
+		FScene Scene;
+		auto& Entry = *Scene.Entry;
+		auto* Second = Scene.World->SpawnActor<AWSFSquadSpawner>();
+		Second->SquadNumber = 7;
+		Second->TroopRow = Scene.Spawn->TroopRow;
+		Second->SetActorLocation(FVector(-900, 700, 0));
+		const FName Alternate(TEXT("Alternate"));
+		Entry.Preset->TroopTable->AddRow(Alternate, FWSFTroopTableRow());
+		if (!TestTrue(TEXT("部署两支同兵种军团"), Entry.RestartScenario({})))
+		{
+			return false;
+		}
+
+		const auto Primary = Entry.GetPrimarySquad();
+		const auto Previous = Entry.GetSquadByNumber(7);
+		TestTrue(TEXT("仅为第二军团增援，保留本局句柄与主军团默认人数"), Entry.SetSquadSize(Previous, 2)
+			&& Entry.GetSquadByNumber(7) == Previous && Entry.Options.PrimarySquadSize == INDEX_NONE
+			&& Entry.Options.SquadSizes.FindRef(7) == 2);
+		TestTrue(TEXT("拒绝无效兵种并保留旧局"), !Entry.SetSquadTroop(Previous, TEXT("Missing"))
+			&& Entry.GetPrimarySquad() == Primary && Entry.GetSquadTroop(Previous) == Second->TroopRow);
+		if (!TestTrue(TEXT("换兵后重新部署"), Entry.SetSquadTroop(Previous, Alternate)))
+		{
+			return false;
+		}
+		const auto Current = Entry.GetSquadByNumber(7);
+		TestTrue(TEXT("新局保留第二军团人数，主军团仍使用原表行"), Entry.GetSquadTroop(Current) == Alternate
+			&& Entry.GetTroopName() == Scene.Spawn->TroopRow
+			&& Entry.GetBattle()->GetSimulation().GetSquads()[1].AliveCount == 2);
+		TestTrue(TEXT("旧局句柄不能查询或修改新局同号军团"), Entry.GetSquadTroop(Previous).IsNone()
+			&& !Entry.SetSquadSize(Previous, 3) && !Entry.SetSquadTroop(Previous, NAME_None));
+		auto Invalid = Entry.Options;
+		Invalid.SquadSizes.Add(99, 1);
+		TestTrue(TEXT("跨图残留的覆盖编号不会静默生效"), !Entry.RestartScenario(Invalid) && Entry.GetSquadByNumber(7) == Current);
+		TestTrue(TEXT("人数和兵种可依次恢复摆放值"), Entry.SetSquadSize(Current, INDEX_NONE)
+			&& Entry.Options.SquadSizes.IsEmpty() && Entry.SetSquadTroop(Current, NAME_None)
+			&& Entry.Options.SquadTroops.IsEmpty() && Entry.GetSquadTroop(Entry.GetSquadByNumber(7)) == Second->TroopRow);
+		return true;
+	}
+
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FScenarioLifetime, "WarSim.M2.Scenario.Lifetime", Flags)
 
 	bool FScenarioLifetime::RunTest(const FString&)

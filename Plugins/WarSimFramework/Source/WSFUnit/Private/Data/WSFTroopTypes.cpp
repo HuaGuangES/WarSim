@@ -25,13 +25,38 @@ void FWSFTroopTableRow::NormalizeParameters(TArray<FString>* OutInvalidFields)
 	ClampField(MaxHealth, TEXT("MaxHealth"), 1.0f);
 	ClampField(AttackDamage, TEXT("AttackDamage"), 0.0f);
 	ClampField(Armor, TEXT("Armor"), 0.0f);
+
+	// 防区分界由两个完整开角决定。非法组合保留正面，背面最多占用余角，导表时报告被修正的列。
+	ClampField(FrontDefenseArcDegrees, TEXT("FrontDefenseArcDegrees"), 0.0f, 360.0f);
+	ClampField(RearDefenseArcDegrees, TEXT("RearDefenseArcDegrees"), 0.0f, 360.0f - FrontDefenseArcDegrees);
+
+	// 四项独立继承。配置无效时退回规则资产，不能把负值截成免伤或免士气冲击。
+	const auto CheckOverride = [OutInvalidFields](float& Value, const TCHAR* Field, float Min)
+	{
+		if (Value != -1.0f && (!FMath::IsFinite(Value) || Value < Min))
+		{
+			Value = -1.0f;
+			if (OutInvalidFields)
+			{
+				OutInvalidFields->Add(Field);
+			}
+		}
+	};
+	CheckOverride(FlankDamageMultiplier, TEXT("FlankDamageMultiplier"), 1.0f);
+	CheckOverride(RearDamageMultiplier, TEXT("RearDamageMultiplier"), 1.0f);
+	CheckOverride(FlankMoraleShockMultiplier, TEXT("FlankMoraleShockMultiplier"), 0.0f);
+	CheckOverride(RearMoraleShockMultiplier, TEXT("RearMoraleShockMultiplier"), 0.0f);
+
 	ClampField(AttackInterval, TEXT("AttackInterval"), 0.1f);
 	ClampField(MoveSpeed, TEXT("MoveSpeed"), 0.0f);
+	ClampField(MaxAngularSpeed, TEXT("MaxAngularSpeed"), 1.0f, 3600.0f);
+	ClampField(AngularAcceleration, TEXT("AngularAcceleration"), 1.0f, 36000.0f);
 	ClampField(CollisionRadius, TEXT("CollisionRadius"), 1.0f);
 	ClampField(UnitMass, TEXT("UnitMass"), 1.0f);
 	ClampField(BracingMassMultiplier, TEXT("BracingMassMultiplier"), 1.0f);
 	ClampField(ChargeBonusMultiplier, TEXT("ChargeBonusMultiplier"), 0.0f);
 	ClampField(AttackRange, TEXT("AttackRange"), 0.0f);
+	ClampField(AttackArcDegrees, TEXT("AttackArcDegrees"), 1.0f, 360.0f);
 	ClampField(ProjectileSpeed, TEXT("ProjectileSpeed"), 1.0f);
 	ClampField(FormationSlotSpacing, TEXT("FormationSlotSpacing"), 10.0f);
 	ClampField(BaseMorale, TEXT("BaseMorale"), 1.0f);

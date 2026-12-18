@@ -44,12 +44,21 @@ public:
 	const TArray<FWSFMarchMember>& GetMembers() const { return Members; }
 	const FWSFFlowField25D& GetFlow() const { return Directions; }
 	FVector2f GetGoal() const { return Goal; }
+	/** 终点阵型的世界偏航角（弧度）。仅描述槽位投影，不随单兵转身、让行或受击改变。 */
+	float GetArrivalHeading() const { return ArrivalHeading; }
 	bool IsCompact() const { return SlotScale < 1.0f; }
 
 private:
 	friend class FWSFBattleSimulation;
 	FWSFSquadId SquadId;
 	FVector2f Goal = FVector2f::ZeroVector;
+	float ArrivalHeading = 0.0f;
+	/** 联合指令的终点占地已经整组验证。单队改道不能自行旋转到其他军团的集结区域。 */
+	bool bJoint = false;
+	/** 显式朝向随军令保存。绕路或增减成员时仍按指定方向验证终点。 */
+	bool bFixedFacing = false;
+	/** 无领袖时没有编组转向过程，首次推进改向军令时按实际位置匹配一次终点槽位。 */
+	bool bMatchArrival = false;
 	/** 只收紧本次行军的终点。抵达后恢复原编队，不能污染兵种或阵型配置。 */
 	float SlotScale = 1.0f;
 	/** 受阻期间按成员路线通行。队尾脱离瓶颈后只重排一次，换令或重建路线时重新判断。 */

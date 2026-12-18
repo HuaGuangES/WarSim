@@ -12,6 +12,31 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 namespace WSFBattleKinematicsInternal
 {
 	/**
+	 * 单步转向只消耗一次角速度预算。由剩余夹角反推从本步开始逐步刹停时允许的最大角速度。
+	 * 若还需 N 步，速度依次为 V、V-A·dt、…，总转角为 N·V·dt - N·(N-1)·A·dt²/2。
+	 * 按三角数选择 N，最后一步恰好能停稳。途中换目标也只按加速度减速，不直接翻转速度符号。
+	 */
+	static void TurnTowards(FWSFUnitSoA& Units, int32 Index, float Target, float Dt)
+	{
+		auto& Facing = Units.FacingRad[Index];
+		auto& Speed = Units.AngularVelocity[Index];
+		const float Delta = WSFFloatMath::WrapAnglePi(Target - Facing);
+		if (Speed == 0.0f && FMath::Abs(Delta) < 0.00001f)
+		{
+			return;
+		}
+
+		const float Step = Units.AngularAcceleration[Index] * Dt;
+		const float Distance = FMath::Abs(Delta);
+		const float Steps = FMath::Max(1.0f, FMath::CeilToFloat(0.5f * (FMath::Sqrt(1.0f + 8.0f * Distance / (Step * Dt)) - 1.0f)));
+		const float Limit = Distance / (Steps * Dt) + (Steps - 1.0f) * Step * 0.5f;
+		const float Desired = FMath::Min(Limit, Units.MaxAngularSpeed[Index]) * (Delta < 0.0f ? -1.0f : 1.0f);
+		Speed = FMath::Clamp(Desired, Speed - Step, Speed + Step);
+		Units.TurnDeltaRad[Index] = Speed * Dt;
+		Facing = WSFFloatMath::WrapAnglePi(Facing + Units.TurnDeltaRad[Index]);
+	}
+
+	/**
 	 * 地表突变后的单向脱困。每次运动求解在所有受困单位之间复用搜索缓冲，不把临时豁免写回共享导航组。
 	 *
 	 * 1. 只豁免脚下已重叠的禁行地形。洪水允许沿等深或较浅的水域寻找岸边，禁止借机进入更深水域。
@@ -750,6 +775,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 			Units.AttackCooldown[UnitIdx] = FMath::Max(0.0f, Units.AttackCooldown[UnitIdx] - FixedDt);
 		}
 
+		Units.TurnDeltaRad[UnitIdx] = 0.0f;
 		auto& Run = ChargeRuns[UnitIdx];
 		if (Run.Phase == FChargeRun::EPhase::Melee)
 		{
@@ -776,11 +802,12 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 			Units.StaggerTimer[UnitIdx] = FMath::Max(0.0f, Units.StaggerTimer[UnitIdx] - FixedDt);
 			Units.Vel2D[UnitIdx] *= WSFFloatMath::ExpDecayFactor(3.0f, FixedDt);
 			Units.AnimState[UnitIdx] = EWSFUnitAnimState::Stagger;
+			Units.AngularVelocity[UnitIdx] = 0.0f;
 			continue;
 		}
 
 		const FVector2f CurPos = Units.Pos2D[UnitIdx];
-		const float PreviousFacing = Units.FacingRad[UnitIdx];
+		float DesiredFacing = Units.FacingRad[UnitIdx];
 		const FWSFFactionId UnitFaction = Units.FactionId[UnitIdx];
 		const bool bIsLeft = (UnitFaction == LeftFactionId);
 		const EWSFMacroCommandType FactionCmd = bIsLeft ? LeftMacroCommand : RightMacroCommand;
@@ -995,7 +1022,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 						else
 						{
 							DesiredDir = FVector2f::ZeroVector;
-							Units.FacingRad[UnitIdx] = WSFFloatMath::Atan2Rad(
+							DesiredFacing = WSFFloatMath::Atan2Rad(
 								Units.Pos2D[ClosestEnemy].Y - CurPos.Y,
 								Units.Pos2D[ClosestEnemy].X - CurPos.X);
 						}
@@ -1032,8 +1059,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 					{
 						DesiredDir = FVector2f::ZeroVector;
 						DesiredSpeedRatio = 0.0f;
-						Units.FacingRad[UnitIdx] = WSFBattleSimInternal::InterpAngleRad(
-							Units.FacingRad[UnitIdx], Squad.FacingRad, FixedDt, 6.0f);
+						DesiredFacing = Squad.FacingRad;
 					}
 				}
 			}
@@ -1159,11 +1185,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 
 		if (Units.Vel2D[UnitIdx].SizeSquared() > 400.0f)
 		{
-			Units.FacingRad[UnitIdx] = WSFBattleSimInternal::InterpAngleRad(
-				Units.FacingRad[UnitIdx],
-				WSFFloatMath::Atan2Rad(Units.Vel2D[UnitIdx].Y, Units.Vel2D[UnitIdx].X),
-				FixedDt,
-				9.0f);
+			DesiredFacing = WSFFloatMath::Atan2Rad(Units.Vel2D[UnitIdx].Y, Units.Vel2D[UnitIdx].X);
 
 			if (bUnitRouting)
 			{
@@ -1184,21 +1206,50 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 			Units.AnimState[UnitIdx] = bWantsBrace ? EWSFUnitAnimState::Brace : EWSFUnitAnimState::Idle;
 		}
 
-		// 移动与朝向独立。退避射击时面向敌人，禁用转向时保留上一步的朝向。
-		if (IsTacticalUnit(UnitIdx))
+		// 战斗只选择目标，不直接改写身体朝向。先决定行军或归位参考，再由有效的接敌意图覆盖。
+		// 保留位移求解结果，允许边退边射。失去转向能力或硬直相当于锁定身体，不积攒恢复时的转速。
+		const bool bTactical = IsTacticalUnit(UnitIdx);
+		if ((bTactical || (Squads.IsValidIndex(SqIdx) && Squads[SqIdx].bExplicitCapabilities))
+			&& !UnitCapabilities(UnitIdx).CanUseAll(EWSFCapability::Turn))
+		{
+			Units.AngularVelocity[UnitIdx] = 0.0f;
+			continue;
+		}
+		if (bTactical && !bUnitRouting)
 		{
 			const auto& Agent = TacticalUnits[UnitIdx];
-			if (!UnitCapabilities(UnitIdx).CanUseAll(EWSFCapability::Turn))
+			// 最后几厘米是归槽微调，不能因为横移或被同伴挤开而整个人转身。
+			if (Units.Vel2D[UnitIdx].SizeSquared() <= 400.0f
+				|| (!Agent.bCompressed && !Agent.Execution.bOrdered && DesiredDir.IsNearlyZero())
+				|| (!Agent.bCompressed && !Agent.Execution.bStaggered && !bMarch && bWantsBrace))
 			{
-				Units.FacingRad[UnitIdx] = PreviousFacing;
+				DesiredFacing = Agent.SlotFacing;
 			}
-			else if (!bMarch && Agent.Intent.bFaceTarget && Agent.Target != INDEX_NONE && !bUnitRouting)
+			if (!bMarch && Agent.Intent.bFaceTarget && Agent.Target != INDEX_NONE && Units.bAlive[Agent.Target])
 			{
-				const FVector2f ToTarget = Units.Pos2D[Agent.Target] - CurPos;
-				Units.FacingRad[UnitIdx] = WSFBattleSimInternal::InterpAngleRad(PreviousFacing,
-					WSFFloatMath::Atan2Rad(ToTarget.Y, ToTarget.X), FixedDt, 9.0f);
+				const FVector2f Aim = Units.Pos2D[Agent.Target] - CurPos;
+				if (!Aim.IsNearlyZero())
+				{
+					DesiredFacing = WSFFloatMath::Atan2Rad(Aim.Y, Aim.X);
+				}
 			}
 		}
+		else if (bMarch && Squads.IsValidIndex(SqIdx) && Units.Vel2D[UnitIdx].SizeSquared() <= 400.0f)
+		{
+			DesiredFacing = Squads[SqIdx].FacingRad;
+		}
+
+		// 结算阶段已复核距离、遮挡和行为许可。即使尚未进入攻击扇区，也朝该目标转身准备出手。
+		const int32 Tracked = Units.LastTargetUnitIndex[UnitIdx];
+		if (!bDeployment && !bUnitRouting && Tracked != INDEX_NONE && Units.bAlive[Tracked] && CanUnitAttack(UnitIdx))
+		{
+			const FVector2f Aim = Units.Pos2D[Tracked] - CurPos;
+			if (!Aim.IsNearlyZero())
+			{
+				DesiredFacing = WSFFloatMath::Atan2Rad(Aim.Y, Aim.X);
+			}
+		}
+		WSFBattleKinematicsInternal::TurnTowards(Units, UnitIdx, DesiredFacing, FixedDt);
 	}
 
 	// 3. 先裁剪主动移动与击退，再建立碰撞候选。不能让尚未扫掠的临时坐标向墙后传递冲量。
@@ -1464,6 +1515,10 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 					FVector2f LateralSlideJ = FVector2f::ZeroVector;
 					FVector2f LateralSlideI = FVector2f::ZeroVector;
 
+					// 已经接敌的友军在接触面上有自己的站位。后排绕行不能把正在交手的成员
+					// 当作普通静止路人反复向两侧推开，双方仍按有效质量分摊真实重叠。
+					const bool bFrontI = !bDeployment && Units.LastTargetUnitIndex[UnitI] != INDEX_NONE;
+					const bool bFrontJ = !bDeployment && Units.LastTargetUnitIndex[UnitJ] != INDEX_NONE;
 					if (bBracingI && !bBracingJ)
 					{
 						// 仅一方架阵时，架阵者只承担一成分离位移。
@@ -1475,7 +1530,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 						WeightI = 0.90f;
 						WeightJ = 0.10f;
 					}
-					else if (bMovingI && !bMovingJ && !bBracingJ)
+					else if (bMovingI && !bMovingJ && !bBracingJ && !bFrontJ)
 					{
 						// 未架阵的静止友军承担八成分离位移，并向行进路线外侧让行。
 						WeightI = 0.20f;
@@ -1488,7 +1543,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 						}
 						LateralSlideJ = Perp * (Overlap * 0.35f);
 					}
-					else if (bMovingJ && !bMovingI && !bBracingI)
+					else if (bMovingJ && !bMovingI && !bBracingI && !bFrontI)
 					{
 						WeightI = 0.80f;
 						WeightJ = 0.20f;

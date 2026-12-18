@@ -1,0 +1,256 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Behavior/WSFBehaviorProfile.h"
+#include "Engine/DataAsset.h"
+#include "WSFTactic.generated.h"
+
+/**
+ * @file WSFTactic.h
+ * @brief 军团共用一份策略和阶段。资产只描述选择条件与阶段内可执行的单兵规则，
+ *        运行中的计时、成员分工与观测值按战局保存，不写回配置。
+ */
+
+/** 按在场成员计数，每人每项至多贡献一次。左右以阵型正面为准，与成员转身无关。 */
+UENUM(BlueprintType)
+enum class EWSFTacticFact : uint8
+{
+	/** 人数按成员去重。接触统计不受转身和攻击冷却影响。 */
+	Alive,
+	Targets,
+	Contacts,
+	LeftContacts,
+	RightContacts,
+	Incoming,
+	Charging,
+	Staggered,
+
+	/** 人数比例以在场人数为分母，士气比例按当前士气上限折算。 */
+	TargetRatio,
+	ContactRatio,
+	FormedRatio,
+	ReadyRatio,
+	MoraleRatio,
+
+	/** 领袖状态取自编组，可由同一领袖统领的不同军团共用。 */
+	LeaderActive,
+	LeaderInMelee
+};
+
+/** 比较军团快照中的一项事实。比例取 0 到 1，领袖状态用 0 或 1。 */
+USTRUCT(BlueprintType)
+struct WSFBATTLE_API FWSFTacticCondition
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
+	EWSFTacticFact Fact = EWSFTacticFact::Targets;
+
+	/** 默认判断是否至少达到指定值。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic", meta = (ClampMin = "0"))
+	float Threshold = 1.0f;
+
+	/** 反向比较使用严格小于，使相邻区间不重叠。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
+	bool bBelow = false;
+};
+
+/** 所有必选条件均须满足。候选条件非空时还须至少命中一项。 */
+USTRUCT(BlueprintType)
+struct WSFBATTLE_API FWSFTacticFilter
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
+	TArray<FWSFTacticCondition> All;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
+	TArray<FWSFTacticCondition> Any;
+
+	bool IsEmpty() const { return All.IsEmpty() && Any.IsEmpty(); }
+};
+
+/** 按列表顺序尝试，首个满足条件的出口生效。一个逻辑步最多转换一次。 */
+USTRUCT(BlueprintType)
+struct WSFBATTLE_API FWSFTacticTransition
+{
+	GENERATED_BODY()
+
+	/** 同一策略中的目标阶段名。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
+	FName Next;
+
+	/** 从进入本阶段开始计时。无附加条件时可用于超时退出。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic", meta = (ClampMin = "0"))
+	int32 MinimumFrames = 0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
+	FWSFTacticFilter When;
+};
+
+/** 阶段共享时序，行为仍由每名成员分别按条件、优先级与能力裁决。 */
+USTRUCT(BlueprintType)
+struct WSFBATTLE_API FWSFTacticStage
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
+	FName Name;
+
+	/** 最多抽调多少名未接战的非领袖成员支援接触点。零表示不派员。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic", meta = (ClampMin = "0"))
+	int32 SupportLimit = 0;
+
+	/** 沿用普通行为规则，允许未派出的成员使用不同的守位动作。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic", meta = (TitleProperty = "Name"))
+	TArray<FWSFBehaviorRule> Rules;
+
+	/** 单阶段策略可留空。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic", meta = (TitleProperty = "Next"))
+	TArray<FWSFTacticTransition> Transitions;
+};
+
+/** 可跨兵种引用的战术策略。首阶段是入口，策略退出时释放阶段和临时任务。 */
+UCLASS(BlueprintType)
+class WSFBATTLE_API UWSFTactic : public UDataAsset
+{
+	GENERATED_BODY()
+
+public:
+	/** 模式内唯一的策略名称。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
+	FName Name;
+
+	/** 数值较大者优先，同级按绑定次序裁决。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
+	int32 Priority = 0;
+
+	/** 绑定时检查兵种原有授权。运行时失去整队授权时跳过该策略。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
+	FGameplayTagContainer RequiredCapabilities;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
+	FWSFTacticFilter Enter;
+
+	/** 留空时沿用进入条件。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
+	FWSFTacticFilter Sustain;
+
+	/** 最短保持帧数。紧急的高优先级策略、失去必要授权和强制军令仍可打断。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic", meta = (ClampMin = "0"))
+	int32 MinimumFrames = 0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic", meta = (TitleProperty = "Name"))
+	TArray<FWSFTacticStage> Stages;
+
+	/** 独立检查阶段图和行为规则。兵种绑定时再检查具体武器与授权。 */
+	bool Validate(FString& OutError) const;
+};
+
+/** 同一次观测得到的军团事实。没有存活成员时不再选择策略。 */
+USTRUCT(BlueprintType)
+struct WSFBATTLE_API FWSFTacticFacts
+{
+	GENERATED_BODY()
+
+	/** 实际在场人数。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 Alive = 0;
+
+	/** 拥有可见目标的人数。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 Targets = 0;
+
+	/** 可直接近战接触的人数，不要求冷却已经结束。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 Contacts = 0;
+
+	/** 接触来向位于左半侧的人数。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 LeftContacts = 0;
+
+	/** 接触来向位于右半侧的人数。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 RightContacts = 0;
+
+	/** 受到敌方冲锋威胁的成员数。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 Incoming = 0;
+
+	/** 已完成助跑的成员数。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 Charging = 0;
+
+	/** 正在硬直的成员数。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 Staggered = 0;
+
+	/** 距离本步有效槽位一米以内的人数。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 Formed = 0;
+
+	/** 未硬直且普通攻击冷却结束的人数。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 Ready = 0;
+
+	/** 当前军团士气比例。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	float MoraleRatio = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	bool bLeaderActive = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	bool bLeaderInMelee = false;
+
+	float Read(EWSFTacticFact Fact) const;
+};
+
+/** 主决策只读快照。阶段内单兵选中的规则另见成员战术状态。 */
+USTRUCT(BlueprintType)
+struct WSFBATTLE_API FWSFTacticStatus
+{
+	GENERATED_BODY()
+
+	/** 当前策略名称。空表示沿用原行为模式。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	FName Strategy;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	FName Stage;
+
+	/** 模式中的策略下标，仅用于定位本次决策。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 StrategyIndex = INDEX_NONE;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 StageIndex = INDEX_NONE;
+
+	/** 策略进入帧。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int64 SinceFrame = 0;
+
+	/** 阶段进入帧。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int64 StageFrame = 0;
+
+	/** 战术事实采样帧。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int64 SampleFrame = 0;
+
+	/** 本次派出的支援人数。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 SupportCount = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	FWSFTacticFacts Facts;
+
+	/** 进入时的依据与当前观测分开，避免维持期内敌人已离开却无法解释选中原因。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	FWSFTacticFacts EntryFacts;
+
+	/** 仅使用已采样的事实推进。返回值表示需要清除上一阶段的单兵规则记忆。 */
+	bool Update(const UWSFBehaviorProfile& Profile, const FWSFCapabilitySet& Capabilities, int64 Frame, bool bAdvance = true);
+};

@@ -23,11 +23,11 @@
 namespace WSFMarchTests
 {
 	/** 从范例目录中选择声明行军交互的场景。允许通过命令行指定同类地图进行对照。 */
-	inline UWorld* FindMap()
+	inline UWorld* FindMap(FName Tag = TEXT("WSF.MarchComparison"))
 	{
 		TArray<FString> Paths;
 		FString Override;
-		if (FParse::Value(FCommandLine::Get(), TEXT("WSFMarchMap="), Override))
+		if (Tag == TEXT("WSF.MarchComparison") && FParse::Value(FCommandLine::Get(), TEXT("WSFMarchMap="), Override))
 		{
 			Paths.Add(Override);
 		}
@@ -56,7 +56,7 @@ namespace WSFMarchTests
 					for (const AActor* Actor : Map->PersistentLevel->Actors)
 					{
 						if (IsValid(Actor) && Actor->IsA<AWSFBattleScenario>()
-							&& (!Override.IsEmpty() || Actor->ActorHasTag(TEXT("WSF.MarchComparison"))))
+							&& (!Override.IsEmpty() || Actor->ActorHasTag(Tag)))
 						{
 							return Map;
 						}
@@ -91,9 +91,9 @@ namespace WSFMarchTests
 			World->DestroyWorld(false);
 		}
 
-		bool Initialize(bool bMeasureNavigation = false)
+		bool Initialize(bool bMeasureNavigation = false, FName Tag = TEXT("WSF.MarchComparison"))
 		{
-			UWorld* Map = FindMap();
+			UWorld* Map = FindMap(Tag);
 			if (!Map)
 			{
 				UE_LOG(LogWSFSandbox, Error, TEXT("未找到使用行军实验模式且已标记的对照场景"));
@@ -135,6 +135,11 @@ namespace WSFMarchTests
 				return false;
 			}
 			Troops = Scene->GetTroopNames();
+			if (Tag != TEXT("WSF.MarchComparison"))
+			{
+				// 各对照场自行检查摆放约束。独立布阵不要求地形采样点或初始行军令。
+				return true;
+			}
 			if (Scene->GetGates().Num() < 2 || Troops.Num() < 4 || Scene->Preset->SlopeSamples.Num() < 2
 				|| Scene->Preset->TerrainSamples.Num() < 2 || Members().IsEmpty())
 			{

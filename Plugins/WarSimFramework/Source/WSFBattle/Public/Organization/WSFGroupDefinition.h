@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Behavior/WSFBehaviorProfile.h"
+#include "Behavior/WSFTactic.h"
 #include "Data/WSFCapabilities.h"
 #include "Data/WSFUnitHandleTypes.h"
 #include "Engine/DataAsset.h"
@@ -37,7 +38,7 @@ enum class EWSFCapabilityChange : uint8
 	Enable
 };
 
-/** 形状只决定期望位置。推挤、地表阻力以及战斗规则仍在单位运动和结算阶段生效。 */
+/** 槽位给出期望位置和待命朝向。推挤、地表阻力以及战斗规则仍在单位运动和结算阶段生效。 */
 UCLASS(BlueprintType)
 class WSFBATTLE_API UWSFFormationProfile : public UDataAsset
 {
@@ -69,6 +70,14 @@ public:
 	/** 自定义位置按编制顺序依次分配。已在本军团中担任领袖的单位固定占据原点，不消耗此列表。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Formation")
 	TArray<FVector2D> CustomSlots;
+
+	/** 环阵默认沿半径向外警戒。中心领袖、其他自动阵型及取消警戒的环阵统一朝前。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Formation")
+	bool bRingFacesOutward = true;
+
+	/** 自定义阵型每个槽位相对前方的偏角（度），与 CustomSlots 同序。空数组表示全部朝前。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Formation")
+	TArray<float> CustomFacingDegrees;
 
 	/** 阵型随锚点方向转动的响应速率。过门过程中朝向变化仍然受固定步长约束。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Formation", meta = (ClampMin = "0.1"))
@@ -150,6 +159,10 @@ struct WSFBATTLE_API FWSFTacticalStatus
 	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
 	FWSFSquadId Squad;
 
+	/** 只标记本成员实际承担的任务。整队策略通过 GetSquadTactic 单独读取一次。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
+	bool bSupporting = false;
+
 	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
 	int32 Member = INDEX_NONE;
 
@@ -164,6 +177,16 @@ struct WSFBATTLE_API FWSFTacticalStatus
 
 	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
 	FVector2D Slot = FVector2D::ZeroVector;
+
+	/** 当前槽位朝向、身体朝向及有符号角速度，单位为度和度每秒。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
+	float SlotFacingDegrees = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
+	float FacingDegrees = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
+	float AngularSpeedDegrees = 0.0f;
 
 	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
 	FVector2D LeaderPosition = FVector2D::ZeroVector;

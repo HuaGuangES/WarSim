@@ -20,6 +20,147 @@
  */
 namespace WSFMarchTests
 {
+	/** 在真实视口切换观察对象，分别检查单队操作、联合军令和新战局的选择范围。 */
+	class FPlaySelection final : public IAutomationLatentCommand
+	{
+	public:
+		explicit FPlaySelection(FAutomationTestBase& InTest) : Test(InTest) {}
+
+		virtual bool Update() override
+		{
+			using WSFMarchSandbox::EAction;
+			auto* World = AutomationCommon::GetAnyGameWorld();
+			auto* Player = World ? Cast<AWSFMarchSandboxController>(World->GetFirstPlayerController()) : nullptr;
+			auto* Scene = Player ? Player->GetScenario() : nullptr;
+			auto* HUD = Player ? Cast<AWSFMarchSandboxHUD>(Player->GetHUD()) : nullptr;
+			if (!Scene || !Scene->IsReady() || !HUD)
+			{
+				Test.AddError(TEXT("多军团交互场景未就绪"));
+				return true;
+			}
+			const auto A = Scene->GetSquadByNumber(1);
+			const auto B = Scene->GetSquadByNumber(2);
+			const auto C = Scene->GetSquadByNumber(3);
+			const auto& Sim = Scene->GetBattle()->GetSimulation();
+			switch (++Frame)
+			{
+			case 1:
+				FAssetCompilingManager::Get().FinishAllCompilation();
+				break;
+			case 15:
+				Test.TestTrue(TEXT("从地图直接进入，只有主队选中"), Player->GetFocusSquad() == A
+					&& Player->GetSelection().Num() == 1 && HUD->GetHitBoxWithName(TEXT("Squad2")));
+				if (FParse::Param(FCommandLine::Get(), TEXT("WSFNavCapture")))
+				{
+					FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("FormationInitial.png"), false, false);
+				}
+				break;
+			case 18:
+			{
+				FVector2D First, Last;
+				if (Player->ProjectWorldLocationToScreen(FVector(-3900, -2050, 80), First, true)
+					&& Player->ProjectWorldLocationToScreen(FVector(-3900, 2050, 80), Last, true))
+				{
+					Player->SelectArea(Last + FVector2D(45, 45), First - FVector2D(45, 45), false);
+				}
+				Test.TestTrue(TEXT("逆向框选覆盖三个友军军团"), Player->GetSelection().Num() == 3);
+				break;
+			}
+			case 19:
+				HUD->NotifyHitBoxClick(TEXT("Squad2"));
+				Player->ExecuteAction(EAction::MoreMembers);
+				Test.TestTrue(TEXT("人数调整只作用于面板选中的弓兵"), Player->GetFocusSquad() == B
+					&& WSFMarchSandbox::ActiveMemberCount(*Scene, B) == 16 && WSFMarchSandbox::ActiveMemberCount(*Scene, A) == 18);
+				Player->SelectSquad(C, true);
+				Player->SelectSquad(Scene->GetSquadByNumber(4), true);
+				Test.TestTrue(TEXT("追加骑兵时不能同时选中敌军"), Player->GetSelection().Num() == 2);
+				break;
+			case 22:
+			{
+				FVector2D Screen;
+				if (Player->ProjectWorldLocationToScreen(FVector(-1300, 0, 0), Screen, true))
+				{
+					Player->PickDestination(Screen);
+				}
+				Test.TestTrue(TEXT("点地后两队获得独立集结位，未选队仍待命"), !Sim.GetSquadMarch(A)
+					&& Sim.GetSquadMarch(B) && Sim.GetSquadMarch(C)
+					&& Sim.GetSquadMarch(B)->GetGoal() != Sim.GetSquadMarch(C)->GetGoal());
+				break;
+			}
+			case 24:
+			{
+				Player->SwitchSide();
+				const auto Enemy = Scene->GetSquadByNumber(4);
+				Player->SelectSquad(A, true);
+				Test.TestTrue(TEXT("换边清除原选区，不能混编且原军令继续"), Player->GetFocusSquad() == Enemy
+					&& Player->GetSelection().Num() == 1 && Sim.GetSquadMarch(B) && Sim.GetSquadMarch(C));
+				Player->ExecuteAction(EAction::ChooseTroop, Scene->GetTroopNames().IndexOfByKey(FName(TEXT("Cavalry"))));
+				Test.TestTrue(TEXT("对手重配为骑兵，仍可继续部署"), Player->IsOpponent()
+					&& Scene->GetSquadTroop(Player->GetFocusSquad()) == TEXT("Cavalry"));
+				break;
+			}
+			case 25:
+			{
+				FVector2D Start, End;
+				if (Player->ProjectWorldLocationToScreen(FVector(2600, 0, 0), Start, true)
+					&& Player->ProjectWorldLocationToScreen(FVector(2000, 0, 0), End, true))
+				{
+					Player->PickDestination(Start, End);
+				}
+				const auto* Order = Sim.GetSquadMarch(Player->GetFocusSquad());
+				Test.TestTrue(TEXT("对手按拖拽方向朝左集结"), Order && FMath::Abs(Order->GetArrivalHeading()) > 3.0f);
+				Player->SwitchSide();
+				Test.TestTrue(TEXT("可交回我方指挥"), Player->GetFocusSquad() == A);
+				break;
+			}
+			case 27:
+				Player->ExecuteAction(EAction::Reset);
+				break;
+			case 32:
+				Test.TestTrue(TEXT("重开后清除旧多选和军令"), Player->GetSelection().Num() == 1
+					&& Player->GetFocusSquad() == A && !Sim.GetSquadMarch(B) && !Sim.GetSquadMarch(C));
+				Player->ExecuteAction(EAction::Combat);
+				Test.TestTrue(TEXT("可主动结束布阵进入交战"), Sim.GetPhase() == EWSFBattlePhase::CombatActive);
+				break;
+			case 36:
+			{
+				if (FParse::Param(FCommandLine::Get(), TEXT("WSFNavCapture")))
+				{
+					FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("FormationStrategy.png"), false, false);
+				}
+				const WSFMarchSandbox::FTacticalView Guard(*Scene, INDEX_NONE, A);
+				const WSFMarchSandbox::FTacticalView Archer(*Scene, INDEX_NONE, B);
+				Test.TestTrue(TEXT("实机切换观察军团时按各自策略显示"), Guard.Tactic.Strategy == TEXT("阵线防御")
+					&& Archer.Tactic.Strategy == TEXT("协同齐射") && Guard.Focus() && Archer.Focus()
+					&& !Guard.TacticReason().IsEmpty() && !Archer.TacticReason().IsEmpty());
+				break;
+			}
+			case 39:
+				return true;
+			}
+			return false;
+		}
+
+	private:
+		FAutomationTestBase& Test;
+		int32 Frame = 0;
+	};
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFSelectionPlayTest, "WarSim.Interactive.SquadSelection",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext
+		| EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::ProductFilter)
+
+	bool FWSFSelectionPlayTest::RunTest(const FString& Parameters)
+	{
+		const auto* Map = FindMap(TEXT("WSF.FormationComparison"));
+		if (!Map || !AutomationOpenMap(Map->GetOutermost()->GetName(), true))
+		{
+			return false;
+		}
+		FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FPlaySelection>(*this));
+		return true;
+	}
+
 	class FPlayTactics final : public IAutomationLatentCommand
 	{
 	public:

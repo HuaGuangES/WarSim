@@ -231,7 +231,7 @@ bool FWSFBattleSimulation::TryCastHeroSkill(
 	if (AimDir.SizeSquared() > KINDA_SMALL_NUMBER)
 	{
 		AimDir.Normalize();
-		Units.FacingRad[CasterUnitIdx] = WSFFloatMath::Atan2Rad(AimDir.Y, AimDir.X);
+		// 技能轨道锁定施放方向，身体朝向仍由固定步运动学统一推进。
 	}
 	else
 	{

@@ -47,6 +47,7 @@ void AWSFMarchSandboxController::StartExperiment()
 		return;
 	}
 
+	RefreshSelection();
 	RecordInput(TEXT("开始实验"), 0, Scenario->IsReady());
 	bShowMouseCursor = true;
 	bEnableClickEvents = true;
@@ -77,6 +78,282 @@ void AWSFMarchSandboxController::StartExperiment()
 	}
 }
 
+FWSFSquadId AWSFMarchSandboxController::GetFocusSquad() const
+{
+	if (!Scenario.IsValid() || !Scenario->IsReady())
+	{
+		return {};
+	}
+	return SelectionSession == Scenario->GetBattle()->GetSessionRevision() && !Selection.IsEmpty()
+		? Selection[0] : Scenario->GetPrimarySquad();
+}
+
+void AWSFMarchSandboxController::GetFriendlySquads(TArray<FWSFSquadId>& Out) const
+{
+	Out.Reset();
+	if (!Scenario.IsValid() || !Scenario->IsReady())
+	{
+		return;
+	}
+	const auto& Squads = Scenario->GetBattle()->GetSimulation().GetSquads();
+	const auto Primary = Opponent.IsValid() ? Opponent : Scenario->GetPrimarySquad();
+	const auto* OwnerSquad = Squads.FindByPredicate([Primary](const auto& Item) { return Item.SquadId == Primary; });
+	if (OwnerSquad)
+	{
+		for (const auto& Squad : Squads)
+		{
+			if (Squad.FactionId == OwnerSquad->FactionId && Squad.AliveCount > 0)
+			{
+				Out.Add(Squad.SquadId);
+			}
+		}
+	}
+}
+
+bool WSFMarchSandbox::RequestApproach(AWSFBattleScenario& Scene, FWSFSquadId Defender, FString& Feedback)
+{
+	if (!Scene.IsReady() || Scene.GetBattle()->GetSimulation().GetPhase() != EWSFBattlePhase::CombatActive)
+	{
+		Feedback = TEXT("请先按 Enter 开战");
+		return false;
+	}
+	const auto& Squads = Scene.GetBattle()->GetSimulation().GetSquads();
+	const auto* Line = Squads.FindByPredicate([Defender](const auto& Row) { return Row.SquadId == Defender; });
+	if (!Line || Line->AliveCount <= 0)
+	{
+		Feedback = TEXT("请选择在场军团");
+		return false;
+	}
+	const FWSFSquadRuntime* Nearest = nullptr;
+	float Best = MAX_flt;
+	for (const auto& Row : Squads)
+	{
+		if (Row.FactionId == Line->FactionId || Row.AliveCount <= 0 || Row.bIsRouting)
+		{
+			continue;
+		}
+		const float Distance = FVector2f::DistSquared(Row.AnchorPos2D, Line->AnchorPos2D);
+		if (Distance < Best)
+		{
+			Nearest = &Row;
+			Best = Distance;
+		}
+	}
+	// 预留九米供普通近战索敌与冲锋。已经接近时不倒退蓄力，也不强制写入攻击目标。
+	constexpr float Approach = 900.0f;
+	if (!Nearest || Best <= Approach * Approach)
+	{
+		Feedback = Nearest ? TEXT("对手已接近") : TEXT("没有可出动的对手");
+		return false;
+	}
+	const FVector2f Forward = (Line->AnchorPos2D - Nearest->AnchorPos2D).GetSafeNormal();
+	const FVector2D Goal(Line->AnchorPos2D - Forward * Approach);
+	const int32 Number = Nearest->SquadId.GetIndex();
+	const auto* Battle = Scene.GetBattle();
+	const bool bOpponent = Nearest->FactionId == Battle->GetSimulation().GetRightFactionId();
+	const uint64 Session = Battle->GetSessionRevision();
+	const bool bAccepted = Scene.RequestFacingMarch({ Nearest->SquadId }, Goal, FVector2D(Forward))
+		&& Scene.IsReady() && Scene.GetBattle()->GetSessionRevision() == Session
+		&& (!bOpponent || Scene.SetOpponentManualControl(true));
+	Feedback = bAccepted ? FString::Printf(TEXT("%d 队前出接敌"), Number) : Scene.LastMessage;
+	return bAccepted;
+}
+
+void AWSFMarchSandboxController::SwitchSide()
+{
+	if (!bMultipleSquads || !Scenario.IsValid() || !Scenario->IsReady())
+	{
+		return;
+	}
+	const auto& Squads = Scenario->GetBattle()->GetSimulation().GetSquads();
+	const auto Primary = Scenario->GetPrimarySquad();
+	const auto* HomeSquad = Squads.FindByPredicate([Primary](const auto& Item) { return Item.SquadId == Primary; });
+	if (!HomeSquad)
+	{
+		return;
+	}
+
+	// 按装配顺序选取第一个仍有成员的对手。切换时清空原选区，防止跨阵营追加。
+	if (!Opponent.IsValid())
+	{
+		const auto* Other = Squads.FindByPredicate([HomeSquad](const auto& Item)
+		{
+			return Item.FactionId != HomeSquad->FactionId && Item.AliveCount > 0;
+		});
+		if (!Other)
+		{
+			return;
+		}
+		Opponent = Other->SquadId;
+	}
+	else
+	{
+		Opponent = {};
+	}
+	DragStart.Reset();
+	ApplySelection({});
+	RefreshSelection();
+}
+
+void AWSFMarchSandboxController::ApplySelection(TArray<FWSFSquadId> Next)
+{
+	if (Selection != Next)
+	{
+		// 观察对象和上次失败的阵型下标只对当时的军团有意义。取消尚未消费的点击，避免误发给新选择。
+		ObservedMember = INDEX_NONE;
+		FailedFormation = INDEX_NONE;
+		PendingClick.Reset();
+		OrderStart.Reset();
+		OrderEnd.Reset();
+		ClickUntil = 0.0;
+		Selection = MoveTemp(Next);
+		if (bMultipleSquads)
+		{
+			const FString Numbers = FString::JoinBy(Selection, TEXT(","), [](FWSFSquadId Id) { return FString::FromInt(Id.GetIndex()); });
+			UE_LOG(LogWSFSandbox, Display, TEXT("行军选队 | 帧 %lld | 军团 %s"),
+				Scenario->GetBattle()->GetStepAccumulator().CurrentTickIndex, *Numbers);
+		}
+	}
+}
+
+void AWSFMarchSandboxController::RefreshSelection()
+{
+	if (!Scenario.IsValid() || !Scenario->IsReady())
+	{
+		return;
+	}
+	const uint64 Session = Scenario->GetBattle()->GetSessionRevision();
+	const auto& Squads = Scenario->GetBattle()->GetSimulation().GetSquads();
+	if (Session == SelectionSession && !Selection.IsEmpty() && !Selection.ContainsByPredicate([&](FWSFSquadId Id)
+	{
+		return !Squads.ContainsByPredicate([Id](const auto& Row) { return Row.SquadId == Id && Row.AliveCount > 0; });
+	}))
+	{
+		return;
+	}
+
+	if (Session != SelectionSession)
+	{
+		Opponent = {};
+		OrderStart.Reset();
+		OrderEnd.Reset();
+		PendingClick.Reset();
+	}
+	TArray<FWSFSquadId> Friends;
+	GetFriendlySquads(Friends);
+	if (Session != SelectionSession)
+	{
+		SelectionSession = Session;
+		ApplySelection({});
+		DragStart.Reset();
+		bMultipleSquads = Friends.Num() > 1;
+	}
+	TArray<FWSFSquadId> Next = Selection;
+	Next.RemoveAll([&](FWSFSquadId Id) { return !Friends.Contains(Id); });
+	if (Next.IsEmpty() && !Friends.IsEmpty())
+	{
+		Next.Add(Friends.Contains(Scenario->GetPrimarySquad()) ? Scenario->GetPrimarySquad() : Friends[0]);
+	}
+	ApplySelection(MoveTemp(Next));
+}
+
+void AWSFMarchSandboxController::SelectSquad(FWSFSquadId Id, bool bToggle)
+{
+	TArray<FWSFSquadId> Friends;
+	GetFriendlySquads(Friends);
+	if (!Friends.Contains(Id))
+	{
+		return;
+	}
+	TArray<FWSFSquadId> Next;
+	if (bToggle)
+	{
+		Next = Selection;
+	}
+	if (Next.Contains(Id) && Next.Num() > 1)
+	{
+		Next.Remove(Id);
+	}
+	else
+	{
+		Next.AddUnique(Id);
+	}
+	ApplySelection(MoveTemp(Next));
+}
+
+bool AWSFMarchSandboxController::GetSelectionBox(FVector2D& Start, FVector2D& End) const
+{
+	float X, Y;
+	if (!DragStart.IsSet() || !GetMousePosition(X, Y))
+	{
+		return false;
+	}
+	Start = DragStart.GetValue();
+	End = FVector2D(X, Y);
+	return (End - Start).SizeSquared() > 36.0;
+}
+
+void AWSFMarchSandboxController::SelectArea(FVector2D Start, FVector2D End, bool bAdd)
+{
+	if (!Scenario.IsValid() || !Scenario->IsReady())
+	{
+		return;
+	}
+	// 点击取最近的友方单位，框选只要覆盖一名存活队员就选中整个军团。全程不改变单兵目标。
+	const bool bBox = (End - Start).SizeSquared() > 36.0;
+	const FBox2D Box(Start.ComponentMin(End), Start.ComponentMax(End));
+	const auto& Sim = Scenario->GetBattle()->GetSimulation();
+	const auto& Units = Sim.GetUnits();
+	TArray<FWSFSquadId> Friends;
+	GetFriendlySquads(Friends);
+	TArray<FWSFSquadId> Next;
+	if (bAdd)
+	{
+		Next = Selection;
+	}
+	FWSFSquadId Nearest;
+	double Best = 24.0 * 24.0;
+	for (const auto& Squad : Sim.GetSquads())
+	{
+		if (!Friends.Contains(Squad.SquadId))
+		{
+			continue;
+		}
+		for (int32 Unit : Squad.MemberUnitIndices)
+		{
+			if (!Units.bAlive[Unit])
+			{
+				continue;
+			}
+			const auto P = Units.Pos2D[Unit];
+			FVector2D Pixel;
+			if (!ProjectWorldLocationToScreen(FVector(P.X, P.Y, Sim.GetBattleField().SampleGroundHeight(P) + 80.0f), Pixel, true))
+			{
+				continue;
+			}
+			if (bBox && Box.IsInsideOrOn(Pixel))
+			{
+				Next.AddUnique(Squad.SquadId);
+				break;
+			}
+			const double Distance = (Pixel - End).SizeSquared();
+			if (!bBox && Distance < Best)
+			{
+				Best = Distance;
+				Nearest = Squad.SquadId;
+			}
+		}
+	}
+	if (Nearest.IsValid())
+	{
+		SelectSquad(Nearest, bAdd);
+	}
+	else if (!Next.IsEmpty())
+	{
+		ApplySelection(MoveTemp(Next));
+	}
+}
+
 const FString& AWSFMarchSandboxController::GetFeedback() const
 {
 	const auto* Entry = Scenario.Get();
@@ -99,7 +376,7 @@ void AWSFMarchSandboxController::RecordInput(const FString& Command, int64 Input
 	}
 
 	// 参数重开会把逻辑帧归零。输入时刻与受理后的状态各记一次，避免在帧循环中输出日志。
-	const WSFMarchSandbox::FReadout State(*Entry);
+	const WSFMarchSandbox::FReadout State(*Entry, INDEX_NONE, GetFocusSquad());
 	const auto& Gates = Entry->GetGates();
 	const auto& Costs = State.Navigation.Costs.PaletteTraversalCosts;
 	const int32 Index = Entry->GetActivePreset()->CostPaletteIndex;
@@ -111,12 +388,12 @@ void AWSFMarchSandboxController::RecordInput(const FString& Command, int64 Input
 		: State.Battle.IsBattlePaused() ? TEXT("暂停")
 		: Phase == EWSFBattlePhase::Pursuit ? TEXT("追击")
 		: Phase == EWSFBattlePhase::CombatActive ? TEXT("交战") : TEXT("行军");
-	const auto Progress = Entry->GetMarchProgress(Entry->GetPrimarySquad());
+	const auto Progress = Entry->GetMarchProgress(GetFocusSquad());
 	UE_LOG(LogWSFSandbox, Display,
 		TEXT("行军实验 | %s | 种子 %d | 输入帧 %lld | %s | %s | 当前帧 %lld | %s %.1fx | %s | 编制 %d | 半径 %.0f | 坡度 %.1f | 门宽 %.0f | 地表 %.2f | 归一 %d | F3 %d | 路线 %d | 到达 %d/%d | 受阻 %d | %s"),
 		*Entry->GetActivePreset()->GetName(), Entry->GetActivePreset()->RandomSeed, InputFrame, *Command, bAccepted ? TEXT("已受理") : TEXT("已拒绝"),
 		State.Battle.GetStepAccumulator().CurrentTickIndex, Status,
-		State.Battle.GetUserBattleTimeScale(), *Entry->GetTroopName().ToString(), WSFMarchSandbox::ActiveMemberCount(*Entry), State.Navigation.Body.Radius, Slope,
+		State.Battle.GetUserBattleTimeScale(), *Entry->GetSquadTroop(GetFocusSquad()).ToString(), WSFMarchSandbox::ActiveMemberCount(*Entry, GetFocusSquad()), State.Navigation.Body.Radius, Slope,
 		Gates.IsEmpty() ? 0.0f : Gates[0].Width, Costs.IsValidIndex(Index) ? Costs[Index] : -1.0f, Entry->Options.bUniformCost,
 		bFlow, Entry->Revision, Progress.Arrived, Progress.Total, Progress.Stranded, *GetFeedback());
 }
@@ -160,6 +437,12 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 	if (Action == EAction::Reset)
 	{
 		ResetView();
+		if (bMultipleSquads && (IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift)))
+		{
+			Command = TEXT("恢复初始剧本");
+			bAccepted = Entry->RestartScenario({});
+			return;
+		}
 		bAccepted = Entry->RestartScenario(Setup);
 		return;
 	}
@@ -178,6 +461,12 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 	if (Phase == EWSFBattlePhase::Settlement && (Action == EAction::March || Action == EAction::Step))
 	{
 		LocalFeedback = TEXT("战斗结束，请重置");
+		return;
+	}
+	// 地形对照项使用全局或主队配置，多军团界面隐藏这些入口时也一并屏蔽快捷键。
+	if (bMultipleSquads && (Action == EAction::Slope || Action == EAction::Radius || Action == EAction::Ground || Action == EAction::Cost))
+	{
+		LocalFeedback = TEXT("多军团场景未启用地形对照");
 		return;
 	}
 	switch (Action)
@@ -223,21 +512,32 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 		const auto Names = Entry->GetTroopNames();
 		if (Action == EAction::Troop && !Names.IsEmpty())
 		{
-			Index = (Names.IndexOfByKey(Entry->GetTroopName()) + 1) % Names.Num();
+			Index = (Names.IndexOfByKey(Entry->GetSquadTroop(GetFocusSquad())) + 1) % Names.Num();
 		}
 		if (!Names.IsValidIndex(Index))
 		{
 			return;
 		}
-		Setup.TroopRow = Names[Index];
 		Command += TEXT(" ") + Names[Index].ToString();
-		break;
+		const auto Id = GetFocusSquad();
+		const bool bOther = IsOpponent();
+		bAccepted = Entry->SetSquadTroop(Id, Names[Index]);
+		if (bAccepted && Scenario.IsValid() && Scenario->IsReady())
+		{
+			RefreshSelection();
+			if (bOther)
+			{
+				SwitchSide();
+			}
+			SelectSquad(Scenario->GetSquadByNumber(Id.GetIndex()), false);
+		}
+		return;
 	}
 	case EAction::FewerMembers:
 	case EAction::MoreMembers:
 	case EAction::DefaultMembers:
 	{
-		const int32 Count = WSFMarchSandbox::ActiveMemberCount(*Entry);
+		const int32 Count = WSFMarchSandbox::ActiveMemberCount(*Entry, GetFocusSquad());
 		const int32 Step = IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift) ? 5 : 1;
 		int32 Target = INDEX_NONE;
 		if (Action != EAction::DefaultMembers)
@@ -250,7 +550,7 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 			}
 			Command += FString::Printf(TEXT(" 至 %d 人"), Target);
 		}
-		bAccepted = Entry->SetPrimarySquadSize(Target);
+		bAccepted = Entry->SetSquadSize(GetFocusSquad(), Target);
 		return;
 	}
 	case EAction::Radius:
@@ -299,7 +599,19 @@ bool AWSFMarchSandboxController::ResolveCell(FVector2D Screen, FIntPoint& Cell)
 	return Field.IsValidCell(Cell);
 }
 
-void AWSFMarchSandboxController::PickDestination(FVector2D Screen)
+bool AWSFMarchSandboxController::GetOrderDrag(FVector2D& Start, FVector2D& End) const
+{
+	float X, Y;
+	if (!OrderStart.IsSet() || !GetMousePosition(X, Y))
+	{
+		return false;
+	}
+	Start = OrderStart.GetValue();
+	End = FVector2D(X, Y);
+	return FVector2D::Distance(Start, End) >= 12.0;
+}
+
+void AWSFMarchSandboxController::PickDestination(FVector2D Screen, TOptional<FVector2D> DragEnd)
 {
 	FIntPoint Cell;
 	if (ResolveCell(Screen, Cell))
@@ -310,7 +622,18 @@ void AWSFMarchSandboxController::PickDestination(FVector2D Screen)
 		LocalFeedback.Reset();
 		const uint64 Session = Scenario->GetBattle()->GetSessionRevision();
 		const double Start = FPlatformTime::Seconds();
-		const bool bAccepted = Scenario->RequestNearbyMarch(Scenario->GetPrimarySquad(), Goal);
+		FVector2D From = FVector2D::ZeroVector, To = FVector2D::ZeroVector;
+		if (DragEnd.IsSet() && (!Scenario->PickGround(this, Screen, From)
+			|| !Scenario->PickGround(this, DragEnd.GetValue(), To)))
+		{
+			LocalFeedback = TEXT("请在场地内拖出正面方向");
+			return;
+		}
+		const bool bAccepted = DragEnd.IsSet()
+			? Scenario->RequestFacingMarch(Selection, Goal, To - From)
+			: Selection.Num() > 1
+			? Scenario->RequestSquadsMarch(Selection, Goal)
+			: Scenario->RequestNearbyMarch(GetFocusSquad(), Goal);
 		const double End = FPlatformTime::Seconds();
 		ClickPosition = FVector2f(Goal);
 		ClickSession = Session;
@@ -322,7 +645,12 @@ void AWSFMarchSandboxController::PickDestination(FVector2D Screen)
 		{
 			Scenario->GetBattle()->SetBattlePaused(false);
 		}
-		RecordInput(FString::Printf(TEXT("指定目标格 (%d, %d)，坐标 (%.0f, %.0f)"), Cell.X, Cell.Y, Goal.X, Goal.Y), Frame, bAccepted);
+		FString Command = FString::Printf(TEXT("指定目标格 (%d, %d)，坐标 (%.0f, %.0f)"), Cell.X, Cell.Y, Goal.X, Goal.Y);
+		if (DragEnd.IsSet())
+		{
+			Command += FString::Printf(TEXT("，朝向向量 (%.3f, %.3f)"), To.X - From.X, To.Y - From.Y);
+		}
+		RecordInput(Command, Frame, bAccepted);
 	}
 }
 
@@ -342,20 +670,21 @@ int32 AWSFMarchSandboxController::GetObservedMember() const
 		return INDEX_NONE;
 	}
 	FWSFTacticalStatus Status;
-	return Scenario->GetTacticalStatus(Scenario->GetPrimarySquad(), ObservedMember, Status) && Status.bAlive
+	return Scenario->GetTacticalStatus(GetFocusSquad(), ObservedMember, Status) && Status.bAlive
 		? ObservedMember : INDEX_NONE;
 }
 
 bool AWSFMarchSandboxController::IsSuppressed(FGameplayTag Capability) const
 {
-	return Scenario.IsValid() && Scenario->IsReady()
-		&& CapabilitySession == Scenario->GetBattle()->GetSessionRevision() && Suppressed.Contains(Capability);
+	const auto* Disabled = Suppressed.Find(GetFocusSquad());
+	return Disabled && Scenario.IsValid() && Scenario->IsReady()
+		&& CapabilitySession == Scenario->GetBattle()->GetSessionRevision() && Disabled->Contains(Capability);
 }
 
 bool AWSFMarchSandboxController::ExecuteTactic(WSFMarchSandbox::EAction Action, int32 Index, AWSFBattleScenario& Entry)
 {
 	using namespace WSFMarchSandbox;
-	const auto Id = Entry.GetPrimarySquad();
+	const auto Id = GetFocusSquad();
 	const auto& Preset = *Entry.GetActivePreset();
 	if (Action == EAction::Inspect)
 	{
@@ -413,11 +742,11 @@ bool AWSFMarchSandboxController::ExecuteTactic(WSFMarchSandbox::EAction Action, 
 		return bApplied;
 	}
 
-	const FTacticalView View(Entry, GetObservedMember());
+	const FTacticalView View(Entry, GetObservedMember(), Id);
 	const auto* Focus = View.Focus();
 	if (!Focus)
 	{
-		LocalFeedback = TEXT("主军团没有可操作的在场成员");
+		LocalFeedback = TEXT("当前军团没有可操作的在场成员");
 		return false;
 	}
 	if (Action == EAction::ToggleLeader || Action == EAction::NextLeader)
@@ -459,11 +788,11 @@ bool AWSFMarchSandboxController::ExecuteTactic(WSFMarchSandbox::EAction Action, 
 	}
 	if (bRestore)
 	{
-		Suppressed.Remove(Ability.Tag);
+		Suppressed.FindOrAdd(Id).Remove(Ability.Tag);
 	}
 	else
 	{
-		Suppressed.Add(Ability.Tag);
+		Suppressed.FindOrAdd(Id).Add(Ability.Tag);
 	}
 	LocalFeedback = FString::Printf(TEXT("全队%s%s"), bRestore ? TEXT("解除实验禁用 · ") : TEXT("禁用 · "), Ability.Name);
 	return true;
@@ -520,7 +849,7 @@ void AWSFMarchSandboxController::FitView(float DeltaSeconds)
 	else if (bTracking)
 	{
 		// 每帧从本局重读中心，换帅或撤换兵种后不持有旧军团地址。全员离场后保留最后的镜头。
-		const FWSFSquadId Id = Scenario->GetPrimarySquad();
+		const FWSFSquadId Id = GetFocusSquad();
 		const auto* Group = Battle->GetSimulation().GetSquads().FindByPredicate([Id](const auto& Item) { return Item.SquadId == Id; });
 		if (Group && Group->AliveCount > 0)
 		{
@@ -531,7 +860,7 @@ void AWSFMarchSandboxController::FitView(float DeltaSeconds)
 	const float Aspect = static_cast<float>(Size.X) / Size.Y;
 	// 右侧调试栏始终固定。先按剩余宽度容纳整张地图，再沿镜头横轴平移半个面板，
 	// 使全景和跟拍的关注点都落在可操作区域中心，避免面板在玩家准备点选成员时换边。
-	const float Reserved = bInspector && Scenario->GetBehaviorProfile(Scenario->GetPrimarySquad())
+	const float Reserved = bInspector && Scenario->GetBehaviorProfile(GetFocusSquad())
 		? WSFMarchSandbox::InspectorWidth * WSFMarchSandbox::ViewScale(Size.X, Size.Y) / Size.X : 0.0f;
 	const float Width = FMath::Max(Extent.X * 1.175f / (1.0f - Reserved), Extent.Y * 1.38f * Aspect);
 	auto* Lens = Camera->GetCameraComponent();
@@ -547,6 +876,52 @@ void AWSFMarchSandboxController::FitView(float DeltaSeconds)
 
 bool AWSFMarchSandboxController::InputKey(const FInputKeyEventArgs& Params)
 {
+	if (bMultipleSquads && Scenario.IsValid() && Scenario->IsReady())
+	{
+		if (Params.Key == EKeys::P && Params.Event == IE_Pressed)
+		{
+			const int64 Frame = Scenario->GetBattle()->GetStepAccumulator().CurrentTickIndex;
+			const bool bAccepted = WSFMarchSandbox::RequestApproach(*Scenario, GetFocusSquad(), LocalFeedback);
+			RecordInput(TEXT("对手前出"), Frame, bAccepted);
+			return true;
+		}
+		if (Params.Key == EKeys::Y && Params.Event == IE_Pressed)
+		{
+			SwitchSide();
+			return true;
+		}
+		if (Params.Key == EKeys::Tab && Params.Event == IE_Pressed)
+		{
+			TArray<FWSFSquadId> Friends;
+			GetFriendlySquads(Friends);
+			if (!Friends.IsEmpty())
+			{
+				SelectSquad(Friends[(Friends.IndexOfByKey(GetFocusSquad()) + 1) % Friends.Num()], false);
+			}
+			return true;
+		}
+		if (Params.Key == EKeys::LeftMouseButton)
+		{
+			float X, Y;
+			if (GetHUD() && GetMousePosition(X, Y))
+			{
+				const FVector2D Screen(X, Y);
+				const auto* Hit = GetHUD()->GetHitBoxAtCoordinates(Screen, true);
+				if (Params.Event == IE_Pressed && Hit && Hit->GetName() == TEXT("Field"))
+				{
+					DragStart = Screen;
+				}
+				if (Params.Event == IE_Released && DragStart.IsSet() && SelectionSession == Scenario->GetBattle()->GetSessionRevision())
+				{
+					SelectArea(DragStart.GetValue(), Screen, IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift));
+				}
+			}
+			if (Params.Event == IE_Released)
+			{
+				DragStart.Reset();
+			}
+		}
+	}
 	if (Params.Key == EKeys::RightMouseButton && (Params.Event == IE_Pressed || Params.Event == IE_DoubleClick)
 		&& Scenario.IsValid() && Scenario->IsReady())
 	{
@@ -558,10 +933,31 @@ bool AWSFMarchSandboxController::InputKey(const FInputKeyEventArgs& Params)
 			const auto* Hit = HUD->GetHitBoxAtCoordinates(Screen, true);
 			if (Hit && Hit->GetName() == TEXT("Field"))
 			{
-				PendingClick = Screen;
+				if (bMultipleSquads)
+				{
+					OrderStart = Screen;
+				}
+				else
+				{
+					PendingClick = Screen;
+				}
 				PendingSession = Scenario->GetBattle()->GetSessionRevision();
 			}
 		}
+	}
+	if (Params.Key == EKeys::RightMouseButton && Params.Event == IE_Released && OrderStart.IsSet())
+	{
+		float X, Y;
+		if (GetMousePosition(X, Y))
+		{
+			PendingClick = OrderStart;
+			OrderEnd.Reset();
+			if (FVector2D::Distance(OrderStart.GetValue(), FVector2D(X, Y)) >= 12.0)
+			{
+				OrderEnd = FVector2D(X, Y);
+			}
+		}
+		OrderStart.Reset();
 	}
 	return Super::InputKey(Params);
 }
@@ -586,13 +982,16 @@ void AWSFMarchSandboxController::PlayerTick(float DeltaSeconds)
 		return;
 	}
 
+	RefreshSelection();
 	if (PendingClick.IsSet())
 	{
 		const FVector2D Screen = PendingClick.GetValue();
 		PendingClick.Reset();
 		if (Scenario->IsReady() && Scenario->GetBattle()->GetSessionRevision() == PendingSession)
 		{
-			PickDestination(Screen);
+			const auto End = OrderEnd;
+			OrderEnd.Reset();
+			PickDestination(Screen, End);
 			if (!Scenario.IsValid())
 			{
 				return;

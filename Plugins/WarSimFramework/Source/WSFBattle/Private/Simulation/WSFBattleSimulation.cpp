@@ -26,6 +26,11 @@ void FWSFUnitSoA::Reset(int32 ExpectedCapacity)
 	Pos2D.Reset(Cap);
 	Vel2D.Reset(Cap);
 	FacingRad.Reset(Cap);
+	TurnDeltaRad.Reset(Cap);
+	AngularVelocity.Reset(Cap);
+	MaxAngularSpeed.Reset(Cap);
+	AngularAcceleration.Reset(Cap);
+	AttackArcCos.Reset(Cap);
 	Radius.Reset(Cap);
 	BaseMass.Reset(Cap);
 	BracingMassMult.Reset(Cap);
@@ -64,6 +69,11 @@ int32 FWSFUnitSoA::AllocateUnit()
 	Pos2D.Add(FVector2f::ZeroVector);
 	Vel2D.Add(FVector2f::ZeroVector);
 	FacingRad.Add(0.0f);
+	TurnDeltaRad.Add(0.0f);
+	AngularVelocity.Add(0.0f);
+	MaxAngularSpeed.Add(UE_TWO_PI);
+	AngularAcceleration.Add(4.0f * UE_TWO_PI);
+	AttackArcCos.Add(0.5f);
 	Radius.Add(40.0f);
 	BaseMass.Add(80.0f);
 	BracingMassMult.Add(3.0f);
@@ -317,6 +327,7 @@ bool FWSFBattleSimulation::InitializeBattle(
 
 	LeftMacroCommand = EWSFMacroCommandType::AdvanceAndEngage;
 	RightMacroCommand = EWSFMacroCommandType::AdvanceAndEngage;
+	bOpponentOrdersEnabled = true;
 	LeftCommandCooldown = 0.0f;
 	RightCommandCooldown = 0.0f;
 
@@ -576,6 +587,9 @@ bool FWSFBattleSimulation::InitializeBattle(
 		Units.Pos2D[HeroUnitIdx] = HeroSpawnPos;
 		Units.Vel2D[HeroUnitIdx] = FVector2f::ZeroVector;
 		Units.FacingRad[HeroUnitIdx] = bIsLeftHero ? 0.0f : UE_PI;
+		Units.MaxAngularSpeed[HeroUnitIdx] = FMath::DegreesToRadians(HeroRow.MaxAngularSpeed);
+		Units.AngularAcceleration[HeroUnitIdx] = FMath::DegreesToRadians(HeroRow.AngularAcceleration);
+		Units.AttackArcCos[HeroUnitIdx] = WSFFloatMath::CosRad(FMath::DegreesToRadians(HeroRow.AttackArcDegrees * 0.5f));
 		Units.Radius[HeroUnitIdx] = HeroRadius;
 		Units.BaseMass[HeroUnitIdx] = HeroRow.HeroMass;
 		Units.BracingMassMult[HeroUnitIdx] = 2.2f;
@@ -920,6 +934,7 @@ void FWSFBattleSimulation::AdvanceFixedTick(float FixedDt)
 
 	// 对手只在正式交战阶段下令，决策使用本步环境更新后的视野。
 	if (CurrentPhase == EWSFBattlePhase::CombatActive
+		&& bOpponentOrdersEnabled
 		&& OpponentAIDirector.IsValid()
 		&& RightFactionId.IsValid())
 	{
@@ -1332,9 +1347,27 @@ FWSFSquadId FWSFBattleSimulation::SpawnPreparedSquad(const FWSFSquadSpawnSnapsho
 	Defaults.BraceMultiplier = TroopRow.BracingMassMultiplier;
 	Defaults.ChargeMultiplier = TroopRow.ChargeBonusMultiplier;
 	Defaults.MoveSpeed = TroopRow.MoveSpeed;
+	Defaults.MaxAngularSpeed = FMath::DegreesToRadians(TroopRow.MaxAngularSpeed);
+	Defaults.AngularAcceleration = FMath::DegreesToRadians(TroopRow.AngularAcceleration);
+	Defaults.AttackArcCos = WSFFloatMath::CosRad(FMath::DegreesToRadians(TroopRow.AttackArcDegrees * 0.5f));
 	Defaults.MaxHealth = TroopRow.MaxHealth;
 	Defaults.AttackDamage = TroopRow.AttackDamage;
 	Defaults.Armor = TroopRow.Armor;
+	// 同一军团只在建制时展开一次防区。零度禁用，整圆覆盖所有有效来向。
+	const auto DefenseCos = [](float Arc)
+	{
+		if (Arc <= 0.0f)
+		{
+			return 2.0f;
+		}
+		return Arc >= 360.0f ? -1.0f : WSFFloatMath::CosRad(FMath::DegreesToRadians(Arc * 0.5f));
+	};
+	Defaults.FrontDefenseCos = DefenseCos(TroopRow.FrontDefenseArcDegrees);
+	Defaults.RearDefenseCos = DefenseCos(TroopRow.RearDefenseArcDegrees);
+	Defaults.FlankDamageMultiplier = TroopRow.FlankDamageMultiplier;
+	Defaults.RearDamageMultiplier = TroopRow.RearDamageMultiplier;
+	Defaults.FlankMoraleShockMultiplier = TroopRow.FlankMoraleShockMultiplier;
+	Defaults.RearMoraleShockMultiplier = TroopRow.RearMoraleShockMultiplier;
 	Defaults.AttackRange = TroopRow.AttackRange;
 	Defaults.AttackInterval = TroopRow.AttackInterval;
 	Defaults.bCarriesTorch = TroopRow.bCarriesTorchAtNight;
@@ -1464,6 +1497,9 @@ void FWSFBattleSimulation::SpawnSoldier(int32 SquadIndex, int32 Slot, FVector2f 
 	Units.BracingMassMult[Unit] = Defaults.BraceMultiplier;
 	Units.ChargeBonusMult[Unit] = Defaults.ChargeMultiplier;
 	Units.MoveSpeed[Unit] = Defaults.MoveSpeed;
+	Units.MaxAngularSpeed[Unit] = Defaults.MaxAngularSpeed;
+	Units.AngularAcceleration[Unit] = Defaults.AngularAcceleration;
+	Units.AttackArcCos[Unit] = Defaults.AttackArcCos;
 
 	Units.MaxHealth[Unit] = Defaults.MaxHealth;
 	Units.Health[Unit] = Defaults.MaxHealth;

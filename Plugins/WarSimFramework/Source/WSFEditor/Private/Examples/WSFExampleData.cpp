@@ -139,6 +139,13 @@ namespace WSFExamples
 		Guard.TroopCategoryTag = Troop::Spear;
 		Guard.MaxHealth = 135.0f;
 		Guard.Armor = 8.0f;
+		// 以卫队和弓手分别示范重甲与轻甲的侧背防护。护甲值只参与基础减伤，不推算方向倍率。
+		Guard.FrontDefenseArcDegrees = 160.0f;
+		Guard.RearDefenseArcDegrees = 80.0f;
+		Guard.FlankDamageMultiplier = 1.05f;
+		Guard.RearDamageMultiplier = 1.15f;
+		Guard.FlankMoraleShockMultiplier = 1.2f;
+		Guard.RearMoraleShockMultiplier = 1.6f;
 		Guard.MoveSpeed = 280.0f;
 		Guard.MaxWalkableSlopeDegrees = 35.0f;
 		Guard.BracingMassMultiplier = 4.0f;
@@ -150,6 +157,12 @@ namespace WSFExamples
 		Archer.TroopCategoryTag = Troop::Ranged;
 		Archer.MaxHealth = 75.0f;
 		Archer.Armor = 2.0f;
+		Archer.FrontDefenseArcDegrees = 90.0f;
+		Archer.RearDefenseArcDegrees = 140.0f;
+		Archer.FlankDamageMultiplier = 1.2f;
+		Archer.RearDamageMultiplier = 1.4f;
+		Archer.FlankMoraleShockMultiplier = 1.8f;
+		Archer.RearMoraleShockMultiplier = 2.6f;
 		Archer.AttackRange = 1800.0f;
 		Archer.AttackInterval = 2.2f;
 		Archer.TrajectoryType = EWSFProjectileTrajectory::ParabolicArc;

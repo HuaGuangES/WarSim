@@ -70,6 +70,10 @@ int32 UWSFBuildExamplesCommandlet::Main(const FString& Params)
 	{
 		bSuccess = WSFExamples::BuildData();
 	}
+	else if (Stage == TEXT("Tactics"))
+	{
+		bSuccess = WSFExamples::BuildTactics();
+	}
 	else if (Stage == TEXT("Hero"))
 	{
 		bSuccess = WSFExamples::BuildHero(Input);

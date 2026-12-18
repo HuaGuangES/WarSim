@@ -16,6 +16,10 @@ namespace WSFMarchSandbox
 		FString Caption;
 		switch (Condition.Test)
 		{
+		case ETest::Supporting:       Caption = TEXT("受派增援"); break;
+		case ETest::InContact:        Caption = TEXT("自身接战"); break;
+		case ETest::SquadInContact:   Caption = TEXT("军团接战"); break;
+		case ETest::IncomingCharge:   Caption = TEXT("冲锋逼近"); break;
 		case ETest::LeaderInMelee:    Caption = TEXT("领袖已接战"); break;
 		case ETest::RetreatBlocked:   Caption = TEXT("后退受阻"); break;
 		case ETest::Combat:           Caption = TEXT("交战中"); break;
@@ -53,17 +57,61 @@ namespace WSFMarchSandbox
 		return Condition.bNegate ? TEXT("非(") + Caption + TEXT(")") : Caption;
 	}
 
+	FString FTacticalView::TacticReason() const
+	{
+		if (!Profile || !Profile->Tactics.IsValidIndex(Tactic.StrategyIndex) || !Profile->Tactics[Tactic.StrategyIndex])
+		{
+			return {};
+		}
+		const auto& Filter = Profile->Tactics[Tactic.StrategyIndex]->Enter;
+		static const TCHAR* const Labels[] = {
+			TEXT("在场"), TEXT("发现敌人"), TEXT("接战"), TEXT("左侧接战"), TEXT("右侧接战"), TEXT("冲锋逼近"),
+			TEXT("冲锋中"), TEXT("硬直"), TEXT("发现比例"), TEXT("接战比例"), TEXT("归槽率"), TEXT("就绪率"),
+			TEXT("士气"), TEXT("领袖在位"), TEXT("领袖接敌")
+		};
+		static_assert(UE_ARRAY_COUNT(Labels) == static_cast<int32>(EWSFTacticFact::LeaderInMelee) + 1);
+		FString Reason;
+		const auto Describe = [&](const FWSFTacticCondition& Item)
+		{
+			const float Value = Tactic.EntryFacts.Read(Item.Fact);
+			if ((Value < Item.Threshold) != Item.bBelow)
+			{
+				return false;
+			}
+			if (!Reason.IsEmpty())
+			{
+				Reason += TEXT(" · ");
+			}
+			Reason += FString::Printf(TEXT("%s %g %s %g"), Labels[static_cast<int32>(Item.Fact)],
+				Value, Item.bBelow ? TEXT("<") : TEXT("≥"), Item.Threshold);
+			return true;
+		};
+		for (const auto& Item : Filter.All)
+		{
+			Describe(Item);
+		}
+		for (const auto& Item : Filter.Any)
+		{
+			if (Describe(Item))
+			{
+				break;
+			}
+		}
+		return Reason.IsEmpty() ? TEXT("默认策略") : Reason;
+	}
+
 	void FTacticalView::DescribeConditions(FString& All, FString& Any) const
 	{
 		All.Reset();
 		Any.Reset();
 		const auto* Active = Focus();
-		if (!Active || !Profile || !Profile->Rules.IsValidIndex(Active->RuleIndex))
+		const auto* Entries = Profile ? &Profile->RulesFor(Tactic.StrategyIndex, Tactic.StageIndex) : nullptr;
+		if (!Active || !Entries || !Entries->IsValidIndex(Active->RuleIndex))
 		{
 			All = TEXT("尚未命中行为规则");
 			return;
 		}
-		const auto& Rule = Profile->Rules[Active->RuleIndex];
+		const auto& Rule = (*Entries)[Active->RuleIndex];
 		if (Rule.Name != Active->Rule)
 		{
 			All = TEXT("规则已更新，等待下次决策");

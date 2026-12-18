@@ -79,11 +79,43 @@ struct WSFUNIT_API FWSFTroopTableRow : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Combat", meta = (ClampMin = "0.0"))
 	float Armor = 5.0f;
 
+	/** 正面防区完整开角（度），以身体正前方为中心。举盾沿用此范围。零表示没有正面防区。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Defense", meta = (ClampMin = "0", ClampMax = "360", DataTableImportOptional))
+	float FrontDefenseArcDegrees = 120.0f;
+
+	/** 背面防区完整开角（度），以正后方为中心。两项之和不能超过 360 度，余角由左右侧面平分。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Defense", meta = (ClampMin = "0", ClampMax = "360", DataTableImportOptional))
+	float RearDefenseArcDegrees = 120.0f;
+
+	/** 侧面承受的普通攻击伤害倍率。1 表示不额外增伤，-1 沿用战斗规则。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Defense", meta = (ClampMin = "-1.0", DataTableImportOptional))
+	float FlankDamageMultiplier = -1.0f;
+
+	/** 背面承受的普通攻击伤害倍率。1 表示不额外增伤，-1 沿用战斗规则。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Defense", meta = (ClampMin = "-1.0", DataTableImportOptional))
+	float RearDamageMultiplier = -1.0f;
+
+	/** 侧击士气倍率。近战命中时额外冲击，阵亡倍率最低为 1。0 免除额外冲击，-1 继承战斗规则。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Defense", meta = (ClampMin = "-1.0", DataTableImportOptional))
+	float FlankMoraleShockMultiplier = -1.0f;
+
+	/** 背击士气倍率。近战命中时额外冲击，阵亡倍率最低为 1。0 免除额外冲击，-1 继承战斗规则。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Defense", meta = (ClampMin = "-1.0", DataTableImportOptional))
+	float RearMoraleShockMultiplier = -1.0f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Combat", meta = (ClampMin = "0.1"))
 	float AttackInterval = 1.2f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Movement", meta = (ClampMin = "0.0"))
 	float MoveSpeed = 350.0f;
+
+	/** 单兵绕竖直轴转身的最大角速度，单位为度/秒。旧表缺列时沿用默认值，阵型整体转向独立配置。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Movement", meta = (ClampMin = "1.0", ClampMax = "3600.0", DataTableImportOptional))
+	float MaxAngularSpeed = 360.0f;
+
+	/** 单兵转身时的角加速度上限，单位为度/秒²。起转、制动和反向均受此限制。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Movement", meta = (ClampMin = "1.0", ClampMax = "36000.0", DataTableImportOptional))
+	float AngularAcceleration = 1440.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Physics", meta = (ClampMin = "1.0"))
 	float CollisionRadius = 40.0f;
@@ -107,6 +139,10 @@ struct WSFUNIT_API FWSFTroopTableRow : public FTableRowBase
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Combat", meta = (ClampMin = "0.0"))
 	float AttackRange = 120.0f;
+
+	/** 以单兵自身朝向为中线的普通攻击扇区开角，单位为度。120 表示左右各 60 度，360 表示全向。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Combat", meta = (ClampMin = "1.0", ClampMax = "360.0", DataTableImportOptional))
+	float AttackArcDegrees = 120.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Combat")
 	EWSFProjectileTrajectory TrajectoryType = EWSFProjectileTrajectory::None;

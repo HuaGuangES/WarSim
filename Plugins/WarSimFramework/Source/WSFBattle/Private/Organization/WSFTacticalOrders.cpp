@@ -106,11 +106,26 @@ void FWSFBattleSimulation::EvaluateTactics(int32 Index, const FTacticalSquad& Me
 	const FVector2f Position = Units.Pos2D[Index];
 	const bool bTargeting = bCombat && Capabilities.CanUseAll(EWSFCapability::Target);
 	const int32 Threat = bTargeting ? Group.Threat : INDEX_NONE;
-	const int32 Target = bTargeting ? FindTacticalTarget(Index, Position,
-		FMath::Max(1250.0f, Units.AttackRange[Index] * 1.25f), INDEX_NONE, false, Agent.Target) : INDEX_NONE;
+	const bool bShared = !Member.bSuspended && !Squad.BehaviorProfile->Tactics.IsEmpty();
+	int32 Target = INDEX_NONE;
+	if (bTargeting)
+	{
+		Target = bShared ? (Agent.bSupporting ? Member.Focus : Agent.LocalTarget)
+			: FindTacticalTarget(Index, Position, FMath::Max(1250.0f, Units.AttackRange[Index] * 1.25f), INDEX_NONE, false, Agent.Target);
+		if (Target != INDEX_NONE && !Units.bAlive[Target])
+		{
+			Target = INDEX_NONE;
+		}
+	}
 
 	FWSFBehaviorContext Context;
 	Context.Frame = TacticalFrame;
+	Context.StrategyIndex = Member.Tactic.StrategyIndex;
+	Context.StageIndex = Member.Tactic.StageIndex;
+	Context.bSupporting = Agent.bSupporting;
+	Context.bInContact = Agent.bContact;
+	Context.bSquadInContact = Member.Tactic.Facts.Contacts > 0;
+	Context.bIncoming = Agent.bIncoming;
 	Context.Extensions = &BehaviorExtensions;
 	Context.bCombat = bCombat;
 	Context.Leader = Agent.Leader;
@@ -428,7 +443,7 @@ void FWSFBattleSimulation::MatchTacticalSlots(FWSFSquadRuntime& Squad, int32 Lea
 
 	// 行军快照和动态跟随必须指向同一槽号。只为实际改换终点的成员更新折线，其他人保留推进游标。
 	float EndSin, EndCos;
-	WSFFloatMath::SinCosRad(Squad.FacingRad, EndSin, EndCos);
+	WSFFloatMath::SinCosRad(March->ArrivalHeading, EndSin, EndCos);
 	TArray<FWSFTacticalPathfinder25D::FRouteRequest, TInlineAllocator<32>> Routes;
 	for (auto& Member : March->Members)
 	{
@@ -598,8 +613,8 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 		const bool bActive = Leader != INDEX_NONE && Units.bAlive[Leader];
 		const int32 Source = bActive ? Units.SquadIndex[Leader] : INDEX_NONE;
 		const FVector2f Origin = bActive ? Units.Pos2D[Leader] : FVector2f::ZeroVector;
-		// 接敌后领袖会转身挥砍。队形保持最后的行军朝向，避免一次转身让外圈成员横穿整支队伍归槽。
-		float Heading = bActive && !bCombat ? Units.FacingRad[Leader] : Group.Heading;
+		// 未受令时保留编组自身的朝向。领袖转身、挥砍或让行不再带动全队重新排位。
+		float Heading = Group.Heading;
 		bool bAtGoal = false;
 		bool bGroupOrder = false;
 		if (bActive && !Marches.IsEmpty() && (!bCombat || !Squads.IsValidIndex(Source) || !Squads[Source].bIsRouting))
@@ -620,18 +635,28 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 					CombatMarchUnits[Leader] = true;
 				}
 				float EndSin, EndCos;
-				WSFFloatMath::SinCosRad(Squad.FacingRad, EndSin, EndCos);
+				WSFFloatMath::SinCosRad(Order->ArrivalHeading, EndSin, EndCos);
 				const FVector2f Goal = Member.Index == Source ? Order->Goal
 					: Order->Goal - WSFBattleSimInternal::RotateVector2D(Member.Offset, EndCos, EndSin);
 				if (bAdvance && Member.Index != Source)
 				{
 					MarchScratch[Leader] = FollowWaypoint(Leader, Goal, FVector2f::ZeroVector);
 				}
-				// 战中转移保持下令时的阵型朝向，避免后撤时后排绕到迎敌侧再绕回。布阵行军仅在临近终点转回。
+				// 各段按领袖路线转向，进入末段后只认净空校验过的进场方向。避免到位前的细小
+				// 偏移反复改变整个阵型，战中转移也不会让后排为了一次后撤横穿前排。
 				bAtGoal = Origin.Equals(Goal, 0.1f);
-				if (bCombat || FVector2f::DistSquared(Origin, Goal) < FMath::Square(350.0f))
+				Heading = Order->ArrivalHeading;
+				if (bAdvance && !bCombat && !bAtGoal && Member.Index == Source)
 				{
-					Heading = Squad.FacingRad;
+					const auto* Route = Order->Members.FindByPredicate([Leader](const auto& Row) { return Row.UnitIndex == Leader; });
+					if (Route && Route->Route.Waypoints.IsValidIndex(Route->Next + 1))
+					{
+						const auto Direction = Route->Route.Waypoints[Route->Next] - Origin;
+						if (Direction.SizeSquared() > FMath::Square(Units.Radius[Leader]))
+						{
+							Heading = WSFFloatMath::Atan2Rad(Direction.Y, Direction.X);
+						}
+					}
 				}
 				break;
 			}
@@ -679,7 +704,7 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 		}
 		Group.bTurning = bTurning;
 		float Pace = 1.0f;
-		for (const auto& Member : Group.Members)
+		for (auto& Member : Group.Members)
 		{
 			auto& Squad = Squads[Member.Index];
 			if (Squad.LocalSlotOffsets.Num() != Squad.AliveCount)
@@ -700,6 +725,11 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 			const auto Body = GetSquadMovementBody(Squad.SquadId, Costs);
 			const float Scale = March ? March->SlotScale : 1.0f;
 			bool bRegroup = false;
+			if (March && bAdvance && March->bMatchArrival)
+			{
+				bRegroup = !bActive;
+				March->bMatchArrival = false;
+			}
 			if (bAdvance && March && bActive && bOrdered && Member.Formation->bCompressAtObstacles)
 			{
 				// 以实际行军路线和领袖周围的槽位共同判断瓶颈。即便领袖已出门，
@@ -767,8 +797,26 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 					State.Execution = {};
 					State.Execution.bOrdered = bOrdered;
 				}
+				// 阵型偏角跟随槽号，不跟随单位编号。圆心没有径向，自定义槽表也不含队内领袖。
+				const int32 SlotIndex = Units.SlotIndexInSquad[Unit];
+				const auto SlotOffset = Squad.LocalSlotOffsets[SlotIndex];
+				State.SlotFacing = bActive ? Group.Heading : Squad.FacingRad;
+				if (Member.Formation->Layout == EWSFSlotLayout::Ring && Member.Formation->bRingFacesOutward && !SlotOffset.IsNearlyZero())
+				{
+					State.SlotFacing += WSFFloatMath::Atan2Rad(SlotOffset.Y, SlotOffset.X);
+				}
+				else if (Member.Formation->Layout == EWSFSlotLayout::Custom && Unit != Leader && !Member.Formation->CustomFacingDegrees.IsEmpty())
+				{
+					const bool bSkipLeader = bActive && Member.Index == Source && SlotIndex > Units.SlotIndexInSquad[Leader];
+					const int32 Rank = SlotIndex - (bSkipLeader ? 1 : 0);
+					if (Member.Formation->CustomFacingDegrees.IsValidIndex(Rank))
+					{
+						State.SlotFacing += FMath::DegreesToRadians(Member.Formation->CustomFacingDegrees[Rank]);
+					}
+				}
+				State.SlotFacing = WSFFloatMath::WrapAnglePi(State.SlotFacing);
 				const auto Slot = Base + WSFBattleSimInternal::RotateVector2D(
-					Outer + Squad.LocalSlotOffsets[Units.SlotIndexInSquad[Unit]] * Scale, LocalCos, LocalSin);
+					Outer + SlotOffset * Scale, LocalCos, LocalSin);
 				if (!bResolve || Unit == Leader)
 				{
 					State.Slot = Slot;
@@ -795,6 +843,23 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 					}
 					State.bCompressed = true;
 				}
+			}
+
+			// 所有槽位确定后再采集。响应者的选择不得受到同一轮其他成员新意图的影响。
+			const bool bConfigured = !Squad.BehaviorProfile->Tactics.IsEmpty();
+			const bool bDecide = bCombat && !bOrdered && !Squad.bIsRouting
+				&& GetFactionMacroCommand(Squad.FactionId) != EWSFMacroCommandType::SoundRetreat;
+			if (bConfigured)
+			{
+				UpdateSquadDecision(Member, Group, bAdvance, bDecide);
+			}
+			for (int32 Unit : Squad.MemberUnitIndices)
+			{
+				if (!Units.bAlive[Unit])
+				{
+					continue;
+				}
+				auto& State = TacticalUnits[Unit];
 				// 脱队和归队条件按当前可用槽位判断，临时压缩队形时也能完成集结。
 				const float Error = (Units.Pos2D[Unit] - State.Slot).Size();
 				const float Threshold = State.Leader == EWSFLeaderState::Separated
@@ -809,7 +874,7 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 					State.bDirty = true;
 				}
 				if (State.bDirty || (State.Target != INDEX_NONE && !Units.bAlive[State.Target])
-					|| (bAdvance && (TacticalFrame + Unit) % 3 == 0))
+					|| (bAdvance && (!bConfigured || !bDecide) && (TacticalFrame + Unit) % 3 == 0))
 				{
 					EvaluateTactics(Unit, Member, Group, bCombat);
 				}
@@ -850,13 +915,15 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 						}
 						if (Group.bWait && bActive && !MarchScratch[Unit].IsNearlyZero())
 						{
+							// 过门时的临时目标会跳变，按常规槽位的偏差调节速度。
+							const auto& Original = Squad.LocalSlotOffsets[Units.SlotIndexInSquad[Unit]];
+							const auto Slot = Base + WSFBattleSimInternal::RotateVector2D(Outer + Original * Scale, LocalCos, LocalSin);
 							// 前方成员等领袖追上时不能反过来让领袖减速。
 							if (bPassing && FVector2f::DotProduct(Units.Pos2D[Unit] - Slot, MarchScratch[Unit]) > 0.0f
 								&& FVector2f::DistSquared(Units.Pos2D[Unit], March->Goal) < FVector2f::DistSquared(Origin, March->Goal))
 							{
 								continue;
 							}
-							// 过门时的临时目标会跳变，按常规槽位的偏差调节速度。
 							const float Lag = State.bCompressed ? (Units.Pos2D[Unit] - Slot).Size() : Error;
 							const float Response = FMath::Clamp(1.0f - (Lag - Allowance) / Group.SeparationDistance, 0.25f, 0.95f);
 							Pace = FMath::Min(Pace, Response * Units.MoveSpeed[Unit] / FMath::Max(1.0f, Units.MoveSpeed[Leader]));

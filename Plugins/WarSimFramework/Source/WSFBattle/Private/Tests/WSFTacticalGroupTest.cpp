@@ -282,7 +282,11 @@ namespace WSFTacticalTests
 		for (const auto& Member : Order->GetMembers())
 		{
 			const int32 Slot = Units.SlotIndexInSquad[Member.UnitIndex];
-			TestTrue(TEXT("行军路线终点与新槽号相符"), Member.Offset.Equals(Sim.GetSquads()[0].LocalSlotOffsets[Slot], 0.01f)
+			const auto Local = Sim.GetSquads()[0].LocalSlotOffsets[Slot];
+			float Sin, Cos;
+			WSFFloatMath::SinCosRad(Order->GetArrivalHeading(), Sin, Cos);
+			const FVector2f World(Local.X * Cos - Local.Y * Sin, Local.X * Sin + Local.Y * Cos);
+			TestTrue(TEXT("行军路线终点与旋转后的新槽号相符"), Member.Offset.Equals(World, 0.01f)
 				&& Member.Route.Goal2D.Equals(Order->GetGoal() + Member.Offset, 0.01f));
 		}
 		return true;
@@ -853,7 +857,9 @@ namespace WSFTacticalTests
 		}
 
 		const auto& Field = Sim.GetBattleField();
-		const auto Box = FWSFObstacleShape25D::MakeGroundRelativeBox(Field, FVector2f(-900 - Scene.Layout->Spacing, 0),
+		// 侧翼中心和新增环阵槽位都位于领袖身后，按实际进场方向放置障碍。
+		const auto Back = Sim.GetUnits().Pos2D[0].GetSafeNormal();
+		const auto Box = FWSFObstacleShape25D::MakeGroundRelativeBox(Field, Back * (900 + Scene.Layout->Spacing),
 			FVector2f(20, 20), 0, -100, 300);
 		const auto Wall = Sim.GetObstacleFieldMutable().AddObstacle(Field, Box);
 		FString Error;
@@ -893,6 +899,317 @@ namespace WSFTacticalTests
 			&& Sim.GetTacticalStatus(Scene.Id, 1, Status) && Status.Leader == EWSFLeaderState::Fallen);
 		TestTrue(TEXT("拒绝死者接任，允许存活成员接管"), !Sim.SetGroupLeader(Scene.Id, 0)
 			&& Sim.SetGroupLeader(Scene.Id, 1) && Sim.GetTacticalStatus(Scene.Id, 1, Status) && Status.bLeaderSelf);
+		return true;
+	}
+
+	/** 从初始横向部署改为向北行进。观察每个逻辑步的真实朝向，归队后的站姿不能由最后一小步决定。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSlotFacingTest, "WarSim.M2.Battle.Tactics.SlotFacing", Flags)
+
+	bool FSlotFacingTest::RunTest(const FString&)
+	{
+		FScene Scene;
+		Scene.Layout->Layout = EWSFSlotLayout::Line;
+		Scene.Troop.MaxAngularSpeed = 90.0f;
+		Scene.Troop.AngularAcceleration = 270.0f;
+		auto& Sim = Scene.Sim;
+		if (!TestTrue(TEXT("启动横阵"), Scene.Start() && Scene.Configure()))
+		{
+			return false;
+		}
+		const auto& Units = Sim.GetUnits();
+		const FVector2f Goal = Units.Pos2D[0] + FVector2f(0, 1100);
+		if (!TestTrue(TEXT("向正 Y 轴行军"), Sim.RequestSquadMarch(Scene.Id, Goal)))
+		{
+			return false;
+		}
+		bool bLimited = true;
+		bool bAtLimit = false;
+		for (int32 Tick = 0; Tick < 360; ++Tick)
+		{
+			const auto Angles = Units.FacingRad;
+			const auto Speeds = Units.AngularVelocity;
+			Scene.Step(1);
+			for (int32 I = 0; I < 6; ++I)
+			{
+				const float Speed = Units.AngularVelocity[I];
+				const float Turn = WSFFloatMath::WrapAnglePi(Units.FacingRad[I] - Angles[I]);
+				bLimited &= FMath::Abs(Speed) <= UE_HALF_PI + 0.0001f
+					&& FMath::Abs(Speed - Speeds[I]) <= 1.5f * UE_PI * Dt + 0.0001f
+					&& FMath::Abs(Turn - Speed * Dt) < 0.0001f
+					&& FMath::Abs(WSFFloatMath::WrapAnglePi(Units.GetInterpolatedFacingRad(I, 0.5f) - Angles[I]) - Turn * 0.5f) < 0.0001f;
+				bAtLimit |= FMath::Abs(Speed) >= UE_HALF_PI - 0.0001f;
+			}
+		}
+		TestTrue(TEXT("确实达到转速上限，转身、刹停和中途换向均满足角速度及角加速度约束"), bLimited && bAtLimit);
+		for (int32 I = 0; I < 6; ++I)
+		{
+			FWSFTacticalStatus Status;
+			TestTrue(TEXT("抵达后领袖与全排成员共同面朝进场方向，静止无摆动"), Sim.GetTacticalStatus(Scene.Id, I, Status)
+				&& FMath::Abs(Status.SlotFacingDegrees - 90.0f) < 0.1f
+				&& FMath::Abs(Status.FacingDegrees - 90.0f) < 0.1f && FMath::Abs(Status.AngularSpeedDegrees) < 0.01f);
+		}
+		return true;
+	}
+
+	/** 环阵按实际槽位向外，自定义槽位跳过队内领袖。禁用转身只锁定该单位，不修改槽位规范。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCustomFacingTest, "WarSim.M2.Battle.Tactics.CustomFacing", Flags)
+
+	bool FCustomFacingTest::RunTest(const FString&)
+	{
+		FScene Scene;
+		auto& Sim = Scene.Sim;
+		if (!Scene.Start() || !Scene.Configure())
+		{
+			return false;
+		}
+		Scene.Step(180);
+		const auto& Units = Sim.GetUnits();
+		for (int32 I = 1; I < 6; ++I)
+		{
+			FWSFTacticalStatus Status;
+			if (!Sim.GetTacticalStatus(Scene.Id, I, Status))
+			{
+				return false;
+			}
+			const auto Radius = FVector2f(Status.Slot - Status.LeaderPosition);
+			TestTrue(TEXT("环阵成员背向圆心警戒"), FMath::Abs(WSFFloatMath::WrapAnglePi(
+				Units.FacingRad[I] - WSFFloatMath::Atan2Rad(Radius.Y, Radius.X))) < 0.01f);
+		}
+
+		auto* Custom = NewObject<UWSFFormationProfile>();
+		Custom->Layout = EWSFSlotLayout::Custom;
+		Custom->CustomSlots = {{0, -400}, {0, -200}, {0, 200}, {0, 400}, {-200, 0}};
+		Custom->CustomFacingDegrees = {90.0f};
+		FString Error;
+		TestFalse(TEXT("拒绝缺少部分槽位朝向的配置"), Custom->Validate(Error));
+		Custom->CustomFacingDegrees = {-90, -45, 45, 90, 180};
+		const float Original = Units.FacingRad[1];
+		if (!TestTrue(TEXT("禁用第一名随员转身并切换为自定义阵型"),
+			Sim.ChangeCapability(Scene.Id, 1, WSFTags::Capability::Turn, EWSFCapabilityChange::Disable)
+			&& Sim.SetSquadLayout(Scene.Id, Custom)))
+		{
+			return false;
+		}
+		Scene.Step(180);
+		FWSFTacticalStatus First, Second;
+		TestTrue(TEXT("禁用时保留身体朝向，其他成员正常归槽"), Sim.GetTacticalStatus(Scene.Id, 1, First)
+			&& Sim.GetTacticalStatus(Scene.Id, 2, Second) && Units.FacingRad[1] == Original
+			&& FMath::Abs(First.SlotFacingDegrees + 90.0f) < 0.01f && FMath::Abs(Second.FacingDegrees + 45.0f) < 0.1f);
+		return true;
+	}
+
+	/** 使用静止双方排除移动、追击和冲锋。扇区外只允许转身，转到扇区内才准扣血或生成弹丸。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAttackArcTest, "WarSim.M2.Battle.Tactics.AttackArc", Flags)
+
+	bool FAttackArcTest::RunTest(const FString&)
+	{
+		for (const bool bRanged : {false, true})
+		{
+			FScene Scene;
+			Scene.Context.ParticipatingSquads[0].InitialSoldierCount = 1;
+			Scene.Context.ParticipatingSquads[1].DeployOffset2D = FVector2f(bRanged ? -2200 : -1550, 0);
+			Scene.Troop.MoveSpeed = Scene.Enemy.MoveSpeed = 0;
+			Scene.Troop.BehaviorProfile = nullptr;
+			Scene.Troop.AttackArcDegrees = 60;
+			Scene.Troop.MaxAngularSpeed = 90;
+			Scene.Troop.AngularAcceleration = 180;
+			Scene.Enemy.AttackDamage = 0;
+			if (bRanged)
+			{
+				Scene.Troop.TrajectoryType = EWSFProjectileTrajectory::DirectFlat;
+				Scene.Troop.AttackRange = 1000;
+			}
+			auto& Sim = Scene.Sim;
+			if (!Scene.Start() || !Sim.StartCombat())
+			{
+				return false;
+			}
+			const auto& Units = Sim.GetUnits();
+			Scene.Step(20);
+			TestTrue(TEXT("背后目标在距离内，尚未进入扇区时无伤害、弹丸或攻击冷却"),
+				Units.AttackCooldown[0] == 0 && Units.Health[1] == Scene.Enemy.MaxHealth && Sim.GetProjectiles().IsEmpty()
+				&& FMath::Abs(Units.FacingRad[0]) > 0.01f);
+			for (int32 I = 0; I < 100 && Units.AttackCooldown[0] == 0; ++I)
+			{
+				Scene.Step(1);
+			}
+			TestTrue(TEXT("转入半角 30 度内才能出手"), Units.AttackCooldown[0] > 0
+				&& FMath::Abs(Units.FacingRad[0]) >= FMath::DegreesToRadians(149.99f)
+				&& (bRanged ? !Sim.GetProjectiles().IsEmpty() : Units.Health[1] < Scene.Enemy.MaxHealth));
+		}
+		return true;
+	}
+
+	/** 同一把武器从三个方向命中。受击者每步最多旋转很小的角度，军团锚点的朝向不应代替身体。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDirectionalHitTest, "WarSim.M2.Battle.Tactics.DirectionalHit", Flags)
+
+	bool FDirectionalHitTest::RunTest(const FString&)
+	{
+		float PreviousMorale = MAX_FLT;
+		for (const int32 Facing : {180, 90, 0})
+		{
+			FScene Scene;
+			Scene.Context.ParticipatingSquads[0].InitialSoldierCount = 1;
+			Scene.Context.ParticipatingSquads[1].DeployOffset2D = FVector2f(-1250, 0);
+			Scene.Context.ParticipatingSquads[1].InitialFacingYaw = Facing;
+			Scene.Troop.MoveSpeed = Scene.Enemy.MoveSpeed = 0;
+			Scene.Enemy.MaxAngularSpeed = 1;
+			Scene.Enemy.Armor = 0;
+			Scene.Troop.AttackDamage = 20;
+			Scene.Troop.AttackInterval = 0.1f;
+			auto& Sim = Scene.Sim;
+			if (!Scene.Start() || !Sim.StartCombat())
+			{
+				return false;
+			}
+			// 开局随机冷却最多为攻击间隔的 35%，两帧内必定首次出手且不可能第二次出手。
+			Scene.Step(2);
+			const float Damage = Scene.Enemy.MaxHealth - Sim.GetUnits().Health[1];
+			TestTrue(TEXT("正面、正侧方与正背后按规则倍率扣血"), FMath::Abs(Damage - (Facing == 180 ? 20.0f : Facing == 90 ? 22.4f : 25.0f)) < 0.01f);
+			const float Morale = Sim.GetSquads()[1].CurrentMorale;
+			TestTrue(TEXT("同等条件下侧击和背击的士气损失逐级增加"), Morale < PreviousMorale);
+			PreviousMorale = Morale;
+		}
+		return true;
+	}
+	/** 固定受击者身体朝向，观察同一武器的首次命中。分别核对防区边线、受击方覆盖和逐项继承。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDefenseOverrideTest, "WarSim.M2.Battle.Tactics.DirectionalDefense", Flags)
+
+	bool FDefenseOverrideTest::RunTest(const FString&)
+	{
+		const auto Check = [this](float Facing, bool bLight, float ExpectedScale, float ExpectedShock, bool bFatal = false)
+		{
+			FScene Scene;
+			Scene.Context.ParticipatingSquads[0].InitialSoldierCount = 1;
+			auto& Victim = Scene.Context.ParticipatingSquads[1];
+			Victim.DeployOffset2D = FVector2f(-1250, 0);
+			Victim.InitialFacingYaw = Facing;
+			Scene.Troop.MoveSpeed = Scene.Enemy.MoveSpeed = 0;
+			Scene.Troop.AttackDamage = 20;
+			Scene.Troop.AttackInterval = 0.1f;
+			Scene.Troop.FlankDamageMultiplier = Scene.Troop.RearDamageMultiplier = 3.0f;
+			Scene.Enemy.Armor = 0;
+			Scene.Enemy.MaxHealth = bFatal ? 10.0f : 100.0f;
+			Scene.Enemy.BehaviorProfile = Scene.Behavior;
+			Scene.Group->LeaderSquadNumber = 2;
+			Scene.Group->Squads[0].SquadNumber = 2;
+			auto* Rules = NewObject<UWSFBattleRuleConfig>();
+			Rules->FlankDamageMultiplier = 1.3f;
+			Rules->RearMoraleShockMultiplier = 2.5f;
+			Scene.Context.RuleConfigOverride = Rules;
+			if (bLight)
+			{
+				// 侧面伤害与背面士气留空。其余两项只取受击者兵种，攻击方配置不参与。
+				Scene.Enemy.RearDamageMultiplier = 1.6f;
+				Scene.Enemy.FlankMoraleShockMultiplier = 1.7f;
+			}
+			else
+			{
+				Scene.Enemy.FlankDamageMultiplier = 1.0f;
+				Scene.Enemy.RearDamageMultiplier = 1.1f;
+				Scene.Enemy.FlankMoraleShockMultiplier = 0.0f;
+				Scene.Enemy.RearMoraleShockMultiplier = 0.5f;
+			}
+			auto& Sim = Scene.Sim;
+			if (!TestTrue(TEXT("锁定受击者转身且不干预攻击者"), Scene.Start() && Scene.Configure()
+				&& Sim.ChangeCapability(FWSFSquadId(2), 0, WSFTags::Capability::Turn, EWSFCapabilityChange::Disable)
+				&& Sim.StartCombat()))
+			{
+				return;
+			}
+			for (int32 I = 0; I < 2 && Sim.GetUnits().Health[1] == Scene.Enemy.MaxHealth; ++I)
+			{
+				Scene.Step(1);
+			}
+			const float Damage = Scene.Enemy.MaxHealth - Sim.GetUnits().Health[1];
+			const float Shock = Scene.Enemy.BaseMorale - Sim.GetSquads()[1].CurrentMorale;
+			TestTrue(FString::Printf(TEXT("朝向 %.0f 度，伤害 %.3f，额外士气损失 %.3f"), Facing, Damage, Shock),
+				FMath::IsNearlyEqual(Damage, FMath::Min(20.0f * ExpectedScale, Scene.Enemy.MaxHealth), 0.001f)
+				&& FMath::IsNearlyEqual(Shock, 0.55f * ExpectedShock + (bFatal ? 5.8f * FMath::Max(1.0f, ExpectedShock) : 0.0f), 0.001f));
+		};
+
+		// 来源位于受击者的世界 -X 方向。受击者左右转向时，两条边线都应闭合且对称。
+		for (float Sign : {-1.0f, 1.0f})
+		{
+			Check(Sign * 120.0f, true, 1.0f, 0.0f);
+			Check(Sign * 119.0f, true, 1.3f, 1.7f);
+			Check(Sign * 61.0f, true, 1.3f, 1.7f);
+			Check(Sign * 60.0f, true, 1.6f, 2.5f);
+		}
+		Check(90.0f, false, 1.0f, 0.0f);
+		Check(0.0f, false, 1.1f, 0.5f);
+		// 正面和免侧击冲击的兵种都不能免除基础阵亡损失，背面阵亡仍按对应冲击倍率结算。
+		Check(180.0f, false, 1.0f, 0.0f, true);
+		Check(90.0f, false, 1.0f, 0.0f, true);
+		Check(0.0f, true, 1.6f, 2.5f, true);
+		return true;
+	}
+
+	/** 用实际近战命中验证前后开角、举盾和侧面余角。同一受击条件下只改变受击方配表和身体朝向。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDefenseArcTest, "WarSim.M2.Battle.Tactics.DefenseArcs", Flags)
+
+	bool FDefenseArcTest::RunTest(const FString&)
+	{
+		const auto Check = [this](float Front, float Rear, float Bearing, float ExpectedDamage, float ExpectedShock)
+		{
+			FScene Scene;
+			Scene.Context.ParticipatingSquads[0].InitialSoldierCount = 1;
+			auto& Victim = Scene.Context.ParticipatingSquads[1];
+			Victim.DeployOffset2D = FVector2f(-1250, 0);
+			// 攻击来源在世界 -X。将指定来向转换为受击者的部署偏航，左右两侧均覆盖。
+			Victim.InitialFacingYaw = 180.0f - Bearing;
+			Scene.Troop.MoveSpeed = Scene.Enemy.MoveSpeed = 0.0f;
+			Scene.Troop.AttackDamage = 20.0f;
+			Scene.Troop.AttackInterval = 0.1f;
+			Scene.Enemy.Armor = 0.0f;
+			Scene.Enemy.FrontDefenseArcDegrees = Front;
+			Scene.Enemy.RearDefenseArcDegrees = Rear;
+			Scene.Enemy.FlankDamageMultiplier = 1.2f;
+			Scene.Enemy.RearDamageMultiplier = 1.5f;
+			Scene.Enemy.FlankMoraleShockMultiplier = 2.0f;
+			Scene.Enemy.RearMoraleShockMultiplier = 3.0f;
+			Scene.Enemy.Capabilities.AddTag(WSFTags::Capability::Shield);
+			auto* Shield = NewObject<UWSFBehaviorProfile>();
+			auto& Hold = Shield->Rules.AddDefaulted_GetRef();
+			Hold.Name = TEXT("Defend");
+			Hold.Move = EWSFBehaviorMove::Hold;
+			Hold.Attack = EWSFBehaviorAttack::Shield;
+			Scene.Enemy.BehaviorProfile = Shield;
+			Scene.Group->LeaderSquadNumber = 2;
+			Scene.Group->Squads[0].SquadNumber = 2;
+			auto& Sim = Scene.Sim;
+			if (!TestTrue(TEXT("受击者原地举盾"), Scene.Start() && Scene.Configure()
+				&& Sim.ChangeCapability(FWSFSquadId(2), 0, WSFTags::Capability::Turn, EWSFCapabilityChange::Disable)
+				&& Sim.StartCombat()))
+			{
+				return;
+			}
+			for (int32 I = 0; I < 2 && Sim.GetUnits().Health[1] == Scene.Enemy.MaxHealth; ++I)
+			{
+				Scene.Step(1);
+			}
+			const float Damage = Scene.Enemy.MaxHealth - Sim.GetUnits().Health[1];
+			const float Shock = Scene.Enemy.BaseMorale - Sim.GetSquads()[1].CurrentMorale;
+			TestTrue(FString::Printf(TEXT("前 %.0f° 后 %.0f°，来向 %.0f°，伤害 %.3f，士气损失 %.3f"),
+				Front, Rear, Bearing, Damage, Shock), FMath::IsNearlyEqual(Damage, ExpectedDamage, 0.001f)
+				&& FMath::IsNearlyEqual(Shock, ExpectedShock, 0.001f));
+		};
+
+		// 160 度正面、80 度背面，剩余左右各 60 度。正面举盾减伤，其余方向仍有方向惩罚。
+		for (float Sign : {-1.0f, 1.0f})
+		{
+			Check(160, 80, Sign * 80, 12, 0);
+			Check(160, 80, Sign * 81, 24, 1.1f);
+			Check(160, 80, Sign * 139, 24, 1.1f);
+			Check(160, 80, Sign * 140, 30, 1.65f);
+			Check(90, 140, Sign * 80, 24, 1.1f);
+			Check(90, 140, Sign * 110, 30, 1.65f);
+		}
+		Check(180, 180, 90, 12, 0);
+		Check(0, 0, 0, 24, 1.1f);
+		Check(0, 0, 180, 24, 1.1f);
+		Check(360, 0, 180, 12, 0);
+		Check(0, 360, 0, 30, 1.65f);
 		return true;
 	}
 }

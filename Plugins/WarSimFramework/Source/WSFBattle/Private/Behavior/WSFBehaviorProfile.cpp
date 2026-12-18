@@ -1,6 +1,7 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Behavior/WSFBehaviorProfile.h"
+#include "Behavior/WSFTactic.h"
 
 #include "Determinism/WSFFloatDeterminism.h"
 
@@ -14,7 +15,7 @@ namespace WSFBehaviorInternal
 	static bool IsValidCondition(const FWSFBehaviorCondition& Condition)
 	{
 		const auto Test = Condition.Test;
-		if (Test > EWSFBehaviorTest::RetreatBlocked || !FMath::IsFinite(Condition.Threshold))
+		if (Test > EWSFBehaviorTest::IncomingCharge || !FMath::IsFinite(Condition.Threshold))
 		{
 			return false;
 		}
@@ -68,27 +69,12 @@ bool FWSFBehaviorExtensions::RegisterAction(FGameplayTag Tag, FGameplayTag Requi
 	return true;
 }
 
-bool UWSFBehaviorProfile::Validate(FString& OutError) const
+bool UWSFBehaviorProfile::ValidateRules(const TArray<FWSFBehaviorRule>& Entries, FString& OutError)
 {
-	if (Rules.IsEmpty())
-	{
-		OutError = TEXT("行为模式没有可供选择的规则");
-		return false;
-	}
-
-	// 单个兵种只有一种普通攻击弹道。允许在规则中列出可选分支，不能同时要求两种互斥的武器。
-	if (RequiredCapabilities.HasTagExact(WSFTags::Capability::Melee)
-		&& (RequiredCapabilities.HasTagExact(WSFTags::Capability::Ranged)
-			|| RequiredCapabilities.HasTagExact(WSFTags::Capability::MovingFire)))
-	{
-		OutError = TEXT("行为模式不能同时要求近战和远程武器");
-		return false;
-	}
-
 	TSet<FName> Names;
-	for (int32 Index = 0; Index < Rules.Num(); ++Index)
+	for (int32 Index = 0; Index < Entries.Num(); ++Index)
 	{
-		const auto& Rule = Rules[Index];
+		const auto& Rule = Entries[Index];
 		if (Rule.Name.IsNone() || Names.Contains(Rule.Name))
 		{
 			OutError = FString::Printf(TEXT("行为规则 %d 的名称为空或与前面的规则重复"), Index + 1);
@@ -112,6 +98,45 @@ bool UWSFBehaviorProfile::Validate(FString& OutError) const
 	return true;
 }
 
+bool UWSFBehaviorProfile::Validate(FString& OutError) const
+{
+	if (Rules.IsEmpty())
+	{
+		OutError = TEXT("行为模式没有可供选择的规则");
+		return false;
+	}
+
+	// 单个兵种只有一种普通攻击弹道。允许在规则中列出可选分支，不能同时要求两种互斥的武器。
+	if (RequiredCapabilities.HasTagExact(WSFTags::Capability::Melee)
+		&& (RequiredCapabilities.HasTagExact(WSFTags::Capability::Ranged)
+			|| RequiredCapabilities.HasTagExact(WSFTags::Capability::MovingFire)))
+	{
+		OutError = TEXT("行为模式不能同时要求近战和远程武器");
+		return false;
+	}
+
+	if (!ValidateRules(Rules, OutError))
+	{
+		return false;
+	}
+	TSet<FName> Strategies;
+	for (const auto& Choice : Tactics)
+	{
+		if (!Choice || Strategies.Contains(Choice->Name))
+		{
+			OutError = TEXT("行为模式中存在未指定或重名的策略");
+			return false;
+		}
+		if (!Choice->Validate(OutError))
+		{
+			return false;
+		}
+		Strategies.Add(Choice->Name);
+	}
+	OutError.Reset();
+	return true;
+}
+
 bool UWSFBehaviorProfile::ValidateForTroop(const FWSFTroopTableRow& Row, FString& OutError) const
 {
 	if (!Validate(OutError))
@@ -127,16 +152,24 @@ bool UWSFBehaviorProfile::ValidateForTroop(const FWSFTroopTableRow& Row, FString
 	FWSFCapabilitySet Capabilities;
 	Capabilities.Initialize(Row);
 	const bool bRanged = Row.TrajectoryType != EWSFProjectileTrajectory::None;
+	// 模式与策略共用兵种能力边界。显式授权不会改变武器弹道，移动射击也不能替代远程攻击。
+	const auto Compatible = [bRanged](FGameplayTag Tag)
+	{
+		return bRanged ? Tag != WSFTags::Capability::Melee
+			: Tag != WSFTags::Capability::Ranged && Tag != WSFTags::Capability::MovingFire;
+	};
+	const auto Granted = [&](FGameplayTag Tag)
+	{
+		return Capabilities.Has(Tag) && (Tag != WSFTags::Capability::MovingFire || Capabilities.Has(WSFTags::Capability::Ranged));
+	};
 	for (const FGameplayTag& Tag : RequiredCapabilities)
 	{
-		// 显式授权不会改变武器弹道。移动射击也不能替代普通远程攻击授权。
-		if ((Tag == WSFTags::Capability::Melee && bRanged)
-			|| ((Tag == WSFTags::Capability::Ranged || Tag == WSFTags::Capability::MovingFire) && !bRanged))
+		if (!Compatible(Tag))
 		{
 			OutError = FString::Printf(TEXT("兵种弹道与行为模式要求的能力 %s 不兼容"), *Tag.ToString());
 			return false;
 		}
-		if (!Capabilities.Has(Tag) || (Tag == WSFTags::Capability::MovingFire && !Capabilities.Has(WSFTags::Capability::Ranged)))
+		if (!Granted(Tag))
 		{
 			OutError = FString::Printf(TEXT("兵种缺少行为模式要求的基础能力 %s"), *Tag.ToString());
 			return false;
@@ -151,6 +184,27 @@ bool UWSFBehaviorProfile::ValidateForTroop(const FWSFTroopTableRow& Row, FString
 	Context.bThreat = true;
 	Context.AttackRange = Row.AttackRange;
 	FWSFBehaviorIntent Intent;
+	// 可选动作允许降级。每个阶段仍须有可执行的路径，不能因默认规则可用而漏过整个失效阶段。
+	for (const auto& Choice : Tactics)
+	{
+		for (const FGameplayTag& Tag : Choice->RequiredCapabilities)
+		{
+			if (!Compatible(Tag) || !Granted(Tag))
+			{
+				OutError = FString::Printf(TEXT("策略 %s 要求兵种具备 %s"), *Choice->Name.ToString(), *Tag.ToString());
+				return false;
+			}
+		}
+		for (const auto& Step : Choice->Stages)
+		{
+			if (!Step.Rules.ContainsByPredicate([&](const auto& Rule)
+				{ return !Rule.CustomActions.IsEmpty() || TryCompose(Rule, Context, Capabilities, Intent); }))
+			{
+				OutError = FString::Printf(TEXT("策略 %s 阶段 %s 没有符合兵种能力的动作"), *Choice->Name.ToString(), *Step.Name.ToString());
+				return false;
+			}
+		}
+	}
 	for (const auto& Rule : Rules)
 	{
 		if (!Rule.CustomActions.IsEmpty() || TryCompose(Rule, Context, Capabilities, Intent))
@@ -173,6 +227,10 @@ bool UWSFBehaviorProfile::Matches(const FWSFBehaviorFilter& Filter, const FWSFBe
 		bool bResult;
 		switch (Condition.Test)
 		{
+		case EWSFBehaviorTest::Supporting:       bResult = Context.bSupporting; break;
+		case EWSFBehaviorTest::InContact:        bResult = Context.bInContact; break;
+		case EWSFBehaviorTest::SquadInContact:   bResult = Context.bSquadInContact; break;
+		case EWSFBehaviorTest::IncomingCharge:   bResult = Context.bIncoming; break;
 		case EWSFBehaviorTest::Combat:           bResult = Context.bCombat; break;
 		case EWSFBehaviorTest::Routing:          bResult = Context.bRouting; break;
 		case EWSFBehaviorTest::LeaderSelf:       bResult = Context.bLeaderSelf; break;
@@ -327,9 +385,20 @@ bool UWSFBehaviorProfile::TryCompose(const FWSFBehaviorRule& Rule, const FWSFBeh
 	return true;
 }
 
+const TArray<FWSFBehaviorRule>& UWSFBehaviorProfile::RulesFor(int32 StrategyIndex, int32 StageIndex) const
+{
+	if (Tactics.IsValidIndex(StrategyIndex) && Tactics[StrategyIndex]
+		&& Tactics[StrategyIndex]->Stages.IsValidIndex(StageIndex))
+	{
+		return Tactics[StrategyIndex]->Stages[StageIndex].Rules;
+	}
+	return Rules;
+}
+
 FWSFBehaviorIntent UWSFBehaviorProfile::Evaluate(const FWSFBehaviorContext& Context,
 	const FWSFCapabilitySet& Capabilities, FWSFBehaviorMemory& Memory) const
 {
+	const auto& Candidates = RulesFor(Context.StrategyIndex, Context.StageIndex);
 	// 始终先复核当前规则。即便处在不可打断期，失去武器或领袖后也不得继续执行失效的指令。
 	FWSFBehaviorIntent Intent;
 	if (!Capabilities.CanUseAll(EWSFCapability::Move))
@@ -344,9 +413,9 @@ FWSFBehaviorIntent UWSFBehaviorProfile::Evaluate(const FWSFBehaviorContext& Cont
 	bool bHolding = false;
 	const int32 Previous = Memory.SinceFrame >= 0 && Context.Frame >= Memory.SinceFrame
 		? Memory.RuleIndex : INDEX_NONE;
-	if (Rules.IsValidIndex(Previous))
+	if (Candidates.IsValidIndex(Previous))
 	{
-		const auto& Rule = Rules[Previous];
+		const auto& Rule = Candidates[Previous];
 		const auto& Filter = Rule.Sustain.IsEmpty() ? Rule.Enter : Rule.Sustain;
 		if (Matches(Filter, Context, Capabilities, Rule.bPreferThreat, MatchedAny)
 			&& TryCompose(Rule, Context, Capabilities, Intent))
@@ -363,15 +432,15 @@ FWSFBehaviorIntent UWSFBehaviorProfile::Evaluate(const FWSFBehaviorContext& Cont
 	}
 
 	// 不为单个单位分配候选数组。资产原序就是同优先级的稳定裁决顺序。
-	for (int32 Index = 0; Index < Rules.Num(); ++Index)
+	for (int32 Index = 0; Index < Candidates.Num(); ++Index)
 	{
-		const auto& Rule = Rules[Index];
+		const auto& Rule = Candidates[Index];
 		if (Index == Previous)
 		{
 			continue;
 		}
-		if (Best != INDEX_NONE && (Rule.Priority < Rules[Best].Priority
-			|| (Rule.Priority == Rules[Best].Priority && (bHolding || Index > Best))))
+		if (Best != INDEX_NONE && (Rule.Priority < Candidates[Best].Priority
+			|| (Rule.Priority == Candidates[Best].Priority && (bHolding || Index > Best))))
 		{
 			continue;
 		}
@@ -420,6 +489,7 @@ namespace WSFBehaviorInternal
 		{
 			Profile.DisplayName = FText::FromString(Title);
 			Profile.RequiredCapabilities.Reset();
+			Profile.Tactics.Reset();
 			Rules.Reset();
 			Add(TEXT("溃退"), 1000, { Check(ETest::Routing) }, EMove::Default);
 			Add(TEXT("重新集结"), 950, { Check(ETest::LeaderSeparated), Not(ETest::LeaderSelf) }, EMove::Slot);

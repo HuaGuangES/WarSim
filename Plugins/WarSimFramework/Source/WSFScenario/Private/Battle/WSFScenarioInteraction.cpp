@@ -2,6 +2,7 @@
 
 #include "Battle/WSFBattleScenario.h"
 #include "Camera/WSFBattleTerrainPicking.h"
+#include "Determinism/WSFFloatDeterminism.h"
 
 #include "GameFramework/PlayerController.h"
 #include "Simulation/WSFSquadMarch.h"
@@ -55,6 +56,48 @@ bool AWSFBattleScenario::SubmitMarch(FWSFSquadId SquadId, FVector2D Goal, bool b
 	return true;
 }
 
+bool AWSFBattleScenario::RequestSquadsMarch(const TArray<FWSFSquadId>& Squads, FVector2D Goal)
+{
+	if (Squads.Num() == 1)
+	{
+		return RequestNearbyMarch(Squads[0], Goal);
+	}
+	return SubmitSquadsMarch(Squads, Goal, {});
+}
+
+bool AWSFBattleScenario::RequestFacingMarch(const TArray<FWSFSquadId>& Squads, FVector2D Goal, FVector2D Forward)
+{
+	const FVector2f Direction(Forward);
+	if (Direction.ContainsNaN() || Direction.IsNearlyZero())
+	{
+		return Reject(TEXT("请指定有效的行军朝向"));
+	}
+	return SubmitSquadsMarch(Squads, Goal, WSFFloatMath::Atan2Rad(Direction.Y, Direction.X));
+}
+
+bool AWSFBattleScenario::SubmitSquadsMarch(const TArray<FWSFSquadId>& Squads, FVector2D Goal, TOptional<float> Facing)
+{
+	if (!CanApplyCommand())
+	{
+		return false;
+	}
+	if (!IsReady() || !ActivePreset->bAllowMarch || Goal.ContainsNaN())
+	{
+		return Reject(TEXT("当前场景不允许行军或目标坐标无效"));
+	}
+
+	FString Error;
+	if (!GetBattle()->GetSimulation().RequestSquadsMarch(Squads, FVector2f(Goal), &Error, Facing))
+	{
+		return Reject(MoveTemp(Error));
+	}
+	// 整批仅增加一次修订号。观察者收到第一条通知时即可查到其余军团的新目标。
+	++Revision;
+	LastMessage = FString::Printf(TEXT("%d 支军团在 (%.0f, %.0f) 附近集结"), Squads.Num(), Goal.X, Goal.Y);
+	ObserveMarches(false);
+	return true;
+}
+
 bool AWSFBattleScenario::CancelMarch(FWSFSquadId SquadId)
 {
 	if (!CanApplyCommand())
@@ -84,6 +127,23 @@ bool AWSFBattleScenario::SetFormation(FWSFSquadId SquadId, EWSFFormationType For
 	++Revision;
 	LastMessage = TEXT("阵型已调整");
 	ObserveMarches(false);
+	return true;
+}
+
+bool AWSFBattleScenario::SetOpponentManualControl(bool bManual)
+{
+	if (!CanApplyCommand() || !IsReady())
+	{
+		return false;
+	}
+	auto& Sim = GetBattle()->GetSimulation();
+	const auto Side = Sim.GetRightFactionId();
+	if (bManual && Sim.GetFactionMacroCommand(Side) == EWSFMacroCommandType::HoldAndBrace
+		&& !Sim.IssueMacroCommand(Side, EWSFMacroCommandType::AdvanceAndEngage, true))
+	{
+		return Reject(TEXT("当前无法解除对手驻守"));
+	}
+	Sim.SetOpponentOrdersEnabled(!bManual);
 	return true;
 }
 

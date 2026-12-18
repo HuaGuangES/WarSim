@@ -139,7 +139,6 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		Error = TEXT("未放置军团起点");
 		return false;
 	}
-	Plan.PrimarySpawnCount = Spawns[0]->Count;
 	Plan.bPrimaryGrouped = GroupedSquads.Contains(Spawns[0]->SquadNumber);
 	const FName Primary = Settings.TroopRow.IsNone() ? Spawns[0]->TroopRow : Settings.TroopRow;
 	if (!Settings.TroopRow.IsNone() && !Preset->TroopChoices.IsEmpty() && !Preset->TroopChoices.Contains(Primary))
@@ -148,6 +147,9 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		return false;
 	}
 
+	// 顺着已排序的摆放对象消费覆盖项，拒绝重复指定主军团或引用另一张地图中的编号。
+	int32 MatchedTroops = 0;
+	int32 MatchedSizes = 0;
 	int32 PreviousSquad = 0;
 	for (const auto* Spawn : Spawns)
 	{
@@ -160,7 +162,19 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 			return false;
 		}
 		PreviousSquad = Spawn->SquadNumber;
-		const FName Name = Spawn == Spawns[0] ? Primary : Spawn->TroopRow;
+		Plan.SpawnCounts.Add(Spawn->SquadNumber, Spawn->Count);
+		const bool bPrimary = Spawn == Spawns[0];
+		const auto* Troop = bPrimary ? nullptr : Settings.SquadTroops.Find(Spawn->SquadNumber);
+		const auto* Size = bPrimary ? nullptr : Settings.SquadSizes.Find(Spawn->SquadNumber);
+		if ((Size && *Size < 1) || (Troop && (Troop->IsNone()
+			|| (!Preset->TroopChoices.IsEmpty() && !Preset->TroopChoices.Contains(*Troop)))))
+		{
+			Error = FString::Printf(TEXT("军团 %d 的人数或候选兵种无效"), Spawn->SquadNumber);
+			return false;
+		}
+		MatchedTroops += Troop ? 1 : 0;
+		MatchedSizes += Size ? 1 : 0;
+		const FName Name = bPrimary ? Primary : Troop ? *Troop : Spawn->TroopRow;
 		const auto* Source = Preset->TroopTable->FindRow<FWSFTroopTableRow>(Name, TEXT("Scenario"), false);
 		if (!Source)
 		{
@@ -201,7 +215,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		Plan.Retain(Row.BehaviorProfile.Get());
 		const FWSFSquadId Id(Spawn->SquadNumber);
 		// 人数属于这次入场的军团快照。兵种表、敌方编制与关卡中的原始人数均保持不变。
-		const int32 Count = Spawn == Spawns[0] && Settings.PrimarySquadSize > 0 ? Settings.PrimarySquadSize : Spawn->Count;
+		const int32 Count = bPrimary && Settings.PrimarySquadSize > 0 ? Settings.PrimarySquadSize : Size ? *Size : Spawn->Count;
 		Context.ParticipatingSquads.Add({Id, Spawn->bRightSide ? Context.RightSideFactionId : Context.LeftSideFactionId,
 			Name, Count, FVector2f(Position), Facing, Spawn->Formation});
 		auto& Deployment = Plan.Deployments.Add_GetRef({Id, {}});
@@ -215,6 +229,12 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 			}
 			Deployment.Goal = *Point;
 		}
+	}
+
+	if (MatchedTroops != Settings.SquadTroops.Num() || MatchedSizes != Settings.SquadSizes.Num())
+	{
+		Error = TEXT("军团覆盖只能引用本场景中主军团以外的摆放编号");
+		return false;
 	}
 
 	// 地表只在用户调整通行代价时复制，避免影响其他场景共用的资产。

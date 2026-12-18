@@ -69,8 +69,15 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 	const float HighGroundRangePerCliff = ActiveRuleConfig ? ActiveRuleConfig->HighGroundRangeBonusPerCliff : 0.15f;
 	const float HighGroundDmgPerCliff = ActiveRuleConfig ? ActiveRuleConfig->HighGroundDamageBonusPerCliff : 0.12f;
 	const float LowToHighAccPenalty = ActiveRuleConfig ? ActiveRuleConfig->LowToHighAccuracyPenalty : 0.25f;
-	const float FlankShockMult = ActiveRuleConfig ? ActiveRuleConfig->FlankMoraleShockMultiplier : 1.5f;
-	const float RearShockMult = ActiveRuleConfig ? ActiveRuleConfig->RearMoraleShockMultiplier : 2.2f;
+	// 规则资产可在局内调整，按步读取一次。未独立配表的兵种和独立武将使用这些值。
+	const auto RuleValue = [](float Value, float Minimum, float Fallback)
+	{
+		return FMath::IsFinite(Value) ? FMath::Max(Minimum, Value) : Fallback;
+	};
+	const float FlankDamage = ActiveRuleConfig ? RuleValue(ActiveRuleConfig->FlankDamageMultiplier, 1.0f, 1.12f) : 1.12f;
+	const float RearDamage = ActiveRuleConfig ? RuleValue(ActiveRuleConfig->RearDamageMultiplier, 1.0f, 1.25f) : 1.25f;
+	const float FlankShock = ActiveRuleConfig ? RuleValue(ActiveRuleConfig->FlankMoraleShockMultiplier, 0.0f, 1.5f) : 1.5f;
+	const float RearShock = ActiveRuleConfig ? RuleValue(ActiveRuleConfig->RearMoraleShockMultiplier, 0.0f, 2.2f) : 2.2f;
 	const float SurroundStaggerMax = ActiveRuleConfig ? ActiveRuleConfig->SurroundStaggerVulnerabilityMax : 1.75f;
 	const float DownwindArcBonus = ActiveRuleConfig ? ActiveRuleConfig->DownwindArcRangeBonus : 0.15f;
 
@@ -99,7 +106,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 	};
 
 	auto ApplyCombatDamageToUnit =
-		[this, FlankShockMult, RearShockMult, SurroundStaggerMax, &GrantCombatRage](
+		[this, FlankDamage, RearDamage, FlankShock, RearShock, SurroundStaggerMax, &GrantCombatRage](
 		int32 AttackerIdx,
 		FWSFFactionId AttackerFaction,
 		FVector2f AttackSourcePos,
@@ -124,34 +131,40 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			}
 		}
 
-		// 根据受击方向与单位朝向的夹角区分正面、侧翼和背面。
+		// 从受击者指向攻击来源，与本步身体正前方做平面点积。两点重合时没有有效来向，不计侧背惩罚。
+		const int32 TargetSqIdx = Units.SquadIndex[TargetIdx];
+		const auto* Defense = Squads.IsValidIndex(TargetSqIdx) ? &Squads[TargetSqIdx].SoldierDefaults : nullptr;
 		float DirectionalDmgMult = 1.0f;
-		float MoraleShockMult = 1.0f;
-		const FVector2f AttackDir = (Units.Pos2D[TargetIdx] - AttackSourcePos).GetSafeNormal();
-		if (!AttackDir.IsNearlyZero())
+		float MoraleShockMult = 0.0f;
+		const FVector2f ToSource = (AttackSourcePos - Units.Pos2D[TargetIdx]).GetSafeNormal();
+		if (!ToSource.IsNearlyZero())
 		{
-			const int32 TargetSq = Units.SquadIndex[TargetIdx];
-			const float RefFacing = Squads.IsValidIndex(TargetSq) && !IsTacticalUnit(TargetIdx)
-				? Squads[TargetSq].FacingRad : Units.FacingRad[TargetIdx];
-			const FVector2f TargetFacingVec(WSFFloatMath::CosRad(RefFacing), WSFFloatMath::SinRad(RefFacing));
-			const float DirDot = FVector2f::DotProduct(AttackDir, TargetFacingVec);
-			if (DirDot <= -0.5f && IsUnitShielding(TargetIdx))
+			// 来向分别投影到正前方与正后方。两区以外自然落入左右侧翼，独立武将保留各 120 度。
+			// 边线计入对应防区。两区恰好铺满整圆时，共用边线优先算正面，盾牌与伤害判定一致。
+			float Sin, Cos;
+			WSFFloatMath::SinCosRad(Units.FacingRad[TargetIdx], Sin, Cos);
+			const float Dot = FVector2f::DotProduct(ToSource, FVector2f(Cos, Sin));
+			constexpr float ProjectionTolerance = 0.000001f;
+			const float FrontCos = Defense ? Defense->FrontDefenseCos : 0.5f;
+			const float RearCos = Defense ? Defense->RearDefenseCos : 0.5f;
+			if (Dot >= FrontCos - ProjectionTolerance)
 			{
-				// 盾牌只遮护正面，不能借举盾获得长柄武器的冲锋反制。实际朝向取受击者自身。
-				const float Scale = ActiveRuleConfig ? ActiveRuleConfig->ShieldFrontDamageScale : 0.6f;
-				DirectionalDmgMult = FMath::IsFinite(Scale) ? FMath::Clamp(Scale, 0.0f, 1.0f) : 0.6f;
+				// 盾牌只遮护正面，不能借举盾获得长柄武器的冲锋反制。
+				if (IsUnitShielding(TargetIdx))
+				{
+					const float Scale = ActiveRuleConfig ? ActiveRuleConfig->ShieldFrontDamageScale : 0.6f;
+					DirectionalDmgMult = FMath::IsFinite(Scale) ? FMath::Clamp(Scale, 0.0f, 1.0f) : 0.6f;
+				}
 			}
-			else if (DirDot > 0.65f)
+			else if (-Dot >= RearCos - ProjectionTolerance)
 			{
-				// 夹角超过约 130 度时计入背面受击。
-				DirectionalDmgMult = 1.25f;
-				MoraleShockMult = RearShockMult;
+				DirectionalDmgMult = Defense && Defense->RearDamageMultiplier >= 1.0f ? Defense->RearDamageMultiplier : RearDamage;
+				MoraleShockMult = Defense && Defense->RearMoraleShockMultiplier >= 0.0f ? Defense->RearMoraleShockMultiplier : RearShock;
 			}
-			else if (DirDot > 0.25f)
+			else
 			{
-				// 其余夹角超过约 104 度的命中计入侧翼受击。
-				DirectionalDmgMult = 1.12f;
-				MoraleShockMult = FlankShockMult;
+				DirectionalDmgMult = Defense && Defense->FlankDamageMultiplier >= 1.0f ? Defense->FlankDamageMultiplier : FlankDamage;
+				MoraleShockMult = Defense && Defense->FlankMoraleShockMultiplier >= 0.0f ? Defense->FlankMoraleShockMultiplier : FlankShock;
 			}
 		}
 
@@ -197,8 +210,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		}
 		GrantCombatRage(Units.FactionId[TargetIdx], VictimRageGain);
 
-		const int32 TargetSqIdx = Units.SquadIndex[TargetIdx];
-		if (!bIsRangedHit && Squads.IsValidIndex(TargetSqIdx) && MoraleShockMult > 1.05f)
+		// 只在近战侧击或背击追加士气损失。小于一倍仍有意义，零才表示免除此项冲击。
+		if (!bIsRangedHit && Defense && MoraleShockMult > 0.0f)
 		{
 			const float InvInitialSize = 1.0f / static_cast<float>(FMath::Max(10, Squads[TargetSqIdx].InitialCount));
 			Squads[TargetSqIdx].CurrentMorale = FMath::Max(
@@ -207,7 +220,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 
 		if (Units.Health[TargetIdx] <= 0.0f)
 		{
-			ResolveUnitDeath(TargetIdx, MoraleShockMult);
+			// 防区可以免除额外冲击，阵亡本身仍按至少一倍的基础损失结算。
+			ResolveUnitDeath(TargetIdx, FMath::Max(1.0f, MoraleShockMult));
 			if (bEnemyHit && AttackerIdx != INDEX_NONE)
 			{
 				const int32 AttackerSqIdx = Units.SquadIndex[AttackerIdx];
@@ -293,6 +307,18 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			continue;
 		}
 
+		// 目标过了距离与遮挡检查才需要展开身体方向。每名攻击者每步最多计算一次，扇区边缘允许出手。
+		// 角度只限制出手，不限制索敌。保留扇区外的目标供下一步转向，等待期间不扣冷却或消耗弹药。
+		FVector2f Forward = FVector2f::ZeroVector;
+		const auto InAttackArc = [&](FVector2f Direction)
+		{
+			if (Forward.IsNearlyZero())
+			{
+				WSFFloatMath::SinCosRad(Units.FacingRad[UnitIdx], Forward.Y, Forward.X);
+			}
+			return FVector2f::DotProduct(Forward, Direction) + 0.000001f >= Units.AttackArcCos[UnitIdx];
+		};
+
 		const FWSFFactionId AttackerFaction = Units.FactionId[UnitIdx];
 
 		if (Trajectory == EWSFProjectileTrajectory::None)
@@ -345,9 +371,9 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			if (PrimaryTarget != INDEX_NONE)
 			{
 				const FVector2f ToPrimary = (Units.Pos2D[PrimaryTarget] - AttackerPos).GetSafeNormal();
-				if (!ToPrimary.IsNearlyZero())
+				if (!InAttackArc(ToPrimary))
 				{
-					Units.FacingRad[UnitIdx] = WSFFloatMath::Atan2Rad(ToPrimary.Y, ToPrimary.X);
+					continue;
 				}
 				Units.AnimState[UnitIdx] = EWSFUnitAnimState::Attack;
 				Units.AttackCooldown[UnitIdx] = Units.AttackInterval[UnitIdx];
@@ -413,8 +439,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 						if (FVector2f::DistSquared(AttackerPos, Units.Pos2D[CandidateIdx]) <= (MaxStrikeDist * MaxStrikeDist))
 						{
 							const FVector2f ToExtra = (Units.Pos2D[CandidateIdx] - AttackerPos).GetSafeNormal();
-							if (FVector2f::DotProduct(ToPrimary, ToExtra) >= 0.45f
-							&& ObstacleField.CanInteractLocally(BattleField, AttackerPos, Units.Pos2D[CandidateIdx]))
+							if (FVector2f::DotProduct(ToPrimary, ToExtra) >= 0.45f && InAttackArc(ToExtra)
+								&& ObstacleField.CanInteractLocally(BattleField, AttackerPos, Units.Pos2D[CandidateIdx]))
 							{
 								ApplyCombatDamageToUnit(
 									UnitIdx, AttackerFaction, AttackerPos, CandidateIdx, ComputeMeleeDamageAgainst(CandidateIdx, 0.72f), false);
@@ -505,6 +531,11 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			{
 				TryAcceptRangedCandidate(Preferred);
 			}
+			// 随机抽样只用来寻找新目标。转身尚未结束时先复核原目标，避免混战中每帧改瞄另一侧。
+			if (ChosenTarget == INDEX_NONE && Units.LastTargetUnitIndex[UnitIdx] != INDEX_NONE)
+			{
+				TryAcceptRangedCandidate(Units.LastTargetUnitIndex[UnitIdx]);
+			}
 			if (ChosenTarget == INDEX_NONE && Squads.IsValidIndex(AttackerSquad.TargetEnemySquadIndex))
 			{
 				SampleSquadForTarget(Squads[AttackerSquad.TargetEnemySquadIndex]);
@@ -540,6 +571,11 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			if (ChosenTarget != INDEX_NONE)
 			{
 				const FVector2f TargetPos = Units.Pos2D[ChosenTarget];
+				// 先检查真实目标，再计算提前量与散布。瞄准误差不能改变身体朝向或触发重复抽样。
+				if (!InAttackArc((TargetPos - AttackerPos).GetSafeNormal()))
+				{
+					continue;
+				}
 				const FIntPoint TargetCellCoord = BattleField.WorldToCell(TargetPos);
 				const FWSFBattleCell TargetCell = BattleField.IsValidCell(TargetCellCoord)
 					? BattleField.GetCell(TargetCellCoord)
@@ -585,11 +621,6 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					AimedXY += FVector2f(WSFFloatMath::CosRad(ScatterAngle), WSFFloatMath::SinRad(ScatterAngle)) * ScatterRadius;
 				}
 
-				const FVector2f AimDir2D = (AimedXY - AttackerPos).GetSafeNormal();
-				if (!AimDir2D.IsNearlyZero())
-				{
-					Units.FacingRad[UnitIdx] = WSFFloatMath::Atan2Rad(AimDir2D.Y, AimDir2D.X);
-				}
 				Units.AnimState[UnitIdx] = EWSFUnitAnimState::Attack;
 				Units.AttackCooldown[UnitIdx] = Units.AttackInterval[UnitIdx];
 

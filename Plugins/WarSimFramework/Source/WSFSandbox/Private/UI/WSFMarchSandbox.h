@@ -29,6 +29,46 @@ namespace WSFMarchSandbox
 		return FMath::Min(Width / 1280.0f, Height / 720.0f);
 	}
 
+	/** 主选军团的阵线观察记录。以首次硬直为起点，使用逻辑帧计时，不随暂停或显示帧率累加。 */
+	struct FRecovery
+	{
+		int64 Hit = INDEX_NONE;
+		int64 Stable = INDEX_NONE;
+		int64 Recovered = INDEX_NONE;
+		float Peak = 0.0f;
+
+		/** 只统计一轮连续冲击。八成在场成员回到槽位一米内且无人硬直，持续半秒才算恢复。 */
+		void Sample(int64 Frame, bool bStaggered, int32 Close, int32 Alive, float Distance)
+		{
+			if (bStaggered && (Hit == INDEX_NONE || Recovered != INDEX_NONE))
+			{
+				Hit = Frame;
+				Recovered = INDEX_NONE;
+				Peak = 0.0f;
+			}
+			if (Hit == INDEX_NONE || Recovered != INDEX_NONE)
+			{
+				return;
+			}
+			Peak = FMath::Max(Peak, Distance);
+			if (bStaggered || Alive == 0 || Close * 5 < Alive * 4)
+			{
+				Stable = INDEX_NONE;
+			}
+			else if (Stable == INDEX_NONE)
+			{
+				Stable = Frame;
+			}
+			else if (Frame - Stable >= 15)
+			{
+				Recovered = Frame;
+			}
+		}
+	};
+
+	/** 演练时让最近的异阵营军团前出，进入接敌距离后由原行为模式接管。 */
+	bool RequestApproach(AWSFBattleScenario& Scene, FWSFSquadId Defender, FString& Feedback);
+
 	struct FReadout;
 }
 
@@ -42,7 +82,10 @@ public:
 	void StartExperiment();
 	void ExecuteAction(WSFMarchSandbox::EAction Action, int32 Index = INDEX_NONE);
 	bool ResolveCell(FVector2D Screen, FIntPoint& Cell);
-	void PickDestination(FVector2D Screen);
+	void PickDestination(FVector2D Screen, TOptional<FVector2D> End = {});
+	bool GetOrderDrag(FVector2D& Start, FVector2D& End) const;
+	bool IsOpponent() const { return Opponent.IsValid(); }
+	void SwitchSide();
 	virtual bool InputKey(const FInputKeyEventArgs& Params) override;
 
 	/** 只显示本场最近一次点击，金色目标圈仍指向实际集结位置。 */
@@ -54,6 +97,17 @@ public:
 	bool ShowInspector() const { return bInspector; }
 	int32 GetObservedMember() const;
 
+	/** 选择只改变本地观察和军令接收者。多选时第一个军团负责展示详情，只有移动命令同时作用于所有选中军团。 */
+	FWSFSquadId GetFocusSquad() const;
+	const TArray<FWSFSquadId>& GetSelection() const { return Selection; }
+	void GetFriendlySquads(TArray<FWSFSquadId>& Out) const;
+	void SelectSquad(FWSFSquadId Id, bool bToggle);
+
+	/** 在视口坐标中点选或框选军团，追加时保留原有主选。 */
+	void SelectArea(FVector2D Start, FVector2D End, bool bAdd);
+	bool HasMultipleSquads() const { return bMultipleSquads; }
+	bool GetSelectionBox(FVector2D& Start, FVector2D& End) const;
+
 	/** 只允许撤销本地按钮在当前战局添加的禁用层，不替装备、技能或蓝图恢复能力。 */
 	bool IsSuppressed(FGameplayTag Capability) const;
 	const FString& GetFeedback() const;
@@ -64,7 +118,20 @@ private:
 	bool ExecuteTactic(WSFMarchSandbox::EAction Action, int32 Index, AWSFBattleScenario& Entry);
 	void RecordInput(const FString& Command, int64 InputFrame, bool bAccepted);
 
-	/** 一帧内只消费最后一次场地按下。保存按下时的坐标，防止鼠标移走改变目的地。 */
+	/** 选择按会话隔离。队伍全灭后移出多选，重开后旧编号即使相同也须重新解析。 */
+	void RefreshSelection();
+	void ApplySelection(TArray<FWSFSquadId> Next);
+	TArray<FWSFSquadId> Selection;
+	uint64 SelectionSession = 0;
+	TOptional<FVector2D> DragStart;
+	bool bMultipleSquads = false;
+
+	/** 沙盒只切换观察和发令权限，不改变军团阵营或其他军团正在执行的命令。 */
+	FWSFSquadId Opponent;
+
+	/** 多军团模式松开时提交，单队模式仍按下即走。每帧只处理最后一次完整操作。 */
+	TOptional<FVector2D> OrderStart;
+	TOptional<FVector2D> OrderEnd;
 	TOptional<FVector2D> PendingClick;
 	uint64 PendingSession = 0;
 	FVector2f ClickPosition = FVector2f::ZeroVector;
@@ -97,7 +164,7 @@ private:
 	bool bTracking = false;
 	bool bFlow = false;
 	uint64 CapabilitySession = 0;
-	TSet<FGameplayTag> Suppressed;
+	TMap<FWSFSquadId, TSet<FGameplayTag>> Suppressed;
 	float Zoom = 1.0f;
 	FVector Offset = FVector::ZeroVector;
 };
@@ -115,6 +182,7 @@ public:
 private:
 	void DrawField(const WSFMarchSandbox::FReadout& Readout, bool bFlow);
 	void DrawTactics(const WSFMarchSandbox::FReadout& Readout);
+	void DrawSquadSelection(const WSFMarchSandbox::FReadout& Readout);
 	void DrawInspector(const WSFMarchSandbox::FReadout& Readout);
 	void DrawPanel(const WSFMarchSandbox::FReadout& Readout, bool bFlow);
 	void Label(const FString& Text, float X, float Y, float Height, FLinearColor Tint, bool bCenter = false,
@@ -122,7 +190,11 @@ private:
 	/** 翻页只改变列表，直到点选具体兵种才执行重开。 */
 	FName LastSelectedTroop;
 	static constexpr int32 MembersPerPage = 6;
+	uint64 RecoverySession = 0;
+	FWSFSquadId RecoverySquad;
+	WSFMarchSandbox::FRecovery Recovery;
 	uint64 MemberSession = 0;
+	FWSFSquadId PageSquad;
 	int32 MemberPage = 0;
 	int32 MemberPageCount = 1;
 	int32 TroopPage = 0;

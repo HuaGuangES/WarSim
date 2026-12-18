@@ -4,6 +4,7 @@
 
 #include "AssetDefinitionRegistry.h"
 #include "Assets/WSFAssetDefinitions.h"
+#include "Behavior/WSFTactic.h"
 #include "Battle/WSFScenarioAssets.h"
 #include "Scenario/WSFFormationAuthoring.h"
 #include "Data/WSFTroopTypes.h"
@@ -73,6 +74,8 @@ bool FWSFEditorFormationTest::RunTest(const FString&)
 		Registry->GetAssetDefinitionForClass(UWSFFormationProfile::StaticClass())));
 	TestNotNull(TEXT("行为创建入口"), Cast<UAssetDefinition_WSFBehavior>(
 		Registry->GetAssetDefinitionForClass(UWSFBehaviorProfile::StaticClass())));
+	TestNotNull(TEXT("策略创建入口"), Cast<UAssetDefinition_WSFTactic>(
+		Registry->GetAssetDefinitionForClass(UWSFTactic::StaticClass())));
 	TestNotNull(TEXT("编组创建入口"), Cast<UAssetDefinition_WSFGroup>(
 		Registry->GetAssetDefinitionForClass(UWSFGroupDefinition::StaticClass())));
 
@@ -95,6 +98,9 @@ bool FWSFEditorFormationTest::RunTest(const FString&)
 	{
 		return false;
 	}
+	const auto Angles = Formation->CustomFacingDegrees;
+	TestTrue(TEXT("环阵烘焙保留五个径向偏角，跳过中间的领袖"), Angles.Num() == 5
+		&& FMath::IsNearlyZero(Angles[0]) && FMath::IsNearlyEqual(Angles[2], 144.0f, 0.01f));
 	View.Count = 4;
 	TestTrue(TEXT("预览减员不改写配置"), View.Build(*Formation, After) && After.Num() == 4 && Formation->CustomSlots.Num() == 5);
 	const FVector2D NewSlot(380, 200);
@@ -106,7 +112,15 @@ bool FWSFEditorFormationTest::RunTest(const FString&)
 	TestTrue(TEXT("按当前拾取半径删除最近槽位"), !View.Apply(*Formation, EEdit::Remove, NewSlot, 1)
 		&& View.Apply(*Formation, EEdit::Remove, NewSlot - Shift + FVector2D(1, 0), 2)
 		&& Formation->CustomSlots.Num() == 5);
+	TestTrue(TEXT("增删普通槽位与平移参考点均保留原槽朝向"), Angles == Formation->CustomFacingDegrees);
 
+	auto* Strategy = CastChecked<UWSFTactic>(NewObject<UWSFTacticFactory>()->FactoryCreateNew(
+		UWSFTactic::StaticClass(), GetTransientPackage(), NAME_None, RF_Transient, nullptr, GWarn));
+	UObject* Plans[] = { Strategy };
+	const auto Created = WSFAssetValidation::Check(MakeArrayView(Plans));
+	TestTrue(TEXT("新策略独立通过资产校验"), Created.NumChecked == 1 && Created.NumErrors == 0);
+	Strategy->Stages[0].Transitions.AddDefaulted_GetRef().Next = TEXT("不存在");
+	TestEqual(TEXT("未绑定兵种前也能发现悬空出口"), WSFAssetValidation::Check(MakeArrayView(Plans)).NumErrors, 1);
 	UObject* Assets[] = { Formation, Behavior, Group };
 	const auto Report = WSFAssetValidation::Check(MakeArrayView(Assets));
 	TestTrue(TEXT("编组、阵型和行为均进入原生校验"), Report.NumChecked == 3 && Report.NumErrors == 0);

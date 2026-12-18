@@ -47,6 +47,7 @@ enum class EWSFBehaviorAttack : uint8
 	Shield
 };
 
+class UWSFTactic;
 struct FWSFBehaviorExtensions;
 
 /** 单次决策所见的只读快照。距离均以厘米计，Frame 为仿真逻辑帧号。 */
@@ -68,6 +69,14 @@ struct WSFBATTLE_API FWSFBehaviorContext
 	/** 由战场采样接战关系和后退净空，行为资产决定是否支援或改为原地还击。 */
 	bool bLeaderInMelee = false;
 	bool bRetreatBlocked = false;
+
+	/** 来自同一军团快照。支援只改变目标来源，最终仍按自身的射程和能力判定。 */
+	bool bSupporting = false;
+	bool bInContact = false;
+	bool bSquadInContact = false;
+	bool bIncoming = false;
+	int32 StrategyIndex = INDEX_NONE;
+	int32 StageIndex = INDEX_NONE;
 	float HealthRatio = 1.0f;
 	float MoraleRatio = 1.0f;
 	float SlotDistance = 0.0f;
@@ -159,7 +168,13 @@ enum class EWSFBehaviorTest : uint8
 	LeaderInMelee,
 
 	/** 沿远离当前目标的方向已没有一个身位的退路。 */
-	RetreatBlocked
+	RetreatBlocked,
+
+	/** 当前成员承担支援、自身近战接触、同军团有人接战、敌方冲锋指向自身。 */
+	Supporting,
+	InContact,
+	SquadInContact,
+	IncomingCharge
 };
 
 /** 条件按精确标签或固定阈值比较。反选仅翻转有效查询，未注册的项目条件不能靠反选变成真。 */
@@ -263,7 +278,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Behavior", meta = (TitleProperty = "Name"))
 	TArray<FWSFBehaviorRule> Rules;
 
+	/** 留空沿用单兵决策。多个兵种可以复用同一策略，军团之间不共享运行状态。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Behavior")
+	TArray<TObjectPtr<UWSFTactic>> Tactics;
+
+	/** 调试和执行使用同一份规则表。未激活策略时下标指向旧规则表。 */
+	const TArray<FWSFBehaviorRule>& RulesFor(int32 StrategyIndex, int32 StageIndex) const;
+
 	bool Validate(FString& OutError) const;
+
+	/** 基础行为和各阶段使用相同的条件、动作与重名检查。 */
+	static bool ValidateRules(const TArray<FWSFBehaviorRule>& Entries, FString& OutError);
 
 	/** 使用与开局一致的能力推导，额外检查兵种自身的武器弹道和可执行规则。 */
 	bool ValidateForTroop(const FWSFTroopTableRow& Row, FString& OutError) const;

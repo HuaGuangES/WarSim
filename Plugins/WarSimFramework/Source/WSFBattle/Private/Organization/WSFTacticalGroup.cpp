@@ -304,6 +304,7 @@ bool FWSFBattleSimulation::ApplyGroup(FTacticalGroup Candidate, int32 GroupIndex
 			{
 				return false;
 			}
+			Replacement.bJoint = Active->bJoint;
 		}
 	}
 
@@ -513,6 +514,13 @@ bool FWSFBattleSimulation::HasCapability(FWSFSquadId Id, int32 Member, FGameplay
 		&& UnitCapabilities(Squads[Index].MemberUnitIndices[Member]).Has(Capability);
 }
 
+bool FWSFBattleSimulation::GetSquadTactic(FWSFSquadId Id, FWSFTacticStatus& Out) const
+{
+	const auto* Member = FindGroupMember(Id);
+	Out = Member ? Member->Tactic : FWSFTacticStatus{};
+	return Member != nullptr;
+}
+
 bool FWSFBattleSimulation::GetTacticalStatus(FWSFSquadId Id, int32 Member, FWSFTacticalStatus& Out) const
 {
 	Out = {};
@@ -525,6 +533,7 @@ bool FWSFBattleSimulation::GetTacticalStatus(FWSFSquadId Id, int32 Member, FWSFT
 	const int32 Leader = TacticalGroups[Squads[Index].TacticalGroup].Leader;
 	const auto& State = TacticalUnits[Unit];
 	Out.Squad = Id;
+	Out.bSupporting = Units.bAlive[Unit] && State.bSupporting;
 	Out.Member = Member;
 	Out.bAlive = Units.bAlive[Unit] != 0;
 	Out.bLeaderSelf = Leader == Unit && Out.bAlive;
@@ -535,6 +544,9 @@ bool FWSFBattleSimulation::GetTacticalStatus(FWSFSquadId Id, int32 Member, FWSFT
 	if (Out.bAlive)
 	{
 		Out.Slot = FVector2D(State.Slot);
+		Out.SlotFacingDegrees = FMath::RadiansToDegrees(State.SlotFacing);
+		Out.FacingDegrees = FMath::RadiansToDegrees(Units.FacingRad[Unit]);
+		Out.AngularSpeedDegrees = FMath::RadiansToDegrees(Units.AngularVelocity[Unit]);
 		Out.TargetUnit = State.Target != INDEX_NONE && Units.bAlive[State.Target] ? State.Target : INDEX_NONE;
 		Out.Rule = State.Intent.Rule;
 		Out.Move = State.Intent.Move;

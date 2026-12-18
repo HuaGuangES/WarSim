@@ -513,8 +513,9 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 		}
 
 		const float GroundZ = Field.IsValidGrid() ? Field.SampleGroundHeight(InterpPos2D) : 0.0f;
-		const float FacingYawDeg = FMath::RadiansToDegrees(Units.FacingRad[UnitIdx]);
-		const FVector Forward2D(FMath::Cos(Units.FacingRad[UnitIdx]), FMath::Sin(Units.FacingRad[UnitIdx]), 0.0f);
+		const float Facing = Units.GetInterpolatedFacingRad(UnitIdx, InterpAlpha);
+		const float FacingYawDeg = FMath::RadiansToDegrees(Facing);
+		const FVector Forward2D(FMath::Cos(Facing), FMath::Sin(Facing), 0.0f);
 		const FVector Right2D(-Forward2D.Y, Forward2D.X, 0.0f);
 
 		const EWSFUnitAnimState State = Units.AnimState[UnitIdx];

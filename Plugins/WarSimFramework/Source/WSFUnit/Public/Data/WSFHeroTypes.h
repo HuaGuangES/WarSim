@@ -63,6 +63,18 @@ struct WSFUNIT_API FWSFHeroTableRow : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Hero|Physics", meta = (ClampMin = "1.0"))
 	float HeroMass = 250.0f;
 
+	/** 独立武将绕竖直轴转身的最大角速度，单位为度/秒。担任领袖时仍使用自身参数。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Hero|Physics", meta = (ClampMin = "1.0", ClampMax = "3600.0", DataTableImportOptional))
+	float MaxAngularSpeed = 360.0f;
+
+	/** 转身时的角加速度上限，单位为度/秒²。起转、制动和反向均受此限制。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Hero|Physics", meta = (ClampMin = "1.0", ClampMax = "36000.0", DataTableImportOptional))
+	float AngularAcceleration = 1440.0f;
+
+	/** 以武将自身朝向为中线的普通攻击扇区开角，单位为度。360 表示全向，技能判定沿用各自的范围配置。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Hero|Combat", meta = (ClampMin = "1.0", ClampMax = "360.0", DataTableImportOptional))
+	float AttackArcDegrees = 120.0f;
+
 	/** 周围敌军人数达到此阈值时，武将受到包围惩罚。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Hero|Combat", meta = (ClampMin = "1"))
 	int32 SurroundPenaltyUnitThreshold = 8;

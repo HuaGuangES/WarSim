@@ -43,6 +43,7 @@ namespace WSFFormationAuthoring
 		}
 
 		TArray<FVector2D> Slots;
+		TArray<float> Angles;
 		if (Edit == EEdit::Bake)
 		{
 			TArray<FVector2f> Built;
@@ -55,6 +56,12 @@ namespace WSFFormationAuthoring
 				if (Index != Leader)
 				{
 					Slots.Emplace(Built[Index]);
+					// 环阵烘焙到自定义槽表后不再动态计算径向，须把当时的警戒方向一并保存。
+					if (Asset.Layout == EWSFSlotLayout::Ring && Asset.bRingFacesOutward)
+					{
+						const auto Offset = Built[Index];
+						Angles.Add(Offset.IsNearlyZero() ? 0.0f : FMath::RadiansToDegrees(FMath::Atan2(Offset.Y, Offset.X)));
+					}
 				}
 			}
 		}
@@ -67,6 +74,11 @@ namespace WSFFormationAuthoring
 
 			// 删除按当前视图中的拾取半径选择最近槽位。添加和移动领袖按厘米吸附，禁止制造重叠中心。
 			Slots = Asset.CustomSlots;
+			Angles = Asset.CustomFacingDegrees;
+			if (!Angles.IsEmpty() && Angles.Num() != Slots.Num())
+			{
+				return false;
+			}
 			if (Edit == EEdit::Remove)
 			{
 				int32 Nearest = INDEX_NONE;
@@ -85,6 +97,10 @@ namespace WSFFormationAuthoring
 					return false;
 				}
 				Slots.RemoveAt(Nearest);
+				if (!Angles.IsEmpty())
+				{
+					Angles.RemoveAt(Nearest);
+				}
 			}
 			else
 			{
@@ -97,6 +113,10 @@ namespace WSFFormationAuthoring
 				if (Edit == EEdit::Add)
 				{
 					Slots.Add(Point);
+					if (!Angles.IsEmpty())
+					{
+						Angles.Add(0.0f);
+					}
 				}
 				else if (Edit == EEdit::MoveLeader && Leader != INDEX_NONE)
 				{
@@ -121,6 +141,7 @@ namespace WSFFormationAuthoring
 		Asset.Modify();
 		Asset.Layout = EWSFSlotLayout::Custom;
 		Asset.CustomSlots = MoveTemp(Slots);
+		Asset.CustomFacingDegrees = MoveTemp(Angles);
 		Count = Asset.CustomSlots.Num() + (Leader != INDEX_NONE ? 1 : 0);
 		Leader = FMath::Min(Leader, Count - 1);
 		return true;
@@ -258,7 +279,27 @@ namespace WSFFormationAuthoring
 			{
 				const bool bLeader = Index == View->Leader;
 				const FVector2f Span = bLeader ? FVector2f(13, 13) : FVector2f(9, 9);
-				Box(3, Layout.ToScreen(Layout.Slots[Index]), Span, bLeader ? Gold : FLinearColor(0.08f, 0.72f, 0.88f));
+				const auto Center = Layout.ToScreen(Layout.Slots[Index]);
+				const FLinearColor Tint = bLeader ? Gold : FLinearColor(0.08f, 0.72f, 0.88f);
+				Box(3, Center, Span, Tint);
+				if (!bLeader)
+				{
+					// 偏角只在阵型局部坐标中编辑。改变预览角度、移动参考点都不改写已指定的朝向。
+					const int32 Rank = Index - (View->Leader != INDEX_NONE && Index > View->Leader ? 1 : 0);
+					FVector2f Axis = Forward;
+					if (Target->Layout == EWSFSlotLayout::Ring && Target->bRingFacesOutward && !Layout.Slots[Index].IsNearlyZero())
+					{
+						Axis = (Center - Layout.Center).GetSafeNormal() * 3.0f;
+					}
+					else if (Target->Layout == EWSFSlotLayout::Custom && Target->CustomFacingDegrees.IsValidIndex(Rank))
+					{
+						Axis = Forward.GetRotated(Target->CustomFacingDegrees[Rank]);
+					}
+					for (int32 Step = 2; Step <= 4; ++Step)
+					{
+						Box(3, Center + Axis * Step, FVector2f(2, 2), Tint);
+					}
+				}
 			}
 			return Layer + 3;
 		}

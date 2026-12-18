@@ -60,18 +60,59 @@ void AWSFBattleScenario::AcceptTactic(FWSFSquadId Squad, EWSFScenarioTacticChang
 
 bool AWSFBattleScenario::SetPrimarySquadSize(int32 Count)
 {
+	return SetSquadSize(PrimarySquad, Count);
+}
+
+FName AWSFBattleScenario::GetSquadTroop(FWSFSquadId Squad) const
+{
+	if (IsReady())
+	{
+		const auto& Squads = GetBattle()->GetSimulation().GetSquads();
+		if (const auto* Found = Squads.FindByPredicate([Squad](const auto& Item) { return Item.SquadId == Squad; }))
+		{
+			return Found->TroopRowName;
+		}
+	}
+	return NAME_None;
+}
+
+bool AWSFBattleScenario::SetSquadTroop(FWSFSquadId Squad, FName Name)
+{
+	// 必须先核对完整句柄。启动参数只保存编号，不能让旧局延迟到达的点击影响新局同号军团。
+	if (!Squad.IsValid() || GetSquadTroop(Squad).IsNone())
+	{
+		return Reject(TEXT("当前军团不存在或已失效"));
+	}
+	auto Setup = Options;
+	if (Squad == PrimarySquad)
+	{
+		Setup.TroopRow = Name;
+	}
+	else if (Name.IsNone())
+	{
+		Setup.SquadTroops.Remove(Squad.GetIndex());
+	}
+	else
+	{
+		Setup.SquadTroops.Add(Squad.GetIndex(), Name);
+	}
+	return RestartScenario(MoveTemp(Setup));
+}
+
+bool AWSFBattleScenario::SetSquadSize(FWSFSquadId Id, int32 Count)
+{
 	if (!CanApplyCommand())
 	{
 		return false;
 	}
-	const int32 Target = Count == INDEX_NONE ? PrimarySpawnCount : Count;
+	const int32 Target = Count == INDEX_NONE ? SpawnCounts.FindRef(Id.GetIndex()) : Count;
 	if (!IsReady() || Target < 1)
 	{
 		return Reject(TEXT("请指定至少一名成员，或恢复地图摆放人数"));
 	}
 
 	auto& Sim = GetBattle()->GetSimulation();
-	const auto* Squad = Sim.GetSquads().FindByPredicate([this](const auto& Item) { return Item.SquadId == PrimarySquad; });
+	const auto* Squad = Sim.GetSquads().FindByPredicate([Id](const auto& Item) { return Item.SquadId == Id; });
 	if (!Squad || (Sim.GetPhase() != EWSFBattlePhase::PreBattleDeployment && Sim.GetPhase() != EWSFBattlePhase::CombatActive))
 	{
 		return Reject(TEXT("只有布阵和交战期间可以调整人数"));
@@ -80,14 +121,25 @@ bool AWSFBattleScenario::SetPrimarySquadSize(int32 Count)
 	// 以在场人数计算差额。即使人数相同，恢复摆放值也应清除下次部署的人数覆盖。
 	const int32 Delta = Target - Squad->AliveCount;
 	FString Error;
-	if (Delta != 0 && !Sim.ChangeSquadStrength(PrimarySquad, Delta, Error))
+	if (Delta != 0 && !Sim.ChangeSquadStrength(Id, Delta, Error))
 	{
 		return Reject(Error);
 	}
-	Options.PrimarySquadSize = Count;
+	if (Id == PrimarySquad)
+	{
+		Options.PrimarySquadSize = Count;
+	}
+	else if (Count == INDEX_NONE)
+	{
+		Options.SquadSizes.Remove(Id.GetIndex());
+	}
+	else
+	{
+		Options.SquadSizes.Add(Id.GetIndex(), Count);
+	}
 	const FString Message = Delta == 0 ? FString::Printf(TEXT("当前在场 %d 人"), Target)
 		: FString::Printf(TEXT("%s %d 人，当前在场 %d 人"), Delta > 0 ? TEXT("增援") : TEXT("阵亡"), FMath::Abs(Delta), Target);
-	AcceptTactic(PrimarySquad, EWSFScenarioTacticChange::Strength, *Message);
+	AcceptTactic(Id, EWSFScenarioTacticChange::Strength, *Message);
 	return true;
 }
 
@@ -173,6 +225,12 @@ bool AWSFBattleScenario::HasCapability(FWSFSquadId Squad, int32 Member, FGamepla
 bool AWSFBattleScenario::IsCapabilityEnabled(FWSFSquadId Squad, int32 Member, FGameplayTag Capability) const
 {
 	return IsReady() && GetBattle()->GetSimulation().IsCapabilityEnabled(Squad, Member, Capability);
+}
+
+bool AWSFBattleScenario::GetSquadTactic(FWSFSquadId Squad, FWSFTacticStatus& Out) const
+{
+	Out = {};
+	return IsReady() && GetBattle()->GetSimulation().GetSquadTactic(Squad, Out);
 }
 
 bool AWSFBattleScenario::GetTacticalStatus(FWSFSquadId Squad, int32 Member, FWSFTacticalStatus& Out) const

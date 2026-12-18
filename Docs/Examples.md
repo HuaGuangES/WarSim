@@ -1,6 +1,6 @@
 # WarSimFramework 0.3.0 范例使用指南
 
-## 01 地形与寻路
+## 01 单军团行动与阵型
 
 > 2026-12-18 正式封板。参见[验收记录](Roadmap_Status.md#l-01-封板验收)。
 
@@ -92,6 +92,68 @@
 
 **如何复测**。在 UE 自动化测试面板运行 `WarSim.M3.Navigation` 验证净空、动态障碍、目标、地表与推挤。`WarSim.M3.Navigation.LiveRoster` 检查同局增援、阵亡和战时军令衔接。`WarSim.M3.Navigation.Roster` 验证人数覆盖、换帅、穿门接敌与不合法编制回退。`WarSim.M3.Navigation.CombatMove` 用原图检查后撤、改令与归位，`WarSim.M2.Battle.CombatMarchOrder` 检查隔墙、接敌距离和撤退优先级。`WarSim.M3.Navigation.BehaviorContinuity` 以 4 种兵种分别测试 1、3、6、11、18 人编制，检查交战后是否持续出手、频繁换敌或连续折返。`WarSim.M3.Navigation.ChargeSurround` 检查两骑围攻时的累计绕转与木傀儡硬直时间。`WarSim.M3.Navigation.ChargeReplay` 按逻辑帧复演 11 人骑兵的 18 次点地，检查军令受理、撤回和再接敌时的连续反向位移。运行 `WarSim.M2.Battle.DeploymentMarch` 可以独立检查脱离地图的军团行军。`WarSim.M2.Battle.Tactics`、`WarSim.M2.Battle.Behavior`、`WarSim.M2.Unit.CapabilitySet` 分别验证编组和领袖生命周期、规则求值与能力授权。在有渲染的空白工程运行 `WarSim.Interactive`。其中 `Tactics` 验证调试面板、换帅、能力、自动接敌与交战中右键后撤，`Navigation` 验证沙盒按键、HUD 按钮、地表选点和场地高程变化，`ScenarioCamera` 在同一地图的 PIE 副本中切换正式模式，验证实际玩家视角、地表拾取、右键点击与镜头拖动。命令行追加 `-WSFNavCapture` 可将初始、改道、断路截图写入该工程的 `Saved` 目录。需要用仓库脚本打开同一关卡时可运行 `python Tools/Art/preview.py --map Navigation`。
 
+## 02 多军团协同与阵型对抗
+
+打开 [L_02_Formation](../Plugins/WarSimFramework/Content/Examples/Maps/L_02_Formation.umap) 并点击 PIE。可验证多军团调度、指定朝向和骑兵来袭。左侧从上到下为卫队 18 人、弓手 15 人、骑兵 12 人，右侧为 5 个木傀儡。布阵时可以一直行军，按 Enter 才开战。
+
+[![多军团训练场初始部署](Examples/FormationInitial.png)](Examples/FormationInitial.png)
+
+1. **交叉换位**。左键点上方卫队，右键点中门左下方的空地。立刻点骑兵，右键点中门左上方，观察两队交错后能否各自恢复阵型。弓手应保持待命。
+2. **联合过门**。左键拖框覆盖三队，右键点中门右侧开阔处。检查三队的目标编号与实际落位。按 R 重置，再用 1 关闭中门，比较路线。2 控制北门，E 调整门宽，F3 查看流场。墙体两端可绕行。
+3. **局部改令**。途中单选骑兵另下目标，另外两队应继续原命令。按 Enter 开战后仍可右键改令，观察接敌和撤离。
+
+点士兵、队号或顶部队签选队，Shift 点选切换成员，Shift 框选追加，Tab 轮换。金色为主选，绿色为追加。右键向整组选队下令，无法为所有队伍安排目标时保留旧令。F 换阵、加减人数、L 卸任或任命、K 换帅、H 跟拍和调试面板只针对主选。调整人数沿用当前战局，换兵种会重开。WASD 平移，滚轮缩放，Q 收起调试，空格暂停，N 单步。
+
+### 布置对手与对照冲击
+
+1. 按 **Y** 临时指挥对手，点击顶部骑兵，按加减键调人数。换兵种会重新部署，请在布阵前完成。按 Y 回到我方。换边只改变可选队伍，已发出的军令继续执行。
+2. 选卫队，右键按住中门右侧开阔处，向右拖出金色箭头再松开。起点指定目标，箭头指定到达时的正面。拖动不足 12 像素仍按普通移动处理。多选时各队共用该朝向，各自保留独立落点。无法按此方向安放整队时保留原令。
+3. 等卫队列阵再按 **Enter**，保持选中卫队，按 **P** 让最近的敌军向卫队前出。接近到距主选军团锚点约 9 米处后由兵种行为接管。对手已在这个范围内时不会倒退助跑。对右侧军团成功发起前出后，本局接管右侧全军指挥，解除驻守，避免人数劣势让自动军令再次叫停冲锋。重开恢复自动指挥。按 **R** 保留兵种和人数重试，试试临敌再按 F 换阵，或不等队伍停稳就开战。也可以换边将骑兵调到卫队侧后，待骑兵到位后再开战。**Shift+R** 恢复剧本原始配置，包括木傀儡。
+4. 交战时顶部显示主选军团的士气、在场成员中距离槽位一米以内的人数和最大离槽距离。观察到硬直后记录最大偏差峰值。无人硬直且至少八成在场成员归槽持续半秒，显示从本轮首次硬直到确认恢复的时间。换主选或重开清空记录。HUD 按显示帧采样，用逻辑帧计时，主动接敌和改令也会增加偏差。
+
+### 观察两层决策
+
+开战后，左上队签下方显示主选军团的策略、阶段、进入策略时满足的条件和当前阶段已持续的逻辑帧数。第二行是本次采样的人数，接敌统计近战可触及的成员，发现目标或已转身都不等于实际命中。右侧调试面板按成员展示规则、意图和执行结果。标有“援”的成员承担临时支援任务。用空格暂停，按 N 单步，点不同成员比较。
+
+[![同一画面核对军团阶段与个人动作](Examples/FormationStrategy.png)](Examples/FormationStrategy.png)
+
+| 想验证的现象 | 操作 | 应观察到的行为 |
+| --- | --- | --- |
+| 卫队与步兵如何应对相同冲击 | 按上面的步骤让五名骑兵正面来袭。重开换步兵，再做相同部署 | 卫队从阵线防御切到反冲锋并架枪。步兵不能架枪。近战时两者均可启用局部互援，接战者自卫，最多另派三名成员补防，其余守位 |
+| 骑兵怎样脱离和再次集结 | 对照来袭时按 Y 观察敌骑，或把我方骑兵部署在木傀儡附近开战 | 观察集结、冲锋、接战、脱离、再集结。每匹马仍需实际助跑。禁用冲锋后改为近战突击，恢复后重新集结 |
+| 弓手哪些时候齐射和退避 | Shift+R 恢复木傀儡。将弓手部署在对手左方约 16 米，面朝右。开战并观察首轮齐射，再按 Y 指挥木傀儡走入弓手阵中，按 Y 返回并选弓手 | 待射阶段转身瞄准，放箭阶段由满足距离、射角与冷却的弓手开火。敌人近身后退避，退路受阻时允许还击 |
+| 军令、领袖和编制的优先级 | 近战中右键撤回，停稳后按 L 卸任、K 换帅，再加减人数 | 行军时暂停自主策略并解除支援任务，到位后重新判断。领袖变化会重选策略，人数按在场成员更新 |
+
+木傀儡保留基础行为。布阵、强制行军、溃逃或没有激活策略时不显示策略读数。选择不同军团仅切换观测对象。按 R 重试，按 Shift+R 恢复初始编制。
+
+### 观察进场和接敌朝向
+
+1. 把卫队调到空地，先向上走，再斜向左下走。观察阵型停稳时是否朝向最后一段路线。侧向补位、队尾受推挤和领袖转身攻击都不应使全队掉头。单队沿墙行军时，如果新方向放不下全队，会尝试保留原朝向。
+2. 在横阵和环阵间切换。青色菱形上的短线表示槽位待命方向，调试面板底部显示观察成员的身体朝向、槽位朝向和当前角速度。横阵默认向前，环阵成员沿半径向外，中心领袖向前。用空格暂停，再按 N 逐步检查。
+3. 让木傀儡位于队伍侧后方，按 Enter。观察成员转向、目标距离、武器开角和攻击冷却。进入距离但身体还没转到位时能锁定目标，只有进入攻击扇区才会出手。接敌后向远离敌人的方向改令，阵型保留原正面，个人依然可以转向目标。
+
+兵种表和武将表的 **Max Angular Speed** 默认 360°/秒，**Angular Acceleration** 默认 1440°/秒²。**Attack Arc Degrees** 为普通攻击完整开角，默认 120°，即左右各 60°，设置为 360° 可全向攻击。近战距离按双方圆盘边缘计算，远程按中心距离并应用地形和风修正。武将的攻击距离沿用属性表。
+
+阵型的 **Ring Faces Outward** 控制环阵是否向外警戒。自定义阵型可在 **Custom Facing Degrees** 按槽位填写相对阵型前方的偏角（−180° 至 180°）。领袖不占普通槽位，空数组表示全体向前。从环阵生成自定义阵型会一同保存偏角。
+
+### 按兵种调整侧击和背击
+
+02 打开 [DT_TacticalTroops](../Plugins/WarSimFramework/Content/Examples/Data/Tactics/DT_TacticalTroops.uasset)，01 使用 [DT_Troops](../Plugins/WarSimFramework/Content/Examples/Data/DT_Troops.uasset)。在受击方兵种的 **Defense** 分类填写正面开角 `FrontDefenseArcDegrees` 和背面开角 `RearDefenseArcDegrees`。两项都填完整角度。正面以身体朝向为中心，背面以反向为中心，左右侧面各占 `(360° − 正面开角 − 背面开角) / 2`。
+
+| 示例 | 正面 | 背面 | 每侧 | 侧面伤害 | 背面伤害 | 侧面士气冲击 | 背面士气冲击 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 卫队（重甲示例） | 160° | 80° | 60° | 1.05 | 1.15 | 1.2 | 1.6 |
+| 弓手（轻甲示例） | 90° | 140° | 65° | 1.20 | 1.40 | 1.8 | 2.6 |
+| 其余范例兵种（倍率继承默认规则） | 120° | 120° | 60° | 1.12 | 1.25 | 1.5 | 2.2 |
+
+- 两项都允许 0° 到 360°，合计不得超过 360°。0° 关闭该区，360° 覆盖整圈。超出范围时导表会提示问题，运行时先限制正面，再将背面限制在剩余角度内。
+- 以命中时受击者的身体为准。边线归对应防区，正背面共用边线时正面优先。只有具备举盾能力且正在举盾的单位才获得正面盾牌减伤。示例步兵具备举盾能力，卫队的宽正面只影响受击分区。攻击者的 `AttackArcDegrees` 独立控制出手。
+- 旧表缺列时正、背面各 120°。以面朝 12 点为例，默认 10 点到 2 点为正面，4 点到 8 点为背面。换成卫队后，来向偏离正前方 80° 仍属正面，超过 80° 且小于 140° 为侧面，达到 140° 即为背面。
+- 护甲仍参与基础减伤。表中四项倍率可分别填写 `-1` 继承当前战斗规则。
+- `FlankDamageMultiplier` 和 `RearDamageMultiplier` 对普通近战和投射物生效。填 1 可取消该方向的额外增伤。以同一单位正面原本会受到的 100 点伤害为例，忽略盾牌、额外状态和剩余生命上限，卫队背击受到 115 点，弓手背击受到 140 点。
+- `FlankMoraleShockMultiplier` 和 `RearMoraleShockMultiplier` 影响近战侧背命中的额外士气损失和阵亡冲击。填 0 免除该方向的额外士气惩罚，正常阵亡损失仍保留。远程命中不追加近战士气损失。
+- 改表后重新开局。战局装配时保留兵种覆盖，局内增援沿用同一份配置。未覆盖的项目继续响应当前战斗规则。
+
 ## 用现有能力搭建战术场景
 
 最快的做法是在插件内复制 01 的地图、[剧本](../Plugins/WarSimFramework/Content/Examples/Data/DA_Scenario_01_Navigation.uasset)和[场地](../Plugins/WarSimFramework/Content/Examples/Data/DA_Field_01_Navigation.uasset)。将新剧本的 Field Asset 改为新场地，再将地图里场景入口的 Preset 改为新剧本。仅复制地图会继续共享原配置。若只想换目标、改门或增减军团，直接编辑摆放对象即可。
@@ -117,6 +179,13 @@
 
 通过场景入口调用 `SetLeader`（成员 -1 为卸任）、`SetHeroLeader`、`SetFormationProfile` 和 `BeginCombat`。用 `SetPrimarySquadSize` 调整主军团在场人数，传入 -1 恢复摆放人数。用 `ChangeCapability` 授予、撤销、禁用或恢复能力，成员 -1 表示整支军团。每次授予和封禁分别配对，`HasCapability` 与 `IsCapabilityEnabled` 分别表示拥有和可用。监听 `OnTacticsChanged`、`OnLeaderStateChanged`，用 `GetBehaviorProfile` 只读查询兵种模式，用 `GetTacticalStatus` 查询成员的决策帧、条件、意图、执行结果与槽位。重开后须重新获取军团句柄。调用 `RestartScenario` 时把 `Options.PrimarySquadSize` 设为正整数，可覆盖主军团本局编制。填 -1 沿用军团摆放对象的 Count，其他军团不受影响。
 
+### 配置军团策略
+
+1. 在内容浏览器新建“军团战术策略”。指定唯一名称、优先级、必需能力和进入条件。维持条件留空时沿用进入条件。比例以 0 到 1 表示。一个逻辑帧为 1/30 秒。
+2. 首阶段是入口。配置阶段的个人行为规则和有序出口，出口名称指向同一资产中的其他阶段。只需持续守位时可以不设出口。配置支援名额时，为承担支援的成员添加 `Supporting` 条件和动作，并为其他成员保留守位规则。
+3. 打开对应兵种固定使用的战术行为模式，将策略加入 `Tactics`。共用资产的军团分别计时。原有 `Rules` 仍负责布阵、行军及无策略匹配时的行为。可参考[互援策略](../Plugins/WarSimFramework/Content/Examples/Data/Tactics/DA_Tactic_Support.uasset)和[卫队配置](../Plugins/WarSimFramework/Content/Examples/Data/Tactics/DA_Command_Guard.uasset)。
+4. 先校验策略资产中的条件、阶段与出口，再校验引用行为模式的兵种表，检查武器与授权。蓝图通过场景入口的 `GetSquadTactic` 读取整队策略、阶段和快照，通过 `GetTacticalStatus` 读取每人的任务和实际动作。重开后需重新取得军团句柄。详见[两层战术决策](TacticalDecisions.md)。
+
 ### 蓝图操作
 
 通过关卡中的入口引用或 `Find` 获得[战术场景](../Plugins/WarSimFramework/Source/WSFScenario/Public/Battle/WSFBattleScenario.h)。若已就绪，直接读取状态。需要监听启动全过程时关闭 Auto Start，先绑定事件，再调用 `RestartScenario`。多个军团可分别下达目标。
@@ -134,7 +203,7 @@
 
 正式场景、蓝图和行军实验按场地高度场拾取，选取从镜头出发的首个地表交点。静态地板和装饰物不改变结果。未接入场景的原生控制器仍按原有可见性碰撞过滤遮挡。可在 `OnReady` 中直接下达命令。回调里改变门和军令时，后续通知按操作顺序送达。请避免在事件里无条件反复切换同一个开关。
 
-批量重建只用于仓库的内容生产。已有其他依赖资产时可在空输出位置使用 `-run=WSFEditor.WSFBuildExamples -Stage=Scenario -Layout=01_Navigation -Input=<包含 Layouts 的目录>` 重建这一份布局。日常制作不要求运行脚本。
+批量重建只用于仓库的内容生产。已有其他依赖资产时可在空输出位置使用 `-run=WSFEditor.WSFBuildExamples -Stage=Scenario -Layout=01_Navigation -Input=<包含 Layouts 的目录>` 重建这一份布局。重建 02 时改用 `-Layout=02_Formation`，预览可用 `python Tools/Art/preview.py --map Formation`。日常制作不要求运行脚本。
 
 ## 首批代理资产与宿主演示
 
@@ -210,11 +279,11 @@ python Tools/Art/preview.py
 python Tools/Art/rebuild.py
 ```
 
-可用 `--blender` 和 `--engine` 分别指定可执行文件与引擎目录。也可设置 `BLENDER_EXE` 和 `UE_ENGINE_DIR`。只生成源数据可加 `--inputs-only`。使用 `--reuse-inputs "上次的 Inputs 目录"` 将跳过 Blender 和布局生成，仍会创建新的 UE 副本。若旧输入缺少 01 布局、`field` 高度场或 `scenario` 剧本描述，请先运行 `python Tools/Art/layouts.py "上次的 Inputs 目录/Layouts"` 重新生成五张布局，手改过的布局请提前备份。
+可用 `--blender` 和 `--engine` 分别指定可执行文件与引擎目录。也可设置 `BLENDER_EXE` 和 `UE_ENGINE_DIR`。只生成源数据可加 `--inputs-only`。使用 `--reuse-inputs "上次的 Inputs 目录"` 将跳过 Blender 和布局生成，仍会创建新的 UE 副本。若旧输入缺少 01 或 02 布局、`field` 高度场或 `scenario` 剧本描述，请先运行 `python Tools/Art/layouts.py "上次的 Inputs 目录/Layouts"` 重新生成六张布局，手改过的布局请提前备份。
 
 1. [重建脚本](../Tools/Art/rebuild.py)在 `Saved/Art03/Rebuild-*/Inputs` 下独立生成角色、场景、元素与布局。Blender 使用后台进程，不依赖桌面已打开的文件。
 2. 复制白名单内的工程文件，跳过已有插件内容和构建目录。按模块编译后将本次生成的 DLL 登记到副本内的模块清单。
-3. [编辑器命令行工具](../Plugins/WarSimFramework/Source/WSFEditor/Private/Examples/WSFBuildExamplesCommandlet.cpp)分进程执行 Materials、Meshes、Hero、Data、Elements、Maps。Maps 根据布局中的场景描述自动创建场地、剧本及摆放对象。禁止覆盖已有同名包。输出位于副本的 `Plugins/WarSimFramework/Content`，不会自动回写工作区。
+3. [编辑器命令行工具](../Plugins/WarSimFramework/Source/WSFEditor/Private/Examples/WSFBuildExamplesCommandlet.cpp)分进程执行 Materials、Meshes、Hero、Data、Tactics、Elements、Maps。Tactics 从基础兵种表生成 02 的策略、行为模式与战术兵种表，之后两张表可以独立调参。Maps 根据布局中的场景描述自动创建场地、剧本及摆放对象。禁止覆盖已有同名包。输出位于副本的 `Plugins/WarSimFramework/Content`，不会自动回写工作区。
 4. 另起 UE 进程运行 `WarSim.M3`。插件的 `HeroAnimation` 检查已导入的骨架、采样、蒙太奇与相对导入记录。仓库的 `ReimportSources` 另查四个 FBX 是否都能从本工程解析。安装插件和运行 PIE 无需复制建模源文件。检查副本的 `Saved/Logs/ArtTests.log`、各阶段同名日志与终端退出码。验收比较资产结构、引用、运动采样和战局行为，UE 包的 GUID 与导入元数据可能变化。
 
 ### 审片与回归

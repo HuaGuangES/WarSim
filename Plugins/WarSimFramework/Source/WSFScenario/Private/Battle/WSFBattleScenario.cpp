@@ -311,7 +311,7 @@ void AWSFBattleScenario::DetachSession()
 	StatusBySquad.Reset();
 	LeaderBySquad.Reset();
 	PrimarySquad.Invalidate();
-	PrimarySpawnCount = 0;
+	SpawnCounts.Reset();
 	PrimaryTroop = NAME_None;
 	Revision = PushFrames = 0;
 	if (IsValid(Crowd))
@@ -347,7 +347,10 @@ bool AWSFBattleScenario::RestartScenario(FWSFScenarioOptions NewOptions)
 	FWSFScenarioPlan Plan;
 	FString Error;
 	// 编组或调整人数时要重新核对部署净空、领袖编号和编队目标。预检失败保留原局供继续操作。
-	const bool bCheckRoster = NewOptions.PrimarySquadSize > 0 || Options.PrimarySquadSize > 0;
+	const bool bCheckRoster = NewOptions.PrimarySquadSize > 0 || Options.PrimarySquadSize > 0
+		|| !NewOptions.SquadSizes.IsEmpty() || !Options.SquadSizes.IsEmpty()
+		|| !NewOptions.SquadTroops.IsEmpty() || !Options.SquadTroops.IsEmpty()
+		|| NewOptions.TroopRow != Options.TroopRow;
 	if (!Assemble(NewOptions, Plan, Error)
 		|| (IsReady() && (bCheckRoster || !Plan.Groups.IsEmpty()) && !Plan.Preview(*Preset, Error)))
 	{
@@ -382,7 +385,7 @@ bool AWSFBattleScenario::RestartScenario(FWSFScenarioOptions NewOptions)
 			ActivePreset = Candidate.Get();
 			Battle->OnBattlePhaseChanged.AddUObject(this, &AWSFBattleScenario::HandlePhaseChanged);
 			PrimarySquad = Plan.Context.ParticipatingSquads[0].SquadId;
-			PrimarySpawnCount = Plan.PrimarySpawnCount;
+			SpawnCounts = MoveTemp(Plan.SpawnCounts);
 			PrimaryTroop = Plan.Context.ParticipatingSquads[0].TroopRowName;
 			GateStates = MoveTemp(Plan.Gates);
 			GateHandles = MoveTemp(Plan.GateHandles);

@@ -26,6 +26,15 @@ bool UWSFFormationProfile::Validate(FString& OutError) const
 		OutError = TEXT("自定义阵型没有槽位");
 		return false;
 	}
+	if (Layout == EWSFSlotLayout::Custom && !CustomFacingDegrees.IsEmpty()
+		&& (CustomFacingDegrees.Num() != CustomSlots.Num() || CustomFacingDegrees.ContainsByPredicate([](float Angle)
+		{
+			return !FMath::IsFinite(Angle) || FMath::Abs(Angle) > 180.0f;
+		})))
+	{
+		OutError = TEXT("自定义朝向须与槽位一一对应，偏角范围为 -180 至 180 度");
+		return false;
+	}
 	for (const FVector2D& Slot : CustomSlots)
 	{
 		if (Slot.ContainsNaN() || FVector2f(Slot).ContainsNaN())

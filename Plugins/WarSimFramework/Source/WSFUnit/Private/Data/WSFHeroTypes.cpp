@@ -30,19 +30,22 @@ void FWSFHeroTableRow::NormalizeParameters(TArray<FString>* OutProblems)
 	}
 	BaseAttributes = MoveTemp(Ordered);
 
-	const auto Normalize = [OutProblems](float& Value, float Minimum, const TCHAR* Field)
+	const auto Normalize = [OutProblems](float& Value, float Minimum, const TCHAR* Field, float Maximum = MAX_flt)
 	{
-		if (!FMath::IsFinite(Value) || Value < Minimum)
+		if (!FMath::IsFinite(Value) || Value < Minimum || Value > Maximum)
 		{
-			Value = Minimum;
+			Value = FMath::IsFinite(Value) ? FMath::Clamp(Value, Minimum, Maximum) : Minimum;
 			if (OutProblems)
 			{
-				OutProblems->Add(FString::Printf(TEXT("%s 越界，已修正为 %g"), Field, Minimum));
+				OutProblems->Add(FString::Printf(TEXT("%s 越界，已修正为 %g"), Field, Value));
 			}
 		}
 	};
 	Normalize(CollisionRadius, 1.0f, TEXT("CollisionRadius"));
 	Normalize(HeroMass, 1.0f, TEXT("HeroMass"));
+	Normalize(MaxAngularSpeed, 1.0f, TEXT("MaxAngularSpeed"), 3600.0f);
+	Normalize(AngularAcceleration, 1.0f, TEXT("AngularAcceleration"), 36000.0f);
+	Normalize(AttackArcDegrees, 1.0f, TEXT("AttackArcDegrees"), 360.0f);
 	Normalize(MaxMana, 0.0f, TEXT("MaxMana"));
 	Normalize(MaxRage, 0.0f, TEXT("MaxRage"));
 }

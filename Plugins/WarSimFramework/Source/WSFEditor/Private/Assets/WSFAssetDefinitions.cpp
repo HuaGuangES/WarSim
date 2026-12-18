@@ -2,6 +2,7 @@
 
 #include "Assets/WSFAssetDefinitions.h"
 #include "Skills/WSFSkillDataAsset.h"
+#include "Behavior/WSFTactic.h"
 #include "Battle/WSFScenarioAssets.h"
 #include "WSFBattleContracts.h"
 #include "Timeline/WSFSkillEditor.h"
@@ -201,6 +202,46 @@ UObject* UWSFBehaviorFactory::FactoryCreateNew(UClass* InClass, UObject* InParen
 	// 初始规则可直接预览，之后由作者按需替换或扩充。
 	Profile->SetupEscort();
 	return Profile;
+}
+
+FText UAssetDefinition_WSFTactic::GetAssetDisplayName() const
+{
+	return LOCTEXT("Tactic", "军团战术策略");
+}
+
+TSoftClassPtr<UObject> UAssetDefinition_WSFTactic::GetAssetClass() const
+{
+	return UWSFTactic::StaticClass();
+}
+
+FLinearColor UAssetDefinition_WSFTactic::GetAssetColor() const
+{
+	return FLinearColor::FromSRGBColor(FColor(49, 143, 204));
+}
+
+TConstArrayView<FAssetCategoryPath> UAssetDefinition_WSFTactic::GetAssetCategories() const
+{
+	return GetWSFCategories();
+}
+
+UWSFTacticFactory::UWSFTacticFactory()
+{
+	SupportedClass = UWSFTactic::StaticClass();
+	bCreateNew = true;
+	bEditAfterNew = true;
+}
+
+UObject* UWSFTacticFactory::FactoryCreateNew(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags,
+	UObject* Context, FFeedbackContext* Warn)
+{
+	auto* Strategy = NewObject<UWSFTactic>(InParent, InClass, InName, Flags | RF_Transactional);
+	Strategy->Name = Strategy->GetFName();
+	auto& Stage = Strategy->Stages.AddDefaulted_GetRef();
+	Stage.Name = TEXT("警戒");
+	auto& Rule = Stage.Rules.AddDefaulted_GetRef();
+	Rule.Name = TEXT("原地待命");
+	Rule.Move = EWSFBehaviorMove::Hold;
+	return Strategy;
 }
 
 FText UAssetDefinition_WSFFormation::GetAssetDisplayName() const

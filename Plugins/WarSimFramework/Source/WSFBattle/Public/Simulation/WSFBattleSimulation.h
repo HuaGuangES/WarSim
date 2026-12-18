@@ -68,6 +68,17 @@ struct WSFBATTLE_API FWSFUnitSoA
 	/** 当前朝向（弧度）。 */
 	TArray<float> FacingRad;
 
+	/** 本步有符号转角（弧度）。表现层可跨过 ±π 插值，不需要对两帧绝对朝向做差。 */
+	TArray<float> TurnDeltaRad;
+
+	/** 当前有符号角速度、转速上限与角加速度上限。配置表使用度，进入战局后统一使用弧度和秒。 */
+	TArray<float> AngularVelocity;
+	TArray<float> MaxAngularSpeed;
+	TArray<float> AngularAcceleration;
+
+	/** 普通攻击半开角的余弦。扇区包含两条边界，整圆不限制出手方向。 */
+	TArray<float> AttackArcCos;
+
 	/** 平面碰撞圆半径（厘米）。 */
 	TArray<float> Radius;
 
@@ -150,6 +161,12 @@ struct WSFBATTLE_API FWSFUnitSoA
 	FORCEINLINE FVector2f GetInterpolatedPos2D(int32 Index, float Alpha) const
 	{
 		return FMath::Lerp(PrevPos2D[Index], Pos2D[Index], Alpha);
+	}
+
+	/** 与位置使用同一渲染权重。结果允许相差整圈，避免跨越正负半圈时沿反方向转动。 */
+	FORCEINLINE float GetInterpolatedFacingRad(int32 Index, float Alpha) const
+	{
+		return FacingRad[Index] - (1.0f - Alpha) * TurnDeltaRad[Index];
 	}
 };
 
@@ -276,9 +293,23 @@ struct WSFBATTLE_API FWSFSquadRuntime
 		float BraceMultiplier = 0.0f;
 		float ChargeMultiplier = 0.0f;
 		float MoveSpeed = 0.0f;
+		float MaxAngularSpeed = 0.0f;
+		float AngularAcceleration = 0.0f;
+		float AttackArcCos = 0.0f;
 		float MaxHealth = 0.0f;
 		float AttackDamage = 0.0f;
 		float Armor = 0.0f;
+
+		/** 各防区半角的余弦。超过 1 表示该防区关闭，避免把恰在轴线上的攻击算入零宽防区。 */
+		float FrontDefenseCos = 0.5f;
+		float RearDefenseCos = 0.5f;
+
+		/** 防区参数属于受击方兵种。保留继承标记，使战斗规则的局内调整仍对未覆盖的项目生效。 */
+		float FlankDamageMultiplier = -1.0f;
+		float RearDamageMultiplier = -1.0f;
+		float FlankMoraleShockMultiplier = -1.0f;
+		float RearMoraleShockMultiplier = -1.0f;
+
 		float AttackRange = 0.0f;
 		float AttackInterval = 0.0f;
 		bool bCarriesTorch = false;
@@ -564,6 +595,10 @@ public:
 	/** 替换对手的决策策略，传入空指针可关闭自动指挥。 */
 	void SetOpponentAIDirector(TUniquePtr<IWSFBattleAIDirector> InAIDirector);
 
+	/** 本局临时接管对手的全军指令，不替换项目安装的决策器，也不暂停单兵索敌与行为。 */
+	void SetOpponentOrdersEnabled(bool bEnabled) { bOpponentOrdersEnabled = bEnabled; }
+	bool AreOpponentOrdersEnabled() const { return bOpponentOrdersEnabled; }
+
 	/** 请求从布阵切换到交战阶段，返回是否成功切换。 */
 	bool StartCombat();
 
@@ -577,7 +612,11 @@ public:
 	bool SetSquadDeploymentPosition(FWSFSquadId SquadId, FVector2f NewWorldPos2D);
 
 	/** 布阵与交战均可整队移动。默认精确校验全队落点。显式允许调整时才就近集结，交战到位后交还自主决策。 */
-	bool RequestSquadMarch(FWSFSquadId Id, FVector2f Goal, FString* OutFailReason = nullptr, bool bAllowAdjustment = false);
+	// Facing 为可选的世界偏航弧度，范围 [-π, π]。指定时不允许退回原方向。
+	bool RequestSquadMarch(FWSFSquadId Id, FVector2f Goal, FString* OutFailReason = nullptr, bool bAllowAdjustment = false, TOptional<float> Facing = {});
+
+	/** 多支同阵营独立军团围绕同一位置集结。按实际阵型宽度分配终点，任一军团无法落位则保留全部旧令。 */
+	bool RequestSquadsMarch(TConstArrayView<FWSFSquadId> Ids, FVector2f Goal, FString* OutFailReason = nullptr, TOptional<float> Facing = {});
 
 	/** 布阵时保留到达快照，战时到达快照仅保留到下一步。返回值仅供即时读取，重新下令、换阵或切换阶段后需重新查询。 */
 	const FWSFSquadMarch* GetSquadMarch(FWSFSquadId Id) const;
@@ -894,6 +933,9 @@ public:
 	/** 返回编制成员的最新决策快照，不触发寻路、决策或缓存更新。 */
 	bool GetTacticalStatus(FWSFSquadId Squad, int32 Member, FWSFTacticalStatus& Out) const;
 
+	/** 读取该军团最近一次决策。未启用策略或受军令接管时策略名称为空。 */
+	bool GetSquadTactic(FWSFSquadId Squad, FWSFTacticStatus& Out) const;
+
 	/** 扩展表由仿真实例持有，跨该实例的会话复用。项目卸载处理器前须显式注销。 */
 	FWSFBehaviorExtensions& GetBehaviorExtensions() { return BehaviorExtensions; }
 
@@ -909,6 +951,12 @@ private:
 		int32 Index = INDEX_NONE;
 		FVector2f Offset = FVector2f::ZeroVector;
 		TObjectPtr<UWSFFormationProfile> Formation;
+
+		/** 同组的每支军团独立保存策略进度。领袖交接不改变其他编组的记忆。 */
+		FWSFTacticStatus Tactic;
+		int32 Focus = INDEX_NONE;
+		int32 LastLeader = INDEX_NONE;
+		bool bSuspended = true;
 	};
 
 	struct FTacticalGroup
@@ -946,6 +994,12 @@ private:
 	{
 		FWSFBehaviorMemory Memory;
 		FWSFBehaviorIntent Intent;
+
+		/** 先采集个人目标，再按统一快照分配响应者。不可用支援目标反写个人索敌历史。 */
+		int32 LocalTarget = INDEX_NONE;
+		bool bContact = false;
+		bool bIncoming = false;
+		bool bSupporting = false;
 		FTacticalExecution Execution;
 
 		/** 求值与移动不一定同帧。记录当时参与比较的距离，避免用新位置解释上一次决策。 */
@@ -954,6 +1008,9 @@ private:
 		float AttackRange = 0.0f;
 		float SlotDistance = 0.0f;
 		FVector2f Slot = FVector2f::ZeroVector;
+
+		/** 阵型槽位的世界朝向。临时避让和索敌都不修改这份归位参考。 */
+		float SlotFacing = 0.0f;
 
 		/** 仅缓存寻路成功后得到的路点。失败时仍保留下次规划帧，惯性和推挤不会生成反向目标。 */
 		TOptional<FVector2f> Approach;
@@ -1031,6 +1088,9 @@ private:
 	bool UpdateMarchPassage(FWSFSquadMarch& March, const FWSFMovementBodySpec& Body);
 	FVector2f FollowWaypoint(int32 Unit, FVector2f Goal, FVector2f Fallback, float Contact = 0.0f);
 	void UpdateTacticalOrders(float FixedDt, bool bCombat, TArrayView<FWSFSquadMarch> Marches = {});
+	/** 槽位更新后、单兵求值前统一采集。只在正式逻辑步推进阶段。 */
+	void UpdateSquadDecision(FTacticalSquad& Member, const FTacticalGroup& Group, bool bAdvance, bool bActive);
+
 	void EvaluateTactics(int32 Index, const FTacticalSquad& Member, const FTacticalGroup& Group, bool bCombat);
 	int32 FindTacticalTarget(int32 Index, FVector2f Origin, float Range, int32 Protect, bool bCheckContact = false,
 		int32 Previous = INDEX_NONE);
@@ -1106,6 +1166,10 @@ private:
 
 	/** 先按阵型和地形裁剪主动位移，再处理接触分离与二次裁剪。 */
 	void StepUnitMovementAndSC2Collision(float FixedDt, TConstArrayView<FVector2f> MarchOffsets = {});
+
+	/** 依据锚点进场路线求终点朝向，布阵预览和正式军令共用。 */
+	float ResolveMarchHeading(const FWSFSquadRuntime& Squad, FVector2f Goal, FWSFTacticalPathfinder25D& Pathfinder) const;
+	bool PlanMarchArrival(const FWSFSquadRuntime& Squad, FVector2f Goal, FWSFSquadMarch& March, bool bAdjust, FString* OutFailReason, TOptional<float> Facing = {}) const;
 
 	/** 新目标严格校验整队终点。通行变化导致的重规划仍保留旧令，直至阻挡解除或调用者取消。 */
 	bool BuildSquadMarch(const FWSFSquadRuntime& Squad, FVector2f Goal, FWSFSquadMarch& March,
@@ -1204,6 +1268,7 @@ private:
 
 	/** 对手决策策略，允许为空。 */
 	TUniquePtr<IWSFBattleAIDirector> OpponentAIDirector;
+	bool bOpponentOrdersEnabled = true;
 
 	/** 当前战局的可调规则资产。 */
 	TObjectPtr<UWSFBattleRuleConfig> ActiveRuleConfig = nullptr;
