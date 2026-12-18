@@ -126,6 +126,7 @@ void FWSFBattleSimulation::EvaluateTactics(int32 Index, const FTacticalSquad& Me
 	Context.bInContact = Agent.bContact;
 	Context.bSquadInContact = Member.Tactic.Facts.Contacts > 0;
 	Context.bIncoming = Agent.bIncoming;
+	Context.bAvoiding = Agent.bAvoiding;
 	Context.Extensions = &BehaviorExtensions;
 	Context.bCombat = bCombat;
 	Context.Leader = Agent.Leader;
@@ -167,7 +168,8 @@ void FWSFBattleSimulation::EvaluateTactics(int32 Index, const FTacticalSquad& Me
 			const FVector2f Back = (Position - Units.Pos2D[Target]).GetSafeNormal();
 			FWSFNavTerrainCostProfile Costs;
 			const auto Body = GetMovementBody(Index, Costs);
-			Context.bRetreatBlocked = Back.IsNearlyZero() || !ObstacleField.IsCorridorClear(
+			Context.bRetreatBlocked = (Agent.Discipline.Limit > 0 && Context.SlotDistance >= Agent.Discipline.Limit * 0.85f)
+				|| Back.IsNearlyZero() || !ObstacleField.IsCorridorClear(
 				BattleField, Position, Position + Back * (2.0f * Body.Radius), Body);
 		}
 	}
@@ -714,7 +716,11 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 			// 军令按军团读取一次。无领袖时仅直接受令的成员按固定路线移动。
 			auto* March = Marches.FindByPredicate([&](const auto& Order) { return Order.SquadId == Squad.SquadId; });
 			const bool bOrdered = !Squad.bIsRouting && (bGroupOrder || March);
-			const FVector2f Base = bActive ? Origin : Squad.TargetAnchorPos2D;
+			const auto& Profile = *Squad.BehaviorProfile;
+			const bool bDecide = bCombat && !bOrdered && !Squad.bIsRouting
+				&& GetFactionMacroCommand(Squad.FactionId) != EWSFMacroCommandType::SoundRetreat;
+			const bool bConstrain = bDecide && Profile.Discipline.Limit > 0 && CurrentPhase != EWSFBattlePhase::Pursuit;
+			FVector2f Base = bActive ? Origin : Squad.TargetAnchorPos2D;
 			const FVector2f Outer = bActive && Member.Index != Source ? Member.Offset : FVector2f::ZeroVector;
 			float LocalSin = Sin, LocalCos = Cos;
 			if (!bActive)
@@ -723,6 +729,48 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 			}
 			FWSFNavTerrainCostProfile Costs;
 			const auto Body = GetSquadMovementBody(Squad.SquadId, Costs);
+			// 军令期间由路线持有阵心。无领袖队伍在首次接敌前按全队重心行军，
+			// 接敌后冻结参考点，避免个别追兵反过来拖动全军。零步刷新不消耗后撤距离。
+			if (!bConstrain)
+			{
+				Member.bEngaged = Member.bAnchored = Member.bFallingBack = false;
+				Member.Retreated = 0.0f;
+			}
+			else
+			{
+				if (!Member.bAnchored || (!bActive && !Member.bEngaged && bAdvance))
+				{
+					Member.CombatAnchor = bActive ? Origin : Squad.AnchorPos2D;
+					Member.bAnchored = true;
+					Member.bEngaged |= bActive;
+				}
+				const auto& Decision = Member.Tactic;
+				const auto& Rules = Profile.Tactics.IsValidIndex(Decision.StrategyIndex)
+					&& Profile.Tactics[Decision.StrategyIndex]->Discipline.Limit > 0
+					? Profile.Tactics[Decision.StrategyIndex]->Discipline : Profile.Discipline;
+				const auto& Facts = Decision.Facts;
+				// 统一使用上次采样。过半压力解除后才停止，禁止每帧根据单兵的移动来回换向。
+				const float Ratio = Rules.RetreatRatio * (Member.bFallingBack ? 0.5f : 1.0f);
+				Member.bFallingBack = Ratio > 0 && Facts.Alive > 0 && Facts.Avoiding >= Ratio * Facts.Alive
+					&& Member.Retreated < Rules.RetreatDistance && Squad.BaseCapabilities.CanUseAll(EWSFCapability::Move)
+					&& GetFactionMacroCommand(Squad.FactionId) != EWSFMacroCommandType::HoldAndBrace;
+				if (Member.bFallingBack && bAdvance)
+				{
+					const float Step = FMath::Min(Rules.RetreatDistance - Member.Retreated,
+						FMath::Max(0.0f, Squad.SoldierDefaults.MoveSpeed) * FixedDt * 0.55f);
+					const auto Next = Member.CombatAnchor - FVector2f(LocalCos, LocalSin) * Step;
+					if (ObstacleField.IsCorridorClear(BattleField, Member.CombatAnchor, Next, Body))
+					{
+						Member.CombatAnchor = Next;
+						Member.Retreated += Step;
+					}
+					else
+					{
+						Member.bFallingBack = false;
+					}
+				}
+				Base = Member.CombatAnchor;
+			}
 			const float Scale = March ? March->SlotScale : 1.0f;
 			bool bRegroup = false;
 			if (March && bAdvance && March->bMatchArrival)
@@ -846,13 +894,14 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 			}
 
 			// 所有槽位确定后再采集。响应者的选择不得受到同一轮其他成员新意图的影响。
-			const bool bConfigured = !Squad.BehaviorProfile->Tactics.IsEmpty();
-			const bool bDecide = bCombat && !bOrdered && !Squad.bIsRouting
-				&& GetFactionMacroCommand(Squad.FactionId) != EWSFMacroCommandType::SoundRetreat;
+			const bool bConfigured = !Profile.Tactics.IsEmpty();
 			if (bConfigured)
 			{
 				UpdateSquadDecision(Member, Group, bAdvance, bDecide);
 			}
+			const auto* Strategy = Profile.Tactics.IsValidIndex(Member.Tactic.StrategyIndex)
+				? Profile.Tactics[Member.Tactic.StrategyIndex].Get() : nullptr;
+			const auto& Limits = Strategy && Strategy->Discipline.Limit > 0 ? Strategy->Discipline : Profile.Discipline;
 			for (int32 Unit : Squad.MemberUnitIndices)
 			{
 				if (!Units.bAlive[Unit])
@@ -860,6 +909,13 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 					continue;
 				}
 				auto& State = TacticalUnits[Unit];
+				State.Discipline = bConstrain ? Limits : FWSFCombatDiscipline{};
+				State.bLimited = false;
+				State.bFallingBack = Member.bFallingBack;
+				if (!bConstrain)
+				{
+					State.bRegrouping = false;
+				}
 				// 脱队和归队条件按当前可用槽位判断，临时压缩队形时也能完成集结。
 				const float Error = (Units.Pos2D[Unit] - State.Slot).Size();
 				const float Threshold = State.Leader == EWSFLeaderState::Separated
@@ -879,6 +935,21 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 					EvaluateTactics(Unit, Member, Group, bCombat);
 				}
 
+				if (bConstrain && State.Target != INDEX_NONE && Units.bAlive[State.Target]
+					&& State.TargetDistance >= 0 && State.TargetDistance <= State.AttackRange)
+				{
+					Member.bEngaged = true;
+				}
+
+				// 接敌前允许默认军团推进。阵心锁定后，失去目标的独立成员只归位，
+				// 避免默认寻敌方向与归队解除圈交替接管。保留原始攻击授权和规则记忆。
+				if (bConstrain && Member.bEngaged && State.Target == INDEX_NONE
+					&& State.Intent.Move == EWSFBehaviorMove::Default)
+				{
+					State.Intent.Move = UnitCapabilities(Unit).CanUseAll(EWSFCapability::Follow)
+						? EWSFBehaviorMove::Slot : EWSFBehaviorMove::Hold;
+				}
+
 				// 有领袖时全组跟随同一道军令。失去领袖后只有直接受令的军团继续沿已规划路线行进。
 				// 保留行为的攻击通道和冷却，移动通道临时服从军令，不能让追敌、举盾或退避把人拉回去。
 				if (bAdvance && bCombat && bGroupOrder && !Squad.bIsRouting)
@@ -888,7 +959,8 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 				if (bAdvance && (!bCombat || IsCombatMarching(Unit)))
 				{
 					const auto Move = !bCombat ? State.Intent.Move
-						: bGroupOrder ? EWSFBehaviorMove::Slot : EWSFBehaviorMove::Default;
+						: bGroupOrder && UnitCapabilities(Unit).CanUseAll(EWSFCapability::Follow)
+							? EWSFBehaviorMove::Slot : EWSFBehaviorMove::Default;
 					State.Execution.Move = Unit == Leader ? EWSFBehaviorMove::Default : Move;
 					if (Move == EWSFBehaviorMove::Hold || !UnitCapabilities(Unit).CanUseAll(EWSFCapability::Move))
 					{
@@ -939,18 +1011,98 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 	}
 }
 
+// 先保留行为产生的攻击与朝向，再约束主动位移。只衰减背离槽位的分量，
+// 绕行和横向让位仍然可用。被推到圈外时走正常寻路，不把单位瞬移回槽。
+void FWSFBattleSimulation::ConstrainTacticalMovement(int32 Index, FVector2f& Direction, float& Speed)
+{
+	auto& Agent = TacticalUnits[Index];
+	const auto& Rules = Agent.Discipline;
+	if (Rules.Limit <= 0 || !UnitCapabilities(Index).CanUseAll(EWSFCapability::Move))
+	{
+		return;
+	}
+
+	const auto Position = Units.Pos2D[Index];
+	const auto Offset = Position - Agent.Slot;
+	const float Distance = Offset.Size();
+	const bool bWithdraw = Agent.Intent.Move == EWSFBehaviorMove::Withdraw;
+	const bool bThreat = Agent.Target != INDEX_NONE && Units.bAlive[Agent.Target];
+	const auto ToEnemy = bThreat ? Units.Pos2D[Agent.Target] - Position : FVector2f::ZeroVector;
+	const bool bUnsafe = bThreat && FVector2f::DotProduct(ToEnemy, Offset) < 0
+		&& (Agent.bAvoiding || ToEnemy.SizeSquared() < FMath::Square(
+			FMath::Max(300.0f, Units.Radius[Index] + Units.Radius[Agent.Target] + 100.0f)));
+
+	// 仍被贴身压迫时不迎敌折返。安全成员在整体撤退期间跟随移动阵心。
+	const bool bFollow = UnitCapabilities(Index).CanUseAll(EWSFCapability::Follow);
+	// 超出本人的可接敌范围时保留对敌观察，停止向外追赶。重新进入范围前不能因归队而再次扑出。
+	const bool bPursue = Agent.Intent.Move == EWSFBehaviorMove::Approach || Agent.Intent.Move == EWSFBehaviorMove::Charge;
+	const bool bBeyond = bThreat && bPursue && Agent.Leader != EWSFLeaderState::Unassigned
+		&& Agent.TargetDistance > Agent.AttackRange
+		&& FVector2f::DistSquared(Units.Pos2D[Agent.Target], Agent.Slot)
+			> FMath::Square(Rules.Limit + Agent.AttackRange + Units.Radius[Index] + Units.Radius[Agent.Target]);
+	const bool bRecover = Distance >= Rules.Limit || (Distance > Rules.FreeRadius
+		&& (bBeyond || (Agent.bFallingBack && !Agent.bAvoiding) || !bThreat));
+	Agent.bRegrouping = bFollow && !bUnsafe && (Agent.bRegrouping ? Distance > Rules.ReleaseRadius : bRecover);
+	if (Agent.bRegrouping)
+	{
+		Direction = FollowWaypoint(Index, Agent.Slot, FVector2f::ZeroVector).GetSafeNormal();
+		Speed = FMath::Clamp(Distance / 100.0f, 0.25f, 1.0f);
+		return;
+	}
+
+	if (bBeyond)
+	{
+		Agent.bLimited = true;
+		Direction = FVector2f::ZeroVector;
+		Speed = 0.0f;
+		return;
+	}
+	if (bWithdraw && Agent.bAvoiding)
+	{
+		// 退向阵后只在不缩短敌我距离时生效。敌人从背后接近时保留原避敌方向。
+		FVector2f Front;
+		WSFFloatMath::SinCosRad(Agent.SlotFacing, Front.Y, Front.X);
+		if (FVector2f::DotProduct(Front, ToEnemy) > 0)
+		{
+			Direction = (Direction - Front).GetSafeNormal();
+		}
+	}
+	if (Distance <= Rules.FreeRadius)
+	{
+		return;
+	}
+	const auto Normal = Offset / Distance;
+	const float Outward = FVector2f::DotProduct(Direction, Normal);
+	if (Outward > 0)
+	{
+		Agent.bLimited = true;
+		const float Fade = FMath::Clamp((Distance - Rules.FreeRadius) / (Rules.Limit - Rules.FreeRadius), 0.0f, 1.0f);
+		Direction -= Normal * (Outward * Fade);
+		Speed *= Direction.Size();
+		Direction = Direction.GetSafeNormal();
+	}
+}
+
 void FWSFBattleSimulation::ApplyTacticalMovement(int32 Index, FVector2f& Direction, float& Speed, bool& bBrace)
 {
 	const auto& Squad = Squads[Units.SquadIndex[Index]];
 	const auto& Agent = TacticalUnits[Index];
 	const auto& Intent = Agent.Intent;
 	const auto Command = GetFactionMacroCommand(Squad.FactionId);
+	// 鸣金、溃逃只决定期望方向，不能解除禁行。被动冲量和推挤由运动学另行处理。
+	if (!UnitCapabilities(Index).CanUseAll(EWSFCapability::Move))
+	{
+		Direction = FVector2f::ZeroVector;
+		Speed = 0.0f;
+		bBrace = IsUnitBracing(Index) || IsUnitShielding(Index);
+		return;
+	}
 	if (Squad.bIsRouting || Command == EWSFMacroCommandType::SoundRetreat)
 	{
 		return;
 	}
 	bBrace = IsUnitBracing(Index) || IsUnitShielding(Index);
-	if (!UnitCapabilities(Index).CanUseAll(EWSFCapability::Move) || Command == EWSFMacroCommandType::HoldAndBrace
+	if (Command == EWSFMacroCommandType::HoldAndBrace
 		|| Intent.Move == EWSFBehaviorMove::Hold || bBrace)
 	{
 		Direction = FVector2f::ZeroVector;
@@ -1046,7 +1198,7 @@ bool FWSFBattleSimulation::CanCharge(int32 Index) const
 		return !Squads.IsValidIndex(Squad) || !Squads[Squad].bExplicitCapabilities
 			|| Squads[Squad].BaseCapabilities.CanUseAll(EWSFCapability::Charge);
 	}
-	return !Squads[Squad].bIsRouting && UnitCapabilities(Index).CanUseAll(EWSFCapability::Charge)
+	return !TacticalUnits[Index].bRegrouping && !Squads[Squad].bIsRouting && UnitCapabilities(Index).CanUseAll(EWSFCapability::Charge)
 		&& (TacticalUnits[Index].Intent.Move == EWSFBehaviorMove::Charge
 			|| GetFactionMacroCommand(Units.FactionId[Index]) == EWSFMacroCommandType::AllOutCharge);
 }

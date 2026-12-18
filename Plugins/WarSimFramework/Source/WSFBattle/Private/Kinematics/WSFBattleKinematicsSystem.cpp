@@ -1074,6 +1074,10 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 			else
 			{
 				ApplyTacticalMovement(UnitIdx, DesiredDir, DesiredSpeedRatio, bWantsBrace);
+				if (!bWantsBrace && FactionCmd != EWSFMacroCommandType::HoldAndBrace)
+				{
+					ConstrainTacticalMovement(UnitIdx, DesiredDir, DesiredSpeedRatio);
+				}
 			}
 
 			// 记录最终采用的主动动作。受挤后发生位移不等于主动行进，命中进攻规则也不代表已经出手。
@@ -1085,7 +1089,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 			else if (!bMarch)
 			{
 				Agent.Execution.Move = bUnitRouting || FactionCmd == EWSFMacroCommandType::SoundRetreat
-					? EWSFBehaviorMove::Withdraw : Agent.Intent.Move;
+					? EWSFBehaviorMove::Withdraw : Agent.bRegrouping ? EWSFBehaviorMove::Slot : Agent.Intent.Move;
 			}
 			if (Agent.Execution.Move == EWSFBehaviorMove::Charge && Run.Phase == FChargeRun::EPhase::Melee)
 			{
@@ -1662,7 +1666,16 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 								}
 							}
 
-							if (bDefenderBracing && (EffMassDefender > EffMassAttacker * 1.25f || bDefenderCountersAttacker))
+							// 驻定质量仍参与分离。主动反制必须在碰撞瞬间以身体正面接住来袭者。
+							bool bFacingImpact = false;
+							if (bDefenderBracing && Squads.IsValidIndex(DefenderSq))
+							{
+								FVector2f Facing;
+								WSFFloatMath::SinCosRad(Units.FacingRad[Defender], Facing.Y, Facing.X);
+								bFacingImpact = FVector2f::DotProduct(Facing, -AttackNormal) + 0.000001f
+									>= Squads[DefenderSq].SoldierDefaults.FrontDefenseCos;
+							}
+							if (bFacingImpact && (EffMassDefender > EffMassAttacker * 1.25f || bDefenderCountersAttacker))
 							{
 								// 先判定架阵反制，避免同一次接触继续触发冲锋击退。
 								const float InwardVel = FVector2f::DotProduct(Units.Vel2D[Attacker], AttackNormal);

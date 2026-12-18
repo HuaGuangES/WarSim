@@ -19,6 +19,7 @@ namespace WSFMarchSandbox
 		case ETest::Supporting:       Caption = TEXT("受派增援"); break;
 		case ETest::InContact:        Caption = TEXT("自身接战"); break;
 		case ETest::SquadInContact:   Caption = TEXT("军团接战"); break;
+		case ETest::Avoiding:         Caption = TEXT("尚未脱险"); break;
 		case ETest::IncomingCharge:   Caption = TEXT("冲锋逼近"); break;
 		case ETest::LeaderInMelee:    Caption = TEXT("领袖已接战"); break;
 		case ETest::RetreatBlocked:   Caption = TEXT("后退受阻"); break;
@@ -67,9 +68,9 @@ namespace WSFMarchSandbox
 		static const TCHAR* const Labels[] = {
 			TEXT("在场"), TEXT("发现敌人"), TEXT("接战"), TEXT("左侧接战"), TEXT("右侧接战"), TEXT("冲锋逼近"),
 			TEXT("冲锋中"), TEXT("硬直"), TEXT("发现比例"), TEXT("接战比例"), TEXT("归槽率"), TEXT("就绪率"),
-			TEXT("士气"), TEXT("领袖在位"), TEXT("领袖接敌")
+			TEXT("士气"), TEXT("领袖在位"), TEXT("领袖接敌"), TEXT("可射击"), TEXT("退避中"), TEXT("离阵"), TEXT("离阵比例")
 		};
-		static_assert(UE_ARRAY_COUNT(Labels) == static_cast<int32>(EWSFTacticFact::LeaderInMelee) + 1);
+		static_assert(UE_ARRAY_COUNT(Labels) == static_cast<int32>(EWSFTacticFact::OutsideRatio) + 1);
 		FString Reason;
 		const auto Describe = [&](const FWSFTacticCondition& Item)
 		{

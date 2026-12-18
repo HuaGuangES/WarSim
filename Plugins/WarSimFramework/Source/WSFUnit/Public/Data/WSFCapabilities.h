@@ -49,6 +49,13 @@ struct WSFUNIT_API FWSFCapabilitySet
 	bool Disable(FGameplayTag Tag);
 	bool Enable(FGameplayTag Tag);
 
+	/** 个人副本包含整队来源。只允许扣除超出共享计数的部分，防止个人解除整队限制。 */
+	bool CanRemovePersonal(const FWSFCapabilitySet& Shared, FGameplayTag Tag, bool bGrant) const
+	{
+		return bGrant ? Granted.GetTagCount(Tag) > Shared.Granted.GetTagCount(Tag)
+			: Disabled.GetTagCount(Tag) > Shared.Disabled.GetTagCount(Tag);
+	}
+
 private:
 	/** 内置位的映射仅用于本进程内快速查询。序列化和项目接口仍然使用原生标签。 */
 	EWSFCapability BaseMask = EWSFCapability::None;

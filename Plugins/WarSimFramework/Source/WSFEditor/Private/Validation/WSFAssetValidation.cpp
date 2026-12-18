@@ -337,6 +337,36 @@ namespace WSFAssetValidation
 				{
 					Batch.Report.Add(*Strategy, TEXT("军团战术策略"), Error);
 				}
+				else
+				{
+					// 按入口遍历可达出口。较早的无条件出口若等待更久，后面的短时出口仍可能先触发。
+					TArray<FName> Open{ Strategy->Stages[0].Name };
+					for (int32 I = 0; I < Open.Num(); ++I)
+					{
+						const auto* Step = Strategy->Stages.FindByPredicate([&](const auto& Item) { return Item.Name == Open[I]; });
+						int64 Deadline = MAX_int64;
+						for (const auto& Edge : Step->Transitions)
+						{
+							if (Edge.MinimumFrames >= Deadline)
+							{
+								Batch.Report.Add(*Strategy, Step->Name.ToString(), TEXT("出口被前面的无条件跳转遮蔽"), false);
+								continue;
+							}
+							Open.AddUnique(Edge.Next);
+							if (Edge.When.IsEmpty())
+							{
+								Deadline = Edge.MinimumFrames;
+							}
+						}
+					}
+					for (const auto& Step : Strategy->Stages)
+					{
+						if (!Open.Contains(Step.Name))
+						{
+							Batch.Report.Add(*Strategy, Step.Name.ToString(), TEXT("从入口阶段无法到达"), false);
+						}
+					}
+				}
 			}
 			else if (const auto* Behavior = Cast<UWSFBehaviorProfile>(Asset))
 			{

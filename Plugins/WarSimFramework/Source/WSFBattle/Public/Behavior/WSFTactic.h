@@ -36,7 +36,13 @@ enum class EWSFTacticFact : uint8
 
 	/** 领袖状态取自编组，可由同一领袖统领的不同军团共用。 */
 	LeaderActive,
-	LeaderInMelee
+	LeaderInMelee,
+
+	/** 同时满足射击条件的人数，以及仍未脱离危险区的人数。 */
+	Shooters,
+	Avoiding,
+	Outside,
+	OutsideRatio
 };
 
 /** 比较军团快照中的一项事实。比例取 0 到 1，领袖状态用 0 或 1。 */
@@ -99,6 +105,10 @@ struct WSFBATTLE_API FWSFTacticStage
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
 	FName Name;
 
+	/** 支援任务额外需要的能力。空列表沿用默认近战互援。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
+	FGameplayTagContainer SupportCapabilities;
+
 	/** 最多抽调多少名未接战的非领袖成员支援接触点。零表示不派员。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic", meta = (ClampMin = "0"))
 	int32 SupportLimit = 0;
@@ -123,9 +133,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
 	FName Name;
 
+	/** 兵种已启用纪律时可覆盖半径和后撤条件。全零继承基础配置。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
+	FWSFCombatDiscipline Discipline;
+
 	/** 数值较大者优先，同级按绑定次序裁决。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
 	int32 Priority = 0;
+
+	/** 驻守军令期间暂停需要主动机动的策略。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
+	bool bRequiresMovement = false;
 
 	/** 绑定时检查兵种原有授权。运行时失去整队授权时跳过该策略。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Tactic")
@@ -195,6 +213,18 @@ struct WSFBATTLE_API FWSFTacticFacts
 	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
 	int32 Ready = 0;
 
+	/** 有目标且具备本轮射击机会的成员数。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 Shooters = 0;
+
+	/** 仍在危险区的成员数。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 Avoiding = 0;
+
+	/** 超出自由圈的存活成员数。沿用上一次执行时的纪律，避免策略选择依赖自身结果。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 Outside = 0;
+
 	/** 当前军团士气比例。 */
 	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
 	float MoraleRatio = 0.0f;
@@ -227,6 +257,9 @@ struct WSFBATTLE_API FWSFTacticStatus
 
 	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
 	int32 StageIndex = INDEX_NONE;
+
+	/** 驻守时禁止选择必须离阵的策略。 */
+	bool bStationary = false;
 
 	/** 策略进入帧。 */
 	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")

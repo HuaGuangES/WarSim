@@ -16,12 +16,17 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 bool UWSFTactic::Validate(FString& OutError) const
 {
+	if (!Discipline.Validate(OutError))
+	{
+		return false;
+	}
 	const auto Invalid = [](const FWSFTacticFilter& Filter)
 	{
 		const auto Bad = [](const FWSFTacticCondition& Item)
 		{
-			return Item.Fact > EWSFTacticFact::LeaderInMelee || !FMath::IsFinite(Item.Threshold)
-				|| Item.Threshold < 0.0f || (Item.Fact >= EWSFTacticFact::TargetRatio && Item.Threshold > 1.0f);
+			return Item.Fact > EWSFTacticFact::OutsideRatio || !FMath::IsFinite(Item.Threshold)
+				|| Item.Threshold < 0.0f || (((Item.Fact >= EWSFTacticFact::TargetRatio && Item.Fact <= EWSFTacticFact::LeaderInMelee)
+					|| Item.Fact == EWSFTacticFact::OutsideRatio) && Item.Threshold > 1.0f);
 		};
 		return Filter.All.ContainsByPredicate(Bad) || Filter.Any.ContainsByPredicate(Bad);
 	};
@@ -62,6 +67,10 @@ float FWSFTacticFacts::Read(EWSFTacticFact Fact) const
 	const float Count = static_cast<float>(FMath::Max(1, Alive));
 	switch (Fact)
 	{
+	case EWSFTacticFact::Outside:       return Outside;
+	case EWSFTacticFact::OutsideRatio:  return Alive > 0 ? static_cast<float>(Outside) / Alive : 0.0f;
+	case EWSFTacticFact::Shooters:      return Shooters;
+	case EWSFTacticFact::Avoiding:      return Avoiding;
 	case EWSFTacticFact::Alive:         return Alive;
 	case EWSFTacticFact::Targets:       return Targets;
 	case EWSFTacticFact::Contacts:      return Contacts;
@@ -114,7 +123,7 @@ bool FWSFTacticStatus::Update(const UWSFBehaviorProfile& Profile, const FWSFCapa
 				return false;
 			}
 		}
-		return Facts.Alive > 0;
+		return Facts.Alive > 0 && !(bStationary && Choices[Index]->bRequiresMovement);
 	};
 
 	// 先检查原策略的维持门槛。最短承诺期只能挡住同级或更低的候选，授权变化立即生效。

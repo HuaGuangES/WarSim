@@ -119,6 +119,24 @@ bool FWSFEditorFormationTest::RunTest(const FString&)
 	UObject* Plans[] = { Strategy };
 	const auto Created = WSFAssetValidation::Check(MakeArrayView(Plans));
 	TestTrue(TEXT("新策略独立通过资产校验"), Created.NumChecked == 1 && Created.NumErrors == 0);
+	// 延时较短的后续出口仍有机会执行。完全遮蔽时同时报告出口和不可达阶段。
+	Strategy->Stages.SetNum(3);
+	for (int32 I = 1; I < 3; ++I)
+	{
+		Strategy->Stages[I] = Strategy->Stages[0];
+		Strategy->Stages[I].Name = I == 1 ? TEXT("左") : TEXT("右");
+	}
+	auto& Edges = Strategy->Stages[0].Transitions;
+	Edges.AddDefaulted_GetRef().Next = TEXT("左");
+	Edges.AddDefaulted_GetRef().Next = TEXT("右");
+	Edges[0].MinimumFrames = 6;
+	Edges[1].MinimumFrames = 9;
+	const auto Warnings = WSFAssetValidation::Check(MakeArrayView(Plans));
+	TestTrue(TEXT("遮蔽与不可达分别警告"), Warnings.NumErrors == 0 && Warnings.Issues.Num() == 2);
+	Edges[1].MinimumFrames = 3;
+	TestTrue(TEXT("较早开放的出口有效"), WSFAssetValidation::Check(MakeArrayView(Plans)).Issues.IsEmpty());
+	Edges.Reset();
+	Strategy->Stages.SetNum(1);
 	Strategy->Stages[0].Transitions.AddDefaulted_GetRef().Next = TEXT("不存在");
 	TestEqual(TEXT("未绑定兵种前也能发现悬空出口"), WSFAssetValidation::Check(MakeArrayView(Plans)).NumErrors, 1);
 	UObject* Assets[] = { Formation, Behavior, Group };

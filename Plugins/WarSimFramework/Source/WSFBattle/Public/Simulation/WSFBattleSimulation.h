@@ -954,7 +954,16 @@ private:
 
 		/** 同组的每支军团独立保存策略进度。领袖交接不改变其他编组的记忆。 */
 		FWSFTacticStatus Tactic;
+
+		/** 军令解除时固定战斗阵心。无领袖军团首次接敌后也不再随追兵漂移。 */
+		FVector2f CombatAnchor = FVector2f::ZeroVector;
+		float Retreated = 0.0f;
+		bool bAnchored = false;
+		bool bEngaged = false;
+		bool bFallingBack = false;
 		int32 Focus = INDEX_NONE;
+		/** 零步长刷新可以重采事实，但不能挤掉下次固定步的阶段判定。 */
+		int64 LastDecisionFrame = -3;
 		int32 LastLeader = INDEX_NONE;
 		bool bSuspended = true;
 	};
@@ -999,6 +1008,12 @@ private:
 		int32 LocalTarget = INDEX_NONE;
 		bool bContact = false;
 		bool bIncoming = false;
+		bool bAvoiding = false;
+		/** 纪律只约束本步主动运动，保留原始意图供调试与攻击裁决。 */
+		FWSFCombatDiscipline Discipline;
+		bool bRegrouping = false;
+		bool bLimited = false;
+		bool bFallingBack = false;
 		bool bSupporting = false;
 		FTacticalExecution Execution;
 
@@ -1094,6 +1109,7 @@ private:
 	void EvaluateTactics(int32 Index, const FTacticalSquad& Member, const FTacticalGroup& Group, bool bCombat);
 	int32 FindTacticalTarget(int32 Index, FVector2f Origin, float Range, int32 Protect, bool bCheckContact = false,
 		int32 Previous = INDEX_NONE);
+	void ConstrainTacticalMovement(int32 Index, FVector2f& Direction, float& Speed);
 	void ApplyTacticalMovement(int32 Index, FVector2f& Direction, float& Speed, bool& bBrace);
 	bool IsTacticalUnit(int32 Index) const;
 	bool IsUnitBracing(int32 Index) const;

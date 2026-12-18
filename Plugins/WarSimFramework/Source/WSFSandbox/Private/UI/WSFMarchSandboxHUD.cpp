@@ -298,6 +298,24 @@ void AWSFMarchSandboxHUD::DrawTactics(const WSFMarchSandbox::FReadout& Lab)
 		}
 	}
 
+	// 只画焦点成员的活动范围。按世界坐标投影圆周，俯仰和镜头缩放不会改变判读距离。
+	if (Focus->Discipline.Limit > 0)
+	{
+		Diamond(Screen(FVector2f(Focus->CombatAnchor)), 9, Jade);
+		for (float Radius : { Focus->Discipline.FreeRadius, Focus->Discipline.Limit })
+		{
+			const auto Tint = Radius == Focus->Discipline.Limit ? FLinearColor(1, 0.45f, 0.1f) : Jade;
+			FVector2D Previous = Screen(FVector2f(Focus->Slot) + FVector2f(Radius, 0));
+			for (int32 I = 1; I <= 40; ++I)
+			{
+				const float Angle = I * (2.0f * UE_PI / 40.0f);
+				const auto Next = Screen(FVector2f(Focus->Slot) + FVector2f(FMath::Cos(Angle), FMath::Sin(Angle)) * Radius);
+				Line(Previous, Next, Tint, 1);
+				Previous = Next;
+			}
+		}
+	}
+
 	// 只连接观察成员的当前敌人，避免混战时大量重叠的索敌线遮挡模型和归队路线。
 	const auto Source = UnitPoint(Team.Squad->MemberUnitIndices[Focus->Member]);
 	const auto* Player = CastChecked<AWSFMarchSandboxController>(PlayerOwner);
@@ -495,7 +513,8 @@ void AWSFMarchSandboxHUD::DrawInspector(const WSFMarchSandbox::FReadout& Lab)
 	const float Arc = 2.0f * FMath::RadiansToDegrees(FMath::Acos(Units.AttackArcCos[Observed]));
 	Detail(TEXT("目标距离"), Target + FString::Printf(TEXT("    射程 %.1f m / %.0f°"), Focus->AttackRange * 0.01f, Arc), 457, Paper);
 	Detail(TEXT("攻击冷却"), FString::Printf(TEXT("%.2f s    离槽 %.1f m    %s"), Focus->AttackCooldown,
-		Focus->SlotDistance * 0.01f, Focus->bMoving ? TEXT("有位移") : TEXT("静止")), 481, Paper);
+		Focus->SlotDistance * 0.01f, Focus->bRegrouping ? TEXT("纪律归队") : Focus->bLimited ? TEXT("限制离阵")
+			: Focus->bFallingBack ? TEXT("整队后撤") : Focus->bMoving ? TEXT("有位移") : TEXT("静止")), 481, Paper);
 	Detail(TEXT("编队状态"), Team.LeaderLabel() + (Focus->bCompressed ? TEXT(" · 收阵") : TEXT(""))
 		+ (Focus->bReturning ? TEXT(" · 归队中") : TEXT("")), 505, Gold);
 	DrawRect(Tile, Left + 12 * U, 524 * U, Width - 24 * U, U);

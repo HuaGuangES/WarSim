@@ -6,6 +6,7 @@
 
 #include "Data/WSFTroopTypes.h"
 #include "Determinism/WSFFloatDeterminism.h"
+#include "Organization/WSFChargeThreat.h"
 #include "Misc/AutomationTest.h"
 #include "Tags/WSFUnitTags.h"
 
@@ -69,6 +70,23 @@ namespace WSFTacticTests
 		}
 	};
 
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIntercept, "WarSim.M2.Battle.Tactics.Interception", Flags)
+
+	bool FIntercept::RunTest(const FString&)
+	{
+		const FVector2f Velocity(-100.0f, 0.0f);
+		const auto Impact = [&](float X, float Y)
+		{
+			return WSFChargeThreat::TimeToContact(FVector2f(X, Y), Velocity, 50.0f);
+		};
+		TestEqual(TEXT("直冲取首次接触时间"), Impact(250, 0), 2.0f);
+		TestEqual(TEXT("相切时仍需迎击"), Impact(250, 50), 2.5f);
+		TestEqual(TEXT("侧向掠过时即使距离缩短也不架枪"), Impact(250, 51), MAX_flt);
+		TestEqual(TEXT("冲过后解除预警"), Impact(-250, 0), MAX_flt);
+		TestTrue(TEXT("正面骑兵可比更近的侧翼骑兵先撞到"), Impact(250, 0) < Impact(230, 50));
+		return true;
+	}
+
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBinding, "WarSim.M2.Battle.Tactics.StrategyBinding", Flags)
 
 	bool FBinding::RunTest(const FString&)
@@ -78,6 +96,31 @@ namespace WSFTacticTests
 		FString Error;
 		const auto Valid = [&]() { return Plan.Profile->ValidateForTroop(Row, Error); };
 		TestTrue(TEXT("同兵种绑定多套可用策略"), Valid());
+		auto& Required = Plan.Aid->Stages[1].SupportCapabilities;
+		Required.AddTag(WSFTags::Capability::Ranged);
+		TestFalse(TEXT("支援任务不能要求近战兵种远射"), Valid());
+		Required.Reset();
+		Plan.Profile->SafeDistance = 700.0f;
+		TestFalse(TEXT("不能只填写解除距离"), Valid());
+		Plan.Profile->SafeDistance = 0.0f;
+		Plan.Profile->AvoidDistance = 300.0f;
+		TestFalse(TEXT("安全距离不得小于退避距离"), Valid());
+		Plan.Profile->SafeDistance = 700.0f;
+		TestTrue(TEXT("安全距离大于起退距离"), Valid());
+		auto& Range = Plan.Aid->Discipline;
+		Range.FreeRadius = 300;
+		Range.Limit = 600;
+		Range.ReleaseRadius = 200;
+		TestFalse(TEXT("策略覆盖必须先启用基础纪律"), Valid());
+		Plan.Profile->Discipline = Range;
+		TestTrue(TEXT("基础纪律和策略覆盖可共用"), Valid());
+		Range.ReleaseRadius = 300;
+		TestFalse(TEXT("归队解除距离必须小于自由半径"), Valid());
+		Range.ReleaseRadius = 200;
+		Range.RetreatRatio = 0.4f;
+		TestFalse(TEXT("整体后撤须限制累计距离"), Valid());
+		Range.RetreatDistance = 600;
+		TestTrue(TEXT("完整的整体后撤配置"), Valid());
 		Plan.Profile->Tactics.Add(Plan.Aid);
 		TestFalse(TEXT("拒绝重复策略"), Valid());
 		Plan.Profile->Tactics.Pop();

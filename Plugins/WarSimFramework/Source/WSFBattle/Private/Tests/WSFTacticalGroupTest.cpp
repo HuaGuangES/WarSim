@@ -488,6 +488,103 @@ namespace WSFTacticalTests
 		return Scene.Start() && Scene.Configure() && Scene.Sim.StartCombat();
 	}
 
+	/** 军令不能扣减其他作用域的能力来源，也不能绕过移动门禁。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCommandPermissions, "WarSim.M2.Battle.Tactics.CommandPermissions", Flags)
+
+	bool FCommandPermissions::RunTest(const FString&)
+	{
+		FScene Scene;
+		Scene.Context.ParticipatingSquads[0].InitialSoldierCount = 1;
+		auto& Sim = Scene.Sim;
+		if (!Scene.Start() || !Scene.Configure() || !Sim.StartCombat())
+		{
+			return false;
+		}
+		const auto Id = Scene.Id;
+		const FGameplayTag Move = WSFTags::Capability::Move;
+		const FGameplayTag Charge = WSFTags::Capability::Charge;
+		using EChange = EWSFCapabilityChange;
+		TestTrue(TEXT("个人不能撤销整队授予"), Sim.ChangeCapability(Id, INDEX_NONE, Charge, EChange::Grant)
+			&& !Sim.ChangeCapability(Id, 0, Charge, EChange::Revoke)
+			&& Sim.ChangeCapability(Id, INDEX_NONE, Charge, EChange::Revoke));
+		TestTrue(TEXT("个人不能提前解除整队禁行"), Sim.ChangeCapability(Id, INDEX_NONE, Move, EChange::Disable)
+			&& !Sim.ChangeCapability(Id, 0, Move, EChange::Enable)
+			&& Sim.ChangeCapability(Id, 0, Move, EChange::Disable)
+			&& Sim.ChangeCapability(Id, INDEX_NONE, Move, EChange::Enable) && !Sim.IsCapabilityEnabled(Id, 0, Move));
+		const float Start = Sim.GetUnits().Pos2D[0].X;
+		TestTrue(TEXT("鸣金命令生效"), Sim.IssueMacroCommand(FWSFFactionId(1), EWSFMacroCommandType::SoundRetreat, true));
+		Scene.Step(24);
+		TestEqual(TEXT("禁行期间不主动撤退"), Sim.GetUnits().Pos2D[0].X, Start);
+		TestTrue(TEXT("个人来源配对解除"), Sim.ChangeCapability(Id, 0, Move, EChange::Enable));
+		Scene.Step(24);
+		TestTrue(TEXT("恢复后继续撤离"), Sim.GetUnits().Pos2D[0].X < Start - 50);
+		return true;
+	}
+
+	/** 同一单骑从负 X 方向来袭，防守者来不及转身。反制必须按实际朝向判断。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBraceDirection, "WarSim.M2.Battle.Tactics.BraceDirection", Flags)
+
+	bool FBraceDirection::RunTest(const FString&)
+	{
+		for (const int32 Yaw : { 0, 180 })
+		{
+			FScene Scene;
+			Scene.Context.ParticipatingSquads[0].InitialSoldierCount = 1;
+			Scene.Context.ParticipatingSquads[1].DeployOffset2D = FVector2f(-400, 0);
+			Scene.Context.ParticipatingSquads[1].InitialFacingYaw = Yaw;
+			Scene.Behavior->SetupAssault();
+			Scene.Troop.bIsMountedCavalry = true;
+			Scene.Troop.CollisionRadius = 72;
+			Scene.Troop.MoveSpeed = 580;
+			Scene.Troop.UnitMass = 390;
+			Scene.Troop.MaxHealth = Scene.Enemy.MaxHealth = 3000;
+			Scene.Enemy.MaxAngularSpeed = 1;
+			Scene.Enemy.BracingMassMultiplier = 5;
+			Scene.Enemy.UnitMass = 190;
+			Scene.Enemy.MoveSpeed = 0;
+			Scene.Enemy.TroopCategoryTag = WSFTags::Troop::Spear;
+			auto* Guard = NewObject<UWSFBehaviorProfile>();
+			Guard->SetupEscort();
+			auto* Counter = NewObject<UWSFTactic>();
+			Counter->Name = TEXT("迎击");
+			Counter->RequiredCapabilities.AddTag(WSFTags::Capability::Brace);
+			Counter->Enter.All.AddDefaulted_GetRef().Fact = EWSFTacticFact::Incoming;
+			Counter->MinimumFrames = 18;
+			auto& Stage = Counter->Stages.AddDefaulted_GetRef();
+			Stage.Name = TEXT("防守");
+			auto& Rule = Stage.Rules.AddDefaulted_GetRef();
+			Rule.Name = TEXT("架枪");
+			Rule.Move = EWSFBehaviorMove::Hold;
+			Rule.Attack = EWSFBehaviorAttack::Brace;
+			Rule.bFaceTarget = true;
+			Rule.Enter.All.AddDefaulted_GetRef().Test = EWSFBehaviorTest::Target;
+			Guard->Tactics.Add(Counter);
+			Scene.Enemy.BehaviorProfile = Guard;
+			auto* Other = NewObject<UWSFGroupDefinition>();
+			Other->LeaderSquadNumber = 2;
+			Other->Squads.Add({ 2, FVector2D::ZeroVector, Scene.Layout });
+			FString Error;
+			if (!Scene.Start() || !Scene.Configure() || !Scene.Sim.ConfigureGroup(*Other, Error) || !Scene.Sim.StartCombat())
+			{
+				return false;
+			}
+			const auto& Units = Scene.Sim.GetUnits();
+			bool bBraced = false;
+			bool bCountered = false;
+			for (int32 Tick = 0; Tick < 80; ++Tick)
+			{
+				Scene.Step(1);
+				FWSFTacticalStatus Status;
+				Scene.Sim.GetTacticalStatus(FWSFSquadId(2), 0, Status);
+				bBraced |= Status.ExecutedAttack == EWSFBehaviorAttack::Brace;
+				bCountered |= Units.StaggerTimer[0] > 0;
+			}
+			TestTrue(TEXT("两个方向确实都架枪"), bBraced);
+			TestEqual(TEXT("只有正面能够反制"), bCountered, Yaw == 180);
+		}
+		return true;
+	}
+
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FChargeContact, "WarSim.M2.Battle.Tactics.ChargeContact", Flags)
 
 	bool FChargeContact::RunTest(const FString&)

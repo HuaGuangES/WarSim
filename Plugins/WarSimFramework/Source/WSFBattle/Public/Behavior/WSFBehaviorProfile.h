@@ -75,6 +75,7 @@ struct WSFBATTLE_API FWSFBehaviorContext
 	bool bInContact = false;
 	bool bSquadInContact = false;
 	bool bIncoming = false;
+	bool bAvoiding = false;
 	int32 StrategyIndex = INDEX_NONE;
 	int32 StageIndex = INDEX_NONE;
 	float HealthRatio = 1.0f;
@@ -174,7 +175,10 @@ enum class EWSFBehaviorTest : uint8
 	Supporting,
 	InContact,
 	SquadInContact,
-	IncomingCharge
+	IncomingCharge,
+
+	/** 已进入危险距离且尚未脱离安全边界。 */
+	Avoiding
 };
 
 /** 条件按精确标签或固定阈值比较。反选仅翻转有效查询，未注册的项目条件不能靠反选变成真。 */
@@ -261,6 +265,35 @@ struct WSFBATTLE_API FWSFBehaviorRule
 	TArray<FGameplayTag> CustomActions;
 };
 
+/** 战斗中相对个人槽位的活动半径，单位厘米。全零沿用既有行为，由兵种选择是否启用。 */
+USTRUCT(BlueprintType)
+struct WSFBATTLE_API FWSFCombatDiscipline
+{
+	GENERATED_BODY()
+
+	/** 内圈内不干预自主移动，超过后逐渐削减向外速度。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Discipline")
+	float FreeRadius = 0.0f;
+
+	/** 外圈限制自主追击和退避，不裁剪冲量、碰撞与军令。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Discipline")
+	float Limit = 0.0f;
+
+	/** 回到此距离才解除归队锁定。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Discipline")
+	float ReleaseRadius = 0.0f;
+
+	/** 受压比例达到此值时允许阵心后移。零关闭整体后撤。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Discipline")
+	float RetreatRatio = 0.0f;
+
+	/** 同一道军令下累计后撤距离上限，防止切换策略重置额度。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Discipline")
+	float RetreatDistance = 0.0f;
+
+	bool Validate(FString& OutError) const;
+};
+
 /** 同一资产可供多个兵种共用。没有可执行的规则时只保留军令，禁止擅自发起攻击。 */
 UCLASS(BlueprintType)
 class WSFBATTLE_API UWSFBehaviorProfile : public UWSFTroopBehaviorAsset
@@ -271,12 +304,24 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Behavior")
 	FText DisplayName;
 
+	/** 基础纪律也适用于未绑定策略的军团。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Behavior")
+	FWSFCombatDiscipline Discipline;
+
 	/** 兵种绑定时须全部具备的基础能力。可选的架枪、举盾等动作按单条规则检查，运行时失去授权可降级。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Behavior")
 	FGameplayTagContainer RequiredCapabilities;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Behavior", meta = (TitleProperty = "Name"))
 	TArray<FWSFBehaviorRule> Rules;
+
+	/** 以圆心距离判断个人退避，单位厘米。零表示不启用距离预警。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Behavior", meta = (ClampMin = "0"))
+	float AvoidDistance = 0.0f;
+
+	/** 已退避者拉开至此距离才解除警戒，避免贴着进入边界来回掉头。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Behavior", meta = (ClampMin = "0"))
+	float SafeDistance = 0.0f;
 
 	/** 留空沿用单兵决策。多个兵种可以复用同一策略，军团之间不共享运行状态。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Behavior")

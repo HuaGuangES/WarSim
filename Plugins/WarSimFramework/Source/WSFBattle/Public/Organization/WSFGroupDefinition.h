@@ -249,6 +249,23 @@ struct WSFBATTLE_API FWSFTacticalStatus
 	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
 	float SlotDistance = 0.0f;
 
+	/** 战斗阵心和实际生效的活动范围。外圈为零表示军令接管或未启用。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
+	FVector2D CombatAnchor = FVector2D::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
+	FWSFCombatDiscipline Discipline;
+
+	/** 区分个人受限、归队锁定和军团整体后撤。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
+	bool bLimited = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
+	bool bRegrouping = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
+	bool bFallingBack = false;
+
 	/** 当前攻击冷却剩余秒数，不从动作动画推断是否已经出手。 */
 	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
 	float AttackCooldown = 0.0f;

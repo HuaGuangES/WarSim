@@ -197,6 +197,237 @@ namespace WSFMarchTests
 		return true;
 	}
 
+	/** 按暂停现场的七道军令逐步复演。检查个人安全距离、掩护射击与队伍策略，不依赖渲染帧率。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArcherEscape, "WarSim.M3.Formation.ArcherEscape",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+	bool FArcherEscape::RunTest(const FString&)
+	{
+		FTestScene Lab;
+		if (!Lab.Initialize(false, TEXT("WSF.FormationComparison")))
+		{
+			return false;
+		}
+		auto& Scene = *Lab.Scene;
+		const auto Id = Scene.GetSquadByNumber(2);
+		struct FOrder
+		{
+			int32 Frame;
+			FVector2D Goal;
+		};
+		const FOrder Orders[] = {
+			{ 66, {-2400, -400} }, { 165, {3300, -100} }, { 185, {3600, -100} }, { 798, {3900, -100} },
+			{ 826, {4100, -100} }, { 896, {4300, 0} }, { 972, {4700, -100} }
+		};
+		int32 Next = 0;
+		int32 Escapes = 0;
+		int32 Reversals = 0;
+		int32 Cover = 0;
+		bool bAvoiding = false;
+		bool bSplit = false;
+		FName Previous[15] = {};
+		for (int32 Frame = 0; Frame <= 2501; ++Frame)
+		{
+			if (Next < UE_ARRAY_COUNT(Orders) && Orders[Next].Frame == Frame)
+			{
+				if (!Scene.RequestNearbyMarch(Id, Orders[Next++].Goal))
+				{
+					return false;
+				}
+			}
+			if (Frame == 1208 && !Scene.BeginCombat())
+			{
+				return false;
+			}
+			if (Frame >= 1208)
+			{
+				FWSFTacticStatus Status;
+				if (!Scene.GetSquadTactic(Id, Status))
+				{
+					return false;
+				}
+				const bool bEscape = Status.Strategy == TEXT("近敌退避");
+				Escapes += bEscape && !bAvoiding;
+				bAvoiding = bEscape;
+				int32 Withdrawing = 0;
+				for (int32 I = 0; I < 15; ++I)
+				{
+					FWSFTacticalStatus Unit;
+					if (!Scene.GetTacticalStatus(Id, I, Unit) || !Unit.bAlive)
+					{
+						continue;
+					}
+					Withdrawing += Unit.Move == EWSFBehaviorMove::Withdraw;
+					Cover += bEscape && Unit.Rule == TEXT("原地掩护") && Unit.ExecutedAttack == EWSFBehaviorAttack::Ranged;
+					Reversals += Previous[I] == TEXT("后撤避敌") && Unit.Move == EWSFBehaviorMove::Slot;
+					Previous[I] = Unit.Rule;
+				}
+				bSplit |= Withdrawing > 0 && Withdrawing < Status.Facts.Alive;
+			}
+			if (Frame < 2501 && !Scene.StepOnce())
+			{
+				return false;
+			}
+		}
+		AddInfo(FString::Printf(TEXT("弓手复演 | 退避 %d 次 | 直接折返 %d 次 | 掩护射击 %d 次"), Escapes, Reversals, Cover));
+		TestTrue(TEXT("局部退避时其他成员仍能实际出手"), bSplit && Cover > 0);
+		TestTrue(TEXT("不再周期性全队起退或反复向敌归阵"), Escapes == 1 && Reversals == 0);
+		return true;
+	}
+
+	/** 复演连续改令后队伍被拉到战场两端的记录。测量最远成员间距，不能用平均误差掩盖落单者。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDiscipline, "WarSim.M3.Formation.Discipline",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+	bool FDiscipline::RunTest(const FString&)
+	{
+		FTestScene Lab;
+		if (!Lab.Initialize(false, TEXT("WSF.FormationComparison")))
+		{
+			return false;
+		}
+		auto& Scene = *Lab.Scene;
+		const auto Id = Scene.GetSquadByNumber(2);
+		const auto& Sim = Lab.Sim();
+		const auto& Units = Sim.GetUnits();
+		struct FOrder
+		{
+			int32 Frame;
+			FVector2D Goal;
+		};
+		const FOrder Orders[] = {
+			{ 65, {-2400, -100} }, { 98, {400, 500} }, { 156, {1800, 1200} }, { 227, {3600, 100} },
+			{ 241, {2800, 100} }, { 1825, {1500, -2700} }, { 2339, {-500, -2500} }, { 2375, {-500, -2500} },
+			{ 2418, {-600, -2100} }, { 2480, {1000, -2800} }
+		};
+		int32 Next = 0;
+		float Spread[2] = {};
+		bool bRetreated = false;
+		bool bLimited = false;
+		bool bOrdered = false;
+		int32 Shots = 0;
+		int32 IdleDrift = 0;
+		for (int32 Frame = 0; Frame <= 8527; ++Frame)
+		{
+			if (Next < UE_ARRAY_COUNT(Orders) && Orders[Next].Frame == Frame)
+			{
+				const auto Goal = Orders[Next++].Goal;
+				const bool bAccepted = Frame == 2418
+					? Scene.RequestFacingMarch({ Id }, Goal, FVector2D(-55.079, 76.009))
+					: Scene.RequestNearbyMarch(Id, Goal);
+				if (!bAccepted)
+				{
+					return false;
+				}
+			}
+			if (Frame == 124 && !Scene.BeginCombat())
+			{
+				return false;
+			}
+			if (Frame >= 124)
+			{
+				for (int32 Team = 0; Team < 2; ++Team)
+				{
+					const auto& Squad = Sim.GetSquads()[Team ? 3 : 1];
+					for (int32 I = 0; I < Squad.MemberUnitIndices.Num(); ++I)
+					{
+						const int32 Unit = Squad.MemberUnitIndices[I];
+						if (!Units.bAlive[Unit])
+						{
+							continue;
+						}
+						FWSFTacticalStatus Status;
+						if (!Scene.GetTacticalStatus(Squad.SquadId, I, Status))
+						{
+							return false;
+						}
+						Shots += Status.ExecutedAttack == EWSFBehaviorAttack::Ranged;
+						bRetreated |= Status.bFallingBack;
+						bLimited |= Status.bLimited;
+						// 最后一次改令已使弓手离开索敌范围。无目标者不能再随默认推进方向反复离阵。
+						IdleDrift += Team == 1 && Frame > 4000 && Status.TargetUnit == INDEX_NONE
+							&& Status.bMoving && Status.ExecutedMove == EWSFBehaviorMove::Default;
+						if (Status.bMarchOrdered)
+						{
+							bOrdered |= Frame > 1825 && Team == 0 && Status.Discipline.Limit == 0;
+							continue;
+						}
+						for (int32 J = 0; J < I; ++J)
+						{
+							const int32 Other = Squad.MemberUnitIndices[J];
+							if (Units.bAlive[Other])
+							{
+								Spread[Team] = FMath::Max(Spread[Team],
+									FVector2f::DistSquared(Units.Pos2D[Unit], Units.Pos2D[Other]));
+							}
+						}
+					}
+				}
+			}
+			if (Frame == 8527 || Sim.GetPhase() == EWSFBattlePhase::Settlement)
+			{
+				break;
+			}
+			if (!Scene.StepOnce())
+			{
+				return false;
+			}
+		}
+		AddInfo(FString::Printf(TEXT("纪律复演 | 弓手 %.1f | 对手 %.1f | 射击 %d"),
+			FMath::Sqrt(Spread[0]), FMath::Sqrt(Spread[1]), Shots));
+		TestTrue(TEXT("受压会整体后撤，离阵受限时仍能射击"), bRetreated && bLimited && Shots > 0);
+		TestEqual(TEXT("解围后不再恢复默认追赶"), IdleDrift, 0);
+		TestTrue(TEXT("新军令接管移动"), bOrdered && Next == UE_ARRAY_COUNT(Orders));
+		TestTrue(TEXT("弓手与无领袖对手均未横跨战场"), Spread[0] < 2500.0f * 2500 && Spread[1] < 2600.0f * 2600);
+		return true;
+	}
+
+	/** 只有发现目标时不应开启射击窗口。禁用跟随后仍能按独立军令行进。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMarchPermissions, "WarSim.M3.Formation.MarchPermissions",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+	bool FMarchPermissions::RunTest(const FString&)
+	{
+		FTestScene Lab;
+		if (!Lab.Initialize(false, TEXT("WSF.FormationComparison")))
+		{
+			return false;
+		}
+		auto& Scene = *Lab.Scene;
+		const auto Id = Scene.GetSquadByNumber(2);
+		const auto Horse = Scene.GetSquadByNumber(3);
+		if (!Scene.RequestFacingMarch({ Id }, FVector2D(3100, 0), FVector2D(1, 0)))
+		{
+			return false;
+		}
+		for (int32 I = 0; I < 1800 && Scene.GetMarchProgress(Id).Status != EWSFMarchStatus::Arrived; ++I)
+		{
+			Scene.StepOnce();
+		}
+		if (!Scene.BeginCombat() || !Scene.ChangeCapability(Horse, INDEX_NONE, WSFTags::Capability::Follow,
+			EWSFCapabilityChange::Disable) || !Scene.RequestMarch(Horse, FVector2D(-2100, 2050)))
+		{
+			return false;
+		}
+		bool bFound = false;
+		bool bMoved = false;
+		for (int32 I = 0; I < 120 && Scene.StepOnce(); ++I)
+		{
+			FWSFTacticStatus Team;
+			FWSFTacticalStatus Member;
+			Scene.GetSquadTactic(Id, Team);
+			Scene.GetTacticalStatus(Horse, 1, Member);
+			bFound |= Team.Facts.Targets > 0;
+			bMoved |= Member.bMoving;
+			if (Team.Stage != TEXT("待射") || Team.Facts.Shooters || Member.ExecutedMove == EWSFBehaviorMove::Slot)
+			{
+				AddError(TEXT("全员超距却启动齐射，或禁用跟随后仍主动入槽"));
+				return false;
+			}
+		}
+		return bFound && bMoved;
+	}
+
 	/** 不调用伤害接口。先交给齐射阶段开火，再以正常行军把近战对手送到弓手身边。 */
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVolley, "WarSim.M3.Formation.Volley",
 		EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
@@ -243,6 +474,12 @@ namespace WSFMarchTests
 		bool bReady = false;
 		for (int32 I = 0; I < 90 && Scene.StepOnce(); ++I)
 		{
+			// 另一支军团持续刷新不能推迟本队放箭时钟。
+			if (!Scene.ChangeCapability(Riders, 0, WSFTags::Capability::Charge,
+				I % 2 ? EWSFCapabilityChange::Enable : EWSFCapabilityChange::Disable))
+			{
+				return false;
+			}
 			Scene.GetSquadTactic(Archers, State);
 			if (!bVolley && !Lab.Sim().GetProjectiles().IsEmpty())
 			{
@@ -283,13 +520,13 @@ namespace WSFMarchTests
 			return false;
 		}
 		int32 FirstHit = INDEX_NONE;
-		for (int32 Trial = 0; Trial < 4; ++Trial)
+		for (int32 Trial = 0; Trial < 5; ++Trial)
 		{
 			if (Trial == 2 && !Scene.SetSquadTroop(Scene.GetSquadByNumber(1), TEXT("Infantry")))
 			{
 				return false;
 			}
-			if (Trial % 2 && !Scene.RestartScenario(Scene.Options))
+			if ((Trial % 2 || Trial == 4) && !Scene.RestartScenario(Scene.Options))
 			{
 				return false;
 			}
@@ -319,6 +556,39 @@ namespace WSFMarchTests
 			const auto& Units = Sim.GetUnits();
 			TestFalse(TEXT("指定来袭接管对手指挥"), Sim.AreOpponentOrdersEnabled());
 			const auto& Line = Sim.GetSquads()[0];
+			// 前四轮保留同一部署的时间对照。第五轮在互援中收回个人转向能力，再下达驻守。
+			if (Trial == 4)
+			{
+				int32 Reassigned = INDEX_NONE;
+				for (int32 Step = 0; Step < 300 && Reassigned == INDEX_NONE && Scene.StepOnce(); ++Step)
+				{
+					FWSFTacticStatus Team;
+					Scene.GetSquadTactic(Guard, Team);
+					if (Team.SupportCount != 3)
+					{
+						continue;
+					}
+					for (int32 I = 0; I < Line.MemberUnitIndices.Num(); ++I)
+					{
+						FWSFTacticalStatus Unit;
+						if (Scene.GetTacticalStatus(Guard, I, Unit) && Unit.bSupporting)
+						{
+							Reassigned = I;
+							break;
+						}
+					}
+				}
+				FWSFTacticalStatus Unit;
+				FWSFTacticStatus Team;
+				TestTrue(TEXT("不能转向的支援者当场让出名额，其他队员替补"), Reassigned != INDEX_NONE
+					&& Scene.ChangeCapability(Guard, Reassigned, WSFTags::Capability::Turn, EWSFCapabilityChange::Disable)
+					&& Scene.GetTacticalStatus(Guard, Reassigned, Unit) && !Unit.bSupporting
+					&& Scene.GetSquadTactic(Guard, Team) && Team.SupportCount == 3);
+				TestTrue(TEXT("驻守时停止离阵派员"), Scene.IssueCommand(Line.FactionId, EWSFMacroCommandType::HoldAndBrace)
+					&& Scene.StepOnce() && Scene.GetSquadTactic(Guard, Team) && Team.SupportCount == 0
+					&& Team.Strategy == TEXT("阵线防御"));
+				continue;
+			}
 			const auto& Horse = Sim.GetSquads()[3];
 			const auto Front = [&]()
 			{

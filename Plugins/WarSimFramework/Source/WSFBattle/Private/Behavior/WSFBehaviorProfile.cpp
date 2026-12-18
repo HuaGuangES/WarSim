@@ -15,7 +15,7 @@ namespace WSFBehaviorInternal
 	static bool IsValidCondition(const FWSFBehaviorCondition& Condition)
 	{
 		const auto Test = Condition.Test;
-		if (Test > EWSFBehaviorTest::IncomingCharge || !FMath::IsFinite(Condition.Threshold))
+		if (Test > EWSFBehaviorTest::Avoiding || !FMath::IsFinite(Condition.Threshold))
 		{
 			return false;
 		}
@@ -98,8 +98,31 @@ bool UWSFBehaviorProfile::ValidateRules(const TArray<FWSFBehaviorRule>& Entries,
 	return true;
 }
 
+bool FWSFCombatDiscipline::Validate(FString& OutError) const
+{
+	const bool bOff = Limit == 0 && FreeRadius == 0 && ReleaseRadius == 0;
+	const bool bRadii = FMath::IsFinite(Limit) && Limit > FreeRadius && FreeRadius > ReleaseRadius && ReleaseRadius >= 0;
+	const bool bRetreat = RetreatRatio > 0 && RetreatRatio <= 1 && FMath::IsFinite(RetreatDistance) && RetreatDistance > 0;
+	if ((!bOff && !bRadii) || ((RetreatRatio != 0 || RetreatDistance != 0) && (!bRetreat || bOff)))
+	{
+		OutError = TEXT("纪律半径须满足外圈 > 自由圈 > 解除圈 ≥ 0，整体后撤需同时指定比例和距离");
+		return false;
+	}
+	return true;
+}
+
 bool UWSFBehaviorProfile::Validate(FString& OutError) const
 {
+	if (!Discipline.Validate(OutError))
+	{
+		return false;
+	}
+	if (!FMath::IsFinite(AvoidDistance) || !FMath::IsFinite(SafeDistance) || AvoidDistance < 0.0f
+		|| (AvoidDistance == 0.0f ? SafeDistance != 0.0f : SafeDistance <= AvoidDistance))
+	{
+		OutError = TEXT("启用个人退避时，安全距离必须大于进入距离");
+		return false;
+	}
 	if (Rules.IsEmpty())
 	{
 		OutError = TEXT("行为模式没有可供选择的规则");
@@ -125,6 +148,11 @@ bool UWSFBehaviorProfile::Validate(FString& OutError) const
 		if (!Choice || Strategies.Contains(Choice->Name))
 		{
 			OutError = TEXT("行为模式中存在未指定或重名的策略");
+			return false;
+		}
+		if (Choice->Discipline.Limit > 0 && Discipline.Limit == 0)
+		{
+			OutError = TEXT("覆盖策略纪律前须先配置行为模式的基础纪律");
 			return false;
 		}
 		if (!Choice->Validate(OutError))
@@ -197,6 +225,24 @@ bool UWSFBehaviorProfile::ValidateForTroop(const FWSFTroopTableRow& Row, FString
 		}
 		for (const auto& Step : Choice->Stages)
 		{
+			// 支援名额只授予能执行任务的成员。先检查兵种上限，战局内再逐人扣除临时禁用。
+			if (Step.SupportLimit > 0)
+			{
+				if (!Granted(WSFTags::Capability::Move) || !Granted(WSFTags::Capability::Target)
+					|| (Step.SupportCapabilities.IsEmpty() && (bRanged || !Granted(WSFTags::Capability::Melee))))
+				{
+					OutError = FString::Printf(TEXT("阶段 %s 缺少支援所需的基础能力"), *Step.Name.ToString());
+					return false;
+				}
+				for (const FGameplayTag& Tag : Step.SupportCapabilities)
+				{
+					if (!Compatible(Tag) || !Granted(Tag))
+					{
+						OutError = FString::Printf(TEXT("阶段 %s 的支援任务要求兵种具备 %s"), *Step.Name.ToString(), *Tag.ToString());
+						return false;
+					}
+				}
+			}
 			if (!Step.Rules.ContainsByPredicate([&](const auto& Rule)
 				{ return !Rule.CustomActions.IsEmpty() || TryCompose(Rule, Context, Capabilities, Intent); }))
 			{
@@ -227,6 +273,7 @@ bool UWSFBehaviorProfile::Matches(const FWSFBehaviorFilter& Filter, const FWSFBe
 		bool bResult;
 		switch (Condition.Test)
 		{
+		case EWSFBehaviorTest::Avoiding:        bResult = Context.bAvoiding; break;
 		case EWSFBehaviorTest::Supporting:       bResult = Context.bSupporting; break;
 		case EWSFBehaviorTest::InContact:        bResult = Context.bInContact; break;
 		case EWSFBehaviorTest::SquadInContact:   bResult = Context.bSquadInContact; break;
@@ -490,6 +537,8 @@ namespace WSFBehaviorInternal
 			Profile.DisplayName = FText::FromString(Title);
 			Profile.RequiredCapabilities.Reset();
 			Profile.Tactics.Reset();
+			Profile.AvoidDistance = Profile.SafeDistance = 0.0f;
+			Profile.Discipline = {};
 			Rules.Reset();
 			Add(TEXT("溃退"), 1000, { Check(ETest::Routing) }, EMove::Default);
 			Add(TEXT("重新集结"), 950, { Check(ETest::LeaderSeparated), Not(ETest::LeaderSelf) }, EMove::Slot);

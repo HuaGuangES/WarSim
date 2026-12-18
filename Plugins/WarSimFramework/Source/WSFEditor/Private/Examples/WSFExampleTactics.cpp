@@ -76,6 +76,7 @@ namespace WSFExamples
 			Rule(Watch, TEXT("守位还击"), { ETest::InRange }, EMove::Hold, EAttack::Melee, true);
 			Hold(Watch);
 
+			Support.bRequiresMovement = true;
 			Support.Name = TEXT("局部互援");
 			Support.Priority = 40;
 			Support.MinimumFrames = 12;
@@ -83,6 +84,8 @@ namespace WSFExamples
 			Support.RequiredCapabilities.AddTag(WSFTags::Capability::Melee);
 			auto& Assist = Stage(Support, TEXT("补防"));
 			Assist.SupportLimit = 3;
+			Assist.SupportCapabilities.AddTag(WSFTags::Capability::Melee);
+			Assist.SupportCapabilities.AddTag(WSFTags::Capability::Turn);
 			Rule(Assist, TEXT("接战还击"), { ETest::InRange }, EMove::Hold, EAttack::Melee, true);
 			Rule(Assist, TEXT("邻近增援"), { ETest::Supporting }, EMove::Approach, EAttack::Melee, true);
 			Rule(Assist, TEXT("迎敌自卫"), { ETest::InContact }, EMove::Approach, EAttack::Melee, true);
@@ -95,19 +98,21 @@ namespace WSFExamples
 			Counter.RequiredCapabilities.AddTag(WSFTags::Capability::Brace);
 			Counter.Enter.All = { AtLeast(EFact::Incoming) };
 			auto& Brace = Stage(Counter, TEXT("架枪"));
-			Rule(Brace, TEXT("正面架枪"), { ETest::Target }, EMove::Hold, EAttack::Brace, true);
+			Rule(Brace, TEXT("正面架枪"), { ETest::IncomingCharge }, EMove::Hold, EAttack::Brace, true);
 			Rule(Brace, TEXT("原地还击"), { ETest::InRange }, EMove::Hold, EAttack::Melee, true);
 			Hold(Brace);
 		}
 
 		static void Assault(UWSFTactic& Wave, UWSFTactic& Melee)
 		{
+			Melee.bRequiresMovement = true;
 			Melee.Name = TEXT("近战突击");
 			Melee.RequiredCapabilities.AddTag(WSFTags::Capability::Melee);
 			auto& Advance = Stage(Melee, TEXT("接近"));
 			Rule(Advance, TEXT("近身突击"), { ETest::Target }, EMove::Approach, EAttack::Melee, true);
 			Hold(Advance);
 
+			Wave.bRequiresMovement = true;
 			Wave.Name = TEXT("冲击脱离");
 			Wave.Priority = 50;
 			Wave.RequiredCapabilities.AddTag(WSFTags::Capability::Charge);
@@ -141,23 +146,27 @@ namespace WSFExamples
 			auto& Prepare = Stage(Salvo, TEXT("待射"));
 			Rule(Prepare, TEXT("瞄准等待"), { ETest::Target }, EMove::Hold, EAttack::None, true);
 			Hold(Prepare);
-			Next(Prepare, TEXT("放箭"), 6, { AtLeast(EFact::Targets), AtLeast(EFact::ReadyRatio, 0.8f) });
-			Next(Prepare, TEXT("放箭"), 45, { AtLeast(EFact::Targets) });
+			Next(Prepare, TEXT("放箭"), 6, { AtLeast(EFact::Shooters), AtLeast(EFact::ReadyRatio, 0.8f) });
+			Next(Prepare, TEXT("放箭"), 45, { AtLeast(EFact::Shooters) });
 			auto& Volley = Stage(Salvo, TEXT("放箭"));
 			Rule(Volley, TEXT("依阵射击"), { ETest::InRange }, EMove::Hold, EAttack::Ranged, true);
 			Rule(Volley, TEXT("转向目标"), { ETest::Target }, EMove::Hold, EAttack::None, true);
 			Hold(Volley);
 			Next(Volley, TEXT("待射"), 12);
 
+			Escape.bRequiresMovement = true;
 			Escape.Name = TEXT("近敌退避");
 			Escape.Priority = 60;
 			Escape.MinimumFrames = 21;
-			Escape.Enter.Any = { AtLeast(EFact::Incoming), AtLeast(EFact::Contacts) };
+			Escape.Enter.All = { AtLeast(EFact::Avoiding) };
 			Escape.RequiredCapabilities.AddTag(WSFTags::Capability::Ranged);
 			auto& Step = Stage(Escape, TEXT("自保"));
 			Rule(Step, TEXT("背水还击"), { ETest::RetreatBlocked, ETest::InRange }, EMove::Hold, EAttack::Ranged, true);
-			Rule(Step, TEXT("后撤避敌"), { ETest::Target }, EMove::Withdraw);
-			Hold(Step);
+			// 只有受威胁者退到安全距离。其他人保持射击位置，不因失去目标而向危险阵心折返。
+			Rule(Step, TEXT("后撤避敌"), { ETest::Avoiding }, EMove::Withdraw);
+			Rule(Step, TEXT("原地掩护"), { ETest::InRange }, EMove::Hold, EAttack::Ranged, true);
+			Rule(Step, TEXT("警戒瞄准"), { ETest::Target }, EMove::Hold, EAttack::None, true);
+			Rule(Step, TEXT("等待脱险"), {}, EMove::Hold);
 		}
 	}
 
@@ -180,6 +189,22 @@ namespace WSFExamples
 		Tactics::Defense(*Line, *Support, *Counter);
 		Tactics::Assault(*Wave, *Melee);
 		Tactics::Fire(*Salvo, *Escape);
+		// 以槽位为圆心配置自由、限制和解除距离。骑兵保留完整助跑和脱离空间。
+		const auto SetRange = [](UWSFTactic& Strategy, float Free, float Limit, float Release)
+		{
+			Strategy.Discipline.FreeRadius = Free;
+			Strategy.Discipline.Limit = Limit;
+			Strategy.Discipline.ReleaseRadius = Release;
+		};
+		SetRange(*Line, 150, 300, 100);
+		SetRange(*Support, 300, 600, 200);
+		SetRange(*Counter, 100, 250, 80);
+		SetRange(*Melee, 500, 1000, 300);
+		SetRange(*Salvo, 150, 300, 100);
+		SetRange(*Escape, 300, 600, 200);
+		SetRange(*Wave, 800, 1600, 500);
+		Escape->Discipline.RetreatRatio = 0.33f;
+		Escape->Discipline.RetreatDistance = 600.0f;
 		for (auto* Item : { Line, Support, Counter, Wave, Melee, Salvo, Escape })
 		{
 			if (!Save(Item))
@@ -198,7 +223,7 @@ namespace WSFExamples
 				return false;
 			}
 			auto Row = *Original;
-			if (Name != TEXT("WoodenDummy"))
+			// 无领袖的对照兵种也使用独立模式，不修改原表共享的护卫资产。
 			{
 				auto* Profile = Create<UWSFBehaviorProfile>(Root + TEXT("DA_Command_") + Name.ToString());
 				if (!Profile)
@@ -213,6 +238,8 @@ namespace WSFExamples
 				else if (Name == TEXT("Archer"))
 				{
 					Profile->SetupRanged();
+					Profile->AvoidDistance = 300.0f;
+					Profile->SafeDistance = 700.0f;
 					Profile->Tactics = { Salvo, Escape };
 				}
 				else
@@ -223,6 +250,15 @@ namespace WSFExamples
 					{
 						Profile->Tactics.Add(Counter);
 					}
+				}
+				if (Name == TEXT("WoodenDummy"))
+				{
+					Profile->Tactics.Reset();
+					Profile->Discipline = Melee->Discipline;
+				}
+				else
+				{
+					Profile->Discipline = Profile->Tactics[0]->Discipline;
 				}
 				FString Reason;
 				if (!Profile->ValidateForTroop(Row, Reason))

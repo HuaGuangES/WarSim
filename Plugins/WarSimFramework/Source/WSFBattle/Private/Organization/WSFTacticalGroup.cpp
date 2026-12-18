@@ -463,6 +463,11 @@ bool FWSFBattleSimulation::ChangeCapability(FWSFSquadId Id, int32 Member, FGamep
 
 	// 全队指令同时更新共享授权和已有的个人副本。新兵继承全队状态，个人临时修饰不传给后来者。
 	auto& Shared = Squads[Index].BaseCapabilities;
+	if (Member != INDEX_NONE && (Change == EWSFCapabilityChange::Enable || Change == EWSFCapabilityChange::Revoke)
+		&& !UnitCapabilities(Members[Member]).CanRemovePersonal(Shared, Capability, Change == EWSFCapabilityChange::Revoke))
+	{
+		return false;
+	}
 	auto PendingShared = Shared;
 	if (Member == INDEX_NONE && !Apply(PendingShared))
 	{
@@ -544,6 +549,14 @@ bool FWSFBattleSimulation::GetTacticalStatus(FWSFSquadId Id, int32 Member, FWSFT
 	if (Out.bAlive)
 	{
 		Out.Slot = FVector2D(State.Slot);
+		Out.Discipline = State.Discipline;
+		Out.bLimited = State.bLimited;
+		Out.bRegrouping = State.bRegrouping;
+		Out.bFallingBack = State.bFallingBack;
+		if (State.Discipline.Limit > 0)
+		{
+			Out.CombatAnchor = FVector2D(FindGroupMember(Id)->CombatAnchor);
+		}
 		Out.SlotFacingDegrees = FMath::RadiansToDegrees(State.SlotFacing);
 		Out.FacingDegrees = FMath::RadiansToDegrees(Units.FacingRad[Unit]);
 		Out.AngularSpeedDegrees = FMath::RadiansToDegrees(Units.AngularVelocity[Unit]);
