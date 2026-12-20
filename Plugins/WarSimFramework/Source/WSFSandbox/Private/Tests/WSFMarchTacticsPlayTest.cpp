@@ -161,6 +161,279 @@ namespace WSFMarchTests
 		return true;
 	}
 
+	/** 由实际战斗面板发令，固定逻辑步切到接战现场后再等待视口绘制。
+	 * 缩放、观察成员和截图均在暂停时进行，防止不同帧率下错过只有一帧的发射结果。
+	 */
+	class FPlayFormationCommand final : public IAutomationLatentCommand
+	{
+	public:
+		explicit FPlayFormationCommand(FAutomationTestBase& InTest) : Test(InTest) {}
+
+		virtual bool Update() override
+		{
+			using WSFMarchSandbox::EAction;
+			using WSFMarchSandbox::FTacticalView;
+			auto* World = AutomationCommon::GetAnyGameWorld();
+			auto* Player = World ? Cast<AWSFMarchSandboxController>(World->GetFirstPlayerController()) : nullptr;
+			auto* Scene = Player ? Player->GetScenario() : nullptr;
+			auto* HUD = Player ? Cast<AWSFMarchSandboxHUD>(Player->GetHUD()) : nullptr;
+			if (!Scene || !Scene->IsReady() || !HUD || !Player->HasMultipleSquads())
+			{
+				Test.AddError(TEXT("未进入多军团交互场景"));
+				return true;
+			}
+			auto* Battle = Scene->GetBattle();
+			const auto Tick = [&]() { return Battle->GetStepAccumulator().CurrentTickIndex; };
+			const auto Click = [&](EAction Action)
+			{
+				const FName Name(*FString::FromInt(1 + static_cast<int32>(Action)));
+				if (!HUD->GetHitBoxWithName(Name))
+				{
+					Test.AddError(FString::Printf(TEXT("战斗面板缺少按钮 %s"), *Name.ToString()));
+					return false;
+				}
+				HUD->NotifyHitBoxClick(Name);
+				return true;
+			};
+			const auto Capture = [&](const TCHAR* Name)
+			{
+				const FTacticalView View(*Scene, Player->GetObservedMember(), Player->GetFocusSquad());
+				Test.TestTrue(TEXT("停帧观察有条件与执行结果"), Battle->IsBattlePaused() && View.Focus()
+					&& Player->ShowInspector() && !View.ExecutionLabel().IsEmpty());
+				int32 Close = 0;
+				float Peak = 0.0f;
+				for (const auto& Unit : View.Members)
+				{
+					Close += Unit.SlotDistance <= 100.0f;
+					Peak = FMath::Max(Peak, Unit.SlotDistance);
+				}
+				Test.AddInfo(FString::Printf(TEXT("战场观察 | %s | 种子 %d | 帧 %lld | 军团 %d 成员 %d | 就位 %d/%d，最大离槽 %.1f cm | %s | %s"), Name,
+					Scene->GetActivePreset()->RandomSeed, Tick(), Player->GetFocusSquad().GetIndex(), Player->GetObservedMember(),
+					Close, View.Members.Num(), Peak, *View.Tactic.Stage.ToString(), *View.ExecutionLabel()));
+				if (FParse::Param(FCommandLine::Get(), TEXT("WSFNavCapture")))
+				{
+					const FString Directory = FPaths::ProjectSavedDir() / TEXT("Automation");
+					IFileManager::Get().MakeDirectory(*Directory, true);
+					FScreenshotRequest::RequestScreenshot(Directory / Name, false, false);
+				}
+			};
+			const auto Press = [&](FKey Key)
+			{
+				Player->InputKey(FInputKeyEventArgs(nullptr, FInputDeviceId::CreateFromInternalId(0),
+					Key, IE_Pressed, FPlatformTime::Cycles64()));
+				Player->InputKey(FInputKeyEventArgs(nullptr, FInputDeviceId::CreateFromInternalId(0),
+					Key, IE_Released, FPlatformTime::Cycles64()));
+			};
+			switch (++Frame)
+			{
+			case 1:
+				FAssetCompilingManager::Get().FinishAllCompilation();
+				break;
+			case 12:
+			{
+				Player->ExecuteAction(EAction::ChooseTroop, Scene->GetTroopNames().IndexOfByKey(FName(TEXT("Infantry"))));
+				Press(EKeys::Y);
+				Player->ExecuteAction(EAction::ChooseTroop, Scene->GetTroopNames().IndexOfByKey(FName(TEXT("Cavalry"))));
+				Press(EKeys::Y);
+				const auto Front = Scene->GetSquadByNumber(1);
+				if (!Test.TestTrue(TEXT("换边部署步兵对骑兵"), Player->GetFocusSquad() == Front
+					&& Scene->GetSquadTroop(Front) == TEXT("Infantry")
+					&& Scene->GetSquadTroop(Scene->GetSquadByNumber(4)) == TEXT("Cavalry")
+					&& Scene->RequestFacingMarch({ Front }, FVector2D(3200, 0), FVector2D(1, 0))))
+				{
+					return true;
+				}
+				for (int32 Step = 0; Step < 1800 && Scene->GetMarchProgress(Front).Status != EWSFMarchStatus::Arrived; ++Step)
+				{
+					if (!Scene->StepOnce())
+					{
+						Test.AddError(Scene->LastMessage);
+						return true;
+					}
+				}
+				if (!Test.TestTrue(TEXT("到位后跟拍"), Scene->GetMarchProgress(Front).Status == EWSFMarchStatus::Arrived))
+				{
+					return true;
+				}
+				Player->ExecuteAction(EAction::Focus);
+				break;
+			}
+			case 17:
+			{
+				if (!Click(EAction::Combat))
+				{
+					return true;
+				}
+				Press(EKeys::P);
+				if (!Test.TestTrue(TEXT("前出操作已生效"), !Battle->GetSimulation().AreOpponentOrdersEnabled()))
+				{
+					return true;
+				}
+				for (int32 Step = 0; Step < 300 && Scene->StepOnce(); ++Step)
+				{
+					const FTacticalView View(*Scene);
+					const auto* Pressed = View.Members.FindByPredicate([](const auto& Unit) { return Unit.bUnderMeleePressure; });
+					if (Pressed && View.Tactic.SupportCount > 0)
+					{
+						Player->ExecuteAction(EAction::Observe, Pressed->Member);
+						Paused = Tick();
+						return false;
+					}
+				}
+				Test.AddError(TEXT("骑兵前出未产生可观察的受压与互援"));
+				return true;
+			}
+			case 21:
+				Capture(TEXT("L02_Impact.png"));
+				break;
+			case 25:
+			{
+				if (!Test.TestTrue(TEXT("停帧读数未推进战斗"), Paused == Tick()) || !Click(EAction::Step)
+					|| !Test.TestTrue(TEXT("单步只推进一帧"), Paused + 1 == Tick())
+					|| !Click(EAction::ToggleLeader))
+				{
+					return true;
+				}
+				Test.TestTrue(TEXT("临敌卸任后立即更新面板"), FTacticalView(*Scene).Leader == INDEX_NONE);
+				if (!Click(EAction::NextLeader) || !Click(EAction::NextLeader))
+				{
+					return true;
+				}
+				const FTacticalView View(*Scene);
+				if (!Test.TestTrue(TEXT("轮换主将不推进暂停中的逻辑帧"), View.Leader == 1 && Tick() == Paused + 1))
+				{
+					return true;
+				}
+				const auto& Leader = View.Members[View.Leader];
+				int32 Close = 0;
+				for (const auto& Unit : View.Members)
+				{
+					Close += Unit.SlotDistance <= 100.0f;
+				}
+				Test.TestTrue(TEXT("新帅锁定阵心，临敌换帅后仍有八成成员就位"),
+					Leader.Discipline.Limit > 0 && Leader.Slot.Equals(Leader.CombatAnchor, 0.01)
+					&& Close * 5 >= View.Members.Num() * 4);
+				Player->ExecuteAction(EAction::Observe, View.Members[View.Leader].Member);
+				break;
+			}
+			case 29:
+				Capture(TEXT("L02_Command.png"));
+				break;
+			case 32:
+			{
+				if (!Scene->RequestFacingMarch({ Scene->GetPrimarySquad() }, FVector2D(1600, -1400), FVector2D(1, 0)))
+				{
+					Test.AddError(Scene->LastMessage);
+					return true;
+				}
+				for (int32 Step = 0; Step < 40 && Scene->StepOnce(); ++Step)
+				{
+					const FTacticalView View(*Scene);
+					const auto* Returning = View.Members.FindByPredicate([](const auto& Unit)
+					{
+						return Unit.bMarchOrdered && Unit.bMoving && Unit.ExecutedMove == EWSFBehaviorMove::Slot;
+					});
+					if (Returning && !View.Tactic.SupportCount)
+					{
+						Player->ExecuteAction(EAction::Observe, Returning->Member);
+						return false;
+					}
+				}
+				Test.AddError(TEXT("改令后未能观察到解散支援和跟随归槽"));
+				return true;
+			}
+			case 36:
+				Capture(TEXT("L02_Withdrawal.png"));
+				break;
+			case 40:
+			{
+				// 用已收录的七道弓手军令复演到退避中首次真实掩护射击。输入在战局内逐步提交，
+				// 保留原始军令间隔，不把录制时的目标、阵心和移动结果写回本局。
+				if (!Scene->RestartScenario({}))
+				{
+					Test.AddError(Scene->LastMessage);
+					return true;
+				}
+				Battle->SetBattlePaused(true);
+				// 暂停重开后立即点击。不能依赖重开与点击之间碰巧执行了一次 PlayerTick。
+				HUD->NotifyHitBoxClick(TEXT("Squad2"));
+				Test.TestTrue(TEXT("同帧重开并选队后焦点与唯一选区立即一致"),
+					Player->GetFocusSquad() == Scene->GetSquadByNumber(2) && Player->GetSelection().Num() == 1
+					&& Player->GetSelection()[0] == Player->GetFocusSquad());
+				break;
+			}
+			case 44:
+			{
+				Test.TestTrue(TEXT("重开后的首次控制器刷新仍保留选队"), Player->GetFocusSquad() == Scene->GetSquadByNumber(2));
+				if (!Player->IsTracking())
+				{
+					Player->ExecuteAction(EAction::Focus);
+				}
+				const auto Archers = Scene->GetSquadByNumber(2);
+				struct FOrder { int32 Step; FVector2D Point; };
+				const FOrder Orders[] = {
+					{ 66, {-2400, -400} }, { 165, {3300, -100} }, { 185, {3600, -100} }, { 798, {3900, -100} },
+					{ 826, {4100, -100} }, { 896, {4300, 0} }, { 972, {4700, -100} }
+				};
+				int32 Next = 0;
+				for (int32 Step = 0; Step < 2501; ++Step)
+				{
+					if ((Next < UE_ARRAY_COUNT(Orders) && Step == Orders[Next].Step
+						&& !Scene->RequestNearbyMarch(Archers, Orders[Next++].Point))
+						|| (Step == 1208 && !Scene->BeginCombat()) || !Scene->StepOnce())
+					{
+						Test.AddError(Scene->LastMessage);
+						return true;
+					}
+					if (Step >= 1208)
+					{
+						const FTacticalView View(*Scene, INDEX_NONE, Archers);
+						const auto* Shot = View.Members.FindByPredicate([](const auto& Unit)
+						{
+							return Unit.Rule == TEXT("原地掩护") && Unit.ExecutedAttack == EWSFBehaviorAttack::Ranged;
+						});
+						if (Shot && View.Tactic.Strategy == TEXT("近敌退避"))
+						{
+							Test.TestTrue(TEXT("切回原剧本后可独立观察掩护成员"), Player->GetFocusSquad() == Archers
+								&& Shot->ExecutedTarget != INDEX_NONE && !Shot->bUnderMeleePressure);
+							Player->ExecuteAction(EAction::Observe, Shot->Member);
+							return false;
+						}
+					}
+				}
+				Test.AddError(TEXT("未出现真实掩护射击"));
+				return true;
+			}
+			case 49:
+				Capture(TEXT("L02_Cover.png"));
+				break;
+			case 53:
+				return true;
+			}
+			return false;
+		}
+
+	private:
+		FAutomationTestBase& Test;
+		int32 Frame = 0;
+		int64 Paused = INDEX_NONE;
+	};
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFormationCommandPlayTest, "WarSim.Interactive.FormationCommand",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext
+		| EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::ProductFilter)
+
+	bool FFormationCommandPlayTest::RunTest(const FString&)
+	{
+		const auto* Map = FindMap(TEXT("WSF.FormationComparison"));
+		if (!Map || !AutomationOpenMap(Map->GetOutermost()->GetName(), true))
+		{
+			return false;
+		}
+		FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FPlayFormationCommand>(*this));
+		return true;
+	}
+
 	class FPlayTactics final : public IAutomationLatentCommand
 	{
 	public:

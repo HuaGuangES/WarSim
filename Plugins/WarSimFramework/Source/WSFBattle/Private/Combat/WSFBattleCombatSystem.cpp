@@ -341,8 +341,9 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 
 			int32 PrimaryTarget = INDEX_NONE;
 			float PrimaryDistSq = MAX_FLT;
+			bool bPrimaryInArc = false;
 
-			// 近邻查询只提供候选。先排除无法直接接触的单位，再按距离选主目标。
+			// 近邻查询只提供候选。可打击角度、原目标、距离、稳定编号依次裁决。
 			for (int32 CandidateIdx : QueryNeighborScratch)
 			{
 				if (!Units.bAlive[CandidateIdx] || Units.FactionId[CandidateIdx] == AttackerFaction)
@@ -369,10 +370,15 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 					}
 				}
 
-				if (CandidateIdx == Preferred || (PrimaryTarget != Preferred && DistSq < PrimaryDistSq) || PrimaryTarget == INDEX_NONE)
+				// 更近的身后目标留给转向系统跟踪。已有合法正面目标时，不能仅因首选目标在身后就空过出手机会。
+				const bool bInArc = InAttackArc((Units.Pos2D[CandidateIdx] - AttackerPos).GetSafeNormal());
+				const bool bNearer = DistSq < PrimaryDistSq || (DistSq == PrimaryDistSq && CandidateIdx < PrimaryTarget);
+				const bool bPrefer = CandidateIdx == Preferred || (PrimaryTarget != Preferred && bNearer);
+				if (PrimaryTarget == INDEX_NONE || (bInArc != bPrimaryInArc ? bInArc : bPrefer))
 				{
 					PrimaryDistSq = DistSq;
 					PrimaryTarget = CandidateIdx;
+					bPrimaryInArc = bInArc;
 				}
 			}
 
@@ -381,7 +387,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			if (PrimaryTarget != INDEX_NONE)
 			{
 				const FVector2f ToPrimary = (Units.Pos2D[PrimaryTarget] - AttackerPos).GetSafeNormal();
-				if (!InAttackArc(ToPrimary) || !FinishPreparation(UnitIdx, PrimaryTarget, Mode))
+				if (!bPrimaryInArc || !FinishPreparation(UnitIdx, PrimaryTarget, Mode))
 				{
 					continue;
 				}

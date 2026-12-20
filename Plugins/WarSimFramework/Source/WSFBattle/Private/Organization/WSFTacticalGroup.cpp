@@ -15,6 +15,12 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 void FWSFBattleSimulation::ResetTactics()
 {
+#if WITH_DEV_AUTOMATION_TESTS
+	// 测试可在装配前指定执行模式，初始化重置计数时保留该选项。
+	const bool bForceSerial = TestProbe.bForceSerialFlow;
+	TestProbe = {};
+	TestProbe.bForceSerialFlow = bForceSerial;
+#endif
 	TacticalGroups.Reset();
 	TacticalUnits.Reset();
 	ChargeRuns.Reset();
@@ -313,6 +319,10 @@ bool FWSFBattleSimulation::ApplyGroup(FTacticalGroup Candidate, int32 GroupIndex
 	}
 
 	// 前面的检查全部通过后才替换，布阵中的行军令按部署版本重算，原单位坐标不动。
+	const bool bExisting = GroupIndex != INDEX_NONE;
+	const int32 Former = bExisting ? TacticalGroups[GroupIndex].Leader : INDEX_NONE;
+	const bool bSameSquad = !bChangeLayout && bActiveLeader && Units.bAlive.IsValidIndex(Former)
+		&& Units.bAlive[Former] && Units.SquadIndex[Leader] != INDEX_NONE && Units.SquadIndex[Former] == Units.SquadIndex[Leader];
 	if (GroupIndex == INDEX_NONE)
 	{
 		GroupIndex = TacticalGroups.AddDefaulted();
@@ -321,20 +331,52 @@ bool FWSFBattleSimulation::ApplyGroup(FTacticalGroup Candidate, int32 GroupIndex
 	Group = MoveTemp(Candidate);
 	Group.LastSlotHeading = Group.Heading;
 	Group.bTurning = false;
-	Group.bMatchSlots = bChangeLayout;
+	Group.bMatchSlots = bChangeLayout || (bExisting && !bSameSquad && Former != Leader);
 	TacticalUnits.SetNum(Units.NumUnits);
 	for (int32 I = 0; I < Group.Members.Num(); ++I)
 	{
 		const auto& Member = Group.Members[I];
 		auto& Squad = Squads[Member.Index];
 		Squad.TacticalGroup = GroupIndex;
+		// 同军团换帅只交换两人职责。BuildSlots 按名册顺序插入领袖原点，其他位置按随员次序生成。
+		// 将旧槽号去掉原点后再插入新原点，保留抵达或转向时的就近补位，避免整队横穿。
+		const bool bPreserve = bSameSquad && Squad.LocalSlotOffsets.Num() == Pending[I].Num();
+		const bool bExchange = bPreserve && Member.Index == Units.SquadIndex[Leader] && Former != Leader;
+		int32 NewCenter = 0;
+		if (bExchange)
+		{
+			const int32 OldCenter = Units.SlotIndexInSquad[Former];
+			for (const int32 Unit : Squad.MemberUnitIndices)
+			{
+				if (Unit == Leader)
+				{
+					break;
+				}
+				NewCenter += Units.bAlive[Unit] != 0;
+			}
+			Swap(Units.SlotIndexInSquad[Former], Units.SlotIndexInSquad[Leader]);
+			for (const int32 Unit : Squad.MemberUnitIndices)
+			{
+				if (!Units.bAlive[Unit] || Unit == Leader)
+				{
+					continue;
+				}
+				int32& Previous = Units.SlotIndexInSquad[Unit];
+				const int32 Rank = Previous - int32(Previous > OldCenter);
+				Previous = Rank + int32(Rank >= NewCenter);
+			}
+			Units.SlotIndexInSquad[Leader] = NewCenter;
+		}
 		Squad.LocalSlotOffsets = MoveTemp(Pending[I]);
 		Squad.AliveCount = Squad.LocalSlotOffsets.Num();
 		++Squad.DeploymentRevision;
 		int32 Slot = 0;
 		for (int32 Unit : Squad.MemberUnitIndices)
 		{
-			Units.SlotIndexInSquad[Unit] = Units.bAlive[Unit] ? Slot++ : INDEX_NONE;
+			if (!bPreserve)
+			{
+				Units.SlotIndexInSquad[Unit] = Units.bAlive[Unit] ? Slot++ : INDEX_NONE;
+			}
 			TacticalUnits[Unit] = FTacticalUnit();
 		}
 	}

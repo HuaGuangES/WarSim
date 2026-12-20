@@ -6,6 +6,10 @@
 #include "Tags/WSFUnitTags.h"
 #include "UI/WSFMarchSandbox.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/CommandLine.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Determinism/WSFFloatDeterminism.h"
 
 /**
  * @file WSFMarchTacticsTest.cpp
@@ -393,8 +397,205 @@ namespace WSFMarchTests
 	}
 
 	/** 两次实机输入使用同一口径。按实际发射对象的中心距离统计，不把发射当成命中。 */
+	struct FReplayOrder { int32 Frame; FVector2D Goal; };
+	static const FReplayOrder HandoffOrders[] = {
+		{91, {-1900, -2000}}, {117, {-300, -600}}, {227, {2600, -200}}, {265, {2800, 400}},
+		{350, {-4500, -2300}}, {418, {2300, 1000}}, {442, {3500, 300}}, {490, {3700, 100}},
+		{517, {4000, 0}}, {678, {2500, -300}}, {1321, {300, -100}}, {1747, {800, 0}},
+		{2474, {-600, 0}}, {2637, {1300, -100}}
+	};
+	static const FReplayOrder PressureOrders[] = {
+		{110, {-600, 0}}, {209, {3600, -2700}}, {252, {2000, -1100}}, {345, {1900, -2800}},
+		{380, {1500, -3400}}, {433, {1500, -3000}}, {480, {1700, -3300}}, {569, {1800, -3000}},
+		{647, {2000, -2600}}, {688, {2600, -2400}}, {741, {2200, -1900}}, {1582, {900, -3300}},
+		{1949, {2100, -3300}}, {1996, {2200, -3300}}, {2171, {3300, -3200}}, {2201, {3300, -2800}},
+		{2277, {4100, -2400}}, {2362, {4200, -2400}}, {2401, {4500, -2200}}, {2453, {4700, -1900}},
+		{2801, {4300, -500}}, {2882, {3200, -1100}}
+	};
+
+	/** 复演场的个人观察器。换目标不清空个人的无进展时长，停滞与重新选敌分别报告。
+	 *  只读仿真快照，默认不输出逐帧文件。直线路径仅证明地形净空，不假定能穿过人群。 */
+	struct FMemberProgress
+	{
+		int32 Target = INDEX_NONE;
+		int32 Dry = 0;
+		FVector2f Direction = FVector2f::ZeroVector;
+
+		void Observe(const FWSFTacticalStatus& U, bool bCanAct, const FVector2f& Delta, const FVector2f& Step)
+		{
+			const bool bRetreat = U.Move == EWSFBehaviorMove::Withdraw;
+			const bool bPursue = U.Move == EWSFBehaviorMove::Approach && U.TargetDistance > U.AttackRange;
+			const bool bExpected = bCanAct && (bRetreat || bPursue)
+				&& !U.bRouting && !U.bStaggered && !U.bRegrouping && !U.bMarchOrdered;
+			const float Gain = FVector2f::DotProduct(Step, Delta.GetSafeNormal()) * (bRetreat ? -1.0f : 1.0f);
+			const bool bProgress = Gain >= 0.5f || U.ExecutedAttack == EWSFBehaviorAttack::Melee
+				|| U.ExecutedAttack == EWSFBehaviorAttack::Ranged;
+			Dry = bExpected && !bProgress ? Dry + 1 : 0;
+		}
+	};
+
+	/** 单独核对读数口径。真实障碍开闭与通行能力另由 BodyClearance 和 EscapeOpening 验证。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPersonalProgress, "WarSim.M3.Formation.PersonalProgress",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+	bool FPersonalProgress::RunTest(const FString&)
+	{
+		FMemberProgress Members[3];
+		FWSFTacticalStatus U;
+		U.Move = EWSFBehaviorMove::Approach;
+		U.AttackRange = 100;
+		U.TargetDistance = 500;
+		const FVector2f Forward(1, 0);
+		for (int32 Frame = 0; Frame < 20; ++Frame)
+		{
+			U.TargetUnit = 3 + Frame % 2;
+			Members[0].Observe(U, true, Forward, Forward);
+			Members[1].Observe(U, true, Forward, FVector2f::ZeroVector);
+			Members[2].Observe(U, true, Forward, -Forward);
+		}
+		TestTrue(TEXT("一人前进不掩盖另两人的原地与倒退，连续换靶不清零"),
+			Members[0].Dry == 0 && Members[1].Dry == 20 && Members[2].Dry == 20);
+		U.Move = EWSFBehaviorMove::Hold;
+		for (auto& Member : Members)
+		{
+			Member.Observe(U, true, Forward, FVector2f::ZeroVector);
+			TestEqual(TEXT("奉命驻守排除在观察之外"), Member.Dry, 0);
+		}
+		U.Move = EWSFBehaviorMove::Approach;
+		Members[0].Observe(U, true, Forward, FVector2f::ZeroVector);
+		TestEqual(TEXT("封路时记录无进展，须另核对通行条件"), Members[0].Dry, 1);
+		Members[0].Observe(U, true, Forward, Forward);
+		TestEqual(TEXT("开门后向前推进结束观察段"), Members[0].Dry, 0);
+		U.Move = EWSFBehaviorMove::Withdraw;
+		Members[1].Observe(U, true, Forward, -Forward);
+		TestEqual(TEXT("后退摆脱也是进展"), Members[1].Dry, 0);
+		return true;
+	}
+
+	struct FEngagementStudy
+	{
+		TArray<FMemberProgress> Members;
+		FString Data;
+		bool bExport = FParse::Param(FCommandLine::Get(), TEXT("WSFStudy"));
+		int32 Worst = 0;
+		int32 WorstFrame = 0;
+		int32 WorstUnit = INDEX_NONE;
+
+		void Track(const FWSFBattleSimulation& Sim, const FWSFTacticalStatus& U, int32 SquadIndex, int32 I, int32 Frame)
+		{
+			const auto& Units = Sim.GetUnits();
+			const auto& Squad = Sim.GetSquads()[SquadIndex];
+			const int32 Unit = Squad.MemberUnitIndices[I];
+			if (Members.Num() < Units.NumUnits)
+			{
+				Members.SetNum(Units.NumUnits);
+			}
+			auto& Member = Members[Unit];
+			const auto Origin = Units.Pos2D[Unit];
+			const auto Step = Origin - Units.PrevPos2D[Unit];
+			const bool bTarget = Units.bAlive.IsValidIndex(U.TargetUnit) && Units.bAlive[U.TargetUnit];
+			const auto Delta = bTarget ? Units.Pos2D[U.TargetUnit] - Origin : FVector2f::ZeroVector;
+			const bool bHold = Sim.GetFactionMacroCommand(Squad.FactionId) == EWSFMacroCommandType::HoldAndBrace;
+			Member.Observe(U, bTarget && !bHold && Sim.IsCapabilityEnabled(Squad.SquadId, I, WSFTags::Capability::Move), Delta, Step);
+			if (Member.Dry > Worst)
+			{
+				Worst = Member.Dry;
+				WorstFrame = Frame;
+				WorstUnit = Unit;
+			}
+			if (!bExport)
+			{
+				return;
+			}
+			if (Data.IsEmpty())
+			{
+				Data = TEXT("frame,squad,member,index,x,y,ax,ay,slotx,sloty,target,distance,move,attack,shot,hit,order,stagger,cooldown,prepare,regroup,limited,still,stall,dry,switch,reverse,seen,clear,reach,arc,ready,alternate,pressure,rule,hold,stopped,reform,cover,support\n");
+				Data.Reserve(13000000);
+			}
+			const bool bSwitch = bTarget && Member.Target != INDEX_NONE && Member.Target != U.TargetUnit;
+			const auto Dir = Step.SizeSquared() >= 0.25f ? Step.GetSafeNormal() : FVector2f::ZeroVector;
+			const bool bReverse = FVector2f::DotProduct(Dir, Member.Direction) < -0.5f;
+			Member.Direction = Dir;
+			Member.Target = U.TargetUnit;
+			// 对固定复演中的普通近战，按真实位置枚举全部可见敌人，检查是否存在可替换的合法打击对象。
+			// 远程只记录动作和受压事实，不能从几何距离反推精确弹道或发射机会。
+			bool bSeen = false, bClear = false, bReach = false, bArc = false, bAlternate = false;
+			const bool bMelee = Squad.TrajectoryType == EWSFProjectileTrajectory::None && !Squad.bUnarmed;
+			if (bMelee)
+			{
+				FVector2f Facing;
+				WSFFloatMath::SinCosRad(Units.FacingRad[Unit], Facing.Y, Facing.X);
+				FWSFNavTerrainCostProfile Costs;
+				const auto Body = Sim.GetMovementBody(Unit, Costs);
+				for (const auto& Other : Sim.GetSquads())
+				{
+					if (!Other.bVisibleToEnemy || Other.FactionId == Squad.FactionId)
+					{
+						continue;
+					}
+					for (const int32 Enemy : Other.MemberUnitIndices)
+					{
+						if (!Units.bAlive[Enemy])
+						{
+							continue;
+						}
+						bSeen = true;
+						const auto Offset = Units.Pos2D[Enemy] - Origin;
+						const float Contact = Units.Radius[Unit] + Units.Radius[Enemy] + Units.AttackRange[Unit];
+						if (Offset.SizeSquared() <= FMath::Square(Contact))
+						{
+							if (Sim.GetObstacleField().CanInteractLocally(Sim.GetBattleField(), Origin, Units.Pos2D[Enemy]))
+							{
+								bClear = bReach = true;
+								const bool bFacing = FVector2f::DotProduct(Facing, Offset.GetSafeNormal()) + 0.000001f >= Units.AttackArcCos[Unit];
+								bArc |= bFacing;
+								bAlternate |= bFacing && Enemy != U.TargetUnit;
+							}
+						}
+						else if (!bClear)
+						{
+							const auto Goal = Units.Pos2D[Enemy] - Offset.GetSafeNormal() * Contact;
+							bClear = Sim.GetObstacleField().IsCorridorClear(Sim.GetBattleField(), Origin, Goal, Body)
+								&& Sim.GetObstacleField().CanInteractLocally(Sim.GetBattleField(), Goal, Units.Pos2D[Enemy]);
+						}
+					}
+				}
+			}
+			const bool bHit = U.ExecutedAttack == EWSFBehaviorAttack::Melee;
+			const bool bReady = bHit || (bArc && !U.bRouting && !U.bStaggered && U.AttackCooldown <= 0 && U.SwitchRemaining == 0
+				&& U.PreparingFrames == 0 && (U.Attack == EWSFBehaviorAttack::Auto || U.Attack == EWSFBehaviorAttack::Melee)
+				&& Sim.IsCapabilityEnabled(Squad.SquadId, I, WSFTags::Capability::Melee)
+				&& Sim.IsCapabilityEnabled(Squad.SquadId, I, WSFTags::Capability::Target));
+			const auto& Stats = Sim.TestProbe;
+			Data.Appendf(TEXT("%d,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%.2f,%d,%d,%d,%d,"),
+				Frame, Squad.SquadId.Value, I, Unit, Origin.X, Origin.Y, U.CombatAnchor.X, U.CombatAnchor.Y, U.Slot.X, U.Slot.Y,
+				U.TargetUnit, U.TargetDistance, int32(U.Move), int32(U.Attack), int32(U.ExecutedAttack == EWSFBehaviorAttack::Ranged), int32(bHit));
+			Data.Appendf(TEXT("%d,%d,%.3f,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%d,%d,%lld,%lld,%lld\n"),
+				int32(U.bMarchOrdered), int32(U.bStaggered), U.AttackCooldown, U.PreparingFrames, int32(U.bRegrouping),
+				int32(U.bLimited), int32(Step.SizeSquared() < 0.25f), U.StalledFrames, Member.Dry, int32(bSwitch), int32(bReverse),
+				int32(bSeen), int32(bClear), int32(bReach), int32(bArc), int32(bReady), int32(bAlternate), int32(U.bUnderMeleePressure),
+				*U.Rule.ToString(), int32(bHold), int32(Sim.WasStoppedByDiscipline(Unit)),
+				Stats.ReformSteps, Stats.CoverAssignments, Stats.SupportAssignments);
+		}
+
+		bool Report(FAutomationTestBase& Test, const FWSFBattleSimulation& Sim, int32 EndFrame, const TCHAR* Variant) const
+		{
+			const auto& P = Sim.TestProbe;
+			Test.AddInfo(FString::Printf(TEXT("机会观察 %d %s | 再推进 %lld 掩护 %lld 分援 %lld | 最长无正向位移 %d 帧，单位 %d，结束帧 %d"),
+				EndFrame, Variant, P.ReformSteps, P.CoverAssignments, P.SupportAssignments, Worst, WorstUnit, WorstFrame));
+			if (bExport && !FFileHelper::SaveStringToFile(Data, *(FPaths::ProjectSavedDir() /
+				FString::Printf(TEXT("Engagement_%d_%s.csv"), EndFrame, Variant)), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+			{
+				Test.AddError(TEXT("战斗机会样本写入失败"));
+				return false;
+			}
+			return true;
+		}
+	};
+
 	struct FEngagementProbe
 	{
+		FEngagementStudy Study;
 		int32 Shots = 0, CloseShots = 0, Strikes = 0;
 		int32 Still = 0, Longest = 0, Limited = 0;
 		int32 Elapsed = 0, LastMelee = 0, Stalled = 0;
@@ -418,6 +619,7 @@ namespace WSFMarchTests
 						continue;
 					}
 					const int32 Index = Squad.MemberUnitIndices[I];
+					Study.Track(Sim, U, SquadIndex, I, Elapsed - 1);
 					int32& Observed = Attacks.FindOrAdd(Index);
 					Observed += U.ExecutedAttack == EWSFBehaviorAttack::Melee || U.ExecutedAttack == EWSFBehaviorAttack::Ranged;
 					bCountsMatch &= Observed == U.AttacksExecuted;
@@ -449,6 +651,59 @@ namespace WSFMarchTests
 		}
 	};
 
+	/** 仅在显式要求导出诊断时复演发生过的机制。正式回归始终保持默认开关和原有断言。 */
+	static bool CompareDecisions(FAutomationTestBase& Test, const FTestScene& Original, const FEngagementProbe& Base,
+		TConstArrayView<FReplayOrder> Orders, int32 Start, int32 End)
+	{
+		if (!Base.Study.Report(Test, Original.Sim(), End, TEXT("Base")) || !Base.Study.bExport)
+		{
+			return !Test.HasAnyErrors();
+		}
+		const auto& P = Original.Sim().TestProbe;
+		for (const int32 Variant : {0, 1, 2})
+		{
+			if (!(Variant == 0 ? P.ReformSteps : Variant == 1 ? P.CoverAssignments : P.SupportAssignments))
+			{
+				continue;
+			}
+			FTestScene Lab;
+			if (!Lab.Initialize(false, TEXT("WSF.FormationComparison")))
+			{
+				Test.AddError(TEXT("无法建立单项对照场景"));
+				return false;
+			}
+			auto& Switches = Lab.Sim().TestProbe;
+			Switches.bSkipReform = Variant == 0;
+			Switches.bSkipCover = Variant == 1;
+			Switches.bSkipSupport = Variant == 2;
+			const TCHAR* Label = Variant == 0 ? TEXT("NoReform") : Variant == 1 ? TEXT("NoCover") : TEXT("NoSupport");
+			auto& Scene = *Lab.Scene;
+			int32 Next = 0;
+			FEngagementProbe Probe;
+			for (int32 Frame = 0; Frame <= End; ++Frame)
+			{
+				if ((Frame == Start && !Scene.BeginCombat()) || (Next < Orders.Num() && Frame == Orders[Next].Frame
+					&& !Scene.RequestNearbyMarch(Scene.GetSquadByNumber(End == 3342 && Frame < 379 ? 1 : 2), Orders[Next++].Goal)))
+				{
+					Test.AddError(Scene.LastMessage);
+					return false;
+				}
+				Probe.Sample(Lab.Sim());
+				if (Frame < End && !Scene.StepOnce())
+				{
+					Test.AddError(TEXT("对照复演步进失败"));
+					return false;
+				}
+			}
+			Test.AddInfo(FString(Label) + TEXT(" ") + Probe.Describe(End));
+			if (!Probe.Study.Report(Test, Lab.Sim(), End, Label) || !Probe.bCountsMatch)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
 	/** 第二局包含沿边界连续改令和两段没有新军令的接战。 */
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCombatPressure, "WarSim.M3.Formation.CombatPressure",
 		EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
@@ -460,15 +715,7 @@ namespace WSFMarchTests
 		{
 			return false;
 		}
-		struct FInput { int32 Frame; FVector2D Goal; };
-		const FInput Orders[] = {
-			{110, {-600, 0}}, {209, {3600, -2700}}, {252, {2000, -1100}}, {345, {1900, -2800}},
-			{380, {1500, -3400}}, {433, {1500, -3000}}, {480, {1700, -3300}}, {569, {1800, -3000}},
-			{647, {2000, -2600}}, {688, {2600, -2400}}, {741, {2200, -1900}}, {1582, {900, -3300}},
-			{1949, {2100, -3300}}, {1996, {2200, -3300}}, {2171, {3300, -3200}}, {2201, {3300, -2800}},
-			{2277, {4100, -2400}}, {2362, {4200, -2400}}, {2401, {4500, -2200}}, {2453, {4700, -1900}},
-			{2801, {4300, -500}}, {2882, {3200, -1100}}
-		};
+		const auto& Orders = PressureOrders;
 		FEngagementProbe Probe;
 		int32 Next = 0;
 		auto& Scene = *Lab.Scene;
@@ -491,9 +738,12 @@ namespace WSFMarchTests
 			}
 		}
 		AddInfo(Probe.Describe(3407));
+		TestTrue(TEXT("第二局单项对照"), CompareDecisions(*this, Lab, Probe, Orders, 151, 3407));
 		TestTrue(TEXT("逐帧出手与跨采样的执行记录一致"), Probe.bCountsMatch);
 		TestTrue(TEXT("完整改令后双方均实际接战"), Next == UE_ARRAY_COUNT(Orders) && Probe.Shots && Probe.Strikes);
 		TestTrue(TEXT("侧移后仍能重新组织接战"), Probe.LastMelee > 2801);
+		TestTrue(TEXT("最后一次改令后仍能接敌，个人无进展不再持续三秒"), Probe.LastMelee > Orders[UE_ARRAY_COUNT(Orders) - 1].Frame
+			&& Probe.Study.Worst < 90);
 		TestTrue(TEXT("贴身压力打断正常发射，双方不再长时间原地互打"), Probe.CloseShots == 0 && Probe.Longest < 240);
 		return true;
 	}
@@ -513,17 +763,7 @@ namespace WSFMarchTests
 		const auto Guard = Scene.GetSquadByNumber(1);
 		const auto Ranged = Scene.GetSquadByNumber(2);
 		const auto Enemy = Scene.GetSquadByNumber(4);
-		struct FInput
-		{
-			int32 Frame;
-			FVector2D Goal;
-		};
-		const FInput Orders[] = {
-			{91, {-1900, -2000}}, {117, {-300, -600}}, {227, {2600, -200}}, {265, {2800, 400}},
-			{350, {-4500, -2300}}, {418, {2300, 1000}}, {442, {3500, 300}}, {490, {3700, 100}},
-			{517, {4000, 0}}, {678, {2500, -300}}, {1321, {300, -100}}, {1747, {800, 0}},
-			{2474, {-600, 0}}, {2637, {1300, -100}}
-		};
+		const auto& Orders = HandoffOrders;
 		int32 Next = 0;
 		int32 FirstVolley = INDEX_NONE;
 		int32 FirstMelee = INDEX_NONE;
@@ -612,6 +852,7 @@ namespace WSFMarchTests
 		AddInfo(FString::Printf(TEXT("战中交接 | 首次自主射击 %d | 首次近战 %d | 末次行军 %d | 射击 %d | 近战 %d | 中段近战 %d | 末段 %d 人 %d 箭"),
 			FirstVolley, FirstMelee, LastOrder, Shots, Strikes, MiddleStrikes, Shooters.Num(), TailShots));
 		AddInfo(Probe.Describe(3342));
+		TestTrue(TEXT("第一局单项对照"), CompareDecisions(*this, Lab, Probe, Orders, 148, 3342));
 		TestTrue(TEXT("远射准备有操作空间，接触后不会长期僵住"), Probe.CloseShots == 0 && Probe.Longest < 240);
 		TestTrue(TEXT("跨越多次军令仍完整累计出手"), Probe.bCountsMatch);
 		TestTrue(TEXT("撤离及再次推进均先服从新令"), bWithdrawing && bAccepted && Next == UE_ARRAY_COUNT(Orders));

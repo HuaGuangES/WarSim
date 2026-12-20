@@ -4,14 +4,25 @@
 
 #include "Simulation/WSFBattleSimulation.h"
 
+#include "Determinism/WSFChecksum.h"
 #include "Determinism/WSFFloatDeterminism.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/AutomationTest.h"
+#include "Simulation/WSFBattleSimulationInternal.h"
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 namespace WSFCombatScaleTests
 {
+	constexpr int32 Lanes = 8;
+	constexpr int32 Members = 100;
+	constexpr int32 Population = 2 * Lanes * Members;
+	constexpr int32 Frequency = 30;
+	constexpr float Dt = 1.0f / Frequency;
+	constexpr int32 FullSteps = Frequency * 90;
+
+	enum class ELoad : uint8 { Short, Endurance, NormalHealth };
+
 	/** 复用兵种行为作为单阶段规则。所有军团都要实际走策略采样，避免测到未编组的旧战斗路径。 */
 	static FWSFTroopTableRow MakeTroop(bool bRanged)
 	{
@@ -54,10 +65,9 @@ namespace WSFCombatScaleTests
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCombatLongRange, "WarSim.M2.Battle.Tactics.CombatLongRange",
 		EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
 
-	static bool Measure(FAutomationTestBase& Test, bool bPassages, bool bLongRange)
+	/** 同一份编制和部署供短测、稳定负载和真实减员对照。短测沿用原有的全部数值。 */
+	static bool Start(FAutomationTestBase& Test, FWSFBattleSimulation& Sim, bool bPassages, bool bLongRange, ELoad Load)
 	{
-		constexpr int32 Lanes = 8;
-		constexpr int32 Members = 100;
 		FWSFBattleField25D Field;
 		Field.Initialize(64, 144, 100.0f, FVector2f(-3200, -7200));
 		FWSFBattleInitContext Context;
@@ -76,8 +86,20 @@ namespace WSFCombatScaleTests
 			}
 		}
 
-		FWSFBattleSimulation Sim;
 		auto Ranged = MakeTroop(true);
+		auto Melee = MakeTroop(false);
+		if (Load == ELoad::Endurance)
+		{
+			// 长测只允许计划内的增减员。保留攻击与弹丸结算，隔离伤亡和侧背士气冲击引起的降载。
+			Melee.MaxHealth = Ranged.MaxHealth = 1000000.0f;
+			Context.RuleConfigOverride = NewObject<UWSFBattleRuleConfig>();
+			Context.RuleConfigOverride->FlankMoraleShockMultiplier = 0.0f;
+			Context.RuleConfigOverride->RearMoraleShockMultiplier = 0.0f;
+		}
+		else if (Load == ELoad::NormalHealth)
+		{
+			Melee.MaxHealth = Ranged.MaxHealth = FWSFTroopTableRow{}.MaxHealth;
+		}
 		if (bLongRange)
 		{
 			Ranged.AttackRange *= 2;
@@ -88,7 +110,7 @@ namespace WSFCombatScaleTests
 			Mode.PrepareFrames = 2;
 		}
 		if (!Test.TestTrue(TEXT("建立千人混合战场"), Sim.InitializeBattle(Context, Field,
-			{{ TEXT("Melee"), MakeTroop(false) }, { TEXT("Ranged"), Ranged }}, {})))
+			{{ TEXT("Melee"), Melee }, { TEXT("Ranged"), Ranged }}, {})))
 		{
 			return false;
 		}
@@ -117,7 +139,13 @@ namespace WSFCombatScaleTests
 					Field, FVector2f(0, (I - 4) * 1600.0f), FVector2f(10, 600), 0, -100, 300));
 			}
 		}
-		if (!Test.TestTrue(TEXT("1600 人全部入场并开战"), Sim.GetUnits().NumUnits == 1600 && Sim.StartCombat()))
+		return Test.TestTrue(TEXT("1600 人全部入场并开战"), Sim.GetUnits().NumUnits == Population && Sim.StartCombat());
+	}
+
+	static bool Measure(FAutomationTestBase& Test, bool bPassages, bool bLongRange)
+	{
+		FWSFBattleSimulation Sim;
+		if (!Start(Test, Sim, bPassages, bLongRange, ELoad::Short))
 		{
 			return false;
 		}
@@ -179,6 +207,378 @@ namespace WSFCombatScaleTests
 	bool FCombatScale::RunTest(const FString&) { return Measure(*this, false, false); }
 	bool FCombatPassages::RunTest(const FString&) { return Measure(*this, true, false); }
 	bool FCombatLongRange::RunTest(const FString&) { return Measure(*this, false, true); }
+
+	/** 长测逐帧比较流场与可观测战斗状态。避免将指针、结构体填充和性能计数混入指纹。 */
+	static uint64 Snapshot(const FWSFBattleSimulation& Sim, int32& Alive, int32& Strikes, int32& Shots)
+	{
+		FWSFChecksum Sum;
+		Sum.AddUInt8(static_cast<uint8>(Sim.GetPhase()));
+		Sum.AddFloat(Sim.GetElapsedCombatSeconds());
+		Sum.AddUInt8(static_cast<uint8>(Sim.GetSettlementResult().EndReason));
+		Sum.AddInt32(Sim.GetTerrainRenderRevision());
+		// 本场两种表行的体型与通行能力相同。按阵营各取一个实际使用中的导航组。
+		Sim.GetSquadFlowField(FWSFSquadId(1)).AppendChecksum(Sum);
+		Sim.GetSquadFlowField(FWSFSquadId(1 + Lanes)).AppendChecksum(Sum);
+		const auto& Units = Sim.GetUnits();
+		Sum.AddInt32(Units.NumUnits);
+		for (const auto& Squad : Sim.GetSquads())
+		{
+			FWSFTacticStatus Plan;
+			Sum.AddBool(Sim.GetSquadTactic(Squad.SquadId, Plan));
+			Sum.AddVector2f(Squad.AnchorPos2D);
+			Sum.AddVector2f(Squad.TargetAnchorPos2D);
+			Sum.AddFloat(Squad.FacingRad);
+			Sum.AddFloat(Squad.CurrentMorale);
+			Sum.AddInt32(Squad.AliveCount);
+			Sum.AddInt32(Squad.TargetEnemySquadIndex);
+			Sum.AddInt32(Plan.StrategyIndex);
+			Sum.AddInt32(Plan.StageIndex);
+			Sum.AddInt32(Plan.SupportCount);
+			Sum.AddInt64(Plan.SampleFrame);
+			for (int32 I = 0; I < Squad.MemberUnitIndices.Num(); ++I)
+			{
+				const int32 U = Squad.MemberUnitIndices[I];
+				Sum.AddInt32(U);
+				Sum.AddBool(Units.bAlive[U] != 0);
+				Sum.AddInt32(Units.SlotIndexInSquad[U]);
+				Sum.AddVector2f(Units.Pos2D[U]);
+				Sum.AddVector2f(Units.Vel2D[U]);
+				Sum.AddFloat(Units.FacingRad[U]);
+				Sum.AddFloat(Units.AngularVelocity[U]);
+				Sum.AddFloat(Units.Health[U]);
+				Sum.AddFloat(Units.StaggerTimer[U]);
+				Sum.AddFloat(Units.AttackCooldown[U]);
+				Sum.AddInt32(Units.LastTargetUnitIndex[U]);
+				FWSFTacticalStatus Status;
+				if (!Sim.GetTacticalStatus(Squad.SquadId, I, Status))
+				{
+					Alive = INDEX_NONE;
+					return 0;
+				}
+				Alive += Status.bAlive;
+				Strikes += Status.ExecutedAttack == EWSFBehaviorAttack::Melee;
+				Shots += Status.ExecutedAttack == EWSFBehaviorAttack::Ranged;
+				Sum.AddVector2f(FVector2f(Status.Slot));
+				Sum.AddVector2f(FVector2f(Status.CombatAnchor));
+				Sum.AddInt32(Status.TargetUnit);
+				Sum.AddInt32(Status.RuleIndex);
+				Sum.AddInt64(Status.DecisionFrame);
+				Sum.AddInt32(Status.AttackMode);
+				Sum.AddInt32(Status.PreparingFrames);
+				Sum.AddInt32(Status.SwitchRemaining);
+				Sum.AddBool(Status.bSupporting);
+				Sum.AddBool(Status.bRegrouping);
+				Sum.AddBool(Status.bUnderMeleePressure);
+				Sum.AddBool(Status.bMarchOrdered);
+				Sum.AddUInt8(static_cast<uint8>(Status.ExecutedMove));
+				Sum.AddUInt8(static_cast<uint8>(Status.ExecutedAttack));
+				Sum.AddInt32(Status.ExecutedTarget);
+			}
+		}
+		Sum.AddInt32(Sim.GetProjectiles().Num());
+		for (const auto& Shot : Sim.GetProjectiles())
+		{
+			Sum.AddInt32(Shot.SourceUnitIndex);
+			Sum.AddVector3f(Shot.Pos3D);
+			Sum.AddVector3f(Shot.Vel3D);
+			Sum.AddFloat(Shot.RemainingLifetime);
+			Sum.AddBool(Shot.bActive);
+		}
+		return Sum.Finalize();
+	}
+
+	/** 每个实例独立计时，避免将另一实例的逻辑步、校验、编辑器刷新或测试等待计入仿真成本。 */
+	struct FDurationSample
+	{
+		FWSFBattleSimulation Sim;
+		TArray<double> Steps;
+		double Total = 0;
+		int32 Overruns = 0;
+		int32 OverWithPairs = 0;
+		int32 OverWithPaths = 0;
+		int32 OverWithBoth = 0;
+		int32 Consecutive = 0;
+		int32 Longest = 0;
+		int32 Strikes = 0;
+		int32 Shots = 0;
+
+		bool Initialize(FAutomationTestBase& Test, bool bPassages, bool bLongRange, bool bSerial)
+		{
+			Steps.Reserve(FullSteps);
+			Sim.TestProbe.bForceSerialFlow = bSerial;
+			if (!Start(Test, Sim, bPassages, bLongRange, ELoad::Endurance))
+			{
+				return false;
+			}
+			Sim.TestProbe = {};
+			Sim.TestProbe.bForceSerialFlow = bSerial;
+			return true;
+		}
+
+		// 输入按仿真帧执行。战中借用通用造障与破障入口，避免直接启用压在单位脚下的测试墙。
+		bool ApplyInput(int32 Frame, FString& Error)
+		{
+			const FVector2f Gate(0, -800);
+			switch (Frame)
+			{
+			case 1:
+				Error = TEXT("未能关闭中央通道");
+				return Sim.TryPlaceObstacle(FWSFObstacleShape25D::MakeGroundRelativeBox(Sim.GetBattleField(), Gate,
+					FVector2f(10, 200), 0, -100, 300, WSFDefaultFullObstacleLayers | WSFBattleSimInternal::DestructibleObstacleLayerBit));
+			case 15 * Frequency:
+				return Sim.RequestSquadMarch(FWSFSquadId(4), FVector2f(-1900, -800), &Error);
+			case 16 * Frequency:
+				return Sim.RequestSquadMarch(FWSFSquadId(4), FVector2f(1550, -800), &Error);
+			case 18 * Frequency:
+			{
+				Error = TEXT("通道重开未更新几何");
+				const auto Previous = Sim.GetObstacleField().GetGeometryRevision();
+				Sim.BreachObstacleRect(Gate - FVector2f(5, 50), Gate + FVector2f(5, 50));
+				return Sim.GetObstacleField().GetGeometryRevision() != Previous;
+			}
+			case 30 * Frequency:
+				return Sim.ChangeSquadStrength(FWSFSquadId(5), 4, Error);
+			case 45 * Frequency:
+				return Sim.ChangeSquadStrength(FWSFSquadId(5), -4, Error);
+			case 60 * Frequency:
+				return Sim.RequestSquadMarch(FWSFSquadId(10), FVector2f(1800, -4000), &Error);
+			case 61 * Frequency:
+				return Sim.RequestSquadMarch(FWSFSquadId(10), FVector2f(1200, -4200), &Error);
+			default:
+				return true;
+			}
+		}
+
+		bool Tick(FAutomationTestBase& Test, int32 Frame, uint64& Checksum)
+		{
+			FString Error;
+			if (Sim.GetPhase() != EWSFBattlePhase::CombatActive || !ApplyInput(Frame, Error))
+			{
+				Test.AddError(FString::Printf(TEXT("长测第 %d 帧，阶段 %d，输入失败 %s"), Frame, int32(Sim.GetPhase()), *Error));
+				return false;
+			}
+			const auto Pairs = Sim.TestProbe.FlowPairs;
+			const auto Plans = Sim.TestProbe.PathRebuilds;
+			const double Begin = FPlatformTime::Seconds();
+			Sim.StepFixedTick(Dt);
+			const double Time = (FPlatformTime::Seconds() - Begin) * 1000.0;
+			Steps.Add(Time);
+			Total += Time;
+			const bool bOver = Time > 1000.0 / Frequency;
+			Overruns += bOver;
+			// 同一步可同时有多种重算。只做关联统计，不能据此推断各项耗时。
+			const bool bPair = Sim.TestProbe.FlowPairs != Pairs;
+			const bool bPath = Sim.TestProbe.PathRebuilds != Plans;
+			OverWithPairs += bOver && bPair;
+			OverWithPaths += bOver && bPath;
+			OverWithBoth += bOver && bPair && bPath;
+			Consecutive = bOver ? Consecutive + 1 : 0;
+			Longest = FMath::Max(Longest, Consecutive);
+
+			int32 Alive = 0;
+			Checksum = Snapshot(Sim, Alive, Strikes, Shots);
+			const int32 Expected = Population + (Frame >= 30 * Frequency && Frame < 45 * Frequency ? 4 : 0);
+			if (Alive != Expected)
+			{
+				Test.AddError(FString::Printf(TEXT("长测第 %d 帧，预期在场 %d 人，实得 %d（-1 表示读取快照失败）"), Frame, Expected, Alive));
+				return false;
+			}
+			return true;
+		}
+
+		void Report(FAutomationTestBase& Test, const TCHAR* Scene)
+		{
+			Steps.Sort();
+			const auto Percentile = [&](int32 P) { return Steps[(Steps.Num() * P + 99) / 100 - 1]; };
+			const auto& Probe = Sim.TestProbe;
+			Test.AddInfo(FString::Printf(TEXT("1600 人长测 %s %s | %d 步 | 均值 %.3f ms，P95 %.3f ms，P99 %.3f ms，峰值 %.3f ms | 超时 %d，最长连续 %d | 近战 %d，远射 %d | 采样邻域访问 %lld，路径重算 %lld，临时缓冲扩容 %lld，双向流场 %lld"),
+				Scene, Probe.bForceSerialFlow ? TEXT("串行") : TEXT("并行"), Steps.Num(),
+				Total / Steps.Num(), Percentile(95), Percentile(99), Steps.Last(), Overruns, Longest,
+				Strikes, Shots, Probe.NeighborVisits, Probe.PathRebuilds, Probe.ScratchGrowth, Probe.FlowPairs));
+			Test.AddInfo(FString::Printf(TEXT("超时步关联 %s %s | 含双向流场 %d，含路径重算 %d，两者兼有 %d，均无 %d"),
+				Scene, Probe.bForceSerialFlow ? TEXT("串行") : TEXT("并行"), OverWithPairs, OverWithPaths,
+				OverWithBoth, Overruns - OverWithPairs - OverWithPaths + OverWithBoth));
+			Test.TestTrue(TEXT("长测包含真实攻击和多次双向流场更新"), Shots > 0 && Strikes > 0 && Probe.FlowPairs > 1);
+		}
+	};
+
+	/** 每次只推进少量逻辑步，让引擎有机会处理消息与 GC。两条路径每步使用相同输入和固定步长。 */
+	class FEnduranceCommand final : public IAutomationLatentCommand
+	{
+	public:
+		FEnduranceCommand(FAutomationTestBase& InTest, bool bPassages, bool bLongRange)
+			: Test(InTest), Scene(bPassages ? TEXT("狭道") : bLongRange ? TEXT("远射") : TEXT("混战"))
+		{
+			bStarted = Parallel.Initialize(Test, bPassages, bLongRange, false)
+				&& Serial.Initialize(Test, bPassages, bLongRange, true);
+		}
+
+		virtual bool Update() override
+		{
+			if (!bStarted)
+			{
+				return true;
+			}
+			const int32 End = FMath::Min(Frame + 12, FullSteps);
+			for (; Frame < End; ++Frame)
+			{
+				uint64 A = 0, B = 0;
+				if (!Parallel.Tick(Test, Frame, A) || !Serial.Tick(Test, Frame, B))
+				{
+					return true;
+				}
+				if (A != B)
+				{
+					Test.AddError(FString::Printf(TEXT("%s 串并行首次分歧在第 %d 帧，并行 %016llx，串行 %016llx"), Scene, Frame, A, B));
+					return true;
+				}
+				Timeline.AddUInt64(A);
+			}
+			if (Frame < FullSteps)
+			{
+				return false;
+			}
+			Parallel.Report(Test, Scene);
+			Serial.Report(Test, Scene);
+			Test.AddInfo(FString::Printf(TEXT("1600 人长测 %s 串并行 %d 步逐帧一致，序列指纹 %016llx"),
+				Scene, Frame, Timeline.Finalize()));
+			return true;
+		}
+
+	private:
+		FAutomationTestBase& Test;
+		const TCHAR* Scene;
+		FDurationSample Parallel;
+		FDurationSample Serial;
+		FWSFChecksum Timeline;
+		int32 Frame = 0;
+		bool bStarted = false;
+	};
+
+	/** 正常耐久对局使用原始士气、伤害与时限，无人为补员。记录超时前末段的实际机会分布。 */
+	class FNormalHealthCommand final : public IAutomationLatentCommand
+	{
+	public:
+		explicit FNormalHealthCommand(FAutomationTestBase& InTest) : Test(InTest) {}
+
+		virtual bool Update() override
+		{
+			if (Frame == 0 && !Start(Test, Sim, false, false, ELoad::NormalHealth))
+			{
+				return true;
+			}
+			for (int32 I = 0; I < 24 && Sim.GetPhase() != EWSFBattlePhase::Settlement; ++I)
+			{
+				const bool bFighting = Sim.GetPhase() == EWSFBattlePhase::CombatActive;
+				Sim.StepFixedTick(Dt);
+				++Frame;
+				if (Frame > 120 * Frequency)
+				{
+					Test.AddError(TEXT("默认时限与追击结束后仍未结算"));
+					return true;
+				}
+				if (!bFighting)
+				{
+					continue;
+				}
+				for (const auto& Squad : Sim.GetSquads())
+				{
+					for (int32 M = 0; M < Squad.MemberUnitIndices.Num(); ++M)
+					{
+						FWSFTacticalStatus Unit;
+						if (!Sim.GetTacticalStatus(Squad.SquadId, M, Unit))
+						{
+							Test.AddError(TEXT("正常耐久对局读取战术快照失败"));
+							return true;
+						}
+						if (!Unit.bAlive)
+						{
+							continue;
+						}
+						const bool bAttack = Unit.ExecutedAttack == EWSFBehaviorAttack::Melee
+							|| Unit.ExecutedAttack == EWSFBehaviorAttack::Ranged;
+						if (bAttack)
+						{
+							LastAttack = Frame;
+						}
+						// 同一人帧只记一个原因。射程内未攻击仍可能在转向或缺少射界，不能据此判定卡死。
+						if (Frame > FullSteps - 15 * Frequency)
+						{
+							if (bAttack) { ++Attacks; }
+							else if (Unit.bRouting || Unit.bStaggered || Unit.bRegrouping) { ++Recovering; }
+							else if (Unit.TargetUnit == INDEX_NONE)
+							{
+								++NoTarget;
+								const int32 Enemy = Squad.TargetEnemySquadIndex;
+								VisibleElsewhere += Sim.GetSquads().IsValidIndex(Enemy)
+									&& Sim.GetSquads()[Enemy].bVisibleToEnemy && Sim.GetSquads()[Enemy].AliveCount > 0;
+							}
+							else if (Unit.TargetDistance > Unit.AttackRange) { ++OutOfRange; }
+							else if (Unit.AttackCooldown > 0) { ++Cooling; }
+							else { ++Other; }
+						}
+					}
+				}
+			}
+			if (Sim.GetPhase() != EWSFBattlePhase::Settlement)
+			{
+				return false;
+			}
+			const auto& Result = Sim.GetSettlementResult();
+			Test.AddInfo(FString::Printf(TEXT("1600 人正常耐久混战 | 正式交战 %.2f 秒，含追击 %d 步，结算 %s | 左右存活 %d / %d，最后出手 %d"),
+				Result.ElapsedBattleSeconds, Frame, *UEnum::GetValueAsString(Result.EndReason),
+				Sim.GetTotalAliveSoldiers(Sim.GetLeftFactionId()), Sim.GetTotalAliveSoldiers(Sim.GetRightFactionId()), LastAttack));
+			if (Result.EndReason == EWSFBattleEndReason::Timeout)
+			{
+				Test.AddInfo(FString::Printf(TEXT("超时前 15 秒存活人帧 | 出手 %d，溃逃硬直归队 %d，无目标 %d，射程外 %d，射程内冷却 %d，其余 %d"),
+					Attacks, Recovering, NoTarget, OutOfRange, Cooling, Other));
+				Test.AddInfo(FString::Printf(TEXT("无个人目标但军团仍能看见敌军 %d 人帧"), VisibleElsewhere));
+				Test.TestTrue(TEXT("末段不能全员看到敌军却一直没有个人目标"),
+					VisibleElsewhere == 0 || Attacks + Recovering + OutOfRange + Cooling + Other > 0 || VisibleElsewhere < NoTarget);
+			}
+			Test.TestTrue(TEXT("正常阵容产生过交战并有明确终局"), LastAttack > 0 && Result.EndReason != EWSFBattleEndReason::None);
+			return true;
+		}
+
+	private:
+		FAutomationTestBase& Test;
+		FWSFBattleSimulation Sim;
+		int32 Frame = 0;
+		int32 LastAttack = 0;
+		int32 VisibleElsewhere = 0;
+		int32 Attacks = 0, Recovering = 0, NoTarget = 0, OutOfRange = 0, Cooling = 0, Other = 0;
+	};
+
+	constexpr auto EnduranceFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext
+		| EAutomationTestFlags::ProductFilter;
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEnduranceMixed, "WarSim.M2.Battle.Endurance.Mixed", EnduranceFlags)
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEndurancePassages, "WarSim.M2.Battle.Endurance.Passages", EnduranceFlags)
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEnduranceLongRange, "WarSim.M2.Battle.Endurance.LongRange", EnduranceFlags)
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEnduranceNormal, "WarSim.M2.Battle.Endurance.NormalHealth", EnduranceFlags)
+
+	bool FEnduranceMixed::RunTest(const FString&)
+	{
+		FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FEnduranceCommand>(*this, false, false));
+		return true;
+	}
+
+	bool FEndurancePassages::RunTest(const FString&)
+	{
+		FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FEnduranceCommand>(*this, true, false));
+		return true;
+	}
+
+	bool FEnduranceLongRange::RunTest(const FString&)
+	{
+		FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FEnduranceCommand>(*this, false, true));
+		return true;
+	}
+
+	bool FEnduranceNormal::RunTest(const FString&)
+	{
+		FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FNormalHealthCommand>(*this));
+		return true;
+	}
 }
 
 WSF_PRAGMA_END_DETERMINISTIC_FLOAT

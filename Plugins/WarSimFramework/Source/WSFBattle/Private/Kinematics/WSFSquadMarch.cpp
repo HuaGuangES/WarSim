@@ -831,6 +831,9 @@ bool FWSFBattleSimulation::BuildSquadMarch(const FWSFSquadRuntime& Squad, FVecto
 		Routes.Add({Member.Position, Destination, Member.Route});
 	}
 	March.Pathfinder.PlanRoutes(BattleField, ObstacleField, Params, Routes);
+#if WITH_DEV_AUTOMATION_TESTS
+	TestProbe.PathRebuilds += Routes.Num();
+#endif
 	for (auto& Member : March.Members)
 	{
 		Member.Next = Member.Position.Equals(Goal + Member.Offset, 0.1f) ? Member.Route.Waypoints.Num() : 0;
@@ -1116,6 +1119,9 @@ void FWSFBattleSimulation::AdvanceMarches(TArrayView<FWSFSquadMarch> Marches, fl
 				&& ObstacleField.IsFree(BattleField, Destination, Params.BodySpec))
 			{
 				March.Pathfinder.PlanRoute(BattleField, ObstacleField, Position, Destination, Params, Member.Route);
+#if WITH_DEV_AUTOMATION_TESTS
+				++TestProbe.PathRebuilds;
+#endif
 				Member.Next = 0;
 			}
 			if (!Member.Route.IsSuccess() || Position.Equals(Destination, 0.1f))
@@ -1132,6 +1138,9 @@ void FWSFBattleSimulation::AdvanceMarches(TArrayView<FWSFSquadMarch> Marches, fl
 				BattleField, Position, Points[Member.Next], Params.BodySpec)))
 			{
 				March.Pathfinder.PlanRoute(BattleField, ObstacleField, Position, Destination, Params, Member.Route);
+#if WITH_DEV_AUTOMATION_TESTS
+				++TestProbe.PathRebuilds;
+#endif
 				Member.Next = 0;
 			}
 			// 路点描述通道转折，不是编队槽位。多个圆盘挤在同一个拐点时不可能同时占据其格心。

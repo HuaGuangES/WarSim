@@ -1,5 +1,7 @@
 # 战斗行为分阶段复演报告
 
+> 这里保留 `bc38eb8` 及以前的四阶段结果。第二局近战下降的分段对照、后续修复与整场测量见 [L-02 验收记录](CombatBehaviorAcceptance.md)。
+
 2026-12-20 · UE 5.9，Win64 Development，30 Hz 固定步。对应[通用兵种设计](CombatBehaviorDesign.md)和[战术执行约定](TacticalDecisions.md)。
 
 主工程 WarSimEditor 编译成功。D3D12 离屏自动化 297 项全部通过，包括 M1 29 项、M2 226 项、M3 38 项、Interactive 4 项。包含插件纯净性与确定性审计、同种子输入复演以及两局军令回归。未做人工逐帧观感验收。

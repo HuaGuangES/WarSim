@@ -110,7 +110,10 @@ void FWSFBattleSimulation::UpdateWeapons()
 				{
 					CurrentGap = Cost;
 				}
-				if (Cost < BestGap || (Cost == 0 && BestGap == 0 && bBestWait && !bWait))
+				// 两种方式同时够得到时，优先可立即出手者，同等可用则保持当前方式。
+				// 仅在原方式失效时用配置次序打破平局，避免目标反复跨过射程交叠区就换装。
+				const bool bPreferNow = bBestWait != bWait ? !bWait : I == Clock.Mode;
+				if (Cost < BestGap || (Cost == 0 && BestGap == 0 && bPreferNow))
 				{
 					BestGap = Cost;
 					bBestWait = bWait;

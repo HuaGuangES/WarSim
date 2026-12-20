@@ -316,16 +316,13 @@ void FWSFBattleSimulation::RebuildSideFlowFields()
 	}
 
 	// 两军目标共享，通行代价按能力分组。目标清空时也刷新，防止继承上一帧的方向。
+	const uint64 Geometry = ObstacleField.GetGeometryRevision();
+	const uint64 Hazard = EnvironmentSimulator.GetHazardCostRevision();
+	struct FFlowUpdate { int32 GroupIndex; bool bRight; };
+	TArray<FFlowUpdate, TInlineAllocator<16>> Pending;
 	for (int32 Idx = 0; Idx < NavigationGroups.Num(); ++Idx)
 	{
-		FNavigationGroup& Group = NavigationGroups[Idx];
-		FWSFFlowFieldCostParams Params;
-		Params.TerrainCosts = GetNavigationCosts(Idx);
-		Params.MaxClimbHeightDelta = Group.MaxClimb;
-		Params.ObstacleProbeRadius = Group.Radius;
-		Params.ObstacleField = &ObstacleField;
-		const uint64 Geometry = ObstacleField.GetGeometryRevision();
-		const uint64 Hazard = EnvironmentSimulator.GetHazardCostRevision();
+		const auto& Group = NavigationGroups[Idx];
 		const bool bInvalidate = bFlowFieldsDirty || Group.GeometryRevision != Geometry
 			|| Group.HazardRevision != Hazard || Group.PaletteRevision != PaletteRevision;
 		auto NeedsRefresh = [&](const auto& Seeds, const auto& Goals)
@@ -334,32 +331,54 @@ void FWSFBattleSimulation::RebuildSideFlowFields()
 		};
 		const bool bRight = NeedsRefresh(Group.RightSeeds, RightSideGoals);
 		const bool bLeft = NeedsRefresh(Group.LeftSeeds, LeftSideGoals);
-		auto Refresh = [&](int32 Side)
+		if (bRight)
 		{
-			auto& Flow = Side == 0 ? Group.ToRight : Group.ToLeft;
-			auto& Seeds = Side == 0 ? Group.RightSeeds : Group.LeftSeeds;
-			const auto& Goals = Side == 0 ? RightSideGoals : LeftSideGoals;
-			Flow.GenerateFlowField(BattleField, Goals, Params);
-			Seeds.Reset(Goals.Num());
-			Seeds.Append(Goals);
-		};
-		// 大图两侧同时失效时分担重建峰值。各侧独占自己的堆、代价格和种子，
-		// 地形与障碍只读，单侧扩展顺序不变。两侧都完成后才更新版本并允许行军读取。
-		if (bRight && bLeft && BattleField.GridWidth * BattleField.GridHeight >= 4096)
-		{
-			ParallelFor(2, Refresh);
+			Pending.Add({Idx, true});
 		}
-		else
+		if (bLeft)
 		{
-			if (bRight)
-			{
-				Refresh(0);
-			}
-			if (bLeft)
-			{
-				Refresh(1);
-			}
+			Pending.Add({Idx, false});
 		}
+#if WITH_DEV_AUTOMATION_TESTS
+		TestProbe.FlowPairs += bRight && bLeft;
+#endif
+	}
+
+	// 各通行组和方向独占堆、代价格和种子。一次派发所有失效方向，消除逐组等待。
+	// 只读地形、障碍和通行代价视图，单侧搜索顺序不变。全部完成之后统一发布版本。
+	auto Refresh = [&](int32 Index)
+	{
+		const FFlowUpdate Task = Pending[Index];
+		auto& Group = NavigationGroups[Task.GroupIndex];
+		FWSFFlowFieldCostParams Params;
+		Params.TerrainCosts = GetNavigationCosts(Task.GroupIndex);
+		Params.MaxClimbHeightDelta = Group.MaxClimb;
+		Params.ObstacleProbeRadius = Group.Radius;
+		Params.ObstacleField = &ObstacleField;
+		auto& Flow = Task.bRight ? Group.ToRight : Group.ToLeft;
+		auto& Seeds = Task.bRight ? Group.RightSeeds : Group.LeftSeeds;
+		const auto& Goals = Task.bRight ? RightSideGoals : LeftSideGoals;
+		Flow.GenerateFlowField(BattleField, Goals, Params);
+		Seeds.Reset(Goals.Num());
+		Seeds.Append(Goals);
+	};
+	bool bParallel = Pending.Num() > 1 && BattleField.GridWidth * BattleField.GridHeight >= 4096;
+#if WITH_DEV_AUTOMATION_TESTS
+	bParallel &= !TestProbe.bForceSerialFlow;
+#endif
+	if (bParallel)
+	{
+		ParallelFor(Pending.Num(), Refresh);
+	}
+	else
+	{
+		for (int32 Index = 0; Index < Pending.Num(); ++Index)
+		{
+			Refresh(Index);
+		}
+	}
+	for (auto& Group : NavigationGroups)
+	{
 		Group.GeometryRevision = Geometry;
 		Group.HazardRevision = Hazard;
 		Group.PaletteRevision = PaletteRevision;
@@ -1486,7 +1505,14 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 			// 按双方真实半径查询，不能假定后生成单位的半径不超过某个常量。
 
 			QueryNeighborScratch.Reset();
+#if WITH_DEV_AUTOMATION_TESTS
+			const int32 OldCapacity = QueryNeighborScratch.Max();
+#endif
 			SpatialHash.QueryOverlappingDiscs(Units.Pos2D[UnitI], RadiusI, Units.Pos2D, Units.Radius, QueryNeighborScratch, UnitI);
+#if WITH_DEV_AUTOMATION_TESTS
+			TestProbe.NeighborVisits += QueryNeighborScratch.Num();
+			TestProbe.ScratchGrowth += QueryNeighborScratch.Max() > OldCapacity;
+#endif
 
 			for (int32 UnitJ : QueryNeighborScratch)
 			{

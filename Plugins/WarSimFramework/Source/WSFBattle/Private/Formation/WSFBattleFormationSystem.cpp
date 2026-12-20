@@ -174,10 +174,15 @@ void FWSFBattleSimulation::RefreshDeploymentSlots(FWSFSquadRuntime& Squad)
 	{
 		if (Units.bAlive[Index])
 		{
-			Units.SlotIndexInSquad[Index] = Slot++;
+			// 战术编组由 RebuildTacticalSlots 依据旧槽号补缺，提前按名册编号会抹掉已经匹配好的队形。
+			if (Squad.TacticalGroup == INDEX_NONE)
+			{
+				Units.SlotIndexInSquad[Index] = Slot;
+			}
+			++Slot;
 			Sum += Units.Pos2D[Index];
 		}
-		else
+		else if (Squad.TacticalGroup == INDEX_NONE)
 		{
 			Units.SlotIndexInSquad[Index] = INDEX_NONE;
 		}

@@ -259,6 +259,9 @@ void AWSFMarchSandboxController::RefreshSelection()
 
 void AWSFMarchSandboxController::SelectSquad(FWSFSquadId Id, bool bToggle)
 {
+	// 暂停重开时，HUD 点击可能早于新战局的第一次 PlayerTick。先同步战局与所属阵营，
+	// 避免新选区沿用上一局的版本号，被焦点读取或下一次刷新当成过期输入。
+	RefreshSelection();
 	TArray<FWSFSquadId> Friends;
 	GetFriendlySquads(Friends);
 	if (!Friends.Contains(Id))

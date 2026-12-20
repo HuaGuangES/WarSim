@@ -22,7 +22,7 @@ enum class EWSFProjectileTrajectory : uint8
 	ParabolicArc UMETA(DisplayName = "Parabolic Arc (Bow / Siege)")
 };
 
-/** 可切换的普通攻击。按配置顺序选第一种可用手段，近战距离按身体边缘，投射按中心距离。 */
+/** 可切换的普通攻击。近战按身体边缘、投射按中心计距。同等可用时先续用当前方式，再按配置顺序选取。 */
 USTRUCT(BlueprintType)
 struct WSFUNIT_API FWSFAttackMode
 {

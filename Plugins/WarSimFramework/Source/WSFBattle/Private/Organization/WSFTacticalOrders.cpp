@@ -19,14 +19,53 @@ void FWSFBattleSimulation::RebuildTacticalSlots(FWSFSquadRuntime& Squad)
 	const auto* Binding = FindGroupMember(Squad.SquadId);
 	int32 Next = 0;
 	int32 LeaderSlot = INDEX_NONE;
+	int32 OldCenter = INDEX_NONE;
 	for (int32 Unit : Squad.MemberUnitIndices)
 	{
-		if (Units.bAlive[Unit] && Group.Leader == Unit)
+		if (Group.Leader == Unit)
 		{
-			LeaderSlot = Next;
+			OldCenter = Units.SlotIndexInSquad[Unit];
+			LeaderSlot = Units.bAlive[Unit] ? Next : INDEX_NONE;
 		}
-		Units.SlotIndexInSquad[Unit] = Units.bAlive[Unit] ? Next++ : INDEX_NONE;
+		Next += Units.bAlive[Unit] != 0;
 		TacticalUnits[Unit].bDirty = true;
+	}
+	// 原点插入位置随存活名册变化。先保留仍然有效的随员槽次序，再按名册让溢出者填空。
+	// 两趟线性扫描，只在人数变化时运行。领袖刚刚阵亡时也要先从旧次序中扣掉原点。
+	TArray<uint8, TInlineAllocator<64>> Occupied;
+	Occupied.SetNumZeroed(Next);
+	if (LeaderSlot != INDEX_NONE)
+	{
+		Occupied[LeaderSlot] = 1;
+	}
+	for (int32 Unit : Squad.MemberUnitIndices)
+	{
+		auto& Slot = Units.SlotIndexInSquad[Unit];
+		if (!Units.bAlive[Unit] || Unit == Group.Leader)
+		{
+			Slot = Units.bAlive[Unit] ? LeaderSlot : INDEX_NONE;
+			continue;
+		}
+		const int32 Rank = Slot - int32(OldCenter != INDEX_NONE && Slot > OldCenter);
+		const int32 Desired = Rank + int32(LeaderSlot != INDEX_NONE && Rank >= LeaderSlot);
+		Slot = INDEX_NONE;
+		if (Occupied.IsValidIndex(Desired) && !Occupied[Desired])
+		{
+			Slot = Desired;
+			Occupied[Slot] = 1;
+		}
+	}
+	int32 Free = 0;
+	for (int32 Unit : Squad.MemberUnitIndices)
+	{
+		if (Units.bAlive[Unit] && Units.SlotIndexInSquad[Unit] == INDEX_NONE)
+		{
+			while (Occupied[Free])
+			{
+				++Free;
+			}
+			Units.SlotIndexInSquad[Unit] = Free++;
+		}
 	}
 	Squad.AliveCount = Next;
 	if (Next == 0)
@@ -56,7 +95,14 @@ bool FWSFBattleSimulation::HasEnemyContact(FWSFSquadId Id, float Distance)
 int32 FWSFBattleSimulation::FindTacticalTarget(int32 Index, FVector2f Origin, float Range, int32 Protect, bool bCheckContact, int32 Previous)
 {
 	QueryNeighborScratch.Reset();
+#if WITH_DEV_AUTOMATION_TESTS
+	const int32 OldCapacity = QueryNeighborScratch.Max();
+#endif
 	SpatialHash.QueryRadius(Origin, Range, Units.Pos2D, QueryNeighborScratch, Index);
+#if WITH_DEV_AUTOMATION_TESTS
+	TestProbe.NeighborVisits += QueryNeighborScratch.Num();
+	TestProbe.ScratchGrowth += QueryNeighborScratch.Max() > OldCapacity;
+#endif
 	int32 Best = INDEX_NONE;
 	float BestDistance = MAX_FLT;
 	bool bAttacking = false;
@@ -321,6 +367,9 @@ FVector2f FWSFBattleSimulation::FollowWaypoint(int32 Unit, FVector2f Goal, FVect
 		Agent.NextPlan = TacticalFrame + 12 + Unit % 5;
 		Agent.Approach.Reset();
 		FollowPlanner.ReserveForGrid(BattleField.GridWidth, BattleField.GridHeight);
+#if WITH_DEV_AUTOMATION_TESTS
+		++TestProbe.PathRebuilds;
+#endif
 		if (FollowPlanner.PlanRoute(BattleField, ObstacleField, From, Goal, Params, FollowRoute)
 			&& !FollowRoute.Waypoints.IsEmpty())
 		{
@@ -475,6 +524,9 @@ void FWSFBattleSimulation::MatchTacticalSlots(FWSFSquadRuntime& Squad, int32 Lea
 		FWSFTacticalPathParams Params;
 		Params.BodySpec = GetSquadMovementBody(Squad.SquadId, Params.TerrainCosts);
 		March->Pathfinder.PlanRoutes(BattleField, ObstacleField, Params, Routes);
+#if WITH_DEV_AUTOMATION_TESTS
+		TestProbe.PathRebuilds += Routes.Num();
+#endif
 	}
 }
 
@@ -746,6 +798,8 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 			{
 				Member.bEngaged = Member.bAnchored = Member.bFallingBack = false;
 				Member.LastReformFrame = TacticalFrame;
+				Member.ReformTarget = INDEX_NONE;
+				Member.EngagedSquad = INDEX_NONE;
 				Member.Retreated = 0.0f;
 				Member.Advanced = 0.0f;
 			}
@@ -769,6 +823,7 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 					&& GetFactionMacroCommand(Squad.FactionId) != EWSFMacroCommandType::HoldAndBrace;
 				if (Member.bFallingBack && bAdvance)
 				{
+					Member.ReformTarget = INDEX_NONE;
 					const float Step = FMath::Min(Rules.RetreatDistance - Member.Retreated,
 						FMath::Max(0.0f, Squad.SoldierDefaults.MoveSpeed) * FixedDt * 0.55f);
 					const auto Next = Member.CombatAnchor + Member.EscapeDirection * Step;
@@ -785,7 +840,11 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 				else if (bAdvance && Member.bEngaged && Rules.RetreatRatio == 0
 					&& GetFactionMacroCommand(Squad.FactionId) == EWSFMacroCommandType::AdvanceAndEngage)
 				{
-					AdvanceCombatAnchor(Member, Rules, Body, FixedDt);
+					AdvanceCombatAnchor(Member, Rules, Body, FixedDt, bActive);
+				}
+				else if (bAdvance)
+				{
+					Member.ReformTarget = INDEX_NONE;
 				}
 				Base = Member.CombatAnchor;
 			}
@@ -916,6 +975,26 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 			if (bConfigured)
 			{
 				UpdateSquadDecision(Member, Group, bAdvance, bDecide);
+				// 旧战线已经消失时，归位后的独立军团可以按原推进令寻找下一处接触。
+				// 仅凭目标脱离个人索敌圈不能解锁阵心，否则一名逃兵便能持续刷新全军追击额度。
+				const auto& Facts = Member.Tactic.Facts;
+				const int32 Enemy = Squad.TargetEnemySquadIndex;
+				if (bAdvance && bConstrain && Member.bEngaged && Leader == INDEX_NONE && !Member.bFallingBack
+					&& GetFactionMacroCommand(Squad.FactionId) == EWSFMacroCommandType::AdvanceAndEngage
+					&& Squads.IsValidIndex(Member.EngagedSquad) && Squads[Member.EngagedSquad].AliveCount == 0
+					&& Squads.IsValidIndex(Enemy) && Squads[Enemy].AliveCount > 0 && Squads[Enemy].bVisibleToEnemy
+					&& Facts.Alive > 0 && !Facts.Targets && !Facts.Avoiding && Facts.Outside * 4 <= Facts.Alive
+					&& Squad.MemberUnitIndices.ContainsByPredicate([this](int32 Unit)
+					{
+						return Units.bAlive[Unit] && Units.StaggerTimer[Unit] <= 0
+							&& UnitCapabilities(Unit).CanUseAll(EWSFCapability::Target | EWSFCapability::Move);
+					}))
+				{
+					Member.bEngaged = false;
+					Member.EngagedSquad = INDEX_NONE;
+					Member.ReformTarget = INDEX_NONE;
+					Member.Advanced = 0.0f;
+				}
 			}
 			const auto* Strategy = Profile.Tactics.IsValidIndex(Member.Tactic.StrategyIndex)
 				? Profile.Tactics[Member.Tactic.StrategyIndex].Get() : nullptr;
@@ -930,6 +1009,9 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 				State.Discipline = bConstrain ? Limits : FWSFCombatDiscipline{};
 				State.bPursuitSpent = bConstrain && Member.Advanced >= Limits.Limit;
 				State.bLimited = false;
+#if WITH_DEV_AUTOMATION_TESTS
+				State.bStoppedByDiscipline = false;
+#endif
 				State.bFallingBack = Member.bFallingBack;
 				if (!bConstrain)
 				{
@@ -958,6 +1040,7 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 					&& State.TargetDistance >= 0 && State.TargetDistance <= State.AttackRange)
 				{
 					Member.bEngaged = true;
+					Member.EngagedSquad = Units.SquadIndex[State.Target];
 				}
 
 				// 接敌前允许默认军团推进。阵心锁定后，失去目标的独立成员只归位，
@@ -1033,44 +1116,73 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 // 只读取上一步已执行的近战意图。过半编制在同一方向追击，且前排离开自由圈后，允许阵心有限跟进。
 // 个人追击不能刷新额度。推进令下独立军团重整后仍受射击，才按可见敌情重新组织有限推进。
 void FWSFBattleSimulation::AdvanceCombatAnchor(FTacticalSquad& Member, const FWSFCombatDiscipline& Rules,
-	const FWSFMovementBodySpec& Body, float FixedDt)
+	const FWSFMovementBodySpec& Body, float FixedDt, bool bActiveLeader)
 {
 	const auto& Squad = Squads[Member.Index];
 	if (Squad.TrajectoryType != EWSFProjectileTrajectory::None
 		|| !Squad.BaseCapabilities.CanUseAll(EWSFCapability::Move))
 	{
+		Member.ReformTarget = INDEX_NONE;
 		return;
 	}
 	FVector2f Heading = FVector2f::ZeroVector;
 	int32 Engaged = 0;
 	int32 Formed = 0;
-	const bool bUnderFire = Squad.LastFireFrame >= Member.LastReformFrame && TacticalFrame - Squad.LastFireFrame <= 90
-		&& Member.LastLeader == INDEX_NONE && Squads.IsValidIndex(Squad.TargetEnemySquadIndex)
+	int32 Eligible = 0;
+	const bool bUnderFire =
+#if WITH_DEV_AUTOMATION_TESTS
+		!TestProbe.bSkipReform &&
+#endif
+		Squad.LastFireFrame >= Member.LastReformFrame && TacticalFrame - Squad.LastFireFrame <= 90
+		&& !bActiveLeader && Squads.IsValidIndex(Squad.TargetEnemySquadIndex)
+		&& Squads[Squad.TargetEnemySquadIndex].AliveCount > 0
 		&& Squads[Squad.TargetEnemySquadIndex].bVisibleToEnemy;
 	bool bStretch = false;
 	for (const int32 Unit : Squad.MemberUnitIndices)
 	{
 		const auto& Agent = TacticalUnits[Unit];
-		if (bUnderFire && Units.bAlive[Unit] && Agent.Target == INDEX_NONE
-			&& FVector2f::DistSquared(Units.Pos2D[Unit], Agent.Slot) <= FMath::Square(Rules.FreeRadius)
-			&& UnitCapabilities(Unit).CanUseAll(EWSFCapability::Move | EWSFCapability::Follow | EWSFCapability::Melee))
+		// 只给当前真正能用近战武器的成员投票。副远射射程、换装中的武器都不算近战触及。
+		if (!Units.bAlive[Unit] || Units.StaggerTimer[Unit] > 0
+			|| !UnitCapabilities(Unit).CanUseAll(EWSFCapability::Move))
 		{
-			++Formed;
+			continue;
 		}
-		if (!Units.bAlive[Unit] || Agent.Target == INDEX_NONE || !Units.bAlive[Agent.Target]
-			|| Agent.Intent.Move != EWSFBehaviorMove::Approach || Agent.bRegrouping || Units.StaggerTimer[Unit] > 0
-			|| !UnitCapabilities(Unit).CanUseAll(EWSFCapability::Target | EWSFCapability::Move | EWSFCapability::Melee))
+		const float Reach = MeleeReach(Unit);
+		if (Reach <= 0)
+		{
+			continue;
+		}
+		// 仍看得见阵线外的敌人时，耗尽追击额度的成员可能已在槽位旁停住。
+		// 这些成员也算完成重整，否则持续受击反而要等目标完全脱离视野后才能再推进。
+		const bool bCheckedByLine = Agent.bPursuitSpent && Agent.bLimited
+			&& Agent.Intent.Move == EWSFBehaviorMove::Approach && Agent.TargetDistance > Agent.AttackRange;
+		if (bUnderFire && UnitCapabilities(Unit).CanUseAll(EWSFCapability::Follow))
+		{
+			++Eligible;
+			Formed += (Agent.Target == INDEX_NONE || bCheckedByLine)
+				&& FVector2f::DistSquared(Units.Pos2D[Unit], Agent.Slot) <= FMath::Square(Rules.FreeRadius);
+		}
+		if (Agent.Target == INDEX_NONE || !Units.bAlive[Agent.Target]
+			|| Agent.Intent.Move != EWSFBehaviorMove::Approach || Agent.bRegrouping)
 		{
 			continue;
 		}
 		const auto Delta = Units.Pos2D[Agent.Target] - Units.Pos2D[Unit];
-		if (Delta.SizeSquared() <= FMath::Square(Units.Radius[Unit] + Units.Radius[Agent.Target] + Agent.AttackRange))
+		if (Delta.SizeSquared() <= FMath::Square(Units.Radius[Unit] + Units.Radius[Agent.Target] + Reach))
 		{
-			Engaged += ObstacleField.CanInteractLocally(BattleField, Units.Pos2D[Unit], Units.Pos2D[Agent.Target]);
+			Engaged += InMeleeRange(Unit, Agent.Target, Delta.SizeSquared(), Reach)
+				&& ObstacleField.CanInteractLocally(BattleField, Units.Pos2D[Unit], Units.Pos2D[Agent.Target]);
 			continue;
 		}
 		Heading += Delta.GetSafeNormal();
 		bStretch |= FVector2f::DistSquared(Units.Pos2D[Unit], Agent.Slot) > FMath::Square(Rules.FreeRadius);
+	}
+	// 重整时按归槽人数表决。随后前排先索到敌人不应取消全队刚开始的推进。
+	// 接敌、火力中止、换目标、失去多数行动能力或走完本段，均需重新表决。
+	if (!bUnderFire || Engaged > 0 || Eligible * 2 <= Squad.AliveCount || Member.Advanced >= Rules.Limit
+		|| Member.ReformTarget != Squad.TargetEnemySquadIndex)
+	{
+		Member.ReformTarget = INDEX_NONE;
 	}
 	if (Engaged * 2 > Squad.AliveCount)
 	{
@@ -1084,7 +1196,14 @@ void FWSFBattleSimulation::AdvanceCombatAnchor(FTacticalSquad& Member, const FWS
 			Member.Advanced = 0;
 			Member.LastReformFrame = Squad.LastFireFrame;
 		}
-		Heading = (Squads[Squad.TargetEnemySquadIndex].AnchorPos2D - Member.CombatAnchor).GetSafeNormal() * Formed;
+		if (Member.Advanced < Rules.Limit)
+		{
+			Member.ReformTarget = Squad.TargetEnemySquadIndex;
+		}
+	}
+	if (Member.ReformTarget != INDEX_NONE)
+	{
+		Heading = (Squads[Member.ReformTarget].AnchorPos2D - Member.CombatAnchor).GetSafeNormal() * Eligible;
 		bStretch = true;
 	}
 	if (Member.Advanced >= Rules.Limit || !bStretch || Heading.SizeSquared() <= FMath::Square(0.5f * Squad.AliveCount))
@@ -1095,6 +1214,9 @@ void FWSFBattleSimulation::AdvanceCombatAnchor(FTacticalSquad& Member, const FWS
 	const auto Next = Member.CombatAnchor + Heading.GetSafeNormal() * Step;
 	if (ObstacleField.IsCorridorClear(BattleField, Member.CombatAnchor, Next, Body))
 	{
+#if WITH_DEV_AUTOMATION_TESTS
+		TestProbe.ReformSteps += Member.ReformTarget != INDEX_NONE && Step > 0.0f;
+#endif
 		Member.CombatAnchor = Next;
 		Member.Advanced += Step;
 	}
@@ -1156,6 +1278,9 @@ void FWSFBattleSimulation::ConstrainTacticalMovement(int32 Index, FVector2f& Dir
 	if (bBeyond)
 	{
 		Agent.bLimited = true;
+#if WITH_DEV_AUTOMATION_TESTS
+		Agent.bStoppedByDiscipline = true;
+#endif
 		Direction = FVector2f::ZeroVector;
 		Speed = 0.0f;
 		return;
@@ -1172,6 +1297,9 @@ void FWSFBattleSimulation::ConstrainTacticalMovement(int32 Index, FVector2f& Dir
 		const float Fade = FMath::Clamp((Distance - Rules.FreeRadius) / (Rules.Limit - Rules.FreeRadius), 0.0f, 1.0f);
 		Direction -= Normal * (Outward * Fade);
 		Speed *= Direction.Size();
+#if WITH_DEV_AUTOMATION_TESTS
+		Agent.bStoppedByDiscipline = Speed <= UE_SMALL_NUMBER;
+#endif
 		Direction = Direction.GetSafeNormal();
 	}
 }

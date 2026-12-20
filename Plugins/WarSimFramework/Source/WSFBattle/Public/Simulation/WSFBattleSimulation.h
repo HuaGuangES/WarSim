@@ -583,6 +583,29 @@ struct WSFBATTLE_API FWSFBattleFeelFeedback
 class WSFBATTLE_API FWSFBattleSimulation : public FGCObject
 {
 public:
+#if WITH_DEV_AUTOMATION_TESTS
+	/** 仅供自动化从相同初态隔离一项机制。每个实例独立，正式构建没有开关、计数或测试分支。 */
+	struct FTestProbe
+	{
+		bool bForceSerialFlow = false;
+		bool bSkipReform = false;
+		bool bSkipSupport = false;
+		bool bSkipCover = false;
+		int64 NeighborVisits = 0;
+		int64 PathRebuilds = 0;
+		int64 ScratchGrowth = 0;
+		int64 FlowPairs = 0;
+		int64 ReformSteps = 0;
+		int64 SupportAssignments = 0;
+		int64 CoverAssignments = 0;
+	};
+	mutable FTestProbe TestProbe;
+	/** 读取纪律裁决时主动速度是否归零。事后推挤产生的位移不能代表个人仍能前进。 */
+	bool WasStoppedByDiscipline(int32 Unit) const
+	{
+		return TacticalUnits.IsValidIndex(Unit) && TacticalUnits[Unit].bStoppedByDiscipline;
+	}
+#endif
 	FWSFBattleSimulation();
 	virtual ~FWSFBattleSimulation() override = default;
 
@@ -969,6 +992,10 @@ private:
 		FVector2f EscapeDirection = FVector2f::ZeroVector;
 		float Advanced = 0.0f;
 		int64 LastReformFrame = -1;
+		/** 重整后正向哪个可见军团恢复推进。只维持本段推进，不跨目标或军令继承。 */
+		int32 ReformTarget = INDEX_NONE;
+		/** 最后进入攻击范围的敌军团，用于区分歼灭原目标与原目标暂时脱离。 */
+		int32 EngagedSquad = INDEX_NONE;
 		float Retreated = 0.0f;
 		bool bAnchored = false;
 		bool bEngaged = false;
@@ -1046,6 +1073,9 @@ private:
 		/** 本步军团已抵达追击边界，超出个人可达范围的目标只能观察。 */
 		bool bPursuitSpent = false;
 		bool bLimited = false;
+#if WITH_DEV_AUTOMATION_TESTS
+		bool bStoppedByDiscipline = false;
+#endif
 		bool bFallingBack = false;
 		bool bSupporting = false;
 		FTacticalExecution Execution;
@@ -1167,7 +1197,7 @@ private:
 	void CollectFireRequests(FTacticalGroup& Group);
 	void UpdateEscapeRoute(int32 Unit, FVector2f Away, float Clearance, bool bContinue, bool bAdvance);
 	void AdvanceCombatAnchor(FTacticalSquad& Member, const FWSFCombatDiscipline& Rules,
-		const FWSFMovementBodySpec& Body, float FixedDt);
+		const FWSFMovementBodySpec& Body, float FixedDt, bool bActiveLeader);
 
 	void EvaluateTactics(int32 Index, const FTacticalSquad& Member, const FTacticalGroup& Group, bool bCombat);
 	int32 FindTacticalTarget(int32 Index, FVector2f Origin, float Range, int32 Protect, bool bCheckContact = false,

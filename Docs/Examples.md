@@ -94,6 +94,8 @@
 
 ## 02 多军团协同与阵型对抗
 
+> 2026-12-20 正式封板。参见[封板记录](Roadmap_Status.md#l-02-封板验收)和[阵型对抗、指挥交接与整场性能报告](CombatBehaviorAcceptance.md)。
+
 打开 [L_02_Formation](../Plugins/WarSimFramework/Content/Examples/Maps/L_02_Formation.umap) 并点击 PIE。可验证多军团调度、指定朝向和骑兵来袭。左侧从上到下为卫队 18 人、弓手 15 人、骑兵 12 人，右侧为 5 个木傀儡。布阵时可以一直行军，按 Enter 才开战。
 
 [![多军团训练场初始部署](Examples/FormationInitial.png)](Examples/FormationInitial.png)
