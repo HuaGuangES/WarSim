@@ -136,7 +136,7 @@ float FWSFBattleSimulation::ResolveMarchHeading(const FWSFSquadRuntime& Squad, F
 					&& FVector2f::DotProduct(Goal - Start, Units.Pos2D[Enemy] - Position) <= 0.0f;
 			};
 			const int32 Index = Units.SquadIndex[Unit];
-			const bool bRanged = Squads.IsValidIndex(Index) && Squads[Index].TrajectoryType != EWSFProjectileTrajectory::None;
+			const bool bRanged = Squads.IsValidIndex(Index) && UnitTrajectory(Unit) != EWSFProjectileTrajectory::None;
 			const int32 Target = Units.LastTargetUnitIndex[Unit];
 			if (bRanged && Target != INDEX_NONE && Leaving(Target)
 				&& FVector2f::DistSquared(Position, Units.Pos2D[Target]) <= FMath::Square(GetAttackRangeAgainst(Unit, Target)))
@@ -338,6 +338,20 @@ bool FWSFBattleSimulation::RequestSquadMarch(FWSFSquadId Id, FVector2f Goal, FSt
 		return false;
 	}
 	March->bFixedFacing = Facing.IsSet();
+	March->bStopOnContact = false;
+	if (bAllowAdjustment && !Facing.IsSet() && CurrentPhase == EWSFBattlePhase::CombatActive
+		&& Squad->TacticalGroup != INDEX_NONE && Squad->BehaviorProfile && Squad->BehaviorProfile->AvoidDistance > 0)
+	{
+		// 新令以当时可见的交战状态为准。战斗中再次点地代表主动转移，不因原有目标已在射程内而原地吞令。
+		int32 InRange = 0;
+		for (const auto& Row : March->Members)
+		{
+			const auto& Agent = TacticalUnits[Row.UnitIndex];
+			InRange += Agent.Target != INDEX_NONE && Units.bAlive[Agent.Target]
+				&& Agent.TargetDistance >= 0 && Agent.TargetDistance <= Agent.AttackRange;
+		}
+		March->bStopOnContact = InRange * 2 < March->Members.Num();
+	}
 	Squad->TargetAnchorPos2D = March->Goal;
 	Squad->FacingRad = March->ArrivalHeading;
 	return true;
@@ -768,6 +782,9 @@ bool FWSFBattleSimulation::BuildSquadMarch(const FWSFSquadRuntime& Squad, FVecto
 		March.Directions.GenerateFlowField(BattleField, MakeArrayView(&Target, 1), Costs);
 	}
 	March.SlotScale = SlotScale;
+	March.BestRemaining = MAX_flt;
+	March.StaleFrames = March.ApproachFrames = 0;
+	March.bReleaseToCombat = false;
 	March.bMatchArrival = March.bMatchArrival || March.SquadId != Squad.SquadId
 		|| March.DeploymentRevision != Squad.DeploymentRevision || March.ArrivalHeading != Squad.FacingRad;
 	March.ArrivalHeading = Squad.FacingRad;
@@ -1002,6 +1019,72 @@ FVector2f FWSFBattleSimulation::FindMarchYieldOffset(int32 UnitIndex)
 	return FVector2f::ZeroVector;
 }
 
+// 战中允许军令交还控制权，但不伪造任何人的到达状态。战前精确布阵、未启用纪律的旧模式不走此路径。
+void FWSFBattleSimulation::CheckCombatArrival(FWSFSquadMarch& Order, const FWSFSquadRuntime& Squad)
+{
+	if (Squad.TacticalGroup == INDEX_NONE || !Squad.BehaviorProfile || Squad.BehaviorProfile->Discipline.Limit <= 0)
+	{
+		return;
+	}
+	const auto& Group = TacticalGroups[Squad.TacticalGroup];
+	const int32 Leader = Group.Leader;
+	const bool bLed = Units.bAlive.IsValidIndex(Leader) && Units.bAlive[Leader];
+	const auto& Profile = *Squad.BehaviorProfile;
+	// 指定朝向、联合调动和共享领袖保持原目标。只有采用距离退避、可以远射的自主部队才会在接敌前停步。
+	const bool bApproach = Order.bStopOnContact && !Order.bFixedFacing && !Order.bJoint && Group.Members.Num() == 1
+		&& Profile.AvoidDistance > 0 && Squad.TrajectoryType != EWSFProjectileTrajectory::None
+		&& !Profile.Tactics.IsEmpty();
+	int32 Arrived = 0;
+	int32 Ready = 0;
+	float Remaining = 0.0f;
+	bool bLeaderReady = !bLed;
+	for (const auto& Row : Order.Members)
+	{
+		const int32 Unit = Row.UnitIndex;
+		const auto Position = Units.Pos2D[Unit];
+		const auto ToGoal = Order.Goal + Row.Offset - Position;
+		const float Error = ToGoal.Size();
+		Remaining = FMath::Max(Remaining, Error);
+		Arrived += Error <= Units.Radius[Unit];
+		bLeaderReady |= Unit == Leader && Error <= Units.Radius[Unit];
+		if (!bApproach || !Row.Route.IsSuccess() || Error < Profile.AvoidDistance)
+		{
+			continue;
+		}
+		const auto& Agent = TacticalUnits[Unit];
+		const int32 Target = Agent.Target;
+		if (Target == INDEX_NONE || !Units.bAlive[Target] || UnitTrajectory(Unit) == EWSFProjectileTrajectory::None
+			|| !UnitCapabilities(Unit).CanUseAll(EWSFCapability::Ranged | EWSFCapability::Target | EWSFCapability::Turn))
+		{
+			continue;
+		}
+		const auto Enemy = Units.Pos2D[Target] - Position;
+		// 敌人须在进军方向上且目标点会侵入安全距离。撤离、横移或在射程内调整阵位仍执行原令。
+		const float Along = FVector2f::DotProduct(ToGoal, Enemy) / Error;
+		if (Along > 0 && Along < Error + Profile.SafeDistance
+			&& FMath::Abs(FVector2f::CrossProduct(ToGoal, Enemy)) < Error * Profile.SafeDistance
+			&& Enemy.SizeSquared() <= FMath::Square(Agent.AttackRange * 0.85f)
+			&& ObstacleField.CanInteractLocally(BattleField, Position, Units.Pos2D[Target]))
+		{
+			++Ready;
+		}
+	}
+	// 多数可接战者连续确认两个采样周期，避免单个前哨或侧向擦过的敌人中断整队行军。
+	Order.ApproachFrames = Ready * 2 > Order.Members.Num() ? Order.ApproachFrames + 1 : 0;
+	// 只在队形已基本就位且尾兵仍在编组范围内时容许局部补位。穿门途中不可丢下远端成员。
+	if (!bLeaderReady || Arrived * 4 < Order.Members.Num() * 3 || Remaining > Group.RegroupDistance
+		|| Remaining + 1.0f < Order.BestRemaining)
+	{
+		Order.BestRemaining = Remaining;
+		Order.StaleFrames = 0;
+	}
+	else
+	{
+		++Order.StaleFrames;
+	}
+	Order.bReleaseToCombat = Order.ApproachFrames >= 6 || Order.StaleFrames >= 15;
+}
+
 void FWSFBattleSimulation::AdvanceMarches(TArrayView<FWSFSquadMarch> Marches, float FixedDt)
 {
 	const bool bCombat = CurrentPhase == EWSFBattlePhase::CombatActive;
@@ -1138,7 +1221,11 @@ void FWSFBattleSimulation::AdvanceMarches(TArrayView<FWSFSquadMarch> Marches, fl
 			}
 		}
 		auto& Squad = Squads[Units.SquadIndex[March.Members[0].UnitIndex]];
-		Squad.TargetAnchorPos2D = March.Goal;
+		if (bCombat)
+		{
+			CheckCombatArrival(March, Squad);
+		}
+		Squad.TargetAnchorPos2D = March.bReleaseToCombat ? Squad.AnchorPos2D : March.Goal;
 	}
 
 	// 交战中的重心平滑和士气由战术步骤统一维护，不能在推挤后用瞬时重心覆盖。

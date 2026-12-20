@@ -184,6 +184,11 @@ namespace WSFBattleSimInternal
 	/** 未配置行为的旧兵种仍可独立参战。已绑定的兵种必须在修改旧局或分配增援编号之前验证。 */
 	static bool ValidateTroopBehavior(const FWSFTroopTableRow& Row)
 	{
+		if (Row.bUseAttackModes && Row.AttackModes.ContainsByPredicate([](const auto& Mode)
+			{ return Mode.Trajectory > EWSFProjectileTrajectory::ParabolicArc; }))
+		{
+			return false;
+		}
 		if (!Row.BehaviorProfile)
 		{
 			return true;
@@ -954,8 +959,10 @@ void FWSFBattleSimulation::AdvanceFixedTick(float FixedDt)
 	CombatMarchUnits.Reset();
 	MarchOrders.RemoveAll([](const FWSFSquadMarch& Order)
 	{
-		return !Order.Members.ContainsByPredicate([](const auto& Member) { return !Member.IsArrived(); });
+		return Order.bReleaseToCombat
+			|| !Order.Members.ContainsByPredicate([](const auto& Member) { return !Member.IsArrived(); });
 	});
+	UpdateWeapons();
 	StepSquadTacticsAndMorale(FixedDt);
 	if (!MarchOrders.IsEmpty())
 	{
@@ -980,6 +987,28 @@ void FWSFBattleSimulation::AdvanceFixedTick(float FixedDt)
 	// 先按移动后的坐标索敌，战斗结算后立即剔除死亡持炬者，使表现和下一帧 AI 看到相同的光照。
 	RefreshVisibility();
 	StepUnitCombatAndProjectiles(FixedDt);
+	// 只读本步推挤后的位置和战斗执行结果。暂停查询与零步刷新不会重复记账。
+	for (const auto& Group : TacticalGroups)
+	{
+		for (const auto& Member : Group.Members)
+		{
+			for (const int32 Unit : Squads[Member.Index].MemberUnitIndices)
+			{
+				auto& A = TacticalUnits[Unit];
+				const bool bAttacked = A.Execution.Attack == EWSFBehaviorAttack::Melee
+					|| A.Execution.Attack == EWSFBehaviorAttack::Ranged;
+				A.AttacksExecuted += bAttacked;
+				A.LimitedFrames = A.bLimited && !A.Execution.bOrdered ? A.LimitedFrames + 1 : 0;
+				const bool bWantsMotion = A.Intent.Move == EWSFBehaviorMove::Withdraw
+					|| (A.Intent.Move == EWSFBehaviorMove::Approach && A.TargetDistance > A.AttackRange);
+				A.StalledFrames = bWantsMotion && !bAttacked && !A.Execution.bOrdered && !A.Execution.bStaggered
+					&& !A.bRegrouping && Units.bAlive[Unit] && A.Target != INDEX_NONE && Units.bAlive[A.Target]
+					&& UnitCapabilities(Unit).CanUseAll(EWSFCapability::Move)
+					&& FVector2f::DistSquared(Units.Pos2D[Unit], Units.PrevPos2D[Unit]) < 0.25f
+					? A.StalledFrames + 1 : 0;
+			}
+		}
+	}
 	if (Environment.IsNightBattle())
 	{
 		RefreshVisibility();
@@ -1311,7 +1340,16 @@ FWSFSquadId FWSFBattleSimulation::SpawnPreparedSquad(const FWSFSquadSpawnSnapsho
 		: TroopRow.DisplayName;
 	Candidate.BehaviorProfile = Cast<UWSFBehaviorProfile>(TroopRow.BehaviorProfile.Get());
 	Candidate.BaseCapabilities.Initialize(TroopRow);
-	Candidate.bExplicitCapabilities = TroopRow.bOverrideCapabilities;
+	Candidate.bExplicitCapabilities = TroopRow.bOverrideCapabilities || TroopRow.bUseAttackModes;
+	if (TroopRow.bUseAttackModes)
+	{
+		Candidate.AttackModes = TroopRow.AttackModes;
+		for (const auto& Mode : Candidate.AttackModes)
+		{
+			Candidate.MaxWeaponRange = FMath::Max(Candidate.MaxWeaponRange, Mode.Range);
+		}
+		Candidate.bUnarmed = Candidate.AttackModes.IsEmpty();
+	}
 	Candidate.TroopCategoryTag = TroopRow.TroopCategoryTag;
 	Candidate.MovementTypeTag = TroopRow.MovementTypeTag;
 	Candidate.Formation = Snapshot.InitialFormation;

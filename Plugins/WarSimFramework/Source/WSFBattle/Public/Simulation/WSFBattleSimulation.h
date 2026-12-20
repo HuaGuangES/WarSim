@@ -233,6 +233,9 @@ struct WSFBATTLE_API FWSFSquadRuntime
 	UPROPERTY(VisibleAnywhere, Category = "WSF|Squad")
 	FVector2f TargetAnchorPos2D = FVector2f::ZeroVector;
 
+	/** 实际遭受敌方远射的最近逻辑帧。只用于重新组织推进，不记录隐蔽射手的位置。 */
+	int64 LastFireFrame = -1000;
+
 	/** 阵型局部坐标转向战场坐标时使用的偏航角（弧度）。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Squad")
 	float FacingRad = 0.0f;
@@ -315,6 +318,12 @@ struct WSFBATTLE_API FWSFSquadRuntime
 		bool bCarriesTorch = false;
 	};
 	FSoldierDefaults SoldierDefaults;
+
+	/** 兵种方式只在军团缓存一次。主方式同时保留在默认参数中，供整队评估战线。 */
+	TArray<FWSFAttackMode> AttackModes;
+	/** 索敌覆盖尚未切入的方式。实际出手仍按本人的当前方式复核。 */
+	float MaxWeaponRange = 0;
+	bool bUnarmed = false;
 
 	/** 同兵种共享固有能力。临时授权只为实际发生变化的成员分配副本。 */
 	FWSFCapabilitySet BaseCapabilities;
@@ -955,8 +964,11 @@ private:
 		/** 同组的每支军团独立保存策略进度。领袖交接不改变其他编组的记忆。 */
 		FWSFTacticStatus Tactic;
 
-		/** 军令解除时固定战斗阵心。无领袖军团首次接敌后也不再随追兵漂移。 */
+		/** 首次接敌后阵心不跟随个别追兵。集体推进和退避各自累计距离，策略切换不返还额度。 */
 		FVector2f CombatAnchor = FVector2f::ZeroVector;
+		FVector2f EscapeDirection = FVector2f::ZeroVector;
+		float Advanced = 0.0f;
+		int64 LastReformFrame = -1;
 		float Retreated = 0.0f;
 		bool bAnchored = false;
 		bool bEngaged = false;
@@ -970,6 +982,14 @@ private:
 
 	struct FTacticalGroup
 	{
+		/** 按上次采样的近战接触共享火力需求。固定候选数，避免全组成员两两匹配。 */
+		struct FFireRequest
+		{
+			int32 Enemy = INDEX_NONE;
+			int32 Weight = 0;
+			int32 Reserved = 0;
+		};
+		TArray<FFireRequest, TInlineAllocator<4>> FireRequests;
 		TArray<FTacticalSquad> Members;
 		int32 Leader = INDEX_NONE;
 		float Heading = 0.0f;
@@ -1009,13 +1029,30 @@ private:
 		bool bContact = false;
 		bool bIncoming = false;
 		bool bAvoiding = false;
+		/** 同一次感知中对所有局部威胁选出的可通行退路。连续脱离失败时允许原地自卫。 */
+		FVector2f EscapeDirection = FVector2f::ZeroVector;
+		float BestClearance = 0.0f;
+		int64 LastEscapeProgress = 0;
+		bool bPinned = false;
+		int64 RetryEscapeFrame = 0;
+		/** 可感知且能实际威胁自己的近战敌人。与我方能否够到敌人分开。 */
+		int32 PressingEnemy = INDEX_NONE;
+		int32 PressureCount = 0;
+		int32 SupportTarget = INDEX_NONE;
+		int32 CoverTarget = INDEX_NONE;
 		/** 纪律只约束本步主动运动，保留原始意图供调试与攻击裁决。 */
 		FWSFCombatDiscipline Discipline;
 		bool bRegrouping = false;
+		/** 本步军团已抵达追击边界，超出个人可达范围的目标只能观察。 */
+		bool bPursuitSpent = false;
 		bool bLimited = false;
 		bool bFallingBack = false;
 		bool bSupporting = false;
 		FTacticalExecution Execution;
+		/** 执行后逐步累计。跨越三帧一次的决策采样，避免漏掉中间帧的攻击与移动受限。 */
+		int32 AttacksExecuted = 0;
+		int32 StalledFrames = 0;
+		int32 LimitedFrames = 0;
 
 		/** 求值与移动不一定同帧。记录当时参与比较的距离，避免用新位置解释上一次决策。 */
 		int64 DecisionFrame = 0;
@@ -1081,12 +1118,34 @@ private:
 	TMap<int32, FWSFCapabilitySet> CapabilityOverrides;
 	FWSFBehaviorExtensions BehaviorExtensions;
 	int64 TacticalFrame = 0;
+	/** 仅装配可选攻击方式的战局分配时钟。准备要求同一目标连续合法，切换不刷新攻击冷却。 */
+	struct FWeaponClock
+	{
+		int32 Mode = 0;
+		int32 PreparingFor = INDEX_NONE;
+		int32 Prepared = 0;
+		int64 LastAttempt = -1;
+		int64 ReadyAt = 0;
+	};
+	TArray<FWeaponClock> WeaponClocks;
+	/** 先读同一份武器快照再批量切换，避免后决策者看到本帧前人的换装结果。 */
+	TArray<TPair<int32, int32>> PendingSwitches;
+	int64 WeaponFrame = 0;
+	void UpdateWeapons();
+	const FWSFAttackMode* ActiveWeapon(int32 Unit) const;
+	EWSFProjectileTrajectory UnitTrajectory(int32 Unit) const;
+	bool FinishPreparation(int32 Unit, int32 Target, const FWSFAttackMode* Mode);
 
 	void ResetTactics();
 	bool CanChangeTactics() const;
 	int32 FindTacticalSquad(FWSFSquadId Id) const;
 	const FTacticalSquad* FindGroupMember(FWSFSquadId Id) const;
 	const FWSFCapabilitySet& UnitCapabilities(int32 Index) const;
+	float MeleeReach(int32 Unit) const;
+	bool InMeleeRange(int32 Unit, int32 Other, float DistanceSq, float Reach) const;
+	float MaxMeleeReach() const;
+	bool HasFiringSpace(int32 Unit, float MaxReach, const FWSFAttackMode* Mode);
+	float EffectiveWeaponRange(int32 UnitIndex, int32 TargetIndex, float BaseRange, EWSFProjectileTrajectory Trajectory) const;
 	bool ApplyGroup(FTacticalGroup Candidate, int32 GroupIndex, FString& OutError, bool bChangeLayout = false);
 	bool BuildGroupSlots(const FTacticalGroup& Candidate, TArray<TArray<FVector2f>>& Pending, FString& OutError,
 		int32 ReinforcedSquad = INDEX_NONE, int32 ExtraCount = 0, bool bRefit = false) const;
@@ -1104,7 +1163,11 @@ private:
 	FVector2f FollowWaypoint(int32 Unit, FVector2f Goal, FVector2f Fallback, float Contact = 0.0f);
 	void UpdateTacticalOrders(float FixedDt, bool bCombat, TArrayView<FWSFSquadMarch> Marches = {});
 	/** 槽位更新后、单兵求值前统一采集。只在正式逻辑步推进阶段。 */
-	void UpdateSquadDecision(FTacticalSquad& Member, const FTacticalGroup& Group, bool bAdvance, bool bActive);
+	void UpdateSquadDecision(FTacticalSquad& Member, FTacticalGroup& Group, bool bAdvance, bool bActive);
+	void CollectFireRequests(FTacticalGroup& Group);
+	void UpdateEscapeRoute(int32 Unit, FVector2f Away, float Clearance, bool bContinue, bool bAdvance);
+	void AdvanceCombatAnchor(FTacticalSquad& Member, const FWSFCombatDiscipline& Rules,
+		const FWSFMovementBodySpec& Body, float FixedDt);
 
 	void EvaluateTactics(int32 Index, const FTacticalSquad& Member, const FTacticalGroup& Group, bool bCombat);
 	int32 FindTacticalTarget(int32 Index, FVector2f Origin, float Range, int32 Protect, bool bCheckContact = false,
@@ -1202,6 +1265,7 @@ private:
 	void UpdateOwnedMarches();
 	/** 两个阶段共用寻路和到达判定。战时只替换受令单位的移动输入，其余单位继续自主行动。 */
 	void AdvanceMarches(TArrayView<FWSFSquadMarch> Marches, float FixedDt);
+	void CheckCombatArrival(FWSFSquadMarch& Order, const FWSFSquadRuntime& Squad);
 
 	/** 只在对向接触持续抵消位移时检查侧向净空，下一步仍由共用运动学求解。 */
 	FVector2f FindMarchYieldOffset(int32 UnitIndex);

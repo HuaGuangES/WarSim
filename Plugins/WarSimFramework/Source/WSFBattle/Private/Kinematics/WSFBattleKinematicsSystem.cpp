@@ -1,6 +1,7 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Algo/Compare.h"
+#include "Async/ParallelFor.h"
 #include "Simulation/WSFBattleSimulation.h"
 
 #include "Determinism/WSFFloatDeterminism.h"
@@ -327,17 +328,38 @@ void FWSFBattleSimulation::RebuildSideFlowFields()
 		const uint64 Hazard = EnvironmentSimulator.GetHazardCostRevision();
 		const bool bInvalidate = bFlowFieldsDirty || Group.GeometryRevision != Geometry
 			|| Group.HazardRevision != Hazard || Group.PaletteRevision != PaletteRevision;
-		auto Refresh = [&](auto& Flow, auto& Seeds, const auto& Goals)
+		auto NeedsRefresh = [&](const auto& Seeds, const auto& Goals)
 		{
-			if (bInvalidate || Seeds.Num() != Goals.Num() || !Algo::Compare(Seeds, Goals))
-			{
-				Flow.GenerateFlowField(BattleField, Goals, Params);
-				Seeds.Reset(Goals.Num());
-				Seeds.Append(Goals);
-			}
+			return bInvalidate || Seeds.Num() != Goals.Num() || !Algo::Compare(Seeds, Goals);
 		};
-		Refresh(Group.ToRight, Group.RightSeeds, RightSideGoals);
-		Refresh(Group.ToLeft, Group.LeftSeeds, LeftSideGoals);
+		const bool bRight = NeedsRefresh(Group.RightSeeds, RightSideGoals);
+		const bool bLeft = NeedsRefresh(Group.LeftSeeds, LeftSideGoals);
+		auto Refresh = [&](int32 Side)
+		{
+			auto& Flow = Side == 0 ? Group.ToRight : Group.ToLeft;
+			auto& Seeds = Side == 0 ? Group.RightSeeds : Group.LeftSeeds;
+			const auto& Goals = Side == 0 ? RightSideGoals : LeftSideGoals;
+			Flow.GenerateFlowField(BattleField, Goals, Params);
+			Seeds.Reset(Goals.Num());
+			Seeds.Append(Goals);
+		};
+		// 大图两侧同时失效时分担重建峰值。各侧独占自己的堆、代价格和种子，
+		// 地形与障碍只读，单侧扩展顺序不变。两侧都完成后才更新版本并允许行军读取。
+		if (bRight && bLeft && BattleField.GridWidth * BattleField.GridHeight >= 4096)
+		{
+			ParallelFor(2, Refresh);
+		}
+		else
+		{
+			if (bRight)
+			{
+				Refresh(0);
+			}
+			if (bLeft)
+			{
+				Refresh(1);
+			}
+		}
 		Group.GeometryRevision = Geometry;
 		Group.HazardRevision = Hazard;
 		Group.PaletteRevision = PaletteRevision;
@@ -978,7 +1000,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 				// 近战单位未架阵时检查身边的敌人，允许局部接战改变原有槽位方向。
 				bool bEngagingLocalEnemy = false;
 				if (!bWantsBrace && (!IsTacticalUnit(UnitIdx) || UnitCapabilities(UnitIdx).CanUseAll(EWSFCapability::Target))
-					&& Squad.TrajectoryType == EWSFProjectileTrajectory::None
+					&& !Squad.bUnarmed && UnitTrajectory(UnitIdx) == EWSFProjectileTrajectory::None
 					&& FactionCmd != EWSFMacroCommandType::SoundRetreat)
 				{
 					QueryNeighborScratch.Reset();

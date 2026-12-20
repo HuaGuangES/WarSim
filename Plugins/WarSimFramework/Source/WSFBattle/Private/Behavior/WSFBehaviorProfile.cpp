@@ -179,12 +179,17 @@ bool UWSFBehaviorProfile::ValidateForTroop(const FWSFTroopTableRow& Row, FString
 
 	FWSFCapabilitySet Capabilities;
 	Capabilities.Initialize(Row);
-	const bool bRanged = Row.TrajectoryType != EWSFProjectileTrajectory::None;
+	const bool bRanged = Row.bUseAttackModes
+		? Row.AttackModes.ContainsByPredicate([](const auto& Mode) { return Mode.Trajectory != EWSFProjectileTrajectory::None; })
+		: Row.TrajectoryType != EWSFProjectileTrajectory::None;
+	const bool bMelee = Row.bUseAttackModes
+		? Row.AttackModes.ContainsByPredicate([](const auto& Mode) { return Mode.Trajectory == EWSFProjectileTrajectory::None; })
+		: !bRanged;
 	// 模式与策略共用兵种能力边界。显式授权不会改变武器弹道，移动射击也不能替代远程攻击。
-	const auto Compatible = [bRanged](FGameplayTag Tag)
+	const auto Compatible = [bRanged, bMelee](FGameplayTag Tag)
 	{
-		return bRanged ? Tag != WSFTags::Capability::Melee
-			: Tag != WSFTags::Capability::Ranged && Tag != WSFTags::Capability::MovingFire;
+		return (bMelee || Tag != WSFTags::Capability::Melee)
+			&& (bRanged || (Tag != WSFTags::Capability::Ranged && Tag != WSFTags::Capability::MovingFire));
 	};
 	const auto Granted = [&](FGameplayTag Tag)
 	{
@@ -212,6 +217,25 @@ bool UWSFBehaviorProfile::ValidateForTroop(const FWSFTroopTableRow& Row, FString
 	Context.bThreat = true;
 	Context.AttackRange = Row.AttackRange;
 	FWSFBehaviorIntent Intent;
+	const auto CanCompose = [&](const FWSFBehaviorRule& Rule)
+	{
+		if (!Rule.CustomActions.IsEmpty())
+		{
+			return true;
+		}
+		if (!bMelee && !bRanged && (Rule.Attack == EWSFBehaviorAttack::Melee
+			|| Rule.Attack == EWSFBehaviorAttack::Ranged || Rule.Attack == EWSFBehaviorAttack::Auto))
+		{
+			return false;
+		}
+		Context.bRanged = bRanged;
+		if (TryCompose(Rule, Context, Capabilities, Intent))
+		{
+			return true;
+		}
+		Context.bRanged = false;
+		return bRanged && bMelee && TryCompose(Rule, Context, Capabilities, Intent);
+	};
 	// 可选动作允许降级。每个阶段仍须有可执行的路径，不能因默认规则可用而漏过整个失效阶段。
 	for (const auto& Choice : Tactics)
 	{
@@ -229,7 +253,7 @@ bool UWSFBehaviorProfile::ValidateForTroop(const FWSFTroopTableRow& Row, FString
 			if (Step.SupportLimit > 0)
 			{
 				if (!Granted(WSFTags::Capability::Move) || !Granted(WSFTags::Capability::Target)
-					|| (Step.SupportCapabilities.IsEmpty() && (bRanged || !Granted(WSFTags::Capability::Melee))))
+					|| (Step.SupportCapabilities.IsEmpty() && (!bMelee || !Granted(WSFTags::Capability::Melee))))
 				{
 					OutError = FString::Printf(TEXT("阶段 %s 缺少支援所需的基础能力"), *Step.Name.ToString());
 					return false;
@@ -243,8 +267,7 @@ bool UWSFBehaviorProfile::ValidateForTroop(const FWSFTroopTableRow& Row, FString
 					}
 				}
 			}
-			if (!Step.Rules.ContainsByPredicate([&](const auto& Rule)
-				{ return !Rule.CustomActions.IsEmpty() || TryCompose(Rule, Context, Capabilities, Intent); }))
+			if (!Step.Rules.ContainsByPredicate(CanCompose))
 			{
 				OutError = FString::Printf(TEXT("策略 %s 阶段 %s 没有符合兵种能力的动作"), *Choice->Name.ToString(), *Step.Name.ToString());
 				return false;
@@ -253,7 +276,7 @@ bool UWSFBehaviorProfile::ValidateForTroop(const FWSFTroopTableRow& Row, FString
 	}
 	for (const auto& Rule : Rules)
 	{
-		if (!Rule.CustomActions.IsEmpty() || TryCompose(Rule, Context, Capabilities, Intent))
+		if (CanCompose(Rule))
 		{
 			return true;
 		}
@@ -306,9 +329,10 @@ bool UWSFBehaviorProfile::Matches(const FWSFBehaviorFilter& Filter, const FWSFBe
 		case EWSFBehaviorTest::Enabled:          bResult = Capabilities.IsEnabled(Tag); break;
 		case EWSFBehaviorTest::InRange:
 			// 同时存在常规目标和领袖威胁时，不能用身旁敌人的距离替代被拦截目标的距离。
-			bResult = bPreferThreat
+			bResult = (bPreferThreat ? Context.ThreatDistance : Context.TargetDistance) >= Context.MinimumRange
+				&& (bPreferThreat
 				? Context.bThreat && Context.ThreatDistance <= (Context.ThreatRange >= 0.0f ? Context.ThreatRange : Context.AttackRange)
-				: Context.bTarget && Context.TargetDistance <= Context.AttackRange;
+				: Context.bTarget && Context.TargetDistance <= Context.AttackRange);
 			break;
 		case EWSFBehaviorTest::Custom:
 		{

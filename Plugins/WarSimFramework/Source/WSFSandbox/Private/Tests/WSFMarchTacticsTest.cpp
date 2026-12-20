@@ -303,6 +303,7 @@ namespace WSFMarchTests
 		int32 Next = 0;
 		float Spread[2] = {};
 		bool bRetreated = false;
+		int32 PeakPressure = 0;
 		bool bLimited = false;
 		bool bOrdered = false;
 		int32 Shots = 0;
@@ -326,6 +327,12 @@ namespace WSFMarchTests
 			}
 			if (Frame >= 124)
 			{
+				FWSFTacticStatus Decision;
+				if (!Scene.GetSquadTactic(Id, Decision))
+				{
+					return false;
+				}
+				PeakPressure = FMath::Max(PeakPressure, Decision.Facts.Avoiding);
 				for (int32 Team = 0; Team < 2; ++Team)
 				{
 					const auto& Squad = Sim.GetSquads()[Team ? 3 : 1];
@@ -373,12 +380,246 @@ namespace WSFMarchTests
 				return false;
 			}
 		}
-		AddInfo(FString::Printf(TEXT("纪律复演 | 弓手 %.1f | 对手 %.1f | 射击 %d"),
-			FMath::Sqrt(Spread[0]), FMath::Sqrt(Spread[1]), Shots));
-		TestTrue(TEXT("受压会整体后撤，离阵受限时仍能射击"), bRetreated && bLimited && Shots > 0);
+		AddInfo(FString::Printf(TEXT("纪律复演 | 弓手 %.1f | 对手 %.1f | 射击 %d | 受压峰值 %d"),
+			FMath::Sqrt(Spread[0]), FMath::Sqrt(Spread[1]), Shots, PeakPressure));
+		// 从射程外推进时会提前展开，改令前不一定形成密集接触。另一组复演单独覆盖越过阈值的情况。
+		TestTrue(TEXT("存在局部压力，只有达到整体后撤门槛时才移动阵心"), PeakPressure > 0 && bRetreated == (PeakPressure >= 5));
+		TestTrue(TEXT("出现过离阵受限"), bLimited);
+		TestTrue(TEXT("交战期间仍能射击"), Shots > 0);
 		TestEqual(TEXT("解围后不再恢复默认追赶"), IdleDrift, 0);
 		TestTrue(TEXT("新军令接管移动"), bOrdered && Next == UE_ARRAY_COUNT(Orders));
 		TestTrue(TEXT("弓手与无领袖对手均未横跨战场"), Spread[0] < 2500.0f * 2500 && Spread[1] < 2600.0f * 2600);
+		return true;
+	}
+
+	/** 两次实机输入使用同一口径。按实际发射对象的中心距离统计，不把发射当成命中。 */
+	struct FEngagementProbe
+	{
+		int32 Shots = 0, CloseShots = 0, Strikes = 0;
+		int32 Still = 0, Longest = 0, Limited = 0;
+		int32 Elapsed = 0, LastMelee = 0, Stalled = 0;
+		TMap<int32, int32> Attacks;
+		bool bCountsMatch = true;
+
+		void Sample(const FWSFBattleSimulation& Sim)
+		{
+			++Elapsed;
+			const auto& Units = Sim.GetUnits();
+			bool bMoving = false;
+			bool bContact = false;
+			for (const int32 SquadIndex : {1, 3})
+			{
+				const auto& Squad = Sim.GetSquads()[SquadIndex];
+				for (int32 I = 0; I < Squad.MemberUnitIndices.Num(); ++I)
+				{
+					FWSFTacticalStatus U;
+					if (!Sim.GetTacticalStatus(Squad.SquadId, I, U) || !U.bAlive)
+					{
+						continue;
+					}
+					const int32 Index = Squad.MemberUnitIndices[I];
+					int32& Observed = Attacks.FindOrAdd(Index);
+					Observed += U.ExecutedAttack == EWSFBehaviorAttack::Melee || U.ExecutedAttack == EWSFBehaviorAttack::Ranged;
+					bCountsMatch &= Observed == U.AttacksExecuted;
+					bMoving |= Units.Vel2D[Index].SizeSquared() > 36.0f;
+					bContact |= SquadIndex == 1 && U.TargetDistance >= 0 && U.TargetDistance <= 200;
+					Limited += U.bLimited;
+					if (U.ExecutedAttack == EWSFBehaviorAttack::Melee)
+					{
+						LastMelee = Elapsed - 1;
+						++Strikes;
+					}
+					Stalled += U.StalledFrames >= 15;
+					if (U.ExecutedAttack == EWSFBehaviorAttack::Ranged)
+					{
+						++Shots;
+						CloseShots += Units.Pos2D.IsValidIndex(U.ExecutedTarget)
+							&& FVector2f::DistSquared(Units.Pos2D[Index], Units.Pos2D[U.ExecutedTarget]) <= 40000.0f;
+					}
+				}
+			}
+			Still = bContact && !bMoving ? Still + 1 : 0;
+			Longest = FMath::Max(Longest, Still);
+		}
+
+		FString Describe(int32 Frame) const
+		{
+			return FString::Printf(TEXT("复演统计 %d | 远射 %d | 两米内 %d | 近战 %d | 接触静止最长 %d 帧 | 受限 %d 人帧 | 最后近战 %d | 停滞 %d 人帧"),
+				Frame, Shots, CloseShots, Strikes, Longest, Limited, LastMelee, Stalled);
+		}
+	};
+
+	/** 第二局包含沿边界连续改令和两段没有新军令的接战。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCombatPressure, "WarSim.M3.Formation.CombatPressure",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+	bool FCombatPressure::RunTest(const FString&)
+	{
+		FTestScene Lab;
+		if (!Lab.Initialize(false, TEXT("WSF.FormationComparison")))
+		{
+			return false;
+		}
+		struct FInput { int32 Frame; FVector2D Goal; };
+		const FInput Orders[] = {
+			{110, {-600, 0}}, {209, {3600, -2700}}, {252, {2000, -1100}}, {345, {1900, -2800}},
+			{380, {1500, -3400}}, {433, {1500, -3000}}, {480, {1700, -3300}}, {569, {1800, -3000}},
+			{647, {2000, -2600}}, {688, {2600, -2400}}, {741, {2200, -1900}}, {1582, {900, -3300}},
+			{1949, {2100, -3300}}, {1996, {2200, -3300}}, {2171, {3300, -3200}}, {2201, {3300, -2800}},
+			{2277, {4100, -2400}}, {2362, {4200, -2400}}, {2401, {4500, -2200}}, {2453, {4700, -1900}},
+			{2801, {4300, -500}}, {2882, {3200, -1100}}
+		};
+		FEngagementProbe Probe;
+		int32 Next = 0;
+		auto& Scene = *Lab.Scene;
+		for (int32 Frame = 0; Frame <= 3407; ++Frame)
+		{
+			if (Frame == 151 && !Scene.BeginCombat())
+			{
+				return false;
+			}
+			if (Next < UE_ARRAY_COUNT(Orders) && Frame == Orders[Next].Frame
+				&& !Scene.RequestNearbyMarch(Scene.GetSquadByNumber(2), Orders[Next++].Goal))
+			{
+				AddError(Scene.LastMessage);
+				return false;
+			}
+			Probe.Sample(Lab.Sim());
+			if (Frame < 3407 && !Scene.StepOnce())
+			{
+				return false;
+			}
+		}
+		AddInfo(Probe.Describe(3407));
+		TestTrue(TEXT("逐帧出手与跨采样的执行记录一致"), Probe.bCountsMatch);
+		TestTrue(TEXT("完整改令后双方均实际接战"), Next == UE_ARRAY_COUNT(Orders) && Probe.Shots && Probe.Strikes);
+		TestTrue(TEXT("侧移后仍能重新组织接战"), Probe.LastMelee > 2801);
+		TestTrue(TEXT("贴身压力打断正常发射，双方不再长时间原地互打"), Probe.CloseShots == 0 && Probe.Longest < 240);
+		return true;
+	}
+
+	/** 复演战中推进、穿门改令和末段收紧阵型。只提交现场输入，不注入目标、取消令或强制站位。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCombatHandoff, "WarSim.M3.Formation.CombatHandoff",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+	bool FCombatHandoff::RunTest(const FString&)
+	{
+		FTestScene Lab;
+		if (!Lab.Initialize(false, TEXT("WSF.FormationComparison")))
+		{
+			return false;
+		}
+		auto& Scene = *Lab.Scene;
+		const auto Guard = Scene.GetSquadByNumber(1);
+		const auto Ranged = Scene.GetSquadByNumber(2);
+		const auto Enemy = Scene.GetSquadByNumber(4);
+		struct FInput
+		{
+			int32 Frame;
+			FVector2D Goal;
+		};
+		const FInput Orders[] = {
+			{91, {-1900, -2000}}, {117, {-300, -600}}, {227, {2600, -200}}, {265, {2800, 400}},
+			{350, {-4500, -2300}}, {418, {2300, 1000}}, {442, {3500, 300}}, {490, {3700, 100}},
+			{517, {4000, 0}}, {678, {2500, -300}}, {1321, {300, -100}}, {1747, {800, 0}},
+			{2474, {-600, 0}}, {2637, {1300, -100}}
+		};
+		int32 Next = 0;
+		int32 FirstVolley = INDEX_NONE;
+		int32 FirstMelee = INDEX_NONE;
+		int32 LastOrder = INDEX_NONE;
+		int32 Shots = 0;
+		int32 Strikes = 0;
+		int32 MiddleStrikes = 0;
+		int32 TailShots = 0;
+		bool bFellBack = false;
+		bool bAdvanced = false;
+		TOptional<FVector2D> Engagement;
+		TSet<int32> Shooters;
+		bool bWithdrawing = false;
+		bool bAccepted = false;
+		FEngagementProbe Probe;
+		for (int32 Frame = 0; Frame <= 3342; ++Frame)
+		{
+			if (Frame == 148 && !Scene.BeginCombat())
+			{
+				return false;
+			}
+			if (Next < UE_ARRAY_COUNT(Orders) && Frame == Orders[Next].Frame
+				&& !Scene.RequestNearbyMarch(Frame < 379 ? Guard : Ranged, Orders[Next++].Goal))
+			{
+				AddError(Scene.LastMessage);
+				return false;
+			}
+			Probe.Sample(Lab.Sim());
+			if (Frame > 148)
+			{
+				for (const auto Id : { Ranged, Enemy })
+				{
+					const auto& Squad = Lab.Sim().GetSquads()[Id == Ranged ? 1 : 3];
+					for (int32 I = 0; I < Squad.MemberUnitIndices.Num(); ++I)
+					{
+						FWSFTacticalStatus Unit;
+						if (!Scene.GetTacticalStatus(Id, I, Unit) || !Unit.bAlive)
+						{
+							continue;
+						}
+						if (Id == Ranged)
+						{
+							bFellBack |= Unit.bFallingBack;
+							if (Unit.bMarchOrdered)
+							{
+								LastOrder = Frame;
+								bAccepted |= Frame == 2638;
+							}
+							bWithdrawing |= Frame == 2475 && Unit.bMarchOrdered;
+							if (Unit.ExecutedAttack == EWSFBehaviorAttack::Ranged)
+							{
+								++Shots;
+								if (!Unit.bMarchOrdered && FirstVolley == INDEX_NONE)
+								{
+									FirstVolley = Frame;
+								}
+								if (Frame > 2843)
+								{
+									++TailShots;
+									Shooters.Add(I);
+								}
+							}
+						}
+						else if (Unit.ExecutedAttack == EWSFBehaviorAttack::Melee)
+						{
+							if (!Engagement.IsSet())
+							{
+								Engagement = Unit.CombatAnchor;
+							}
+							bAdvanced |= FVector2D::Distance(Unit.CombatAnchor, Engagement.GetValue()) > Unit.Discipline.FreeRadius;
+							++Strikes;
+							MiddleStrikes += Frame >= 1928 && Frame <= 2474;
+							if (FirstMelee == INDEX_NONE)
+							{
+								FirstMelee = Frame;
+							}
+						}
+					}
+				}
+			}
+			if (Frame < 3342 && !Scene.StepOnce())
+			{
+				return false;
+			}
+		}
+		AddInfo(FString::Printf(TEXT("战中交接 | 首次自主射击 %d | 首次近战 %d | 末次行军 %d | 射击 %d | 近战 %d | 中段近战 %d | 末段 %d 人 %d 箭"),
+			FirstVolley, FirstMelee, LastOrder, Shots, Strikes, MiddleStrikes, Shooters.Num(), TailShots));
+		AddInfo(Probe.Describe(3342));
+		TestTrue(TEXT("远射准备有操作空间，接触后不会长期僵住"), Probe.CloseShots == 0 && Probe.Longest < 240);
+		TestTrue(TEXT("跨越多次军令仍完整累计出手"), Probe.bCountsMatch);
+		TestTrue(TEXT("撤离及再次推进均先服从新令"), bWithdrawing && bAccepted && Next == UE_ARRAY_COUNT(Orders));
+		TestTrue(TEXT("推进途中先自主开火，对方仍能贴近接战"), FirstVolley > 678 && FirstVolley < FirstMelee);
+		TestTrue(TEXT("密集受压时有整体后撤"), bFellBack);
+		TestTrue(TEXT("近战军团成队跟进，中段仍能接战"), bAdvanced && MiddleStrikes > 0);
+		TestTrue(TEXT("末段行军不再持续占用全队"), LastOrder < 3000 && !Lab.Sim().GetSquadMarch(Ranged));
+		TestTrue(TEXT("末段多数成员具备实际出手机会"), Shooters.Num() > 7 && TailShots > 51);
 		return true;
 	}
 

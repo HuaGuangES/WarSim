@@ -63,6 +63,13 @@ private:
 	float SlotScale = 1.0f;
 	/** 受阻期间按成员路线通行。队尾脱离瓶颈后只重排一次，换令或重建路线时重新判断。 */
 	bool bPassing = false;
+	/** 仅在战中按固定步记录。进度以离终点最远者的历次最小误差衡量，挤压产生的往复位移不算前进。 */
+	float BestRemaining = MAX_flt;
+	int32 StaleFrames = 0;
+	int32 ApproachFrames = 0;
+	/** 只在允许就近集结且从射程外推进时启用。接敌后再次下令可强制通过火线。 */
+	bool bStopOnContact = false;
+	bool bReleaseToCombat = false;
 	FWSFFlowField25D Directions;
 	FWSFTacticalPathfinder25D Pathfinder;
 	TArray<FWSFMarchMember> Members;

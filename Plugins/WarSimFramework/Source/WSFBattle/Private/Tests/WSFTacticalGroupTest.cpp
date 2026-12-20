@@ -127,6 +127,190 @@ namespace WSFTacticalTests
 		return true;
 	}
 
+	/** 两个外观无关的表行使用同一自动攻防规则，距离、攻击准备与临时授权决定实际出手。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModes, "WarSim.M2.Battle.Tactics.WeaponModes", Flags)
+
+	bool FWeaponModes::RunTest(const FString&)
+	{
+		for (const int32 Range : {150, 900})
+		{
+			FScene Scene;
+			auto& Sim = Scene.Sim;
+			Scene.Context.ParticipatingSquads[0].InitialSoldierCount = 1;
+			Scene.Context.ParticipatingSquads[1].DeployOffset2D = FVector2f(-1400.0f + Range, 0);
+			Scene.Enemy.MoveSpeed = 0;
+			Scene.Enemy.MaxHealth = 10000;
+			Scene.Enemy.bUseAttackModes = true;
+			Scene.Troop.MoveSpeed = 0;
+			Scene.Troop.bUseAttackModes = true;
+			auto& Throw = Scene.Troop.AttackModes.AddDefaulted_GetRef();
+			Throw.Trajectory = EWSFProjectileTrajectory::ParabolicArc;
+			Throw.Range = 1200;
+			Throw.MinimumRange = 300;
+			Throw.PrepareFrames = 5;
+			Throw.Damage = 55;
+			auto& Strike = Scene.Troop.AttackModes.AddDefaulted_GetRef();
+			Strike.SwitchFrames = 4;
+			Strike.PrepareFrames = 3;
+			Strike.Range = 130;
+			Scene.Behavior->RequiredCapabilities.Reset();
+			Scene.Behavior->Rules.Reset();
+			auto& Rule = Scene.Behavior->Rules.AddDefaulted_GetRef();
+			Rule.Name = TEXT("守点");
+			Rule.Move = EWSFBehaviorMove::Hold;
+			Rule.Attack = EWSFBehaviorAttack::Auto;
+			Rule.bFaceTarget = true;
+			if (!TestTrue(TEXT("双方式对无普通攻击者"), Scene.Start() && Scene.Configure() && Sim.StartCombat()))
+			{
+				return false;
+			}
+			FWSFTacticalStatus Status;
+			const bool bClose = Range < 300;
+			const FGameplayTag Tag = bClose ? WSFTags::Capability::Melee : WSFTags::Capability::Ranged;
+			bool bInterrupted = false;
+			int32 First = INDEX_NONE;
+			int32 Resume = 0;
+			for (int32 Frame = 1; Frame <= 40; ++Frame)
+			{
+				Scene.Step(1);
+				if (!Sim.GetTacticalStatus(Scene.Id, 0, Status))
+				{
+					return false;
+				}
+				if (!bInterrupted && Status.PreparingFrames > 0)
+				{
+					TestTrue(TEXT("准备中失去授权"), Sim.ChangeCapability(Scene.Id, 0, Tag, EWSFCapabilityChange::Disable));
+					bInterrupted = true;
+					Resume = Frame + 3;
+				}
+				if (Frame == Resume)
+				{
+					TestTrue(TEXT("恢复授权"), Sim.ChangeCapability(Scene.Id, 0, Tag, EWSFCapabilityChange::Enable));
+				}
+				if (Status.ExecutedAttack != EWSFBehaviorAttack::None)
+				{
+					First = Frame;
+					break;
+				}
+			}
+			TestTrue(TEXT("打断后从头准备，切换结束才能出手"), bInterrupted && First > Resume + (bClose ? 3 : 5)
+				&& Status.SwitchRemaining == 0 && Status.AttackMode == (bClose ? 1 : 0));
+			TestTrue(TEXT("按实际距离使用接触或投射方式"), Status.ExecutedAttack ==
+				(bClose ? EWSFBehaviorAttack::Melee : EWSFBehaviorAttack::Ranged));
+			TestEqual(TEXT("无普通攻击的目标不会造成虚假伤害"), Sim.GetUnits().Health[0], Scene.Troop.MaxHealth);
+			if (!bClose)
+			{
+				TestTrue(TEXT("高伤单发不自动获得溅射或破冰"), !Sim.GetProjectiles().IsEmpty()
+					&& Sim.GetProjectiles()[0].SplashRadius == 0 && !Sim.GetProjectiles()[0].bBreaksFrozenIce);
+			}
+		}
+		return true;
+	}
+
+	/** 守点成员不能靠移动填补索敌范围。用同一把主武器对照近身压制与内圈盲区。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponReach, "WarSim.M2.Battle.Tactics.WeaponReach", Flags)
+
+	bool FWeaponReach::RunTest(const FString&)
+	{
+		for (const int32 Range : {1500, 150, 125})
+		{
+			FScene Scene;
+			Scene.Context.ParticipatingSquads[0].InitialSoldierCount = 1;
+			Scene.Context.ParticipatingSquads[1].DeployOffset2D = FVector2f(-1400.0f + Range, 0);
+			Scene.Enemy.MoveSpeed = Scene.Troop.MoveSpeed = 0;
+			Scene.Enemy.MaxHealth = Scene.Troop.MaxHealth = 10000;
+			Scene.Enemy.bUseAttackModes = Scene.Troop.bUseAttackModes = true;
+			auto& Pole = Scene.Enemy.AttackModes.AddDefaulted_GetRef();
+			Pole.Range = 130;
+			Pole.MinimumRange = Range == 125 ? 110 : 0;
+			FWSFAttackMode Shot;
+			Shot.Range = 1800;
+			Shot.Trajectory = EWSFProjectileTrajectory::ParabolicArc;
+			FWSFAttackMode Strike;
+			Strike.Range = 130;
+			Scene.Troop.AttackModes.Add(Range == 1500 ? Strike : Shot);
+			Scene.Troop.AttackModes.Add(Range == 1500 ? Shot : Strike);
+			Scene.Behavior->RequiredCapabilities.Reset();
+			Scene.Behavior->Rules.Reset();
+			auto& Rule = Scene.Behavior->Rules.AddDefaulted_GetRef();
+			Rule.Name = TEXT("守点");
+			Rule.Move = EWSFBehaviorMove::Hold;
+			Rule.Attack = EWSFBehaviorAttack::Auto;
+			Rule.bFaceTarget = true;
+			if (!TestTrue(TEXT("静止双方开战"), Scene.Start() && Scene.Configure() && Scene.Sim.StartCombat()))
+			{
+				return false;
+			}
+			FWSFTacticalStatus Status;
+			for (int32 Step = 0; Step < 35; ++Step)
+			{
+				Scene.Step(1);
+				if (!Scene.Sim.GetTacticalStatus(Scene.Id, 0, Status))
+				{
+					return false;
+				}
+				if (Status.ExecutedAttack != EWSFBehaviorAttack::None)
+				{
+					break;
+				}
+			}
+			TestTrue(FString::Printf(TEXT("距离 %d 时按有效触及选择武器并出手"), Range),
+				Status.ExecutedAttack == (Range == 150 ? EWSFBehaviorAttack::Melee : EWSFBehaviorAttack::Ranged));
+		}
+		return true;
+	}
+
+	/** 正后方与一侧永久封闭，另一侧分别从开局开放、受困后开放。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEscapeOpening, "WarSim.M2.Battle.Tactics.EscapeOpening", Flags)
+
+	bool FEscapeOpening::RunTest(const FString&)
+	{
+		for (const bool bClosed : {false, true})
+		{
+			FScene Scene;
+			Scene.Context.ParticipatingSquads[0].InitialSoldierCount = 1;
+			Scene.Context.ParticipatingSquads[1].DeployOffset2D = FVector2f(-1250, 0);
+			Scene.Enemy.MoveSpeed = Scene.Enemy.AttackDamage = 0;
+			Scene.Behavior->SetupRanged();
+			Scene.Behavior->AvoidDistance = 300;
+			Scene.Behavior->SafeDistance = 700;
+			auto* Plan = NewObject<UWSFTactic>();
+			Plan->Name = TEXT("自保");
+			auto& Stage = Plan->Stages.AddDefaulted_GetRef();
+			Stage.Name = TEXT("脱离");
+			Stage.Rules = Scene.Behavior->Rules;
+			Scene.Behavior->Tactics.Add(Plan);
+			Scene.Troop.TrajectoryType = EWSFProjectileTrajectory::ParabolicArc;
+			Scene.Troop.AttackRange = 1800;
+			auto& Sim = Scene.Sim;
+			if (!Scene.Start() || !Scene.Configure() || !Sim.StartCombat())
+			{
+				AddError(TEXT("受困对照开战失败"));
+				return false;
+			}
+			const FVector2f Origin = Sim.GetUnits().Pos2D[0];
+			const auto Wall = [&](FVector2f Offset, FVector2f Extent)
+			{
+				return Sim.GetObstacleFieldMutable().AddObstacle(Scene.Field,
+					FWSFObstacleShape25D::MakeGroundRelativeBox(Scene.Field, Origin + Offset, Extent, 0, -100, 300));
+			};
+			Wall({-70, 0}, {10, 350});
+			Wall({0, -70}, {100, 10});
+			if (bClosed)
+			{
+				const auto Gate = Wall({0, 70}, {100, 10});
+				Scene.Step(36);
+				TestTrue(TEXT("封路期间没有越墙或受压发射"), (Sim.GetUnits().Pos2D[0] - Origin).Size() < 35
+					&& Sim.GetProjectiles().IsEmpty());
+				Sim.GetObstacleFieldMutable().RemoveObstacle(Scene.Field, Gate);
+			}
+			Scene.Step(27);
+			TestTrue(bClosed ? TEXT("原地受困后恢复侧向脱离") : TEXT("从唯一侧向出口脱离"),
+				Sim.GetUnits().Pos2D[0].Y > Origin.Y + 50);
+		}
+		return true;
+	}
+
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGroupAssembly, "WarSim.M2.Battle.Tactics.Assembly", Flags)
 
 	bool FGroupAssembly::RunTest(const FString&)

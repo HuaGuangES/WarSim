@@ -21,6 +21,8 @@ void FWSFBattleSimulation::ResetTactics()
 	MeleeContacts.Reset();
 	CapabilityOverrides.Reset();
 	TacticalFrame = 0;
+	WeaponFrame = 0;
+	WeaponClocks.Reset();
 }
 
 bool FWSFBattleSimulation::CanChangeTactics() const
@@ -305,6 +307,8 @@ bool FWSFBattleSimulation::ApplyGroup(FTacticalGroup Candidate, int32 GroupIndex
 				return false;
 			}
 			Replacement.bJoint = Active->bJoint;
+			Replacement.bFixedFacing = Active->bFixedFacing;
+			Replacement.bStopOnContact = Active->bStopOnContact;
 		}
 	}
 
@@ -586,6 +590,17 @@ bool FWSFBattleSimulation::GetTacticalStatus(FWSFSquadId Id, int32 Member, FWSFT
 		Out.ExecutedMove = State.Execution.Move;
 		Out.ExecutedAttack = State.Execution.Attack;
 		Out.ExecutedTarget = State.Execution.Target;
+		if (ActiveWeapon(Unit) && WeaponClocks.IsValidIndex(Unit))
+		{
+			const auto& Clock = WeaponClocks[Unit];
+			Out.AttackMode = Clock.Mode;
+			Out.SwitchRemaining = int32(FMath::Max<int64>(0, Clock.ReadyAt - WeaponFrame));
+			Out.PreparingFrames = Clock.LastAttempt == WeaponFrame ? Clock.Prepared : 0;
+		}
+		Out.AttacksExecuted = State.AttacksExecuted;
+		Out.StalledFrames = State.StalledFrames;
+		Out.LimitedFrames = State.LimitedFrames;
+		Out.bUnderMeleePressure = State.PressingEnemy != INDEX_NONE && Units.bAlive[State.PressingEnemy];
 	}
 	return true;
 }

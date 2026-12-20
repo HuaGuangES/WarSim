@@ -36,7 +36,17 @@ void FWSFCapabilitySet::Initialize(const FWSFTroopTableRow& Row)
 	if (!Row.bOverrideCapabilities)
 	{
 		// 兼容已有兵种表。只在这里根据旧字段补齐授权，行为规则不认识任何兵种行名。
-		BaseMask |= Row.TrajectoryType == EWSFProjectileTrajectory::None ? EWSFCapability::Melee : EWSFCapability::Ranged;
+		if (Row.bUseAttackModes)
+		{
+			for (const auto& Mode : Row.AttackModes)
+			{
+				BaseMask |= Mode.Trajectory == EWSFProjectileTrajectory::None ? EWSFCapability::Melee : EWSFCapability::Ranged;
+			}
+		}
+		else
+		{
+			BaseMask |= Row.TrajectoryType == EWSFProjectileTrajectory::None ? EWSFCapability::Melee : EWSFCapability::Ranged;
+		}
 		if (Row.bIsMountedCavalry)
 		{
 			BaseMask |= EWSFCapability::Charge;

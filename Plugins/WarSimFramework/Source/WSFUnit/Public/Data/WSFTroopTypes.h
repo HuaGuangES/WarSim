@@ -22,6 +22,59 @@ enum class EWSFProjectileTrajectory : uint8
 	ParabolicArc UMETA(DisplayName = "Parabolic Arc (Bow / Siege)")
 };
 
+/** 可切换的普通攻击。按配置顺序选第一种可用手段，近战距离按身体边缘，投射按中心距离。 */
+USTRUCT(BlueprintType)
+struct WSFUNIT_API FWSFAttackMode
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Weapon")
+	EWSFProjectileTrajectory Trajectory = EWSFProjectileTrajectory::None;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Weapon")
+	float Range = 120.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Weapon")
+	float MinimumRange = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Weapon")
+	float Damage = 15.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Weapon")
+	float Interval = 1.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Weapon")
+	float ArcDegrees = 120.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Weapon")
+	float ProjectileSpeed = 1800.0f;
+
+	/** 连续满足射界和出手条件才推进准备。变更目标、失去授权或受干扰打断。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Weapon")
+	int32 PrepareFrames = 0;
+
+	/** 切入时长按逻辑步计，原有普通攻击冷却始终保留。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Weapon")
+	int32 SwitchFrames = 6;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Weapon")
+	bool bNeedsFiringSpace = true;
+
+	/** 即使持有移动射击授权，该方式仍可要求驻定。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Weapon")
+	bool bStationary = false;
+
+	/** 抛射的附加效果独立配置，普通伤害不再推导破冰。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Weapon")
+	float SplashRadius = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Weapon")
+	float KnockbackImpulse = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Weapon")
+	bool bBreaksFrozenIce = false;
+};
+
 /** 兵种表现资源。顶点动画纹理、模型与材质均按需加载。 */
 UCLASS(BlueprintType)
 class WSFUNIT_API UWSFTroopVisualAsset : public UPrimaryDataAsset
@@ -139,6 +192,13 @@ struct WSFUNIT_API FWSFTroopTableRow : public FTableRowBase
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Combat", meta = (ClampMin = "0.0"))
 	float AttackRange = 120.0f;
+
+	/** 关闭时沿用原普通攻击列。开启时首项决定默认队形射距，显式空数组表示没有普通攻击。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Combat", meta = (DataTableImportOptional))
+	bool bUseAttackModes = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Combat", meta = (DataTableImportOptional))
+	TArray<FWSFAttackMode> AttackModes;
 
 	/** 以单兵自身朝向为中线的普通攻击扇区开角，单位为度。120 表示左右各 60 度，360 表示全向。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Troop|Combat", meta = (ClampMin = "1.0", ClampMax = "360.0", DataTableImportOptional))

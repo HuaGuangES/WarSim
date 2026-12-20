@@ -110,8 +110,10 @@ void FWSFBattleSimulation::EvaluateTactics(int32 Index, const FTacticalSquad& Me
 	int32 Target = INDEX_NONE;
 	if (bTargeting)
 	{
-		Target = bShared ? (Agent.bSupporting ? Member.Focus : Agent.LocalTarget)
-			: FindTacticalTarget(Index, Position, FMath::Max(1250.0f, Units.AttackRange[Index] * 1.25f), INDEX_NONE, false, Agent.Target);
+		Target = bShared ? (Agent.bSupporting ? Agent.SupportTarget
+			: Agent.CoverTarget != INDEX_NONE ? Agent.CoverTarget : Agent.LocalTarget)
+			: FindTacticalTarget(Index, Position, FMath::Max(1250.0f, FMath::Max(Units.AttackRange[Index], Squad.MaxWeaponRange) * 1.25f),
+				INDEX_NONE, false, Agent.Target);
 		if (Target != INDEX_NONE && !Units.bAlive[Target])
 		{
 			Target = INDEX_NONE;
@@ -135,7 +137,12 @@ void FWSFBattleSimulation::EvaluateTactics(int32 Index, const FTacticalSquad& Me
 	Context.bTarget = Target != INDEX_NONE;
 	Context.bThreat = Threat != INDEX_NONE;
 	Context.bReady = Units.AttackCooldown[Index] <= 0.0f && Units.StaggerTimer[Index] <= 0.0f;
-	Context.bRanged = Squad.TrajectoryType != EWSFProjectileTrajectory::None;
+	Context.bRanged = UnitTrajectory(Index) != EWSFProjectileTrajectory::None;
+	if (const auto* Mode = ActiveWeapon(Index))
+	{
+		Context.MinimumRange = Mode->MinimumRange;
+		Context.bReady &= !WeaponClocks.IsValidIndex(Index) || WeaponClocks[Index].ReadyAt <= WeaponFrame;
+	}
 	Context.HealthRatio = Units.Health[Index] / FMath::Max(1.0f, Units.MaxHealth[Index]);
 	Context.MoraleRatio = Squad.CurrentMorale / FMath::Max(1.0f, Squad.MaxMorale);
 	Context.SlotDistance = (Agent.Slot - Position).Size();
@@ -168,9 +175,10 @@ void FWSFBattleSimulation::EvaluateTactics(int32 Index, const FTacticalSquad& Me
 			const FVector2f Back = (Position - Units.Pos2D[Target]).GetSafeNormal();
 			FWSFNavTerrainCostProfile Costs;
 			const auto Body = GetMovementBody(Index, Costs);
-			Context.bRetreatBlocked = (Agent.Discipline.Limit > 0 && Context.SlotDistance >= Agent.Discipline.Limit * 0.85f)
-				|| Back.IsNearlyZero() || !ObstacleField.IsCorridorClear(
-				BattleField, Position, Position + Back * (2.0f * Body.Radius), Body);
+			Context.bRetreatBlocked = Agent.bAvoiding
+				? Agent.bPinned || Agent.EscapeDirection.IsNearlyZero()
+				: Back.IsNearlyZero() || !ObstacleField.IsCorridorClear(
+					BattleField, Position, Position + Back * (2.0f * Body.Radius), Body);
 		}
 	}
 	if (Context.bThreat)
@@ -189,6 +197,7 @@ void FWSFBattleSimulation::EvaluateTactics(int32 Index, const FTacticalSquad& Me
 		Agent.Approach.Reset();
 		Agent.NextPlan = 0;
 		Agent.Target = NextTarget;
+		Agent.StalledFrames = 0;
 	}
 
 	// 条件可能按领袖威胁而非最近敌人求值。快照必须和命中的规则使用同一参考对象与量纲。
@@ -213,7 +222,7 @@ void FWSFBattleSimulation::PrepareMeleeContacts()
 			continue;
 		}
 		const int32 Target = TacticalUnits[Index].Target;
-		if (Target == INDEX_NONE || !Units.bAlive[Target] || Squads[Units.SquadIndex[Index]].TrajectoryType != EWSFProjectileTrajectory::None)
+		if (Target == INDEX_NONE || !Units.bAlive[Target] || UnitTrajectory(Index) != EWSFProjectileTrajectory::None)
 		{
 			continue;
 		}
@@ -672,16 +681,10 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 				if (Group.Threat != INDEX_NONE)
 				{
 					// 弓手的远射范围不能让全队提前解除防御。只有任意一方的近战武器能够触及时才算接战。
-					const auto MeleeReach = [this](int32 Unit)
-					{
-						const int32 Squad = Units.SquadIndex[Unit];
-						return !Squads.IsValidIndex(Squad) || Squads[Squad].TrajectoryType == EWSFProjectileTrajectory::None
-							? Units.AttackRange[Unit] : 0.0f;
-					};
-					const float Reach = Units.Radius[Leader] + Units.Radius[Group.Threat]
-						+ FMath::Max(MeleeReach(Leader), MeleeReach(Group.Threat));
 					const FVector2f Threat = Units.Pos2D[Group.Threat];
-					Group.bLeaderInMelee = FVector2f::DistSquared(Origin, Threat) <= FMath::Square(Reach)
+					const float DistanceSq = FVector2f::DistSquared(Origin, Threat);
+					Group.bLeaderInMelee = (InMeleeRange(Leader, Group.Threat, DistanceSq, MeleeReach(Leader))
+						|| InMeleeRange(Group.Threat, Leader, DistanceSq, MeleeReach(Group.Threat)))
 						&& ObstacleField.CanInteractLocally(BattleField, Origin, Threat);
 				}
 			}
@@ -705,6 +708,14 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 			Group.bMatchSlots = false;
 		}
 		Group.bTurning = bTurning;
+		if (bCombat && !bGroupOrder)
+		{
+			CollectFireRequests(Group);
+		}
+		else
+		{
+			Group.FireRequests.Reset();
+		}
 		float Pace = 1.0f;
 		for (auto& Member : Group.Members)
 		{
@@ -734,7 +745,9 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 			if (!bConstrain)
 			{
 				Member.bEngaged = Member.bAnchored = Member.bFallingBack = false;
+				Member.LastReformFrame = TacticalFrame;
 				Member.Retreated = 0.0f;
+				Member.Advanced = 0.0f;
 			}
 			else
 			{
@@ -758,8 +771,8 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 				{
 					const float Step = FMath::Min(Rules.RetreatDistance - Member.Retreated,
 						FMath::Max(0.0f, Squad.SoldierDefaults.MoveSpeed) * FixedDt * 0.55f);
-					const auto Next = Member.CombatAnchor - FVector2f(LocalCos, LocalSin) * Step;
-					if (ObstacleField.IsCorridorClear(BattleField, Member.CombatAnchor, Next, Body))
+					const auto Next = Member.CombatAnchor + Member.EscapeDirection * Step;
+					if (!Member.EscapeDirection.IsNearlyZero() && ObstacleField.IsCorridorClear(BattleField, Member.CombatAnchor, Next, Body))
 					{
 						Member.CombatAnchor = Next;
 						Member.Retreated += Step;
@@ -768,6 +781,11 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 					{
 						Member.bFallingBack = false;
 					}
+				}
+				else if (bAdvance && Member.bEngaged && Rules.RetreatRatio == 0
+					&& GetFactionMacroCommand(Squad.FactionId) == EWSFMacroCommandType::AdvanceAndEngage)
+				{
+					AdvanceCombatAnchor(Member, Rules, Body, FixedDt);
 				}
 				Base = Member.CombatAnchor;
 			}
@@ -910,6 +928,7 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 				}
 				auto& State = TacticalUnits[Unit];
 				State.Discipline = bConstrain ? Limits : FWSFCombatDiscipline{};
+				State.bPursuitSpent = bConstrain && Member.Advanced >= Limits.Limit;
 				State.bLimited = false;
 				State.bFallingBack = Member.bFallingBack;
 				if (!bConstrain)
@@ -1011,13 +1030,93 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 	}
 }
 
+// 只读取上一步已执行的近战意图。过半编制在同一方向追击，且前排离开自由圈后，允许阵心有限跟进。
+// 个人追击不能刷新额度。推进令下独立军团重整后仍受射击，才按可见敌情重新组织有限推进。
+void FWSFBattleSimulation::AdvanceCombatAnchor(FTacticalSquad& Member, const FWSFCombatDiscipline& Rules,
+	const FWSFMovementBodySpec& Body, float FixedDt)
+{
+	const auto& Squad = Squads[Member.Index];
+	if (Squad.TrajectoryType != EWSFProjectileTrajectory::None
+		|| !Squad.BaseCapabilities.CanUseAll(EWSFCapability::Move))
+	{
+		return;
+	}
+	FVector2f Heading = FVector2f::ZeroVector;
+	int32 Engaged = 0;
+	int32 Formed = 0;
+	const bool bUnderFire = Squad.LastFireFrame >= Member.LastReformFrame && TacticalFrame - Squad.LastFireFrame <= 90
+		&& Member.LastLeader == INDEX_NONE && Squads.IsValidIndex(Squad.TargetEnemySquadIndex)
+		&& Squads[Squad.TargetEnemySquadIndex].bVisibleToEnemy;
+	bool bStretch = false;
+	for (const int32 Unit : Squad.MemberUnitIndices)
+	{
+		const auto& Agent = TacticalUnits[Unit];
+		if (bUnderFire && Units.bAlive[Unit] && Agent.Target == INDEX_NONE
+			&& FVector2f::DistSquared(Units.Pos2D[Unit], Agent.Slot) <= FMath::Square(Rules.FreeRadius)
+			&& UnitCapabilities(Unit).CanUseAll(EWSFCapability::Move | EWSFCapability::Follow | EWSFCapability::Melee))
+		{
+			++Formed;
+		}
+		if (!Units.bAlive[Unit] || Agent.Target == INDEX_NONE || !Units.bAlive[Agent.Target]
+			|| Agent.Intent.Move != EWSFBehaviorMove::Approach || Agent.bRegrouping || Units.StaggerTimer[Unit] > 0
+			|| !UnitCapabilities(Unit).CanUseAll(EWSFCapability::Target | EWSFCapability::Move | EWSFCapability::Melee))
+		{
+			continue;
+		}
+		const auto Delta = Units.Pos2D[Agent.Target] - Units.Pos2D[Unit];
+		if (Delta.SizeSquared() <= FMath::Square(Units.Radius[Unit] + Units.Radius[Agent.Target] + Agent.AttackRange))
+		{
+			Engaged += ObstacleField.CanInteractLocally(BattleField, Units.Pos2D[Unit], Units.Pos2D[Agent.Target]);
+			continue;
+		}
+		Heading += Delta.GetSafeNormal();
+		bStretch |= FVector2f::DistSquared(Units.Pos2D[Unit], Agent.Slot) > FMath::Square(Rules.FreeRadius);
+	}
+	if (Engaged * 2 > Squad.AliveCount)
+	{
+		Member.Advanced = 0.0f;
+		return;
+	}
+	if (bUnderFire && Engaged == 0 && Formed * 4 >= Squad.AliveCount * 3 && Formed > 0)
+	{
+		if (Member.Advanced >= Rules.Limit && Squad.LastFireFrame > Member.LastReformFrame)
+		{
+			Member.Advanced = 0;
+			Member.LastReformFrame = Squad.LastFireFrame;
+		}
+		Heading = (Squads[Squad.TargetEnemySquadIndex].AnchorPos2D - Member.CombatAnchor).GetSafeNormal() * Formed;
+		bStretch = true;
+	}
+	if (Member.Advanced >= Rules.Limit || !bStretch || Heading.SizeSquared() <= FMath::Square(0.5f * Squad.AliveCount))
+	{
+		return;
+	}
+	const float Step = FMath::Min(Rules.Limit - Member.Advanced, FMath::Max(0.0f, Squad.SoldierDefaults.MoveSpeed) * FixedDt * 0.75f);
+	const auto Next = Member.CombatAnchor + Heading.GetSafeNormal() * Step;
+	if (ObstacleField.IsCorridorClear(BattleField, Member.CombatAnchor, Next, Body))
+	{
+		Member.CombatAnchor = Next;
+		Member.Advanced += Step;
+	}
+}
+
 // 先保留行为产生的攻击与朝向，再约束主动位移。只衰减背离槽位的分量，
 // 绕行和横向让位仍然可用。被推到圈外时走正常寻路，不把单位瞬移回槽。
 void FWSFBattleSimulation::ConstrainTacticalMovement(int32 Index, FVector2f& Direction, float& Speed)
 {
 	auto& Agent = TacticalUnits[Index];
 	const auto& Rules = Agent.Discipline;
-	if (Rules.Limit <= 0 || !UnitCapabilities(Index).CanUseAll(EWSFCapability::Move))
+	if (!UnitCapabilities(Index).CanUseAll(EWSFCapability::Move))
+	{
+		return;
+	}
+	// 选择退路不依赖离阵限制。未启用纪律时仍可从侧面脱离。
+	const bool bWithdraw = Agent.Intent.Move == EWSFBehaviorMove::Withdraw;
+	if (bWithdraw && Agent.bAvoiding)
+	{
+		Direction = Agent.EscapeDirection;
+	}
+	if (Rules.Limit <= 0)
 	{
 		return;
 	}
@@ -1025,7 +1124,6 @@ void FWSFBattleSimulation::ConstrainTacticalMovement(int32 Index, FVector2f& Dir
 	const auto Position = Units.Pos2D[Index];
 	const auto Offset = Position - Agent.Slot;
 	const float Distance = Offset.Size();
-	const bool bWithdraw = Agent.Intent.Move == EWSFBehaviorMove::Withdraw;
 	const bool bThreat = Agent.Target != INDEX_NONE && Units.bAlive[Agent.Target];
 	const auto ToEnemy = bThreat ? Units.Pos2D[Agent.Target] - Position : FVector2f::ZeroVector;
 	const bool bUnsafe = bThreat && FVector2f::DotProduct(ToEnemy, Offset) < 0
@@ -1036,13 +1134,18 @@ void FWSFBattleSimulation::ConstrainTacticalMovement(int32 Index, FVector2f& Dir
 	const bool bFollow = UnitCapabilities(Index).CanUseAll(EWSFCapability::Follow);
 	// 超出本人的可接敌范围时保留对敌观察，停止向外追赶。重新进入范围前不能因归队而再次扑出。
 	const bool bPursue = Agent.Intent.Move == EWSFBehaviorMove::Approach || Agent.Intent.Move == EWSFBehaviorMove::Charge;
-	const bool bBeyond = bThreat && bPursue && Agent.Leader != EWSFLeaderState::Unassigned
+	const bool bBeyond = bThreat && bPursue
+		&& (Agent.Leader != EWSFLeaderState::Unassigned || Agent.bPursuitSpent)
 		&& Agent.TargetDistance > Agent.AttackRange
 		&& FVector2f::DistSquared(Units.Pos2D[Agent.Target], Agent.Slot)
 			> FMath::Square(Rules.Limit + Agent.AttackRange + Units.Radius[Index] + Units.Radius[Agent.Target]);
-	const bool bRecover = Distance >= Rules.Limit || (Distance > Rules.FreeRadius
+	const bool bRecover = (Distance >= Rules.Limit && !bPursue) || (Distance > Rules.FreeRadius
 		&& (bBeyond || (Agent.bFallingBack && !Agent.bAvoiding) || !bThreat));
-	Agent.bRegrouping = bFollow && !bUnsafe && (Agent.bRegrouping ? Distance > Rules.ReleaseRadius : bRecover);
+	const bool bInMelee = bThreat && bPursue && Agent.Intent.Attack == EWSFBehaviorAttack::Melee
+		&& ToEnemy.SizeSquared() <= FMath::Square(Units.Radius[Index] + Units.Radius[Agent.Target] + Agent.AttackRange)
+		&& ObstacleField.CanInteractLocally(BattleField, Position, Units.Pos2D[Agent.Target]);
+	Agent.bRegrouping = bFollow && !bUnsafe && !bInMelee && (Agent.bRegrouping
+		? Distance > Rules.ReleaseRadius && (!bThreat || !bPursue || bBeyond) : bRecover);
 	if (Agent.bRegrouping)
 	{
 		Direction = FollowWaypoint(Index, Agent.Slot, FVector2f::ZeroVector).GetSafeNormal();
@@ -1056,16 +1159,6 @@ void FWSFBattleSimulation::ConstrainTacticalMovement(int32 Index, FVector2f& Dir
 		Direction = FVector2f::ZeroVector;
 		Speed = 0.0f;
 		return;
-	}
-	if (bWithdraw && Agent.bAvoiding)
-	{
-		// 退向阵后只在不缩短敌我距离时生效。敌人从背后接近时保留原避敌方向。
-		FVector2f Front;
-		WSFFloatMath::SinCosRad(Agent.SlotFacing, Front.Y, Front.X);
-		if (FVector2f::DotProduct(Front, ToEnemy) > 0)
-		{
-			Direction = (Direction - Front).GetSafeNormal();
-		}
 	}
 	if (Distance <= Rules.FreeRadius)
 	{
@@ -1133,18 +1226,22 @@ void FWSFBattleSimulation::ApplyTacticalMovement(int32 Index, FVector2f& Directi
 	const FVector2f Target = Units.Pos2D[Agent.Target];
 	const FVector2f Delta = Target - Position;
 	const float Distance = Delta.Size();
-	const bool bRanged = Squad.TrajectoryType != EWSFProjectileTrajectory::None;
+	const bool bRanged = UnitTrajectory(Index) != EWSFProjectileTrajectory::None;
 	const auto Phase = ChargeRuns[Index].Phase;
 	const bool bCharge = Intent.Move == EWSFBehaviorMove::Charge && Phase != FChargeRun::EPhase::Melee;
 	const float Contact = bRanged ? 0.0f : Units.Radius[Index] + Units.Radius[Agent.Target];
+	const auto* Weapon = ActiveWeapon(Index);
+	const float Minimum = Weapon ? Weapon->MinimumRange : 0.0f;
+	const float Range = GetAttackRangeAgainst(Index, Agent.Target);
 	const float Desired = Contact + (Intent.Distance > 0.0f ? Intent.Distance
-		: GetAttackRangeAgainst(Index, Agent.Target) * 0.85f);
+		: FMath::Max(Range * 0.85f, (Minimum + Range) * 0.5f));
 
 	// 冲击只认朝向目标的闭合速度，口径与碰撞结算一致。贴身后被挤开数厘米时，
 	// 已失去冲势的单位按普通近战距离驻留，避免在推挤的每一步重新起冲。
 	const bool bClosing = bCharge && Phase == FChargeRun::EPhase::Charging
 		&& FVector2f::DotProduct(Units.Vel2D[Index], Delta) > WSFBattleSimInternal::MinImpactSpeed * Distance;
 	if (Intent.Move == EWSFBehaviorMove::Withdraw
+		|| (!bCharge && Minimum > 0 && Distance < Contact + Minimum)
 		|| (Intent.Move == EWSFBehaviorMove::KeepDistance && Distance < Desired * 0.85f))
 	{
 		Direction = -Delta.GetSafeNormal();
@@ -1212,7 +1309,13 @@ bool FWSFBattleSimulation::CanUnitAttack(int32 Index) const
 		return true;
 	}
 	const auto Attack = bTactical ? TacticalUnits[Index].Intent.Attack : EWSFBehaviorAttack::Auto;
-	const bool bRanged = Squads[Units.SquadIndex[Index]].TrajectoryType != EWSFProjectileTrajectory::None;
+	const auto* Mode = ActiveWeapon(Index);
+	if (Squads[Squad].bUnarmed || (Mode && ((!WeaponClocks.IsValidIndex(Index) || WeaponClocks[Index].ReadyAt > WeaponFrame)
+		|| (Mode->bStationary && Units.Vel2D[Index].SizeSquared() > 400.0f))))
+	{
+		return false;
+	}
+	const bool bRanged = UnitTrajectory(Index) != EWSFProjectileTrajectory::None;
 	if (Attack != EWSFBehaviorAttack::Auto && Attack != (bRanged ? EWSFBehaviorAttack::Ranged : EWSFBehaviorAttack::Melee))
 	{
 		return false;

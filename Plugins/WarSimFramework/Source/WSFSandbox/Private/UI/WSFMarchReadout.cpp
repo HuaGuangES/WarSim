@@ -208,7 +208,21 @@ namespace WSFMarchSandbox
 		}
 		const auto Move = Status.ExecutedMove == EWSFBehaviorMove::Hold && (Status.bStaggered || Status.bRouting)
 			? EWSFBehaviorMove::Default : Status.ExecutedMove;
-		return DescribeActions(Move, Status.ExecutedAttack, Idle);
+		FString Result = DescribeActions(Move, Status.ExecutedAttack, Idle);
+		if (Status.AttackMode != INDEX_NONE)
+		{
+			Result += FString::Printf(TEXT(" · 方式%d 切换%d 准备%d"), Status.AttackMode + 1,
+				Status.SwitchRemaining, Status.PreparingFrames);
+		}
+		if (Status.bUnderMeleePressure)
+		{
+			Result += TEXT(" · 近战受压");
+		}
+		if (Status.LimitedFrames > 0 || Status.StalledFrames >= 9)
+		{
+			Result += FString::Printf(TEXT(" · 受限%d 停滞%d"), Status.LimitedFrames, Status.StalledFrames);
+		}
+		return Result;
 	}
 
 	FString FTacticalView::ExecutionLabel() const

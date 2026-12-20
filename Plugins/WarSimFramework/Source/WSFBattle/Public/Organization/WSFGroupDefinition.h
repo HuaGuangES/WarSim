@@ -297,4 +297,30 @@ struct WSFBATTLE_API FWSFTacticalStatus
 	/** 本次近战主目标或已发射弹丸的目标。该索引在本局内有效，即使命中后目标已经死亡。 */
 	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
 	int32 ExecutedTarget = INDEX_NONE;
+
+	/** 本次编组以来的普通攻击出手总数，投射物离手即计数。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
+	int32 AttacksExecuted = 0;
+
+	/** 连续要求自主接近或撤离却未产生有效位移的帧数。守位、硬直和已进入攻击范围的接近不计。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
+	int32 StalledFrames = 0;
+
+	/** 持续受到离阵纪律限制的帧数，与地形阻挡分开统计。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
+	int32 LimitedFrames = 0;
+
+	/** 上次战术采样存在可达本人的敌方近战攻击。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
+	bool bUnderMeleePressure = false;
+
+	/** 显式攻击方式下标，旧表和无攻击者为 INDEX_NONE。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
+	int32 AttackMode = INDEX_NONE;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
+	int32 SwitchRemaining = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactics")
+	int32 PreparingFrames = 0;
 };

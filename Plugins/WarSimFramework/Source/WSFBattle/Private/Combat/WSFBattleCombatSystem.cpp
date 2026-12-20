@@ -41,10 +41,15 @@ float FWSFBattleSimulation::GetAttackRangeAgainst(int32 UnitIndex, int32 TargetI
 	{
 		return 0.0f;
 	}
-	const float BaseRange = Units.AttackRange[UnitIndex];
+	return EffectiveWeaponRange(UnitIndex, TargetIndex, Units.AttackRange[UnitIndex], UnitTrajectory(UnitIndex));
+}
+
+// 尚未切换的候选方式也使用同一份风向、高差与弹道参数。
+float FWSFBattleSimulation::EffectiveWeaponRange(int32 UnitIndex, int32 TargetIndex, float BaseRange, EWSFProjectileTrajectory Trajectory) const
+{
 	const int32 SquadIndex = Units.SquadIndex[UnitIndex];
 	if (Units.bIsHero[UnitIndex] || !Squads.IsValidIndex(SquadIndex)
-		|| Squads[SquadIndex].TrajectoryType == EWSFProjectileTrajectory::None)
+		|| Trajectory == EWSFProjectileTrajectory::None)
 	{
 		return BaseRange;
 	}
@@ -58,7 +63,7 @@ float FWSFBattleSimulation::GetAttackRangeAgainst(int32 UnitIndex, int32 TargetI
 	const FVector2f From = Units.Pos2D[UnitIndex];
 	const FVector2f To = Units.Pos2D[TargetIndex];
 	return WSFBattleSimInternal::EvaluateRangedDistance(
-		BaseRange, Squads[SquadIndex].TrajectoryType, HeightAt(From) - HeightAt(To), To - From,
+		BaseRange, Trajectory, HeightAt(From) - HeightAt(To), To - From,
 		ActiveRuleConfig ? ActiveRuleConfig->HighGroundRangeBonusPerCliff : 0.15f,
 		Environment.WindDirection.IsNearlyZero() ? FVector2f::ZeroVector : Environment.WindDirection.GetSafeNormal(),
 		Environment.WindStrength, ActiveRuleConfig ? ActiveRuleConfig->DownwindArcRangeBonus : 0.15f);
@@ -133,6 +138,10 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 
 		// 从受击者指向攻击来源，与本步身体正前方做平面点积。两点重合时没有有效来向，不计侧背惩罚。
 		const int32 TargetSqIdx = Units.SquadIndex[TargetIdx];
+		if (bIsRangedHit && AttackerFaction != Units.FactionId[TargetIdx] && Squads.IsValidIndex(TargetSqIdx))
+		{
+			Squads[TargetSqIdx].LastFireFrame = TacticalFrame;
+		}
 		const auto* Defense = Squads.IsValidIndex(TargetSqIdx) ? &Squads[TargetSqIdx].SoldierDefaults : nullptr;
 		float DirectionalDmgMult = 1.0f;
 		float MoraleShockMult = 0.0f;
@@ -254,6 +263,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 	};
 
 	// 1. 处理近战、远程发射与 F4 实时目标追踪。
+	const float MaxReach = TacticalGroups.IsEmpty() && WeaponClocks.IsEmpty() ? 0.0f : MaxMeleeReach();
 	for (int32 UnitIdx = 0; UnitIdx < Units.NumUnits; ++UnitIdx)
 	{
 		if (!Units.bAlive[UnitIdx])
@@ -276,9 +286,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			? BattleField.GetCell(AttackerCellCoord)
 			: FWSFBattleCell();
 
-		const EWSFProjectileTrajectory Trajectory = (Units.bIsHero[UnitIdx] == 0 && Squads.IsValidIndex(SqIdx))
-			? Squads[SqIdx].TrajectoryType
-			: EWSFProjectileTrajectory::None;
+		const auto* Mode = ActiveWeapon(UnitIdx);
+		const auto Trajectory = UnitTrajectory(UnitIdx);
 
 		// 攻击冷却或硬直期间，仅保留仍存活且在有效范围内的目标。
 		if (Units.StaggerTimer[UnitIdx] > 0.0f || Units.AttackCooldown[UnitIdx] > 0.0f)
@@ -344,6 +353,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				const float MaxStrikeDist = BaseReach + Units.Radius[UnitIdx] + Units.Radius[CandidateIdx];
 				const float DistSq = FVector2f::DistSquared(AttackerPos, Units.Pos2D[CandidateIdx]);
 				if (DistSq > (MaxStrikeDist * MaxStrikeDist)
+					|| (Mode && Mode->MinimumRange > 0 && DistSq < FMath::Square(Mode->MinimumRange + Units.Radius[UnitIdx] + Units.Radius[CandidateIdx]))
 					|| !ObstacleField.CanInteractLocally(BattleField, AttackerPos, Units.Pos2D[CandidateIdx]))
 				{
 					continue;
@@ -371,7 +381,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			if (PrimaryTarget != INDEX_NONE)
 			{
 				const FVector2f ToPrimary = (Units.Pos2D[PrimaryTarget] - AttackerPos).GetSafeNormal();
-				if (!InAttackArc(ToPrimary))
+				if (!InAttackArc(ToPrimary) || !FinishPreparation(UnitIdx, PrimaryTarget, Mode))
 				{
 					continue;
 				}
@@ -458,6 +468,10 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		{
 			// 远程分为平射与抛射两条轨迹。
 			const FWSFSquadRuntime& AttackerSquad = Squads[SqIdx];
+			if (MaxReach > 0 && (Mode || IsTacticalUnit(UnitIdx)) && !HasFiringSpace(UnitIdx, MaxReach, Mode))
+			{
+				continue;
+			}
 			const float BaseRange = Units.AttackRange[UnitIdx];
 
 			// 候选位置尚未确定时取可能的最大正向加成。整体抬升或下沉地图不能改变候选集。
@@ -481,7 +495,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 
 				const FVector2f CandidatePos = Units.Pos2D[CandidateIdx];
 				const float DistSq = FVector2f::DistSquared(AttackerPos, CandidatePos);
-				if (DistSq > (MaxSearchRange * MaxSearchRange) || DistSq < 100.0f)
+				if (DistSq > (MaxSearchRange * MaxSearchRange) || DistSq < 100.0f
+					|| (Mode && DistSq < FMath::Square(Mode->MinimumRange)))
 				{
 					return;
 				}
@@ -572,7 +587,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 			{
 				const FVector2f TargetPos = Units.Pos2D[ChosenTarget];
 				// 先检查真实目标，再计算提前量与散布。瞄准误差不能改变身体朝向或触发重复抽样。
-				if (!InAttackArc((TargetPos - AttackerPos).GetSafeNormal()))
+				if (!InAttackArc((TargetPos - AttackerPos).GetSafeNormal()) || !FinishPreparation(UnitIdx, ChosenTarget, Mode))
 				{
 					continue;
 				}
@@ -646,7 +661,7 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				Proj.Damage = ProjDamage;
 				Proj.bActive = true;
 
-				const float ProjSpeed = AttackerSquad.ProjectileSpeed;
+				const float ProjSpeed = Mode ? Mode->ProjectileSpeed : AttackerSquad.ProjectileSpeed;
 				if (Trajectory == EWSFProjectileTrajectory::DirectFlat)
 				{
 					const FVector3f Delta3D(AimedXY.X - AttackerPos.X, AimedXY.Y - AttackerPos.Y, TargetZ - StartZ);
@@ -671,9 +686,9 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 
 					const bool bHeavySiegeShot = WSFBattleSimInternal::IsSiegeSquad(AttackerSquad)
 						|| Units.AttackDamage[UnitIdx] >= 45.0f;
-					Proj.SplashRadius = bHeavySiegeShot ? 190.0f : 0.0f;
-					Proj.KnockbackImpulse = bHeavySiegeShot ? 340.0f : 0.0f;
-					Proj.bBreaksFrozenIce = bHeavySiegeShot;
+					Proj.SplashRadius = Mode ? Mode->SplashRadius : bHeavySiegeShot ? 190.0f : 0.0f;
+					Proj.KnockbackImpulse = Mode ? Mode->KnockbackImpulse : bHeavySiegeShot ? 340.0f : 0.0f;
+					Proj.bBreaksFrozenIce = Mode ? Mode->bBreaksFrozenIce : bHeavySiegeShot;
 					Proj.RemainingLifetime = FlightTime + 1.2f;
 				}
 

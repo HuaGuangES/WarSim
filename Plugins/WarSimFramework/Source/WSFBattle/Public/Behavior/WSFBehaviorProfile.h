@@ -83,6 +83,7 @@ struct WSFBATTLE_API FWSFBehaviorContext
 	float SlotDistance = 0.0f;
 	float LeaderDistance = 0.0f;
 	float TargetDistance = MAX_flt;
+	float MinimumRange = 0.0f;
 	float ThreatDistance = MAX_flt;
 	float AttackRange = 0.0f;
 
@@ -322,6 +323,10 @@ public:
 	/** 已退避者拉开至此距离才解除警戒，避免贴着进入边界来回掉头。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Behavior", meta = (ClampMin = "0"))
 	float SafeDistance = 0.0f;
+
+	/** 要求操作空间的武器在敌方近战能触及时不能正常发射。仅对开启距离退避的行为生效。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Behavior")
+	bool bNeedsFiringSpace = true;
 
 	/** 留空沿用单兵决策。多个兵种可以复用同一策略，军团之间不共享运行状态。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Behavior")

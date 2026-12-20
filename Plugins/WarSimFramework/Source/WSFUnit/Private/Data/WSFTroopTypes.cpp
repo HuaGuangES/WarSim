@@ -21,6 +21,37 @@ void FWSFTroopTableRow::NormalizeParameters(TArray<FString>* OutInvalidFields)
 		}
 	};
 
+	if (bUseAttackModes)
+	{
+		for (auto& Mode : AttackModes)
+		{
+			ClampField(Mode.Range, TEXT("AttackModes.Range"), 1.0f);
+			ClampField(Mode.MinimumRange, TEXT("AttackModes.MinimumRange"), 0.0f, Mode.Range);
+			ClampField(Mode.Damage, TEXT("AttackModes.Damage"), 0.0f);
+			ClampField(Mode.Interval, TEXT("AttackModes.Interval"), 0.1f);
+			ClampField(Mode.ArcDegrees, TEXT("AttackModes.ArcDegrees"), 1.0f, 360.0f);
+			ClampField(Mode.ProjectileSpeed, TEXT("AttackModes.ProjectileSpeed"), 1.0f);
+			ClampField(Mode.SplashRadius, TEXT("AttackModes.SplashRadius"), 0.0f);
+			ClampField(Mode.KnockbackImpulse, TEXT("AttackModes.KnockbackImpulse"), 0.0f);
+			Mode.PrepareFrames = FMath::Max(0, Mode.PrepareFrames);
+			Mode.SwitchFrames = FMath::Max(0, Mode.SwitchFrames);
+		}
+		if (!AttackModes.IsEmpty())
+		{
+			const auto& Primary = AttackModes[0];
+			TrajectoryType = Primary.Trajectory;
+			AttackRange = Primary.Range;
+			AttackDamage = Primary.Damage;
+			AttackInterval = Primary.Interval;
+			AttackArcDegrees = Primary.ArcDegrees;
+			ProjectileSpeed = Primary.ProjectileSpeed;
+		}
+		else
+		{
+			TrajectoryType = EWSFProjectileTrajectory::None;
+			AttackRange = AttackDamage = 0;
+		}
+	}
 	ClampField(MaxWalkableSlopeDegrees, TEXT("MaxWalkableSlopeDegrees"), -1.0f, 85.0f);
 	ClampField(MaxHealth, TEXT("MaxHealth"), 1.0f);
 	ClampField(AttackDamage, TEXT("AttackDamage"), 0.0f);
