@@ -188,11 +188,12 @@ namespace WSFCombatCapabilityMatrix
 		return false;
 	}
 
-	/** 原接触对象被消灭后，另一支可见敌军在个人索敌范围外。只允许独立推进军团重新行军。 */
+	/** 原接触对象被消灭后，另一支可见敌军在个人索敌范围内或范围外。只允许独立推进军团重新行军。 */
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNextContact, "WarSim.M2.Battle.Tactics.Matrix.NextContact", Flags)
 
 	bool FNextContact::RunTest(const FString&)
 	{
+		for (const float Rear : {900.0f, 1900.0f})
 		for (const bool bHold : {true, false})
 		{
 			FTrial Trial;
@@ -212,7 +213,7 @@ namespace WSFCombatCapabilityMatrix
 			Nearby.MaxHealth = 1;
 			Trial.Add(Trial.Shooter, TEXT("Vanguard"), Row, {0, 0});
 			Trial.Add(Trial.Target, TEXT("Front"), Nearby, {150, 0});
-			Trial.Add(Trial.Threat, TEXT("Rear"), MakeRow({}), {1900, 0});
+			Trial.Add(Trial.Threat, TEXT("Rear"), MakeRow({}), {Rear, 0});
 			if (!Trial.Start(*this) || !Trial.Sim.IssueMacroCommand(Trial.Context.LeftSideFactionId,
 				bHold ? EWSFMacroCommandType::HoldAndBrace : EWSFMacroCommandType::AdvanceAndEngage, true))
 			{
@@ -628,6 +629,745 @@ namespace WSFCombatCapabilityMatrix
 		}
 		TestTrue(TEXT("斜向楔阵实际行进并射击"), Steps > 0 && Shots > 0);
 		return true;
+	}
+
+	/** 只改变观察者的几何位置和选敌授权。固定站位，消除行军、冷却和命中率对军团报告的影响。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSquadSight, "WarSim.M2.Battle.Tactics.Matrix.SquadSight", Flags)
+
+	bool FSquadSight::RunTest(const FString&)
+	{
+		const auto Observe = [this](FTrial& Trial, FWSFTacticStatus& State, int32 Frames = 3)
+		{
+			for (int32 I = 0; I < Frames; ++I)
+			{
+				Trial.Sim.StepFixedTick(Dt);
+			}
+			return TestTrue(TEXT("读取本队最近一次敌情采样"), Trial.Sim.GetSquadTactic(Trial.Shooter, State));
+		};
+		{
+			// 三人横队，左端独自看到更近的侧向诱饵。其余两人指向同一正面目标。
+			FTrial Trial;
+			auto Row = MakeRow({MakeShot()}, true);
+			Row.FormationSlotSpacing = 600;
+			auto* Profile = CastChecked<UWSFBehaviorProfile>(Row.BehaviorProfile.Get());
+			Profile->DetectionDistance = 900;
+			Profile->EngagementDistance = 400;
+			Trial.Add(Trial.Shooter, TEXT("Watch"), Row, {0, 0}, 3);
+			Trial.Add(Trial.Target, TEXT("Front"), MakeRow({}), {500, 0});
+			Trial.Add(Trial.Threat, TEXT("Lure"), MakeRow({}), {50, -850});
+			FWSFTacticStatus State;
+			if (!Trial.Start(*this) || !Observe(Trial, State)) { return false; }
+			const auto& Sight = State.Facts.Situation;
+			TestTrue(TEXT("少数成员看到的近敌不能牵走正面，多名目击者只计一个主敌"),
+				Sight.EnemySquad == 1 && Sight.ObservedUnit == 3 && Sight.Observers == 2
+				&& Sight.Front == 2 && Sight.Left == 1 && !Sight.Right && !Sight.Rear
+				&& Sight.Distance == 500 && Sight.Distance > Sight.EngagementDistance
+				&& Sight.EngagementDistance == 400 && Sight.DetectionDistance == 900);
+			if (!Observe(Trial, State, 24)) { return false; }
+			for (int32 I = 0; I < 3; ++I)
+			{
+				FWSFTacticalStatus Unit;
+				TestTrue(TEXT("无离阵限制也必须遵守接战上限"), Trial.Sim.GetTacticalStatus(Trial.Shooter, I, Unit)
+					&& !Unit.AttacksExecuted && !Unit.PreparingFrames && !State.Facts.Shooters);
+			}
+			FString Reason;
+			if (!TestTrue(TEXT("减少一名本队成员"), Trial.Sim.ChangeSquadStrength(Trial.Shooter, -1, Reason))
+				|| !Observe(Trial, State)) { return false; }
+			TestTrue(TEXT("不复用阵亡者的目击报告"), State.Facts.Alive == 2
+				&& Sight.Left + Sight.Right + Sight.Front + Sight.Rear == 2);
+		}
+		{
+			// 对称两翼各有独立目标。先只让右侧报告，再恢复左侧，平票时应续用原敌而非退回低编号。
+			FTrial Trial;
+			auto Row = MakeRow({MakeShot()}, true);
+			Row.FormationSlotSpacing = 900;
+			Trial.Add(Trial.Shooter, TEXT("Pair"), Row, {0, 0}, 2);
+			// 两翼目标均在正面扇区内，宏观朝向逐步转向其中一队也不会改变双方的正面权重。
+			Trial.Add(Trial.Target, TEXT("Left"), MakeRow({}), {1500, -500});
+			Trial.Add(Trial.Threat, TEXT("Right"), MakeRow({}), {1500, 500});
+			FWSFTacticStatus State;
+			const auto SetTargeting = [&](int32 Member, EChange Change)
+			{
+				return TestTrue(TEXT("切换本队成员的选敌授权"),
+					Trial.Sim.ChangeCapability(Trial.Shooter, Member, WSFTags::Capability::Target, Change))
+					&& Observe(Trial, State);
+			};
+			if (!Trial.Start(*this) || !SetTargeting(0, EChange::Disable)) { return false; }
+			const auto& Sight = State.Facts.Situation;
+			TestTrue(TEXT("失去左侧报告后立即改用右侧目标"), Sight.EnemySquad == 2 && Sight.Front == 1);
+			if (!SetTargeting(0, EChange::Enable) || !Observe(Trial, State, 6)) { return false; }
+			TestTrue(TEXT("两翼各一票时超过保持期仍不抢占主敌"),
+				Sight.EnemySquad == 2 && Sight.Front == 2 && Sight.Observers == 1);
+			if (!SetTargeting(1, EChange::Disable)) { return false; }
+			TestTrue(TEXT("原主敌无人观察，切到另一侧"), Sight.EnemySquad == 1 && Sight.Front == 1);
+			if (!SetTargeting(0, EChange::Disable)) { return false; }
+			TestTrue(TEXT("没有观察者时清空主敌与坐标"), Sight.EnemySquad == INDEX_NONE
+				&& Sight.ObservedUnit == INDEX_NONE && Sight.Distance < 0 && !Sight.Observers && Sight.Position.IsZero());
+		}
+		for (const int32 Distance : {900, 901})
+		{
+			FTrial Trial;
+			auto Row = MakeRow({MakeShot()}, true);
+			CastChecked<UWSFBehaviorProfile>(Row.BehaviorProfile.Get())->DetectionDistance = 900;
+			Trial.Add(Trial.Shooter, TEXT("Range"), Row, {0, 0});
+			Trial.Add(Trial.Target, TEXT("Visible"), MakeRow({}), {float(Distance), 0});
+			FWSFTacticStatus State;
+			if (!Trial.Start(*this) || !Observe(Trial, State)) { return false; }
+			const auto& Sight = State.Facts.Situation;
+			TestTrue(TEXT("感知边界含等号，武器射程更远也不扩大本队目视"),
+				Sight.Observers == int32(Distance == 900) && Sight.EnemySquad == (Distance == 900 ? 1 : INDEX_NONE));
+			Trial.Sim.ApplySurfaceElementCircle({400, 0}, 120, EWSFBuiltinElementType::DenseSmoke, 80);
+			if (!Observe(Trial, State)) { return false; }
+			TestTrue(TEXT("烟幕切断观察后不再更新主敌位置"), Sight.ObservedUnit == INDEX_NONE
+				&& !Sight.Observers && Sight.Distance < 0 && Sight.Position.IsZero());
+		}
+		return true;
+	}
+
+	/** 短射程内圈贯穿感知、交令、驻定准备和出手。保持空地、无风和单一攻击方式，排除换装影响。 */
+	static FWSFTroopTableRow MakeNarrowBand(bool bStrategy = true)
+	{
+		auto Shot = MakeShot();
+		Shot.MinimumRange = 1800;
+		Shot.Range = 2000;
+		Shot.Interval = 2.0f;
+		Shot.bStationary = true;
+		auto Row = MakeRow({Shot}, bStrategy);
+		auto* Profile = CastChecked<UWSFBehaviorProfile>(Row.BehaviorProfile.Get());
+		Profile->AvoidDistance = 300;
+		Profile->SafeDistance = 700;
+		Profile->Discipline.FreeRadius = 150;
+		Profile->Discipline.ReleaseRadius = 70;
+		Profile->Discipline.Limit = 300;
+		return Row;
+	}
+
+	/** 冷却不能让队伍反复接近；只挡移动的障碍不能被当作视野屏。以同一主敌验证射程下限。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSquadBand, "WarSim.M2.Battle.Tactics.Matrix.SquadBand", Flags)
+
+	bool FSquadBand::RunTest(const FString&)
+	{
+		// 单独验证“保持距离”的执行边界。关掉阵心接管和攻击，避免整队驻射、准备动作或
+		// 冷却恰好把成员留在原地。保持同一把武器，只改起始距离、近端比值或规则的指定距离。
+		const auto CheckSpacing = [&](float Distance, float NearRatio, float Specified, bool bStrategy, int32 Direction)
+		{
+			FTrial Trial;
+			auto Row = MakeNarrowBand(bStrategy);
+			auto* Profile = CastChecked<UWSFBehaviorProfile>(Row.BehaviorProfile.Get());
+			Profile->Discipline = {};
+			Profile->NearRatio = NearRatio;
+			auto& Rule = bStrategy ? Profile->Tactics[0]->Stages[0].Rules[0] : Profile->Rules[0];
+			Rule.Move = EWSFBehaviorMove::KeepDistance;
+			Rule.Distance = Specified;
+			Rule.Attack = EAttack::None;
+			Trial.Add(Trial.Shooter, TEXT("Mobile"), Row, {-1000, 0});
+			Trial.Add(Trial.Target, TEXT("Marker"), MakeRow({}), {Distance - 1000, 0});
+			if (!Trial.Start(*this)) { return false; }
+			FWSFTacticalStatus Unit;
+			for (int32 I = 0; I < 6; ++I)
+			{
+				if (!Trial.Sample(*this, Unit)) { return false; }
+			}
+			const float Delta = Trial.Sim.GetUnits().Pos2D[0].X + 1000;
+			const FString Result = FString::Printf(TEXT("维距实测 | 起距 %.0f | 近端 %.2f | 指定 %.0f | 策略 %d | 前移 %.2f"),
+				Distance, NearRatio, Specified, int32(bStrategy), Delta);
+			AddInfo(Result);
+			return TestTrue(Result, Unit.TargetUnit == 1 && !Unit.AttacksExecuted
+				&& (Direction == 0 ? FMath::Abs(Delta) < 0.1f : Delta * Direction > 0.1f));
+		};
+		// 18～20 米的有效区间内，默认维距带为 19.2～19.7 米。收紧近端后同一位置需要后撤。
+		if (!CheckSpacing(1900, 0.6f, 0, true, -1) || !CheckSpacing(1940, 0.6f, 0, true, 0)
+			|| !CheckSpacing(1990, 0.6f, 0, true, 1) || !CheckSpacing(1940, 0.75f, 0, true, -1)
+			|| !CheckSpacing(1900, 0.6f, 1950, true, 0) || !CheckSpacing(1900, 0.6f, 0, false, 0))
+		{
+			return false;
+		}
+		// 重用同一资产重新套用模板时，新配置的追击距离不能泄漏到下一种行为。
+		auto* ResetProfile = NewObject<UWSFBehaviorProfile>();
+		ResetProfile->PursuitDistance = 180;
+		ResetProfile->SetupRanged();
+		TestEqual(TEXT("模板还原默认跟进上限"), ResetProfile->PursuitDistance, 0.0f);
+		for (const int32 Distance : {1950, 1800, 1799})
+		{
+			FTrial Trial;
+			Trial.Add(Trial.Shooter, TEXT("Observer"), MakeNarrowBand(), {-1000, 0});
+			Trial.Add(Trial.Target, TEXT("Marker"), MakeRow({}), {float(Distance - 1000), 0});
+			if (!Trial.Start(*this)) { return false; }
+			auto& Sim = Trial.Sim;
+			// 在内圈边界固定观察位置，杜绝主动退避改变测量距离。
+			if (Distance != 1950 && !TestTrue(TEXT("驻守原位检查最小射程"),
+				Sim.IssueMacroCommand(Trial.Context.LeftSideFactionId, EWSFMacroCommandType::HoldAndBrace, true)))
+			{
+				return false;
+			}
+			const auto Screen = [&](EWSFObstacleCollisionLayer Layer)
+			{
+				return Sim.GetObstacleFieldMutable().AddObstacle(Trial.Field, FWSFObstacleShape25D::MakeGroundRelativeBox(
+					Trial.Field, {0, 0}, {10, 300}, 0, 0, 500, WSFToObstacleMask(Layer))).IsValid();
+			};
+			if (!TestTrue(TEXT("设置仅挡移动的障碍"), Screen(EWSFObstacleCollisionLayer::Movement))) { return false; }
+			FWSFTacticStatus State;
+			FWSFTacticalStatus Unit;
+			const auto Advance = [&](int32 Count)
+			{
+				for (int32 I = 0; I < Count; ++I) { Sim.StepFixedTick(Dt); }
+				return TestTrue(TEXT("同步查询军团与个人快照"),
+					Sim.GetSquadTactic(Trial.Shooter, State) && Sim.GetTacticalStatus(Trial.Shooter, 0, Unit));
+			};
+			// 初始冷却至多 21 帧，另留足连续准备与军团重新采样时间，仍早于第二发。
+			if (!Advance(36)) { return false; }
+			const auto& Sight = State.Facts.Situation;
+			TestTrue(FString::Printf(TEXT("中心距 %d cm，覆盖 %d/%d，出手 %d"), Distance, Sight.Coverage,
+				Sight.Available, Unit.AttacksExecuted), Sight.Available == 1 && Sight.Coverage == int32(Distance >= 1800)
+				&& Unit.AttacksExecuted == int32(Distance >= 1800) && Sight.ObservedUnit == 1);
+			if (Distance != 1950) { continue; }
+			TestTrue(TEXT("只在有效射程跨度内插值，冷却期仍然覆盖且保持射击阵位"),
+				FMath::Abs(Sight.NearDistance - 1920) < 0.1f && FMath::Abs(Sight.FarDistance - 1970) < 0.1f
+				&& Unit.AttackCooldown > 0 && State.Facts.Shooters == 0 && Sight.Coverage == 1
+				&& Sight.Action == EWSFSquadAction::Engage && Sim.GetUnits().Pos2D[0].Equals(FVector2f(-1000, 0), 1.0f));
+			if (!TestTrue(TEXT("同一位置再加视野屏"), Screen(EWSFObstacleCollisionLayer::Vision)) || !Advance(6)) { return false; }
+			TestTrue(TEXT("视野屏使同一方向失去有效覆盖"), !Sim.HasUnitSight(0, 1) && Sight.Coverage == 0
+				&& Sight.ObservedUnit == INDEX_NONE && Unit.AttacksExecuted == 1);
+		}
+		return true;
+	}
+
+	/** 目标在行军线上，终点位于其后方。近似停靠只在战中主动接战时才可交令。
+	 *  对照组在穿过射程内圈后即结束观察，无需用碰撞把靶子挤开。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSquadBandMarch, "WarSim.M2.Battle.Tactics.Matrix.SquadBandMarch", Flags)
+
+	bool FSquadBandMarch::RunTest(const FString&)
+	{
+		enum class EOrder { Approach, Exact, Facing, Legacy, Deployment };
+		for (const auto Order : {EOrder::Approach, EOrder::Exact, EOrder::Facing, EOrder::Legacy, EOrder::Deployment})
+		{
+			FTrial Trial;
+			Trial.Add(Trial.Shooter, TEXT("Line"), MakeNarrowBand(Order != EOrder::Legacy), {-1100, 0});
+			Trial.Add(Trial.Target, TEXT("Marker"), MakeRow({}), {1100, 0});
+			auto& Sim = Trial.Sim;
+			if (Order == EOrder::Deployment)
+			{
+				// 复用试验场数据，特意跳过开战调用。布阵时不允许战中停步条件接管。
+				if (!TestTrue(TEXT("布阵装配"), Sim.InitializeBattle(Trial.Context, Trial.Field, Trial.Table, {}))) { return false; }
+				auto* Group = NewObject<UWSFGroupDefinition>();
+				Group->Squads.Add({Trial.Shooter.Value, FVector2D::ZeroVector, NewObject<UWSFFormationProfile>()});
+				FString Reason;
+				if (!Sim.ConfigureGroup(*Group, Reason)) { AddError(Reason); return false; }
+			}
+			else if (!Trial.Start(*this)) { return false; }
+
+			TOptional<float> Facing;
+			if (Order == EOrder::Facing) { Facing = 0.0f; }
+			if (!TestTrue(TEXT("从射程外向敌军后方行进"), Sim.RequestSquadMarch(Trial.Shooter,
+				{1500, 0}, nullptr, Order != EOrder::Exact, Facing))) { return false; }
+			const bool bMayStop = Order == EOrder::Approach;
+			const auto& Units = Sim.GetUnits();
+			float Closest = 2200, Release = -1;
+			bool bShot = false, bPassed = false;
+			for (int32 I = 0; I < 150; ++I)
+			{
+				FWSFTacticalStatus Status;
+				if (!Trial.Sample(*this, Status)) { return false; }
+				const float Distance = (Units.Pos2D[0] - Units.Pos2D[1]).Size();
+				Closest = FMath::Min(Closest, Distance);
+				if (!Sim.GetSquadMarch(Trial.Shooter) && Release < 0) { Release = Distance; }
+				bShot |= Status.ExecutedAttack == EAttack::Ranged && Status.ExecutedTarget == 1;
+				if (!bMayStop && Distance < 1650)
+				{
+					bPassed = true;
+					break;
+				}
+			}
+			const FString Result = FString::Printf(TEXT("窄射程行军 | 组 %d | 交令 %.1f | 最近 %.1f | 实射 %d"),
+				int32(Order), Release, Closest, int32(bShot));
+			AddInfo(Result);
+			TestTrue(Result, bMayStop ? Release >= 1800 && Release <= 2000 && Closest >= 1800 && bShot
+				: bPassed && Release < 0 && !bShot);
+		}
+		return true;
+	}
+
+	/** 三名成员都只会原地等待并准备射击。除军令和移动授权外完全相同，只有推进组应能自行接近。
+	 *  射程 18～20 米，起步时全员看得到但打不到。用实测位置、速度与实际发射验证队伍状态确实落实。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSquadOrders, "WarSim.M2.Battle.Tactics.Matrix.SquadOrders", Flags)
+
+	bool FSquadOrders::RunTest(const FString&)
+	{
+		enum class EOrder { Advance, Hold, Locked };
+		for (const auto Order : {EOrder::Advance, EOrder::Hold, EOrder::Locked})
+		{
+			FTrial Trial;
+			Trial.Add(Trial.Shooter, TEXT("Line"), MakeNarrowBand(), {-1150, 0}, 3);
+			Trial.Add(Trial.Target, TEXT("Marker"), MakeRow({}), {1100, 0});
+			auto& Sim = Trial.Sim;
+			const auto Command = Order == EOrder::Hold ? EWSFMacroCommandType::HoldAndBrace
+				: EWSFMacroCommandType::AdvanceAndEngage;
+			if (!Trial.Start(*this) || !TestTrue(TEXT("下达军团行动命令"),
+				Sim.IssueMacroCommand(Trial.Context.LeftSideFactionId, Command, true))) { return false; }
+			if (Order == EOrder::Locked && !TestTrue(TEXT("保留推进令但禁止整队主动移动"),
+				Sim.ChangeCapability(Trial.Shooter, INDEX_NONE, WSFTags::Capability::Move, EChange::Disable))) { return false; }
+
+			const auto& Units = Sim.GetUnits();
+			const auto Start = Units.Pos2D;
+			FWSFTacticStatus State;
+			bool bClosing = false, bLine = false;
+			float Peak = 0;
+			int32 Fired = 0;
+			for (int32 Tick = 0; Tick < 150; ++Tick)
+			{
+				Sim.StepFixedTick(Dt);
+				if (!Sim.GetSquadTactic(Trial.Shooter, State)) { AddError(TEXT("军团状态不可读")); return false; }
+				const auto& Sight = State.Facts.Situation;
+				bClosing |= Sight.Action == EWSFSquadAction::Close && Sight.EnemySquad == 1;
+				bLine |= Sight.Action == EWSFSquadAction::Engage && Sight.Coverage >= 2;
+				for (int32 I = 0; I < 3; ++I)
+				{
+					FWSFTacticalStatus Unit;
+					if (!Sim.GetTacticalStatus(Trial.Shooter, I, Unit)) { AddError(TEXT("成员状态不可读")); return false; }
+					Peak = FMath::Max(Peak, FVector2f::Distance(Units.Pos2D[I], Start[I]));
+					if (Unit.ExecutedAttack == EAttack::Ranged)
+					{
+						const float Distance = FVector2f::Distance(Units.Pos2D[I], Units.Pos2D[3]);
+						if (!TestTrue(TEXT("驻定后向射程内的正面目标实射"), Unit.ExecutedTarget == 3
+							&& Units.Vel2D[I].SizeSquared() <= 400 && Distance >= 1800 && Distance <= 2000))
+						{
+							return false;
+						}
+						Fired |= 1 << I;
+					}
+				}
+			}
+			const FString Result = FString::Printf(TEXT("整队接近 | 组 %d | 接近 %d | 形成射击线 %d | 最大位移 %.1f | 实射掩码 %d"),
+				int32(Order), int32(bClosing), int32(bLine), Peak, Fired);
+			AddInfo(Result);
+			TestTrue(Result, Order == EOrder::Advance ? bClosing && bLine && Peak >= 250 && Fired == 7
+				: Peak <= 1 && !Fired && !bLine);
+		}
+		return true;
+	}
+
+	/** 正前方两票，左翼一票。左端个人会主动追向更近的无害侧靶，但整队应向正面靠拢。
+	 *  全员武器可用，阶段只授权接近。行进时可自然转身，但不能强制对敌朝向或擅自开火。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSquadFocus, "WarSim.M2.Battle.Tactics.Matrix.SquadFocus", Flags)
+
+	bool FSquadFocus::RunTest(const FString&)
+	{
+		FTrial Trial;
+		auto Row = MakeNarrowBand();
+		Row.FormationSlotSpacing = 290;
+		Row.AttackModes[0].MinimumRange = 100;
+		Row.AttackModes[0].Range = 600;
+		auto* Profile = CastChecked<UWSFBehaviorProfile>(Row.BehaviorProfile.Get());
+		// 左翼独立报告侧方诱饵，但能看到正面。按分配后的主敌计入覆盖，不能只计两名原始报告者。
+		Profile->FormedFireRatio = 1;
+		auto& Rule = Profile->Tactics[0]->Stages[0].Rules[0];
+		Rule.Move = EWSFBehaviorMove::Approach;
+		Rule.Attack = EAttack::None;
+		Rule.bFaceTarget = false;
+		Trial.Add(Trial.Shooter, TEXT("Line"), Row, {0, 0}, 3);
+		Trial.Add(Trial.Target, TEXT("Front"), MakeRow({}), {865, 0});
+		Trial.Add(Trial.Threat, TEXT("Lure"), MakeRow({}), {0, -1030});
+		auto& Sim = Trial.Sim;
+		if (!Trial.Start(*this) || !TestTrue(TEXT("全队向前接战"), Sim.IssueMacroCommand(
+			Trial.Context.LeftSideFactionId, EWSFMacroCommandType::AdvanceAndEngage, true))) { return false; }
+
+		const auto& Units = Sim.GetUnits();
+		const float Left = Units.Pos2D[0].Y;
+		float Drift = 0;
+		bool bTwoDirections = false, bLine = false;
+		FWSFTacticStatus State;
+		for (int32 Tick = 0; Tick < 120; ++Tick)
+		{
+			Sim.StepFixedTick(Dt);
+			if (!Sim.GetSquadTactic(Trial.Shooter, State)) { AddError(TEXT("军团状态不可读")); return false; }
+			const auto& Sight = State.Facts.Situation;
+			bTwoDirections |= Sight.EnemySquad == 1 && Sight.Observers == 2 && Sight.Left == 1;
+			bLine |= Sight.EnemySquad == 1 && Sight.Action == EWSFSquadAction::Engage && Sight.Coverage == 3;
+			for (int32 I = 0; I < 3; ++I)
+			{
+				FWSFTacticalStatus Unit;
+				if (!Sim.GetTacticalStatus(Trial.Shooter, I, Unit) || Unit.bFaceTarget || Unit.Attack != EAttack::None
+					|| Unit.AttacksExecuted || Unit.PreparingFrames)
+				{
+					AddError(FString::Printf(TEXT("第 %d 步成员 %d 未遵守阶段的朝向或攻击限制"), Tick, I));
+					return false;
+				}
+				Drift = FMath::Max(Drift, Left - Units.Pos2D[I].Y);
+			}
+		}
+		const FString Result = FString::Printf(TEXT("正面接战 | 两向报告 %d | 形成射击线 %d | 阵心前进 %.1f | 左翼外移 %.1f"),
+			int32(bTwoDirections), int32(bLine), Sim.GetSquads()[0].AnchorPos2D.X, Drift);
+		AddInfo(Result);
+		return TestTrue(Result, bTwoDirections && bLine && Sim.GetSquads()[0].AnchorPos2D.X > 250 && Drift <= 80);
+	}
+
+
+	/** 两翼各有一个正前方目标，物理部署和军令相同。先只改变两靶是否同队，
+	 *  再交换两名成员的远射授权，检查分母、主敌连续性和射程内重新下令的优先级。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMarchFireTarget, "WarSim.M2.Battle.Tactics.Matrix.MarchFireTarget", Flags)
+
+	bool FMarchFireTarget::RunTest(const FString&)
+	{
+		enum class ECase { United, Divided, Switch };
+		for (const auto Case : {ECase::United, ECase::Divided, ECase::Switch})
+		{
+			FTrial Trial;
+			auto Row = MakeNarrowBand();
+			Row.FormationSlotSpacing = 210;
+			Row.AttackModes[0].MinimumRange = 300;
+			auto* Profile = CastChecked<UWSFBehaviorProfile>(Row.BehaviorProfile.Get());
+			Profile->FormedFireRatio = 1.0f;
+			Profile->DetectionDistance = 2000;
+			const auto& Mode = Row.AttackModes[0];
+			const float Far = FMath::Lerp(Mode.MinimumRange, Mode.Range, Profile->FarRatio);
+			Trial.Add(Trial.Shooter, TEXT("Line"), Row, {-1100, 0}, 2);
+			auto Marker = MakeRow({});
+			// 左右靶分开十米，即使交战前全队曾盯住一人，行军时两名成员也能超过续瞄容差，各自观察同侧目标。
+			Marker.FormationSlotSpacing = 1000;
+			if (Case == ECase::United)
+			{
+				Trial.Add(Trial.Target, TEXT("Pair"), Marker, {1100, 0}, 2);
+			}
+			else
+			{
+				Trial.Add(Trial.Target, TEXT("Left"), Marker, {1100, -500});
+				Trial.Add(Trial.Threat, TEXT("Right"), Marker, {1100, 500});
+			}
+			if (!Trial.Start(*this)) { return false; }
+			auto& Sim = Trial.Sim;
+			const auto EnableShot = [&](int32 Index, EChange Change)
+			{
+				return TestTrue(TEXT("只调整一名成员的远射授权"),
+					Sim.ChangeCapability(Trial.Shooter, Index, WSFTags::Capability::Ranged, Change));
+			};
+			if (Case == ECase::Switch && !EnableShot(1, EChange::Disable)) { return false; }
+			const auto March = [&]()
+			{
+				return TestTrue(TEXT("允许自动交战的正向行军"), Sim.RequestSquadMarch(Trial.Shooter, {1500, 0}, nullptr, true));
+			};
+			if (!March()) { return false; }
+			const auto& Pos = Sim.GetUnits().Pos2D;
+			int32 Inside = 0;
+			bool bDistinct = false;
+			for (int32 Tick = 0; Tick < 120 && Inside < 16 && Sim.GetSquadMarch(Trial.Shooter); ++Tick)
+			{
+				Sim.StepFixedTick(Dt);
+				if (FVector2f::DistSquared(Pos[0], Pos[2]) > FMath::Square(Far)
+					|| FVector2f::DistSquared(Pos[1], Pos[3]) > FMath::Square(Far))
+				{
+					continue;
+				}
+				++Inside;
+				if (Inside == 3)
+				{
+					FWSFTacticalStatus Left, Right;
+					bDistinct = Sim.GetTacticalStatus(Trial.Shooter, 0, Left) && Sim.GetTacticalStatus(Trial.Shooter, 1, Right)
+						&& Left.TargetUnit == 2 && Right.TargetUnit == 3;
+					// 前三步仅左翼有权射击。新主敌必须重新连续确认六步，不能借用前一队的三步。
+					if (Case == ECase::Switch && (!EnableShot(0, EChange::Disable) || !EnableShot(1, EChange::Enable)))
+					{
+						return false;
+					}
+				}
+			}
+			const bool bReleased = !Sim.GetSquadMarch(Trial.Shooter);
+			const FString Result = FString::Printf(TEXT("同敌交令 | 组 %d | 左右独立目标 %d | 射击区内步数 %d | 已交令 %d"),
+				int32(Case), int32(bDistinct), Inside, int32(bReleased));
+			AddInfo(Result);
+			// 第六步确认，下一步移除军令。换敌组要多走前三步，分兵组的两张票始终不能相加。
+			TestTrue(Result, bDistinct && (Case == ECase::Divided ? !bReleased && Inside == 16
+				: bReleased && Inside == (Case == ECase::Switch ? 10 : 7)));
+			if (Case != ECase::Divided && bReleased)
+			{
+				if (!March()) { return false; }
+				const float Before = Pos[0].X;
+				for (int32 I = 0; I < 20; ++I) { Sim.StepFixedTick(Dt); }
+				TestTrue(TEXT("射程内重新点地保持新军令并向前穿过原射击线"),
+					Sim.GetSquadMarch(Trial.Shooter) && Pos[0].X > Before + 100);
+			}
+		}
+		return true;
+	}
+
+	/** 一支前排和一支远射保持相同部署，只改变是否共用编组。正面诱饵始终更近，
+	 *  前排左翼的威胁只有经过掩护分派才能改变射手的实际目标，不能替换射手军团的主敌。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGroupCover, "WarSim.M2.Battle.Tactics.Matrix.GroupCover", Flags)
+
+	bool FGroupCover::RunTest(const FString&)
+	{
+		for (const bool bJoined : { false, true })
+		{
+			FTrial Trial;
+			const FWSFSquadId Front(4);
+			auto Shot = MakeRow({MakeShot()}, true);
+			auto* Profile = CastChecked<UWSFBehaviorProfile>(Shot.BehaviorProfile.Get());
+			Profile->Discipline.FreeRadius = 150;
+			Profile->Discipline.ReleaseRadius = 70;
+			Profile->Discipline.Limit = 300;
+			auto Line = MakeRow({FWSFAttackMode{}}, true);
+			Line.FormationSlotSpacing = 300;
+			Trial.Add(Trial.Shooter, TEXT("Rear"), Shot, {0, 0});
+			Trial.Add(Trial.Target, TEXT("Decoy"), MakeRow({}), {500, 0});
+			Trial.Add(Trial.Threat, TEXT("Raider"), MakeRow({FWSFAttackMode{}}), {1000, -450}, 1, 90);
+			Trial.Add(Front, TEXT("Line"), Line, {1000, 0}, 3);
+			Trial.Context.ParticipatingSquads.Last().FactionId = Trial.Context.LeftSideFactionId;
+			auto& Sim = Trial.Sim;
+			if (!TestTrue(TEXT("装配前排、射手和两支敌军"),
+				Sim.InitializeBattle(Trial.Context, Trial.Field, Trial.Table, {}))) { return false; }
+			Sim.SetOpponentAIDirector(nullptr);
+			for (const auto Id : {Front, Trial.Shooter, Trial.Target, Trial.Threat})
+			{
+				if (bJoined && Id == Trial.Shooter) { continue; }
+				auto* Group = NewObject<UWSFGroupDefinition>();
+				auto* Layout = NewObject<UWSFFormationProfile>();
+				Layout->Layout = EWSFSlotLayout::Line;
+				Group->Squads.Add({Id.Value, FVector2D::ZeroVector, Layout});
+				if (Id == Front)
+				{
+					// 领袖在前排中央，收紧警戒圈，排除保护领袖的独立选敌途径。
+					Group->LeaderSquadNumber = Front.Value;
+					Group->LeaderMember = 1;
+					Group->GuardRadius = 100;
+					Layout->Spacing = 300;
+					if (bJoined)
+					{
+						Group->Squads.Add({Trial.Shooter.Value, FVector2D(-1000, 0), Layout});
+					}
+				}
+				FString Error;
+				if (!Sim.ConfigureGroup(*Group, Error)) { AddError(Error); return false; }
+			}
+			if (!TestTrue(TEXT("两侧驻守，排除追逐和路程变化"),
+				Sim.StartCombat() && Sim.IssueMacroCommand(Trial.Context.LeftSideFactionId, EWSFMacroCommandType::HoldAndBrace, true)
+				&& Sim.IssueMacroCommand(Trial.Context.RightSideFactionId, EWSFMacroCommandType::HoldAndBrace, true))) { return false; }
+
+			const int32 Decoy = Sim.GetSquads()[1].MemberUnitIndices[0];
+			const int32 Raider = Sim.GetSquads()[2].MemberUnitIndices[0];
+			const auto Observe = [&](bool bPressure, bool bLed)
+			{
+				const bool bCover = bJoined && bPressure;
+				const int32 Expected = bCover ? Raider : Decoy;
+				const int64 Before = Sim.TestProbe.CoverAssignments;
+				int32 Fired = 0;
+				for (int32 Tick = 0; Tick < 42; ++Tick)
+				{
+					FWSFTacticalStatus Rear, Left;
+					FWSFTacticStatus Fire, LineState;
+					if (!Trial.Sample(*this, Rear) || !Sim.GetTacticalStatus(Front, 0, Left)
+						|| !Sim.GetSquadTactic(Trial.Shooter, Fire) || !Sim.GetSquadTactic(Front, LineState))
+					{
+						AddError(TEXT("混编前后排快照不可读"));
+						return false;
+					}
+					// 一个采样周期发现压力，下一个周期消费。掩护只改变单兵的任务。
+					if (Tick < 6) { continue; }
+					const auto& Sight = Fire.Facts.Situation;
+					if (Fire.Facts.bLeaderActive != bLed || Sight.ObservedUnit != Decoy || Sight.EnemySquad != Sim.GetUnits().SquadIndex[Decoy]
+						|| Sight.Coverage != 1 || Rear.bUnderMeleePressure || Left.bUnderMeleePressure != bPressure
+						|| (bPressure && (LineState.Facts.LeftContacts != 1 || LineState.Facts.Situation.ObservedUnit != Raider))
+						|| Rear.TargetUnit != Expected || (Rear.ExecutedAttack == EAttack::Ranged && Rear.ExecutedTarget != Expected))
+					{
+						AddError(FString::Printf(TEXT("同组 %d 受压 %d 步 %d，前排左接触 %d 主敌 %d，后排主敌 %d 选敌 %d 出手 %d"),
+							int32(bJoined), int32(bPressure), Tick, LineState.Facts.LeftContacts, LineState.Facts.Situation.ObservedUnit,
+							Sight.ObservedUnit, Rear.TargetUnit, Rear.ExecutedTarget));
+						return false;
+					}
+					Fired += Rear.ExecutedAttack == EAttack::Ranged;
+				}
+				const int64 Assignments = Sim.TestProbe.CoverAssignments - Before;
+				const FString Result = FString::Printf(TEXT("混编掩护 | 同组 %d | 射手有领袖 %d | 左翼受压 %d | 掩护指派 %lld | 实射 %d | 目标 %d"),
+					int32(bJoined), int32(bLed), int32(bPressure), Assignments, Fired, Expected);
+				AddInfo(Result);
+				return TestTrue(Result, Fired > 0 && (Assignments > 0) == bCover);
+			};
+			// 只撤销来袭者的近战能力，保留敌人、距离和视线。射手必须解除掩护并恢复对正面的火力。
+			if (!Observe(true, bJoined)
+				|| !TestTrue(TEXT("解除左翼威胁"), Sim.ChangeCapability(Trial.Threat, 0, WSFTags::Capability::Melee, EChange::Disable))
+				|| !Observe(false, bJoined)) { return false; }
+			if (bJoined && (!TestTrue(TEXT("领袖卸任"), Sim.SetGroupLeader(Front, INDEX_NONE))
+				|| !Observe(false, false))) { return false; }
+		}
+		return true;
+	}
+
+	/** 目标主动跑出理想射程。先确认驻射，再比较有界跟进、越界重整及切回手动行军。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FChaseBudget, "WarSim.M2.Battle.Tactics.Matrix.ChaseBudget", Flags)
+
+	bool FChaseBudget::RunTest(const FString&)
+	{
+		for (const bool bLed : { false, true })
+		for (const bool bAdvance : { true, false })
+		{
+			FTrial Trial;
+			auto Row = MakeNarrowBand();
+			auto* Profile = CastChecked<UWSFBehaviorProfile>(Row.BehaviorProfile.Get());
+			Profile->PursuitDistance = 180;
+			Profile->DetectionDistance = 2600;
+			Profile->EngagementDistance = 2400;
+			Trial.Add(Trial.Shooter, TEXT("Line"), Row, {-950, 0});
+			Trial.Add(Trial.Target, TEXT("Scout"), MakeRow({}), {950, 0});
+			auto& Sim = Trial.Sim;
+			const auto Command = bAdvance ? EWSFMacroCommandType::AdvanceAndEngage : EWSFMacroCommandType::HoldAndBrace;
+			if (!Trial.Start(*this) || (bLed && !Sim.SetGroupLeader(Trial.Shooter, 0))
+				|| !Sim.IssueMacroCommand(Trial.Context.LeftSideFactionId, Command, true))
+			{
+				AddError(TEXT("装配追击试验失败"));
+				return false;
+			}
+			FWSFTacticalStatus Unit;
+			FWSFTacticStatus Team;
+			for (int32 I = 0; I < 15; ++I)
+			{
+				if (!Trial.Sample(*this, Unit)) { return false; }
+			}
+			if (!TestTrue(TEXT("在原地形成射击线"), Sim.GetSquadTactic(Trial.Shooter, Team)
+				&& Team.Facts.Situation.Action == EWSFSquadAction::Engage)) { return false; }
+			const double Origin = Unit.CombatAnchor.X;
+			if (!TestTrue(TEXT("靶子向远处撤离"), Sim.RequestSquadMarch(Trial.Target, {2050, 0}))) { return false; }
+			bool bPursued = false, bRegrouped = false, bLost = false;
+			double Peak = 0;
+			for (int32 I = 0; I < 155; ++I)
+			{
+				if (!Trial.Sample(*this, Unit) || !Sim.GetSquadTactic(Trial.Shooter, Team)) { return false; }
+				const auto& Sight = Team.Facts.Situation;
+				bPursued |= Sight.Action == EWSFSquadAction::Pursue;
+				bRegrouped |= Sight.Action == EWSFSquadAction::Regroup;
+				bLost |= Sight.ObservedUnit == INDEX_NONE;
+				Peak = FMath::Max(Peak, Unit.CombatAnchor.X - Origin);
+			}
+			const FString Detail = FString::Printf(TEXT("跟进预算 | 领袖 %d | 推进 %d | 追击 %d | 重整 %d | 丢失视野 %d | 阵心 %.1f"),
+				int32(bLed), int32(bAdvance), int32(bPursued), int32(bRegrouped), int32(bLost), Peak);
+			AddInfo(Detail);
+			TestTrue(Detail, bRegrouped && bLost && (bAdvance ? bPursued && Peak > 60 && Peak <= 180.1 : !bPursued && Peak < 1));
+			TestTrue(TEXT("失去目标后阵心不暗追，原队员回到纪律圈内"),
+				FMath::Abs(Sim.GetUnits().Pos2D[0].X - Unit.CombatAnchor.X) <= Profile->Discipline.FreeRadius);
+			if (!TestTrue(TEXT("手动调动可打断重整"), Sim.RequestSquadMarch(Trial.Shooter, {-1650, 0}))) { return false; }
+			for (int32 I = 0; I < 40; ++I)
+			{
+				if (!Trial.Sample(*this, Unit)) { return false; }
+			}
+			TestTrue(TEXT("奉令离开原阵心"), Sim.GetUnits().Pos2D[0].X < Origin - 160);
+		}
+		return true;
+	}
+
+
+	/** 队首距靶九米，离阵上限三米。个人规则只有守点，既不追敌也不跟随。
+	 *  同一条宏观军令应使领袖带动阵心、两名随员跟随新槽位；另一组保持驻守。
+	 *  混合武器组起步就在投射下限以内，交换两种手段的配置顺序，最终均须使用近战。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLedContact, "WarSim.M2.Battle.Tactics.Matrix.LedContact", Flags)
+
+	bool FLedContact::RunTest(const FString&)
+	{
+		enum class ELoadout { Melee, MeleeFirst, RangedFirst };
+		for (const auto Loadout : {ELoadout::Melee, ELoadout::MeleeFirst, ELoadout::RangedFirst})
+		for (const bool bHold : {true, false})
+		{
+			FTrial Trial;
+			FWSFAttackMode Strike;
+			Strike.Range = 100;
+			Strike.ArcDegrees = 360;
+			auto Row = MakeRow({Strike}, true);
+			Row.FormationSlotSpacing = 210;
+			if (Loadout != ELoadout::Melee)
+			{
+				auto Shot = MakeShot();
+				Shot.MinimumRange = 1800;
+				Row.AttackModes.Insert(Shot, Loadout == ELoadout::RangedFirst ? 0 : 1);
+			}
+			auto* Profile = CastChecked<UWSFBehaviorProfile>(Row.BehaviorProfile.Get());
+			Profile->Discipline.FreeRadius = 150;
+			Profile->Discipline.ReleaseRadius = 70;
+			Profile->Discipline.Limit = 300;
+			Trial.Add(Trial.Shooter, TEXT("Led"), Row, {-450, 0}, 3);
+			Trial.Add(Trial.Target, TEXT("Marker"), MakeRow({}), {450, 0});
+			auto& Sim = Trial.Sim;
+			const auto Side = Trial.Context.LeftSideFactionId;
+			if (!Trial.Start(*this) || !TestTrue(TEXT("先驻守，指定横队中央成员带队"),
+				Sim.IssueMacroCommand(Side, EWSFMacroCommandType::HoldAndBrace, true)
+				&& Sim.SetGroupLeader(Trial.Shooter, 1))) { return false; }
+			const auto& Units = Sim.GetUnits();
+			const auto Start = Units.Pos2D;
+			const float Health = Units.Health[3];
+			// 先在驻守时完成可能的换装。随后只改阵营军令，不点地、不改变任何个人规则。
+			for (int32 I = 0; I < 12; ++I) { Sim.StepFixedTick(Dt); }
+			FWSFTacticStatus State;
+			FWSFTacticalStatus Leader;
+			if (!TestTrue(TEXT("首次接战前已有共同目标，领袖处于攻击与离阵范围外"),
+				Sim.GetSquadTactic(Trial.Shooter, State) && State.bStationary && State.Facts.bLeaderActive
+				&& State.Facts.Situation.ObservedUnit == 3 && State.Facts.Situation.Observers == 3
+				&& Sim.GetTacticalStatus(Trial.Shooter, 1, Leader) && Leader.bLeaderSelf
+				&& Leader.TargetDistance > Leader.Discipline.Limit + Leader.AttackRange
+				&& Leader.AttackMode == int32(Loadout == ELoadout::RangedFirst) && !Leader.SwitchRemaining
+				&& Units.Pos2D[1].Equals(Start[1], 1.0f))) { return false; }
+			const auto Command = bHold ? EWSFMacroCommandType::HoldAndBrace : EWSFMacroCommandType::AdvanceAndEngage;
+			if (!TestTrue(TEXT("确认收到指定阵营军令"), Sim.IssueMacroCommand(Side, Command, true)
+				&& Sim.GetFactionMacroCommand(Side) == Command)) { return false; }
+
+			bool bLed = false, bHit = false;
+			int32 Followers = 0;
+			float Peak = 0;
+			for (int32 Tick = 0; Tick < 150; ++Tick)
+			{
+				Sim.StepFixedTick(Dt);
+				if (!Sim.GetSquadTactic(Trial.Shooter, State)) { AddError(TEXT("未取得军团状态")); return false; }
+				for (int32 I = 0; I < 3; ++I)
+				{
+					FWSFTacticalStatus Unit;
+					if (!Sim.GetTacticalStatus(Trial.Shooter, I, Unit) || Unit.bMarchOrdered || Unit.Rule != TEXT("守点")
+						|| Unit.Discipline.Limit != 300 || Unit.ExecutedAttack == EAttack::Ranged)
+					{
+						AddError(FString::Printf(TEXT("第 %d 步成员 %d 的规则、军令、纪律或武器不符"), Tick, I));
+						return false;
+					}
+					Peak = FMath::Max(Peak, FVector2f::Distance(Start[I], Units.Pos2D[I]));
+					const bool bBeyond = Units.Pos2D[I].X - Start[I].X > Unit.Discipline.Limit
+						&& Unit.CombatAnchor.X - Start[1].X > Unit.Discipline.Limit;
+					if (bBeyond && Unit.bMoving && State.Facts.Situation.Action == EWSFSquadAction::Close)
+					{
+						bLed |= Unit.bLeaderSelf && Unit.ExecutedMove == EWSFBehaviorMove::Approach;
+						if (!Unit.bLeaderSelf && Unit.ExecutedMove == EWSFBehaviorMove::Slot
+							&& Unit.Slot.X - Start[I].X > Unit.Discipline.Limit)
+						{
+							Followers |= 1 << I;
+						}
+					}
+					bHit |= Unit.bLeaderSelf && Unit.ExecutedAttack == EAttack::Melee && Unit.ExecutedTarget == 3;
+				}
+			}
+			const FString Result = FString::Printf(TEXT("带队首次接战 | 武器组 %d | 驻守 %d | 峰值位移 %.1f | 领袖带队 %d | 随员掩码 %d | 近战命中 %d"),
+				int32(Loadout), int32(bHold), Peak, int32(bLed), Followers, int32(bHit));
+			AddInfo(Result);
+			TestTrue(Result, bHold ? Peak <= 1.0f && !bHit && Units.Health[3] == Health
+				: bLed && Followers == 5 && bHit && Units.Health[3] < Health);
+		}
+		return true;
+	}
+
+	/** 配表边界在装配前就能确定，运行中不尝试悄悄纠正无效距离。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEngagementConfig, "WarSim.M2.Battle.Tactics.Matrix.EngagementConfig", Flags)
+
+	bool FEngagementConfig::RunTest(const FString&)
+	{
+		auto Row = MakeNarrowBand();
+		auto* Profile = CastChecked<UWSFBehaviorProfile>(Row.BehaviorProfile.Get());
+		FString Error;
+		TestTrue(TEXT("零距离配置采用默认推导"), Profile->Validate(Error));
+		Profile->DetectionDistance = 1700;
+		Profile->EngagementDistance = 1701;
+		TestFalse(TEXT("主动接战不能越过显式感知范围"), Profile->Validate(Error));
+		Profile->EngagementDistance = 1700;
+		Profile->PursuitDistance = -1;
+		TestFalse(TEXT("拒绝负的跟进距离"), Profile->Validate(Error));
+		Profile->PursuitDistance = 250;
+		Profile->NearRatio = Profile->FarRatio;
+		TestFalse(TEXT("拒绝没有宽度的理想射击带"), Profile->Validate(Error));
+		Profile->NearRatio = 0;
+		Profile->FarRatio = 1;
+		Profile->FormedFireRatio = 0;
+		TestFalse(TEXT("不能在无人覆盖时宣布整队驻射"), Profile->Validate(Error));
+		Profile->FormedFireRatio = 1;
+		return TestTrue(TEXT("允许覆盖整个区间并要求全体到位"), Profile->Validate(Error));
 	}
 }
 

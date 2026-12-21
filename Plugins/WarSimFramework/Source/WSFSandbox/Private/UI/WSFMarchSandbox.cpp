@@ -47,7 +47,12 @@ void AWSFMarchSandboxController::StartExperiment()
 		return;
 	}
 
+	InitialOptions = Scenario->Options;
+	bBallistics = Scenario->IsReady() && Scenario->GetActivePreset()->bCombatInspection;
+	// 查看弹道与禁用移动分别控制。普通对战默认可移动，定位只用于主动选择的定点对照。
+	bFixedDeployment = false;
 	RefreshSelection();
+	RefreshObservation();
 	RecordInput(TEXT("开始实验"), 0, Scenario->IsReady());
 	bShowMouseCursor = true;
 	bEnableClickEvents = true;
@@ -236,6 +241,7 @@ void AWSFMarchSandboxController::RefreshSelection()
 	{
 		Opponent = {};
 		OrderStart.Reset();
+		SmokePoint.Reset();
 		OrderEnd.Reset();
 		PendingClick.Reset();
 	}
@@ -246,7 +252,7 @@ void AWSFMarchSandboxController::RefreshSelection()
 		SelectionSession = Session;
 		ApplySelection({});
 		DragStart.Reset();
-		bMultipleSquads = Friends.Num() > 1;
+		bMultipleSquads = Friends.Num() > 1 || Scenario->GetActivePreset()->bCombatInspection;
 	}
 	TArray<FWSFSquadId> Next = Selection;
 	Next.RemoveAll([&](FWSFSquadId Id) { return !Friends.Contains(Id); });
@@ -364,7 +370,7 @@ const FString& AWSFMarchSandboxController::GetFeedback() const
 		? Entry->LastMessage : LocalFeedback;
 }
 
-void AWSFMarchSandboxController::RecordInput(const FString& Command, int64 InputFrame, bool bAccepted)
+void AWSFMarchSandboxController::RecordInput(FString Command, int64 InputFrame, bool bAccepted)
 {
 	const auto* Entry = Scenario.Get();
 	if (!Entry)
@@ -379,6 +385,12 @@ void AWSFMarchSandboxController::RecordInput(const FString& Command, int64 Input
 	}
 
 	// 参数重开会把逻辑帧归零。输入时刻与受理后的状态各记一次，避免在帧循环中输出日志。
+	// 键盘、面板和场地输入都记录模式，单看一次右键也能区分定位拒绝与导航失败。
+	if (Entry->GetActivePreset()->bCombatInspection)
+	{
+		Command += FString::Printf(TEXT(" 队%d 弹道%d 散布%d 定位%d F4=%d"), GetFocusSquad().GetIndex(),
+			static_cast<int32>(Entry->Options.TrajectoryOverride), !Entry->Options.bDisableScatter, bFixedDeployment, bBallistics);
+	}
 	const WSFMarchSandbox::FReadout State(*Entry, INDEX_NONE, GetFocusSquad());
 	const auto& Gates = Entry->GetGates();
 	const auto& Costs = State.Navigation.Costs.PaletteTraversalCosts;
@@ -401,6 +413,58 @@ void AWSFMarchSandboxController::RecordInput(const FString& Command, int64 Input
 		bFlow, Entry->Revision, Progress.Arrived, Progress.Total, Progress.Stranded, *GetFeedback());
 }
 
+void AWSFMarchSandboxController::RefreshObservation()
+{
+	if (!Scenario.IsValid() || !Scenario->IsReady())
+	{
+		return;
+	}
+	auto& Sim = Scenario->GetBattle()->GetSimulation();
+	int32 Index = INDEX_NONE;
+	if (bBallistics)
+	{
+		const FWSFSquadId Id = GetFocusSquad();
+		const auto* Squad = Sim.GetSquads().FindByPredicate([Id](const auto& Item) { return Item.SquadId == Id; });
+		if (Squad)
+		{
+			const int32 Number = GetObservedMember();
+			Index = Squad->MemberUnitIndices.IsValidIndex(Number) ? Squad->MemberUnitIndices[Number] : INDEX_NONE;
+			if (!Sim.GetUnits().bAlive.IsValidIndex(Index) || !Sim.GetUnits().bAlive[Index])
+			{
+				const auto* Alive = Squad->MemberUnitIndices.FindByPredicate([&](int32 Unit) { return Sim.GetUnits().bAlive[Unit] != 0; });
+				Index = Alive ? *Alive : INDEX_NONE;
+			}
+		}
+	}
+	Sim.ObserveCombat(Index);
+}
+
+bool AWSFMarchSandboxController::RestartComparison(TFunctionRef<bool()> Restart)
+{
+	if (!Scenario->GetActivePreset()->bCombatInspection)
+	{
+		return Restart();
+	}
+	// 已选障碍与兵种参数一起重试。每个开关重新走净空检查，不把旧障碍句柄带进下一局。
+	const auto Gates = Scenario->GetGates();
+	if (!Restart() || !Scenario.IsValid() || !Scenario->IsReady())
+	{
+		return false;
+	}
+	const uint64 Session = Scenario->GetBattle()->GetSessionRevision();
+	for (const auto& Gate : Gates)
+	{
+		if (!Scenario->SetGateClosed(Gate.Key, Gate.bClosed) || !Scenario.IsValid() || !Scenario->IsReady()
+			|| Scenario->GetBattle()->GetSessionRevision() != Session)
+		{
+			LocalFeedback = TEXT("已重新布阵，部分障碍未能恢复");
+			return false;
+		}
+	}
+	LocalFeedback = TEXT("已按当前参数重新布阵");
+	return true;
+}
+
 void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, int32 Index)
 {
 	using WSFMarchSandbox::EAction;
@@ -415,9 +479,10 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 		TEXT("调整门宽"), TEXT("调整地表代价"), TEXT("统一或还原代价"), TEXT("切换流场"), TEXT("切换倍速"),
 		TEXT("选择兵种"), TEXT("开关门"), TEXT("减少人数"), TEXT("增加人数"), TEXT("恢复摆放人数"),
 		TEXT("开关队伍调试"), TEXT("观察队员"), TEXT("变阵"),
-		TEXT("卸任或任命领袖"), TEXT("轮换领袖"), TEXT("切换能力"), TEXT("切换跟拍"), TEXT("开战")
+		TEXT("卸任或任命领袖"), TEXT("轮换领袖"), TEXT("切换能力"), TEXT("切换跟拍"), TEXT("开战"),
+		TEXT("主兵种弹道"), TEXT("随机散布"), TEXT("交战位移"), TEXT("施放浓烟"), TEXT("战斗诊断")
 	};
-	static_assert(UE_ARRAY_COUNT(Commands) == static_cast<int32>(EAction::Combat) + 1);
+	static_assert(UE_ARRAY_COUNT(Commands) == static_cast<int32>(EAction::Ballistics) + 1);
 	const int32 Code = static_cast<int32>(Action);
 	if (Code >= static_cast<int32>(UE_ARRAY_COUNT(Commands)))
 	{
@@ -433,7 +498,9 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 	LocalFeedback.Reset();
 	ON_SCOPE_EXIT
 	{
-		RecordInput(Command, InputFrame, bAccepted);
+		RefreshSelection();
+		RefreshObservation();
+		RecordInput(MoveTemp(Command), InputFrame, bAccepted);
 	};
 
 	auto Setup = Entry->Options;
@@ -443,10 +510,16 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 		if (bMultipleSquads && (IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift)))
 		{
 			Command = TEXT("恢复初始剧本");
-			bAccepted = Entry->RestartScenario({});
+			bAccepted = Entry->RestartScenario(InitialOptions);
+			// 普通重置沿用所选模式。恢复原剧本失败时旧战局仍在，不能提前解除输入限制。
+			if (bAccepted)
+			{
+				bFixedDeployment = false;
+			}
 			return;
 		}
-		bAccepted = Entry->RestartScenario(Setup);
+		bAccepted = Entry->IsReady() ? RestartComparison([&]() { return Entry->RestartScenario(Setup); })
+			: Entry->RestartScenario(Setup);
 		return;
 	}
 	if (!Entry->IsReady())
@@ -455,6 +528,64 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 	}
 
 	auto* Battle = Entry->GetBattle();
+	if (Action == EAction::Ballistics)
+	{
+		bBallistics = !bBallistics;
+		bInspector = true;
+		LastSize = FIntPoint::ZeroValue;
+		bAccepted = true;
+		return;
+	}
+	if (Action == EAction::Smoke)
+	{
+		auto& Sim = Battle->GetSimulation();
+		const int32 Source = Sim.GetCombatTrace().Source;
+		const auto& Units = Sim.GetUnits();
+		const int32 Target = WSFMarchSandbox::ReferenceEnemy(Units, Source);
+		if (Target == INDEX_NONE || Sim.GetPhase() != EWSFBattlePhase::CombatActive)
+		{
+			LocalFeedback = TEXT("请在交战时开启 F4 并选择观察对象");
+			return;
+		}
+		const auto Mid = (Units.Pos2D[Source] + Units.Pos2D[Target]) * 0.5f;
+		const auto& Field = Sim.GetBattleField();
+		Sim.ApplySurfaceElementCircle(Mid, Field.CellSize * 1.5f, EWSFBuiltinElementType::DenseSmoke, 15);
+		bAccepted = Sim.GetCellElement(Field.WorldToCell(Mid)).IsSmokeObscured();
+		SmokePoint = Mid;
+		Command += FString::Printf(TEXT(" 中心 (%.1f, %.1f) 持续 15 环境步"), Mid.X, Mid.Y);
+		LocalFeedback = bAccepted ? TEXT("烟幕已生效") : TEXT("未产生遮蔽，请检查地表反应");
+		return;
+	}
+	if (Action == EAction::Trajectory || Action == EAction::Scatter || Action == EAction::Motion)
+	{
+		if (!Entry->GetActivePreset()->bCombatInspection)
+		{
+			return;
+		}
+		if (Action == EAction::Motion)
+		{
+			if (Battle->GetSimulation().GetPhase() != EWSFBattlePhase::PreBattleDeployment)
+			{
+				LocalFeedback = TEXT("重置后可选择交战位移");
+				return;
+			}
+			bFixedDeployment = !bFixedDeployment;
+			LocalFeedback = bFixedDeployment ? TEXT("定位交战 · 开战后禁止移动") : TEXT("自由交战 · 开战后可移动");
+			bAccepted = true;
+			return;
+		}
+		if (Action == EAction::Trajectory)
+		{
+			Setup.TrajectoryOverride = Setup.TrajectoryOverride == EWSFProjectileTrajectory::DirectFlat
+				? EWSFProjectileTrajectory::ParabolicArc : EWSFProjectileTrajectory::DirectFlat;
+		}
+		else
+		{
+			Setup.bDisableScatter = !Setup.bDisableScatter;
+		}
+		bAccepted = RestartComparison([&]() { return Entry->RestartScenario(Setup); });
+		return;
+	}
 	if (Action >= EAction::Inspect)
 	{
 		bAccepted = ExecuteTactic(Action, Index, *Entry);
@@ -524,7 +655,7 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 		Command += TEXT(" ") + Names[Index].ToString();
 		const auto Id = GetFocusSquad();
 		const bool bOther = IsOpponent();
-		bAccepted = Entry->SetSquadTroop(Id, Names[Index]);
+		bAccepted = RestartComparison([&]() { return Entry->SetSquadTroop(Id, Names[Index]); });
 		if (bAccepted && Scenario.IsValid() && Scenario->IsReady())
 		{
 			RefreshSelection();
@@ -602,10 +733,16 @@ bool AWSFMarchSandboxController::ResolveCell(FVector2D Screen, FIntPoint& Cell)
 	return Field.IsValidCell(Cell);
 }
 
+bool AWSFMarchSandboxController::IsFixedCombat() const
+{
+	return bFixedDeployment && Scenario.IsValid() && Scenario->IsReady() && Scenario->GetActivePreset()->bCombatInspection
+		&& Scenario->GetBattle()->GetSimulation().GetPhase() == EWSFBattlePhase::CombatActive;
+}
+
 bool AWSFMarchSandboxController::GetOrderDrag(FVector2D& Start, FVector2D& End) const
 {
 	float X, Y;
-	if (!OrderStart.IsSet() || !GetMousePosition(X, Y))
+	if (!OrderStart.IsSet() || IsFixedCombat() || !GetMousePosition(X, Y))
 	{
 		return false;
 	}
@@ -626,17 +763,24 @@ void AWSFMarchSandboxController::PickDestination(FVector2D Screen, TOptional<FVe
 		const uint64 Session = Scenario->GetBattle()->GetSessionRevision();
 		const double Start = FPlatformTime::Seconds();
 		FVector2D From = FVector2D::ZeroVector, To = FVector2D::ZeroVector;
-		if (DragEnd.IsSet() && (!Scenario->PickGround(this, Screen, From)
-			|| !Scenario->PickGround(this, DragEnd.GetValue(), To)))
+		const bool bFacing = DragEnd.IsSet() && Scenario->PickGround(this, Screen, From)
+			&& Scenario->PickGround(this, DragEnd.GetValue(), To);
+		bool bAccepted = false;
+		// 模式限制先于寻路和军令发布。拒绝也走统一的点击标记、反馈和日志，不改变时钟。
+		if (IsFixedCombat())
+		{
+			LocalFeedback = TEXT("定位禁止移动 · R 重置后按 M 切换");
+		}
+		else if (DragEnd.IsSet() && !bFacing)
 		{
 			LocalFeedback = TEXT("请在场地内拖出正面方向");
-			return;
 		}
-		const bool bAccepted = DragEnd.IsSet()
-			? Scenario->RequestFacingMarch(Selection, Goal, To - From)
-			: Selection.Num() > 1
-			? Scenario->RequestSquadsMarch(Selection, Goal)
-			: Scenario->RequestNearbyMarch(GetFocusSquad(), Goal);
+		else
+		{
+			bAccepted = bFacing ? Scenario->RequestFacingMarch(Selection, Goal, To - From)
+				: Selection.Num() > 1 ? Scenario->RequestSquadsMarch(Selection, Goal)
+				: Scenario->RequestNearbyMarch(GetFocusSquad(), Goal);
+		}
 		const double End = FPlatformTime::Seconds();
 		ClickPosition = FVector2f(Goal);
 		ClickSession = Session;
@@ -649,11 +793,11 @@ void AWSFMarchSandboxController::PickDestination(FVector2D Screen, TOptional<FVe
 			Scenario->GetBattle()->SetBattlePaused(false);
 		}
 		FString Command = FString::Printf(TEXT("指定目标格 (%d, %d)，坐标 (%.0f, %.0f)"), Cell.X, Cell.Y, Goal.X, Goal.Y);
-		if (DragEnd.IsSet())
+		if (bFacing)
 		{
 			Command += FString::Printf(TEXT("，朝向向量 (%.3f, %.3f)"), To.X - From.X, To.Y - From.Y);
 		}
-		RecordInput(Command, Frame, bAccepted);
+		RecordInput(MoveTemp(Command), Frame, bAccepted);
 	}
 }
 
@@ -721,7 +865,46 @@ bool AWSFMarchSandboxController::ExecuteTactic(WSFMarchSandbox::EAction Action, 
 	}
 	if (Action == EAction::Combat)
 	{
-		return Preset.TacticalContactDistance <= 0.0f && Entry.BeginCombat();
+		const uint64 Session = Entry.GetBattle()->GetSessionRevision();
+		const auto SameBattle = [&]()
+		{
+			return Scenario.Get() == &Entry && Entry.IsReady() && Entry.GetBattle()->GetSessionRevision() == Session;
+		};
+		if (Preset.TacticalContactDistance > 0.0f || !Entry.BeginCombat() || !SameBattle())
+		{
+			return false;
+		}
+		if (Preset.bCombatInspection)
+		{
+			// 先允许自由布阵，正式开战后才用已有能力账本固定站位。受击和物理推挤仍然有效。
+			Entry.GetBattle()->SetBattlePaused(true);
+			Entry.SetOpponentManualControl(true);
+			if (bFixedDeployment)
+			{
+				// 能力变更会派发蓝图事件。先快照句柄，再逐次核实场次，避免事件重开后使用失效引用。
+				TArray<FWSFSquadId, TInlineAllocator<8>> Squads;
+				for (const auto& Squad : Entry.GetBattle()->GetSimulation().GetSquads())
+				{
+					if (Entry.GetBehaviorProfile(Squad.SquadId))
+					{
+						Squads.Add(Squad.SquadId);
+					}
+				}
+				for (const auto Squad : Squads)
+				{
+					if (!Entry.ChangeCapability(Squad, INDEX_NONE, WSFTags::Capability::Move, EWSFCapabilityChange::Disable)
+						|| !SameBattle() || (Squad != Entry.GetPrimarySquad()
+							&& (!Entry.ChangeCapability(Squad, INDEX_NONE, WSFTags::Capability::Turn, EWSFCapabilityChange::Disable)
+								|| !SameBattle())))
+					{
+						LocalFeedback = TEXT("开战后未能固定全部编队，请检查能力配置");
+						return false;
+					}
+				}
+			}
+			LocalFeedback = bFixedDeployment ? TEXT("定位禁移 · N 单步或空格继续") : TEXT("自由交战 · N 单步或空格继续");
+		}
+		return true;
 	}
 	if (Action == EAction::Formation)
 	{
@@ -884,7 +1067,12 @@ bool AWSFMarchSandboxController::InputKey(const FInputKeyEventArgs& Params)
 		if (Params.Key == EKeys::P && Params.Event == IE_Pressed)
 		{
 			const int64 Frame = Scenario->GetBattle()->GetStepAccumulator().CurrentTickIndex;
-			const bool bAccepted = WSFMarchSandbox::RequestApproach(*Scenario, GetFocusSquad(), LocalFeedback);
+			const bool bFixed = IsFixedCombat();
+			if (bFixed)
+			{
+				LocalFeedback = TEXT("定位禁止移动 · R 重置后按 M 切换");
+			}
+			const bool bAccepted = !bFixed && WSFMarchSandbox::RequestApproach(*Scenario, GetFocusSquad(), LocalFeedback);
 			RecordInput(TEXT("对手前出"), Frame, bAccepted);
 			return true;
 		}
@@ -986,6 +1174,10 @@ void AWSFMarchSandboxController::PlayerTick(float DeltaSeconds)
 	}
 
 	RefreshSelection();
+	if (bBallistics)
+	{
+		RefreshObservation();
+	}
 	if (PendingClick.IsSet())
 	{
 		const FVector2D Screen = PendingClick.GetValue();
@@ -1044,12 +1236,20 @@ void AWSFMarchSandboxController::PlayerTick(float DeltaSeconds)
 		{ EKeys::F3, EAction::Flow }, { EKeys::T, EAction::Troop }, { EKeys::B, EAction::Radius },
 		{ EKeys::X, EAction::Slope }, { EKeys::E, EAction::Narrow }, { EKeys::C, EAction::Cost },
 		{ EKeys::G, EAction::Ground }, { EKeys::V, EAction::Speed },
+		{ EKeys::F4, EAction::Ballistics }, { EKeys::Z, EAction::Trajectory },
+		{ EKeys::I, EAction::Scatter }, { EKeys::M, EAction::Motion },
+		{ EKeys::O, EAction::Smoke },
 		{ EKeys::Q, EAction::Inspect }, { EKeys::F, EAction::Formation },
 		{ EKeys::L, EAction::ToggleLeader }, { EKeys::K, EAction::NextLeader }, { EKeys::J, EAction::Capability },
 		{ EKeys::H, EAction::Focus }, { EKeys::Enter, EAction::Combat }
 	};
 	for (const auto& Pair : Bindings)
 	{
+		if (Pair.Value >= EAction::Trajectory && Pair.Value < EAction::Ballistics
+			&& (!Scenario->IsReady() || !Scenario->GetActivePreset()->bCombatInspection))
+		{
+			continue;
+		}
 		if (WasInputKeyJustPressed(Pair.Key) && (Pair.Value != EAction::Combat
 			|| (Scenario->IsReady() && Scenario->GetActivePreset()->TacticalContactDistance <= 0.0f)))
 		{

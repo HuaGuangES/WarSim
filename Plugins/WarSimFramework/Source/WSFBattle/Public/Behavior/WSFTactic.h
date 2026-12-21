@@ -167,6 +167,85 @@ public:
 	bool Validate(FString& OutError) const;
 };
 
+/** 军团当前最重要的行动。阶段负责具体战术，不能改变强制军令和物理限制。 */
+UENUM(BlueprintType)
+enum class EWSFSquadAction : uint8
+{
+	March, Watch, Close, Deploy, Engage, Withdraw, Pursue, Regroup
+};
+
+/** 本队直接观察到的威胁。主敌与具体射击目标分开，方向人数按报告者计，不能解释为敌军人数。 */
+USTRUCT(BlueprintType)
+struct WSFBATTLE_API FWSFSquadSituation
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	EWSFSquadAction Action = EWSFSquadAction::March;
+
+	/** 可使用当前攻击手段的人数与稳定覆盖人数。后者允许等待冷却和转身，不代表本帧可出手。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 Available = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 Coverage = 0;
+
+	/** 当前主敌方向上有效武器的平均理想距离区间。近战是圆盘净距，远程是中心距。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	float NearDistance = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	float FarDistance = 0;
+
+	/** 本轮实际可以从当前站位投入主攻的近战和远程分开计数。 */
+	int32 Melee = 0;
+	int32 Ranged = 0;
+	int32 InBand = 0;
+	int32 InsideMinimum = 0;
+	/** 阵心沿主攻方向走过的路程和本段上限。槽位内的走位不占用阵心预算。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	float Advanced = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	float PursuitLimit = 0;
+	bool bFireLine = false;
+
+	/** 运行时军团索引。独立武将只设置观察对象，不虚构军团。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 EnemySquad = INDEX_NONE;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 ObservedUnit = INDEX_NONE;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 Observers = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 Front = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 Left = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 Right = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	int32 Rear = 0;
+
+	/** 与主敌最近一次实际观察到的距离。-1 表示没有本队目视。 */
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	float Distance = -1.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	float DetectionDistance = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	float EngagementDistance = 0.0f;
+
+	/** 仅记录上次采样已确认的位置。失去目视后不沿用敌方实时坐标。 */
+	FVector2f Position = FVector2f::ZeroVector;
+};
+
 /** 同一次观测得到的军团事实。没有存活成员时不再选择策略。 */
 USTRUCT(BlueprintType)
 struct WSFBATTLE_API FWSFTacticFacts
@@ -176,6 +255,9 @@ struct WSFBATTLE_API FWSFTacticFacts
 	/** 实际在场人数。 */
 	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
 	int32 Alive = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")
+	FWSFSquadSituation Situation;
 
 	/** 拥有可见目标的人数。 */
 	UPROPERTY(BlueprintReadOnly, Category = "WSF|Tactic")

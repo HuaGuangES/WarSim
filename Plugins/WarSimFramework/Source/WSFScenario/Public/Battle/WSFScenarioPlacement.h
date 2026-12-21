@@ -135,6 +135,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Barrier")
 	float TopZ = 900;
 
+	/** 与空间层共用位掩码。移动、弹丸、视野可任意组合，旧墙体沿用三个通道。 */
+	UPROPERTY(EditAnywhere, Category = "WSF|Barrier", meta = (Bitmask))
+	int32 CollisionLayerMask = WSFDefaultFullObstacleLayers;
+
+	/** 按实际顶高缩放网格。默认保留既有场景的原始美术高度。 */
+	UPROPERTY(EditAnywhere, Category = "WSF|Barrier")
+	bool bFitHeight = false;
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Barrier")
 	TObjectPtr<UStaticMesh> FenceMesh;
 

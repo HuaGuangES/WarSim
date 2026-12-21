@@ -1,6 +1,7 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Weather/WSFWeatherSystem.h"
+#include "Weather/WSFSmokeVisibility.h"
 #include "Determinism/WSFFloatDeterminism.h"
 
 #include "Elements/WSFElementReactionMatrix.h"
@@ -371,10 +372,7 @@ bool FWSFWeatherSystem::IsSightBlockedBySmoke(
 
 	auto BlocksSight = [&](int32 X, int32 Y)
 	{
-		const FWSFCellElementState& Elem = ElementCells[Field.GetCellIndex(X, Y)];
-		// 火焰本身不遮挡视线，叠加的独立烟幕仍按持续时间生效。
-		return Elem.SmokeOverlayTicks > 0
-			|| (Elem.bObscuredBySmoke && Elem.ElementIndex != static_cast<uint8>(EWSFBuiltinElementType::Fire));
+		return WSFSmokeVisibility::BlocksSight(ElementCells[Field.GetCellIndex(X, Y)]);
 	};
 
 	// 用两轴距下一条格线的距离交叉相乘比较进入时刻，避免零方向除法。

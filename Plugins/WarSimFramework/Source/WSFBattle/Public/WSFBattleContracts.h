@@ -250,6 +250,10 @@ struct WSFBATTLE_API FWSFBattleInitContext
 	/** 持续演练可关闭交战时限。全灭、溃败和追击仍使用常规结算。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Init")
 	bool bUnlimitedCombat = false;
+
+	/** 关闭本局远程武器的随机散布，风偏和提前量仍按物理规则生效。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle")
+	bool bDisableScatter = false;
 };
 
 /**

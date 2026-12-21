@@ -3,6 +3,7 @@
 #include "WSFEnvironmentSimulator.h"
 
 #include "Determinism/WSFFloatDeterminism.h"
+#include "Weather/WSFSmokeVisibility.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFEnvironmentSimulator)
 
@@ -16,6 +17,7 @@ void FWSFEnvironmentSimulator::ReserveBuffers(int32 NumCells)
 	++LightSourceRevision;
 	ElementCells.Reset();
 	ElementCells.SetNum(SafeCells);
+	bHasSmoke = false;
 	++HazardCostRevision;
 	RecordHazardSettings();
 	CellHazardCosts.Reset();
@@ -67,10 +69,13 @@ void FWSFEnvironmentSimulator::RefreshHazardCosts(
 	const FWSFCellElementState* RESTRICT ElemData = ElementCells.GetData();
 	float* RESTRICT HazardData = CellHazardCosts.GetData();
 	bool bChanged = false;
+	bool bSmoke = false;
 
 	for (int32 CellIdx = 0; CellIdx < NumCells; ++CellIdx)
 	{
 		const FWSFCellElementState& Elem = ElemData[CellIdx];
+		// 水工障碍和深水也能积烟。先计入保守标志，再处理通行代价的提前跳过。
+		bSmoke |= WSFSmokeVisibility::BlocksSight(Elem);
 		const float Depth = WaterData[CellIdx];
 		const bool bLiquidWater = (Depth > KINDA_SMALL_NUMBER) && (Elem.bFrozenSurface == 0);
 
@@ -96,6 +101,7 @@ void FWSFEnvironmentSimulator::RefreshHazardCosts(
 	}
 
 	// 只消耗一次全场扫描。相同代价的深水、冰面或元素无需重新铺设集结点流场。
+	bHasSmoke = bSmoke;
 	RecordHazardSettings();
 	if (bChanged)
 	{

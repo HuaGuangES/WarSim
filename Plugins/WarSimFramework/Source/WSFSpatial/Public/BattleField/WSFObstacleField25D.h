@@ -302,6 +302,11 @@ public:
 	/** 净空缓存按几何内容区分同版本的不同场景。地形高程或调色板变化后须调用 RebuildFromField。 */
 	FORCEINLINE uint64 GetClearanceGeometryHash() const { return ClearanceGeometryHash; }
 	FORCEINLINE int32 GetNumObstacles() const { return Obstacles.NumAlive(); }
+	/** 当前是否可能有指定通道的形状。索引未建立时保守返回，避免遗漏场外障碍。 */
+	FORCEINLINE bool HasActiveShapeLayers(uint8 Mask) const
+	{
+		return !AliveObstacleHandles.IsEmpty() && (ActiveShapeLayers & Mask) != 0;
+	}
 	FORCEINLINE TConstArrayView<FWSFBarrierSegment25D> GetBarriers() const { return Barriers; }
 
 	// -------------------------------------------------------------------------
@@ -436,15 +441,17 @@ private:
 	TArray<int32> ShapeCellOffsets;
 	TArray<FWSFObstacleId> ShapeCellHandles;
 	TArray<int32> InteractionPrefixSum;
+	uint8 ActiveShapeLayers = 0;
 
 private:
 	void RefreshAliveHandleCache();
+	void RefreshShapeIndex(const FWSFBattleField25D& Field);
 	void BuildBarriersFromField(
 		const FWSFBattleField25D& Field,
 		float MinSlopeBarrierHeightStep,
 		TConstArrayView<uint8> ImpassablePaletteFlags);
 	void RebuildShapeSpatialIndexAndPrefixSum();
-	bool HasUnobstructedInteractionRect(FVector2f PosA, FVector2f PosB) const;
+	bool HasUnobstructedInteractionRect(FVector2f PosA, FVector2f PosB, FIntRect* OutBounds = nullptr) const;
 
 	bool FindClosestBlockingNormalAtPosition(
 		const FWSFBattleField25D& Field,

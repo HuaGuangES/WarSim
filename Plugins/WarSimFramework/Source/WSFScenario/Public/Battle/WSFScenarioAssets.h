@@ -6,6 +6,7 @@
 #include "BattleField/WSFBattleField25D.h"
 #include "Engine/DataAsset.h"
 #include "Engine/DataTable.h"
+#include "Data/WSFTroopTypes.h"
 #include "Organization/WSFGroupDefinition.h"
 #include "WSFBattleContracts.h"
 #include "WSFScenarioAssets.generated.h"
@@ -117,6 +118,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Interaction")
 	bool bStartPaused = false;
 
+	/** 建议调试工具初始显示战斗检查面板。正式场景不据此改变任何战斗规则。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Inspection")
+	bool bCombatInspection = false;
+
 	/** 持续演练可关闭交战时限。全灭、溃败和追击仍使用常规结算。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Interaction")
 	bool bUnlimitedCombat = false;
@@ -171,6 +176,14 @@ struct WSFSCENARIO_API FWSFScenarioOptions
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
 	FName TroopRow;
+
+	/** 用于主兵种所有远程方式，None 沿用原表。近战方式不受影响。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	EWSFProjectileTrajectory TrajectoryOverride = EWSFProjectileTrajectory::None;
+
+	/** 只关闭随机散布，仍然受地形、风和目标运动影响。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	bool bDisableScatter = false;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
 	float CollisionRadius = -1;

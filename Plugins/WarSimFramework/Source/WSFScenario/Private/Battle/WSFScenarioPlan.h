@@ -14,6 +14,8 @@ struct FWSFScenarioPlan
 	{
 		FWSFSquadId Squad;
 		TOptional<FVector2f> Goal;
+		/** 仅供局内重开的预检使用。剧本原始编制与原始兵种的摆放始终严格验收。 */
+		bool bRosterChanged = false;
 	};
 
 	struct FBarrier
@@ -50,6 +52,6 @@ struct FWSFScenarioPlan
 	TArray<FWSFObstacleId> GateHandles;
 
 	bool AddBarrier(AWSFScenarioBarrier& Actor, const FWSFBattleField25D& Field, float FirstWidth, FString& Error);
-	bool Deploy(FWSFBattleSimulation& Sim, FString& Error);
-	bool Preview(const UWSFBattleScenarioAsset& Preset, FString& Error);
+	bool Deploy(FWSFBattleSimulation& Sim, FString& Error, int32* BlockedUnit = nullptr);
+	bool Preview(const UWSFBattleScenarioAsset& Preset, FString& Error, bool bFitRoster = false);
 };

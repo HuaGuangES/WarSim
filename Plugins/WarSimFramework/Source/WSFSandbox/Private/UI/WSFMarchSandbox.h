@@ -18,7 +18,8 @@ namespace WSFMarchSandbox
 	{
 		March, Step, Reset, Troop, Radius, Slope, Narrow, Cost, Ground, Flow, Speed, ChooseTroop, ToggleGate,
 		FewerMembers, MoreMembers, DefaultMembers,
-		Inspect, Observe, Formation, ToggleLeader, NextLeader, Capability, Focus, Combat
+		Inspect, Observe, Formation, ToggleLeader, NextLeader, Capability, Focus, Combat,
+		Trajectory, Scatter, Motion, Smoke, Ballistics
 	};
 
 	/** 面板宽度连同两侧留白。全景镜头与 HUD 使用同一可用区域，调试时仍能点击远端目标。 */
@@ -93,6 +94,11 @@ public:
 	virtual void PlayerTick(float DeltaSeconds) override;
 	AWSFBattleScenario* GetScenario() const { return Scenario.Get(); }
 	bool ShowFlow() const { return bFlow; }
+	bool ShowBallistics() const { return bBallistics; }
+	bool FixedDeployment() const { return bFixedDeployment; }
+	/** 布阵时即便选择定位交战也允许移动。仅开战后锁定双方的主动军令。 */
+	bool IsFixedCombat() const;
+	TOptional<FVector2f> GetSmokePoint() const { return SmokePoint; }
 	bool IsTracking() const { return bTracking; }
 	bool ShowInspector() const { return bInspector; }
 	int32 GetObservedMember() const;
@@ -115,8 +121,14 @@ public:
 private:
 	void FitView(float DeltaSeconds = 0.0f);
 	void ResetView();
+	void RefreshObservation();
+	bool RestartComparison(TFunctionRef<bool()> Restart);
+	FWSFScenarioOptions InitialOptions;
+	bool bBallistics = false;
+	bool bFixedDeployment = false;
+	TOptional<FVector2f> SmokePoint;
 	bool ExecuteTactic(WSFMarchSandbox::EAction Action, int32 Index, AWSFBattleScenario& Entry);
-	void RecordInput(const FString& Command, int64 InputFrame, bool bAccepted);
+	void RecordInput(FString Command, int64 InputFrame, bool bAccepted);
 
 	/** 选择按会话隔离。队伍全灭后移出多选，重开后旧编号即使相同也须重新解析。 */
 	void RefreshSelection();
@@ -184,6 +196,7 @@ private:
 	void DrawTactics(const WSFMarchSandbox::FReadout& Readout);
 	void DrawSquadSelection(const WSFMarchSandbox::FReadout& Readout);
 	void DrawInspector(const WSFMarchSandbox::FReadout& Readout);
+	void DrawBallistics(const WSFMarchSandbox::FReadout& Readout);
 	void DrawPanel(const WSFMarchSandbox::FReadout& Readout, bool bFlow);
 	void Label(const FString& Text, float X, float Y, float Height, FLinearColor Tint, bool bCenter = false,
 		float MaxWidth = 0.0f);

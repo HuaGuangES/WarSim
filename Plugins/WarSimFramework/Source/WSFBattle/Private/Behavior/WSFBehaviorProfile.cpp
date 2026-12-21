@@ -117,6 +117,19 @@ bool UWSFBehaviorProfile::Validate(FString& OutError) const
 	{
 		return false;
 	}
+	if (!FMath::IsFinite(NearRatio) || !FMath::IsFinite(FarRatio) || !FMath::IsFinite(FormedFireRatio)
+		|| NearRatio < 0 || FarRatio > 1 || NearRatio >= FarRatio || FormedFireRatio <= 0 || FormedFireRatio > 1)
+	{
+		OutError = TEXT("理想距离比例须在零到一内由小到大，驻射覆盖比例必须大于零且不超过一");
+		return false;
+	}
+	if (!FMath::IsFinite(DetectionDistance) || !FMath::IsFinite(EngagementDistance)
+		|| DetectionDistance < 0 || EngagementDistance < 0 || !FMath::IsFinite(PursuitDistance) || PursuitDistance < 0
+		|| (DetectionDistance > 0 && EngagementDistance > DetectionDistance))
+	{
+		OutError = TEXT("军团感知、接战与追击距离必须是非负有限数，主动接战距离不得超过显式感知距离");
+		return false;
+	}
 	if (!FMath::IsFinite(AvoidDistance) || !FMath::IsFinite(SafeDistance) || AvoidDistance < 0.0f
 		|| (AvoidDistance == 0.0f ? SafeDistance != 0.0f : SafeDistance <= AvoidDistance))
 	{
@@ -447,7 +460,9 @@ bool UWSFBehaviorProfile::TryCompose(const FWSFBehaviorRule& Rule, const FWSFBeh
 	{
 		return false;
 	}
-	if (Move == EWSFBehaviorMove::KeepDistance && Intent.Distance == 0.0f)
+	// 老资产维持原来的射程语义。有军团策略时把零保留给移动阶段，
+	// 按最终目标和当前武器计算近、远端。显式距离和扩展动作的非零指定值始终优先。
+	if (Move == EWSFBehaviorMove::KeepDistance && Intent.Distance == 0.0f && Tactics.IsEmpty())
 	{
 		Intent.Distance = Intent.bPreferThreat && Context.ThreatRange >= 0.0f ? Context.ThreatRange : Context.AttackRange;
 	}
@@ -562,6 +577,10 @@ namespace WSFBehaviorInternal
 			Profile.RequiredCapabilities.Reset();
 			Profile.Tactics.Reset();
 			Profile.AvoidDistance = Profile.SafeDistance = 0.0f;
+			Profile.DetectionDistance = Profile.EngagementDistance = Profile.PursuitDistance = 0.0f;
+			Profile.NearRatio = 0.6f;
+			Profile.FarRatio = 0.85f;
+			Profile.FormedFireRatio = 0.5f;
 			Profile.Discipline = {};
 			Rules.Reset();
 			Add(TEXT("溃退"), 1000, { Check(ETest::Routing) }, EMove::Default);

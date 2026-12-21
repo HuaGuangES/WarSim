@@ -350,9 +350,9 @@ bool AWSFBattleScenario::RestartScenario(FWSFScenarioOptions NewOptions)
 	const bool bCheckRoster = NewOptions.PrimarySquadSize > 0 || Options.PrimarySquadSize > 0
 		|| !NewOptions.SquadSizes.IsEmpty() || !Options.SquadSizes.IsEmpty()
 		|| !NewOptions.SquadTroops.IsEmpty() || !Options.SquadTroops.IsEmpty()
-		|| NewOptions.TroopRow != Options.TroopRow;
+		|| !NewOptions.TroopRow.IsNone() || !Options.TroopRow.IsNone();
 	if (!Assemble(NewOptions, Plan, Error)
-		|| (IsReady() && (bCheckRoster || !Plan.Groups.IsEmpty()) && !Plan.Preview(*Preset, Error)))
+		|| (IsReady() && (bCheckRoster || !Plan.Groups.IsEmpty()) && !Plan.Preview(*Preset, Error, bCheckRoster)))
 	{
 		return Reject(MoveTemp(Error));
 	}

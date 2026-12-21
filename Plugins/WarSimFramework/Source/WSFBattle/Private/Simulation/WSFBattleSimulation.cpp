@@ -154,6 +154,10 @@ void FWSFBattleSimulation::ReleaseSession()
 	Squads.Reset();
 	ActiveSkills.Reset();
 	Projectiles.Reset();
+	CombatTrace = {};
+	ObservationSerial = 0;
+	ObservationFrame = 0;
+	bDisableScatter = false;
 	Units.Reset(0);
 	NavigationGroups.Reset();
 	NavigationGroups.AddDefaulted();
@@ -342,6 +346,7 @@ bool FWSFBattleSimulation::InitializeBattle(
 	FlowFieldRefreshAccumulator = 0.0f;
 	bFlowFieldsDirty = true;
 	bUnlimitedCombat = InContext.bUnlimitedCombat;
+	bDisableScatter = InContext.bDisableScatter;
 	TerrainRenderRevision = 1;
 	NextDynamicSquadSerial = 1000;
 	FeelFeedback = FWSFBattleFeelFeedback();
@@ -680,6 +685,47 @@ bool FWSFBattleSimulation::IsWorldPosIlluminated(FVector2f WorldPos2D, float Lig
 		BattleField, EnvironmentSimulator.GetElementCells(), WorldPos2D, true, LightSourceRadiusCells);
 }
 
+bool FWSFBattleSimulation::HasUnitSight(int32 Observer, int32 Target) const
+{
+	if (!Units.bAlive.IsValidIndex(Observer) || !Units.bAlive[Observer]
+		|| !Units.bAlive.IsValidIndex(Target) || !Units.bAlive[Target])
+	{
+		return false;
+	}
+	const FVector2f A = Units.Pos2D[Observer];
+	const FVector2f B = Units.Pos2D[Target];
+	if (IsDayVisionLimited() && FVector2f::DistSquared(A, B) > FMath::Square(GetDayVisionRadius()))
+	{
+		return false;
+	}
+	// 照明可以补足暗处的视距，仍须验证观察者本人到目标的通路。
+	if (Environment.IsNightBattle() && !IsWorldPosIlluminated(B))
+	{
+		const int32 Squad = Units.SquadIndex[Observer];
+		const float Radius = Squads.IsValidIndex(Squad) ? GetNightVisionRadius(Squads[Squad]) : GetHeroNightVisionRadius();
+		if (Radius <= 0 || FVector2f::DistSquared(A, B) > FMath::Square(Radius))
+		{
+			return false;
+		}
+	}
+	if (EnvironmentSimulator.MayHaveSmoke() && FWSFWeatherSystem::IsSightBlockedBySmoke(
+		BattleField, EnvironmentSimulator.GetElementCells(), A, B))
+	{
+		return false;
+	}
+	constexpr uint8 Mask = WSFToObstacleMask(EWSFObstacleCollisionLayer::Vision);
+	if (!ObstacleField.HasActiveShapeLayers(Mask))
+	{
+		return true;
+	}
+	// 眼线采用双方所在地表上的同一观察高度，与较低的平射出膛点分离。
+	// 阵营情报允许隔棱线抛射，地形仍由弹道扫掠检测；这里只处理带视野通道的三维形状。
+	constexpr float EyeHeight = 150.0f;
+	FWSFSpatialRayHit3D Hit;
+	return !ObstacleField.RaycastShapes3D({A.X, A.Y, SampleSurfaceHeight(A) + EyeHeight},
+		{B.X, B.Y, SampleSurfaceHeight(B) + EyeHeight}, Mask, Hit);
+}
+
 bool FWSFBattleSimulation::IsPositionVisibleToFaction(FVector2f Position, FWSFFactionId Observer) const
 {
 	const bool bLimitedDay = IsDayVisionLimited();
@@ -854,6 +900,7 @@ void FWSFBattleSimulation::AdvanceFixedTick(float FixedDt)
 
 	// 同一帧中多个命中可能逐格点火，统一在索敌前和结算后更新光照，避免按命中次数重铺整张图。
 	TGuardValue<bool> TickGuard(bInFixedTick, true);
+	++ObservationFrame;
 
 	// 在任何位移发生前保留插值起点，表现层只读取相邻两步的快照。
 	if (Units.NumUnits > 0)

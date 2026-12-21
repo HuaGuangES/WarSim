@@ -257,7 +257,7 @@ struct WSFBATTLE_API FWSFBehaviorRule
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Behavior")
 	bool bPreferThreat = false;
 
-	/** 保持的距离，填零时沿用当前射程。 */
+	/** 保持的距离（厘米）。零让已绑定策略的成员按有效武器区间维距，无策略时沿用当前射程。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Behavior", meta = (ClampMin = "0"))
 	float Distance = 0.0f;
 
@@ -308,6 +308,29 @@ public:
 	/** 基础纪律也适用于未绑定策略的军团。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Behavior")
 	FWSFCombatDiscipline Discipline;
+
+	/** 队员确认敌情的最大中心距（厘米）。零按武器组和安全距离推导。独立于阵营情报与近身反击。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Engagement", meta = (ClampMin = "0"))
+	float DetectionDistance = 0.0f;
+
+	/** 允许本队主动接战的距离。零沿用感知上限。防御和强制行军仍按原军令执行。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Engagement", meta = (ClampMin = "0"))
+	float EngagementDistance = 0.0f;
+
+	/** 接战后整队随同一目标跟进的累计上限（厘米）。零沿用当前离阵上限。短暂遮蔽、切换武器不返还距离。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Engagement", meta = (ClampMin = "0"))
+	float PursuitDistance = 0.0f;
+
+	/** 理想距离取有效武器区间的相对位置。近端用于判别过近，不强迫稳定射击中的队伍反复后撤。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Engagement", meta = (ClampMin = "0", ClampMax = "1"))
+	float NearRatio = 0.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Engagement", meta = (ClampMin = "0", ClampMax = "1"))
+	float FarRatio = 0.85f;
+
+	/** 主攻方向预期覆盖达到此比例才组织整队驻射，局部还击不要求达到门槛。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Engagement", meta = (ClampMin = "0", ClampMax = "1"))
+	float FormedFireRatio = 0.5f;
 
 	/** 兵种绑定时须全部具备的基础能力。可选的架枪、举盾等动作按单条规则检查，运行时失去授权可降级。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Behavior")

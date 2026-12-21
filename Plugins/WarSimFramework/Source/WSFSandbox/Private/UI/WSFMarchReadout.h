@@ -15,6 +15,35 @@
  */
 namespace WSFMarchSandbox
 {
+	/** 观察对象失锁时只提供位置参照，不参与仿真索敌或武器选择。只在绘制单人面板或操控实验时查询。 */
+	inline int32 ReferenceEnemy(const FWSFUnitSoA& Units, int32 Source)
+	{
+		if (!Units.bAlive.IsValidIndex(Source) || !Units.bAlive[Source])
+		{
+			return INDEX_NONE;
+		}
+		const int32 Locked = Units.LastTargetUnitIndex[Source];
+		if (Units.bAlive.IsValidIndex(Locked) && Units.bAlive[Locked])
+		{
+			return Locked;
+		}
+		int32 Target = INDEX_NONE;
+		float Best = MAX_flt;
+		for (int32 I = 0; I < Units.NumUnits; ++I)
+		{
+			if (Units.bAlive[I] && Units.FactionId[I] != Units.FactionId[Source])
+			{
+				const float D = FVector2f::DistSquared(Units.Pos2D[I], Units.Pos2D[Source]);
+				if (D < Best)
+				{
+					Target = I;
+					Best = D;
+				}
+			}
+		}
+		return Target;
+	}
+
 	/** 仅给内置战斗动作提供中文短名。是否显示及能否开关，以战局对当前成员的实际授权为准。 */
 	struct FCapability
 	{

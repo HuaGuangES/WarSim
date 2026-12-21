@@ -93,6 +93,8 @@ private:
 
 	/** 批量写入水深或元素时只标记待刷新。合并整批修改，派生代价确实变化后再使旧路线失效。 */
 	bool bHazardCostsDirty = false;
+	/** 与逐格通行代价同批派生。仅用于证明全场无烟，不能代替一条射线的逐格检测。 */
+	bool bHasSmoke = false;
 	uint64 HazardCostRevision = 0;
 
 	/** 默认参数允许在布阵期直接调整。记录生成代价表时的参数，兼容一次性显式刷新使用的覆盖值。 */
@@ -144,6 +146,9 @@ public:
 		return WaterDepthCells;
 	}
 	TConstArrayView<FWSFCellElementState> GetElementCells() const { return ElementCells; }
+	/** 取出可写元素视图后，新烟幕可能尚未计入上次扫描，此时直接走精确检测。 */
+	bool MayHaveSmoke() const { return bHasSmoke || bHazardCostsDirty; }
+
 	TArrayView<FWSFCellElementState> GetElementCellsMutable()
 	{
 		bHazardCostsDirty = true;

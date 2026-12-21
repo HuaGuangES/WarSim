@@ -66,12 +66,12 @@ namespace WSFCombatScaleTests
 		EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
 
 	/** 同一份编制和部署供短测、稳定负载和真实减员对照。短测沿用原有的全部数值。 */
-	static bool Start(FAutomationTestBase& Test, FWSFBattleSimulation& Sim, bool bPassages, bool bLongRange, ELoad Load)
+	static bool Start(FAutomationTestBase& Test, FWSFBattleSimulation& Sim, bool bPassages, bool bLongRange, ELoad Load, int32 Seed = 2718)
 	{
 		FWSFBattleField25D Field;
 		Field.Initialize(64, 144, 100.0f, FVector2f(-3200, -7200));
 		FWSFBattleInitContext Context;
-		Context.RandomSeed = 2718;
+		Context.RandomSeed = Seed;
 		Context.LeftSideFactionId = FWSFFactionId(1);
 		Context.RightSideFactionId = FWSFFactionId(2);
 		// 两侧各八个百人横阵。远射军团错开部署，同时覆盖近战对冲和远射受压。
@@ -234,6 +234,31 @@ namespace WSFCombatScaleTests
 			Sum.AddInt32(Plan.StrategyIndex);
 			Sum.AddInt32(Plan.StageIndex);
 			Sum.AddInt32(Plan.SupportCount);
+			const auto& Sight = Plan.Facts.Situation;
+			Sum.AddInt32(Sight.EnemySquad);
+			Sum.AddInt32(Sight.ObservedUnit);
+			Sum.AddInt32(Sight.Observers);
+			Sum.AddInt32(Sight.Front);
+			Sum.AddInt32(Sight.Left);
+			Sum.AddInt32(Sight.Right);
+			Sum.AddInt32(Sight.Rear);
+			Sum.AddUInt8(static_cast<uint8>(Sight.Action));
+			Sum.AddInt32(Sight.Available);
+			Sum.AddInt32(Sight.Coverage);
+			Sum.AddFloat(Sight.NearDistance);
+			Sum.AddFloat(Sight.FarDistance);
+			Sum.AddFloat(Sight.Distance);
+			Sum.AddFloat(Sight.DetectionDistance);
+			Sum.AddFloat(Sight.EngagementDistance);
+			Sum.AddFloat(Sight.Advanced);
+			Sum.AddFloat(Sight.PursuitLimit);
+			Sum.AddInt32(Sight.InBand);
+			Sum.AddInt32(Sight.InsideMinimum);
+			Sum.AddInt32(Sight.Melee);
+			Sum.AddInt32(Sight.Ranged);
+			Sum.AddBool(Sight.bFireLine);
+			Sum.AddInt32(Plan.Facts.Shooters);
+			Sum.AddVector2f(Sight.Position);
 			Sum.AddInt64(Plan.SampleFrame);
 			for (int32 I = 0; I < Squad.MemberUnitIndices.Num(); ++I)
 			{
@@ -267,6 +292,8 @@ namespace WSFCombatScaleTests
 				Sum.AddInt32(Status.PreparingFrames);
 				Sum.AddInt32(Status.SwitchRemaining);
 				Sum.AddBool(Status.bSupporting);
+				Sum.AddBool(Status.bFallingBack);
+				Sum.AddBool(Status.bFaceTarget);
 				Sum.AddBool(Status.bRegrouping);
 				Sum.AddBool(Status.bUnderMeleePressure);
 				Sum.AddBool(Status.bMarchOrdered);
@@ -459,11 +486,11 @@ namespace WSFCombatScaleTests
 	class FNormalHealthCommand final : public IAutomationLatentCommand
 	{
 	public:
-		explicit FNormalHealthCommand(FAutomationTestBase& InTest) : Test(InTest) {}
+		FNormalHealthCommand(FAutomationTestBase& InTest, int32 InSeed) : Test(InTest), Seed(InSeed) {}
 
 		virtual bool Update() override
 		{
-			if (Frame == 0 && !Start(Test, Sim, false, false, ELoad::NormalHealth))
+			if (Frame == 0 && !Start(Test, Sim, false, false, ELoad::NormalHealth, Seed))
 			{
 				return true;
 			}
@@ -525,14 +552,30 @@ namespace WSFCombatScaleTests
 				return false;
 			}
 			const auto& Result = Sim.GetSettlementResult();
-			Test.AddInfo(FString::Printf(TEXT("1600 人正常耐久混战 | 正式交战 %.2f 秒，含追击 %d 步，结算 %s | 左右存活 %d / %d，最后出手 %d"),
-				Result.ElapsedBattleSeconds, Frame, *UEnum::GetValueAsString(Result.EndReason),
+			Test.AddInfo(FString::Printf(TEXT("1600 人正常耐久混战 | 种子 %d | 正式交战 %.2f 秒，含追击 %d 步，结算 %s | 左右存活 %d / %d，最后出手 %d"),
+				Seed, Result.ElapsedBattleSeconds, Frame, *UEnum::GetValueAsString(Result.EndReason),
 				Sim.GetTotalAliveSoldiers(Sim.GetLeftFactionId()), Sim.GetTotalAliveSoldiers(Sim.GetRightFactionId()), LastAttack));
 			if (Result.EndReason == EWSFBattleEndReason::Timeout)
 			{
 				Test.AddInfo(FString::Printf(TEXT("超时前 15 秒存活人帧 | 出手 %d，溃逃硬直归队 %d，无目标 %d，射程外 %d，射程内冷却 %d，其余 %d"),
 					Attacks, Recovering, NoTarget, OutOfRange, Cooling, Other));
 				Test.AddInfo(FString::Printf(TEXT("无个人目标但军团仍能看见敌军 %d 人帧"), VisibleElsewhere));
+				// 旧检查会被少量归队成员掩盖。持续看见其他军团时，即使有人正在归队，也必须恢复交战。
+				if (Attacks == 0 && VisibleElsewhere > 0)
+				{
+					for (const auto& Squad : Sim.GetSquads())
+					{
+						FWSFTacticStatus Team;
+						if (Squad.AliveCount <= 0 || !Sim.GetSquadTactic(Squad.SquadId, Team)) { continue; }
+						const auto& Facts = Team.Facts;
+						const auto& Sight = Facts.Situation;
+						Test.AddInfo(FString::Printf(TEXT("末段军团 %d 在场 %d 溃逃 %d 全局目标 %d 本队主敌 %d 行动 %d 观察 %d 外圈 %d 行程 %.1f/%.1f 阵心 (%.0f,%.0f)"),
+							int32(Squad.SquadId.Value), Squad.AliveCount, int32(Squad.bIsRouting), Squad.TargetEnemySquadIndex,
+							Sight.EnemySquad, int32(Sight.Action), Sight.Observers, Facts.Outside, Sight.Advanced, Sight.PursuitLimit,
+							Squad.AnchorPos2D.X, Squad.AnchorPos2D.Y));
+					}
+					Test.AddError(TEXT("开阔地混战在可见敌军尚存时连续十五秒无人出手"));
+				}
 				Test.TestTrue(TEXT("末段不能全员看到敌军却一直没有个人目标"),
 					VisibleElsewhere == 0 || Attacks + Recovering + OutOfRange + Cooling + Other > 0 || VisibleElsewhere < NoTarget);
 			}
@@ -545,6 +588,7 @@ namespace WSFCombatScaleTests
 		FWSFBattleSimulation Sim;
 		int32 Frame = 0;
 		int32 LastAttack = 0;
+		const int32 Seed;
 		int32 VisibleElsewhere = 0;
 		int32 Attacks = 0, Recovering = 0, NoTarget = 0, OutOfRange = 0, Cooling = 0, Other = 0;
 	};
@@ -576,7 +620,11 @@ namespace WSFCombatScaleTests
 
 	bool FEnduranceNormal::RunTest(const FString&)
 	{
-		FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FNormalHealthCommand>(*this));
+		// 每局使用独立仿真实例。既覆盖历史基准，也避免只在一条随机序列中恰好接续成功。
+		for (int32 Seed = 2716; Seed <= 2720; ++Seed)
+		{
+			FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FNormalHealthCommand>(*this, Seed));
+		}
 		return true;
 	}
 }

@@ -422,6 +422,71 @@ namespace WSFScenarioTests
 		return true;
 	}
 
+	/** 兵种、人数覆盖只允许调整局内重开的阵心。明确的错误起点和原始剧本仍须严格拒绝。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FScenarioRosterSlope, "WarSim.M2.Scenario.RosterSlope", Flags)
+
+	bool FScenarioRosterSlope::RunTest(const FString&)
+	{
+		FScene Scene;
+		auto& Entry = *Scene.Entry;
+		auto& Spawn = *Scene.Spawn;
+		Spawn.InitialTarget = NAME_None;
+		Spawn.Count = 3;
+		Spawn.SlotSpacing = 200;
+		Spawn.TroopRow = TEXT("Climber");
+		auto& Field = Entry.Preset->FieldAsset->Field;
+		// y = -200 是横贯全图的六十厘米高差，三人横阵的第一个槽正压在边上。
+		for (int32 Y = 0; Y < 10; ++Y)
+		{
+			for (int32 X = 0; X < Field.GridWidth; ++X)
+			{
+				Field.Cells[Y * Field.GridWidth + X].BaseHeight = 60;
+			}
+		}
+		FWSFTroopTableRow Row;
+		Row.MaxWalkableSlopeDegrees = 45;
+		Entry.Preset->TroopTable->AddRow(Spawn.TroopRow, Row);
+		Row.MaxWalkableSlopeDegrees = 20;
+		const FName Limited(TEXT("Limited"));
+		Entry.Preset->TroopTable->AddRow(Limited, Row);
+		if (!TestTrue(TEXT("原兵种可跨坡部署"), Entry.RestartScenario({})))
+		{
+			AddError(Entry.LastMessage);
+			return false;
+		}
+		const auto& Units = Entry.GetBattle()->GetSimulation().GetUnits();
+		TestTrue(TEXT("初始位置不作调整"), Units.Pos2D[0] == FVector2f(-800, -200));
+		if (!TestTrue(TEXT("换兵后整队在同侧重新落位"), Entry.SetSquadTroop(Entry.GetPrimarySquad(), Limited)))
+		{
+			AddError(Entry.LastMessage);
+			return false;
+		}
+		const auto Positions = Units.Pos2D;
+		TestTrue(TEXT("只平移一格，原始摆放、朝向和间距保持"), Positions.Num() == 3
+			&& Positions[0] == FVector2f(-800, -100) && Positions[1] == FVector2f(-800, 100)
+			&& Positions[2] == FVector2f(-800, 300) && Spawn.GetActorLocation() == FVector(-800, 0, 0));
+		TestTrue(TEXT("相同覆盖重开不累计偏移"), Entry.RestartScenario(Entry.Options) && Units.Pos2D == Positions);
+		const auto Kept = Entry.GetPrimarySquad();
+		Spawn.SetActorLocation(FVector(-800, -200, 0));
+		TestTrue(TEXT("起点自身非法时保留原局"), !Entry.RestartScenario(Entry.Options)
+			&& Entry.GetPrimarySquad() == Kept && Units.Pos2D == Positions);
+		Spawn.SetActorLocation(FVector(-800, 0, 0));
+		Scene.Wall->SetActorLocation(FVector(-800, 0, 0));
+		TestTrue(TEXT("同时压墙不能搬迁绕过"), !Entry.RestartScenario(Entry.Options)
+			&& Entry.GetPrimarySquad() == Kept && Units.Pos2D == Positions);
+		Scene.Wall->SetActorLocation(FVector::ZeroVector);
+		Spawn.TroopRow = Limited;
+		FString Error;
+		TestTrue(TEXT("未覆盖的原始剧本继续拒绝压坡摆放"), !Entry.ValidateScenario(Error)
+			&& !Entry.RestartScenario({}) && Entry.GetPrimarySquad() == Kept);
+		Spawn.Count = 1;
+		FWSFScenarioOptions Larger;
+		Larger.PrimarySquadSize = 3;
+		TestTrue(TEXT("仅改变编制时也能重开"), Entry.RestartScenario({}) && Entry.RestartScenario(Larger)
+			&& Units.Pos2D == Positions);
+		return true;
+	}
+
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FScenarioPassing, "WarSim.M2.Scenario.Passing", Flags)
 
 	bool FScenarioPassing::RunTest(const FString&)

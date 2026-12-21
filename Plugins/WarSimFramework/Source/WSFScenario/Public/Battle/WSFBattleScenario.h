@@ -178,6 +178,13 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WSF|Scenario")
 	const TArray<FWSFScenarioGateState>& GetGates() const { return GateStates; }
 
+	/** 由当前战局中的真实首撞句柄反查活动门。非活动段、旧句柄与失效战局返回空指针。 */
+	const FWSFScenarioGateState* FindGateByObstacle(FWSFObstacleId Obstacle) const
+	{
+		const int32 Index = IsReady() && Obstacle.IsValid() ? GateHandles.IndexOfByKey(Obstacle) : INDEX_NONE;
+		return GateStates.IsValidIndex(Index) ? &GateStates[Index] : nullptr;
+	}
+
 	UFUNCTION(BlueprintPure, Category = "WSF|Scenario")
 	bool IsGateOccupied(FName Key) const;
 

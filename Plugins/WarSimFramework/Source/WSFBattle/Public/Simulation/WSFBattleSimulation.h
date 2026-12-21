@@ -472,6 +472,51 @@ struct WSFBATTLE_API FWSFProjectileInstance
 
 	/** 是否仍参与本帧飞行与命中判定。 */
 	bool bActive = true;
+
+	/** 非零时关联单个观察样本。与伤害、目标选择、随机数及回放校验无关。 */
+	uint32 Observation = 0;
+};
+
+/** 观察最近一次普通攻击。路径为每个实际逻辑步末端，末点在碰撞时截断，不按瞄准点预测。
+ *  直接接触的对象、溅射的首个受害者与原始目标分开记录，避免把擦地后的范围伤害解释为直击。 */
+struct WSFBATTLE_API FWSFCombatTrace
+{
+	enum class ESide : uint8 { Unknown, Front, Flank, Rear };
+	/** 本步普通攻击停在哪个检查点。与最近一次出手的在途、命中结果分开保留。 */
+	enum class ECheck : uint8
+	{
+		Pending, Inactive, Routing, Unarmed, Switching, Orders, WithoutGrant, Stationary, Stagger,
+		Cooling, NoTarget, Space, Turning, Preparing, Released
+	};
+	ECheck Check = ECheck::Pending;
+	int32 Source = INDEX_NONE;
+	int32 Target = INDEX_NONE;
+	int32 HitUnit = INDEX_NONE;
+	int32 Victim = INDEX_NONE;
+	FWSFObstacleId Obstacle;
+	uint32 Serial = 0;
+	int64 Launch = -1;
+	int64 End = -1;
+	EWSFProjectileTrajectory Trajectory = EWSFProjectileTrajectory::None;
+	ESide Direction = ESide::Unknown;
+	float Multiplier = 1;
+	float Damage = 0;
+	float MoraleLoss = 0;
+	bool bExpired = false;
+	TArray<FVector3f> Path;
+
+	void Begin(int32 InTarget, int64 Frame, uint32 InSerial)
+	{
+		const int32 Index = Source;
+		auto Reuse = MoveTemp(Path);
+		*this = {};
+		Path = MoveTemp(Reuse);
+		Path.Reset(160);
+		Source = Index;
+		Target = InTarget;
+		Launch = Frame;
+		Serial = InSerial;
+	}
 };
 
 /** 施放时只复制有效关键帧。后续编辑资产或重新排序不能改变已经排队的效果。 */
@@ -671,7 +716,7 @@ public:
 	/** 仅按指定障碍的物理通道和高度区间检查占用。周围地形或其他障碍不会导致误判。 */
 	bool IsDeploymentObstacleOccupied(FWSFObstacleId ObstacleId) const;
 
-	/** 布阵时启闭已有障碍。占用时拒绝关闭，成功后即刻重建受影响的路线与视野。 */
+	/** 布阵和交战的逻辑步之间启闭已有障碍。占用时拒绝关闭，成功后即刻刷新路线与视野。 */
 	bool SetDeploymentObstacleEnabled(FWSFObstacleId ObstacleId, bool bEnabled, FString* OutFailReason = nullptr);
 
 	/** 先同步通行数据，再构造独立预览。成功不代表已下令，失败保留原批次。 */
@@ -858,6 +903,10 @@ public:
 	/** 阵营共享视野供军团决策、模型和铭牌使用。单兵发射时还要检查自身的视距与烟雾。 */
 	bool IsPositionVisibleToFaction(FVector2f Position, FWSFFactionId Observer) const;
 
+	/** 两个存活单位间的个人视线。传入本局单位数组下标，布阵与交战均可查询。
+	 *  只考虑光照、天气、浓烟和视野障碍，武器射程、发射扇区与弹道碰撞独立判定。 */
+	bool HasUnitSight(int32 Observer, int32 Target) const;
+
 	/** 白昼光照与能见度分开计算。晴天不设上限，雾天按规则表缩短视距。 */
 	bool IsDayVisionLimited() const { return !Environment.IsNightBattle() && Environment.GlobalVisionMultiplier < 1.0f; }
 
@@ -897,6 +946,28 @@ public:
 
 	/** 读取投射物位置快照，供表现层插值。 */
 	const TArray<FWSFProjectileInstance>& GetProjectiles() const { return Projectiles; }
+
+	/** 只保留一名观察对象最近一次出手。切人或关闭时清空，重开后编号与记录同时失效。 */
+	void ObserveCombat(int32 Index)
+	{
+		if (CombatTrace.Source != Index)
+		{
+			CombatTrace = {};
+			CombatTrace.Source = Units.bAlive.IsValidIndex(Index) ? Index : INDEX_NONE;
+		}
+	}
+	const FWSFCombatTrace& GetCombatTrace() const { return CombatTrace; }
+
+	/** 查看当前实际装备的武器。近战按身体边缘量距，投射物按中心量距。 */
+	EWSFProjectileTrajectory GetUnitTrajectory(int32 Unit) const
+	{
+		return Units.bAlive.IsValidIndex(Unit) ? UnitTrajectory(Unit) : EWSFProjectileTrajectory::None;
+	}
+	float GetMinimumRange(int32 Unit) const
+	{
+		const auto* Mode = Units.bAlive.IsValidIndex(Unit) ? ActiveWeapon(Unit) : nullptr;
+		return Mode ? Mode->MinimumRange : 0.0f;
+	}
 
 	/** 读取技能执行进度，调用方不持有跨帧的数组元素引用。 */
 	const TArray<FWSFActiveSkillExecution>& GetActiveSkills() const { return ActiveSkills; }
@@ -996,6 +1067,8 @@ private:
 		int32 ReformTarget = INDEX_NONE;
 		/** 最后进入攻击范围的敌军团，用于区分歼灭原目标与原目标暂时脱离。 */
 		int32 EngagedSquad = INDEX_NONE;
+		/** 主敌只能由整队采样提交。换目标的时间按逻辑步计算，重开、改令、换帅后不继承。 */
+		int64 PrimarySince = -1;
 		float Retreated = 0.0f;
 		bool bAnchored = false;
 		bool bEngaged = false;
@@ -1053,6 +1126,11 @@ private:
 
 		/** 先采集个人目标，再按统一快照分配响应者。不可用支援目标反写个人索敌历史。 */
 		int32 LocalTarget = INDEX_NONE;
+		/** 主敌裁决后，本次决策实际采用的目标。保留 LocalTarget 供下一轮独立报告。 */
+		int32 LineTarget = INDEX_NONE;
+		/** 主任务只改动有权接管的通道。局部反击、援护和强制行军不继承旧的主攻限制。 */
+		int32 AssignedEnemy = INDEX_NONE;
+		FVector2f LineDirection = FVector2f::ZeroVector;
 		bool bContact = false;
 		bool bIncoming = false;
 		bool bAvoiding = false;
@@ -1194,6 +1272,26 @@ private:
 	void UpdateTacticalOrders(float FixedDt, bool bCombat, TArrayView<FWSFSquadMarch> Marches = {});
 	/** 槽位更新后、单兵求值前统一采集。只在正式逻辑步推进阶段。 */
 	void UpdateSquadDecision(FTacticalSquad& Member, FTacticalGroup& Group, bool bAdvance, bool bActive);
+	/** 非负值为军团，-1 表示未指定，独立武将的序号从 -2 向下编码，增援不改变已有键。 */
+	int32 TacticalEnemyKey(int32 Target) const
+	{
+		return Units.SquadIndex[Target] != INDEX_NONE ? Units.SquadIndex[Target] : -2 - Units.HeroRuntimeIndex[Target];
+	}
+
+	/** 复用每个成员已经完成的邻域查询。按军团下标归并，独立武将另占一项，清理只遍历本轮观测到的项。 */
+	struct FEnemyObservation
+	{
+		int32 Witnesses = 0;
+		int32 Contacts = 0;
+		int32 Front = 0;
+		int32 Unit = INDEX_NONE;
+		float DistanceSq = MAX_flt;
+	};
+	TArray<FEnemyObservation> ObservationScratch;
+	TArray<int32> ObservedEnemies;
+	void ResolveSquadSight(FTacticalSquad& Member, FVector2f Forward, const FWSFSquadSituation& Previous);
+	/** 主敌确定后按实际武器统计稳定作战机会，再为全队提交唯一的接战状态。 */
+	void ResolveEngagement(FTacticalSquad& Member, const FWSFSquadSituation& Previous);
 	void CollectFireRequests(FTacticalGroup& Group);
 	void UpdateEscapeRoute(int32 Unit, FVector2f Away, float Clearance, bool bContinue, bool bAdvance);
 	void AdvanceCombatAnchor(FTacticalSquad& Member, const FWSFCombatDiscipline& Rules,
@@ -1208,7 +1306,7 @@ private:
 	bool IsUnitBracing(int32 Index) const;
 	bool IsUnitShielding(int32 Index) const;
 	bool CanCharge(int32 Index) const;
-	bool CanUnitAttack(int32 Index) const;
+	bool CanUnitAttack(int32 Index, FWSFCombatTrace::ECheck* Reason = nullptr) const;
 
 	/** 世界统一调度战局时，不允许其他调用者单独推进正在执行的军令。 */
 	void AdvanceFixedTick(float FixedDt);
@@ -1295,6 +1393,7 @@ private:
 	void UpdateOwnedMarches();
 	/** 两个阶段共用寻路和到达判定。战时只替换受令单位的移动输入，其余单位继续自主行动。 */
 	void AdvanceMarches(TArrayView<FWSFSquadMarch> Marches, float FixedDt);
+	int32 GetMarchFireTarget(const FWSFSquadMarch& Order, const FWSFSquadRuntime& Squad, bool bOnRequest);
 	void CheckCombatArrival(FWSFSquadMarch& Order, const FWSFSquadRuntime& Squad);
 
 	/** 只在对向接触持续抵消位移时检查侧向净空，下一步仍由共用运动学求解。 */
@@ -1400,6 +1499,10 @@ private:
 
 	/** 当前战局的投射物实例。 */
 	TArray<FWSFProjectileInstance> Projectiles;
+	FWSFCombatTrace CombatTrace;
+	uint32 ObservationSerial = 0;
+	int64 ObservationFrame = 0;
+	bool bDisableScatter = false;
 
 	/** 按载荷结构类型查找的宿主扩展处理器。 */
 	TMap<FObjectKey, FPayloadHandler> PayloadHandlers;

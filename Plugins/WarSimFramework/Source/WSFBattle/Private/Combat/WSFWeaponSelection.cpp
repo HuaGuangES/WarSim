@@ -26,7 +26,7 @@ EWSFProjectileTrajectory FWSFBattleSimulation::UnitTrajectory(int32 Unit) const
 	return Squads.IsValidIndex(Owner) ? Squads[Owner].TrajectoryType : EWSFProjectileTrajectory::None;
 }
 
-// 使用上一步已知目标。切换只改动本人的武器参数，军团仍按主方式控制队形。
+// 使用上一步已知目标。切换只改动本人的武器参数，军团在本轮战术采样重新计算主要接战方式。
 // 武器就绪与否不改变个人能力来源，禁用期间也不能通过换装刷新普通攻击间隔。
 void FWSFBattleSimulation::UpdateWeapons()
 {
@@ -47,6 +47,8 @@ void FWSFBattleSimulation::UpdateWeapons()
 		{
 			continue;
 		}
+		const bool bHasRanged = Squad.AttackModes.ContainsByPredicate([](const FWSFAttackMode& Mode)
+			{ return Mode.Trajectory != EWSFProjectileTrajectory::None; });
 		for (const int32 Unit : Squad.MemberUnitIndices)
 		{
 			auto& Clock = WeaponClocks[Unit];
@@ -80,17 +82,24 @@ void FWSFBattleSimulation::UpdateWeapons()
 			const bool bMoving = Units.Vel2D[Unit].SizeSquared() > 400.0f;
 			bool bCheckedSpace = false;
 			bool bSpace = true;
+			// 所有远射方式共用观察者和目标。失去视线时，仍可切入具有近身接触条件的方式。
+			const bool bSight = !bHasRanged || HasUnitSight(Unit, Target);
 			for (int32 I = 0; I < Squad.AttackModes.Num(); ++I)
 			{
 				const auto& Mode = Squad.AttackModes[I];
 				const bool bMelee = Mode.Trajectory == EWSFProjectileTrajectory::None;
-				if (!Grants.CanUseAll(EWSFCapability::Target | (bMelee ? EWSFCapability::Melee : EWSFCapability::Ranged)))
+				if ((!bMelee && !bSight)
+					|| !Grants.CanUseAll(EWSFCapability::Target | (bMelee ? EWSFCapability::Melee : EWSFCapability::Ranged)))
 				{
 					continue;
 				}
 				const float Gap = bMelee ? FMath::Max(0.0f, Distance - Units.Radius[Unit] - Units.Radius[Target]) : Distance;
 				const float Range = EffectiveWeaponRange(Unit, Target, Mode.Range, Mode.Trajectory);
 				const float Cost = FMath::Max(0.0f, FMath::Max(Mode.MinimumRange - Gap, Gap - Range));
+				if (!bSight && (Cost > 0 || !ObstacleField.CanInteractLocally(BattleField, Units.Pos2D[Unit], Units.Pos2D[Target])))
+				{
+					continue;
+				}
 				if (!bMelee && Mode.bNeedsFiringSpace)
 				{
 					if (!bCheckedSpace)
@@ -132,6 +141,7 @@ void FWSFBattleSimulation::UpdateWeapons()
 			PendingSwitches.Emplace(Unit, Selected);
 		}
 	}
+	int32 Refreshed = INDEX_NONE;
 	for (const auto& Switch : PendingSwitches)
 	{
 		const int32 Unit = Switch.Key;
@@ -148,6 +158,21 @@ void FWSFBattleSimulation::UpdateWeapons()
 		{
 			TacticalUnits[Unit].bDirty = true;
 			TacticalUnits[Unit].Memory = {};
+			// 切换请求按军团连续写入。整批换装只让对应军团提前采样一次，保留阶段、追击与退避进度。
+			const int32 Owner = Units.SquadIndex[Unit];
+			if (Refreshed != Owner)
+			{
+				Refreshed = Owner;
+				auto& Group = TacticalGroups[Squads[Owner].TacticalGroup];
+				for (auto& Member : Group.Members)
+				{
+					if (Member.Index == Owner)
+					{
+						Member.LastDecisionFrame = TacticalFrame - 3;
+						break;
+					}
+				}
+			}
 		}
 	}
 }

@@ -19,6 +19,24 @@ namespace WSFMarchUI
 	static const FLinearColor Jade(0.19f, 0.91f, 0.64f);
 	static const FLinearColor Gold(1.0f, 0.69f, 0.20f);
 	static const FLinearColor Coral(1.0f, 0.29f, 0.17f);
+	static const FLinearColor Sky(0.34f, 0.81f, 1.0f);
+
+	/** 军团行动和策略内部的阶段各自有名称。军团行动说明阵线在做什么，不能按个人武器或姿态推断。 */
+	static const TCHAR* SquadActionName(EWSFSquadAction Action)
+	{
+		switch (Action)
+		{
+		case EWSFSquadAction::March:    return TEXT("行军");
+		case EWSFSquadAction::Watch:    return TEXT("警戒");
+		case EWSFSquadAction::Close:    return TEXT("接近");
+		case EWSFSquadAction::Deploy:   return TEXT("展开");
+		case EWSFSquadAction::Engage:   return TEXT("交战");
+		case EWSFSquadAction::Withdraw: return TEXT("脱离");
+		case EWSFSquadAction::Pursue:   return TEXT("追击");
+		case EWSFSquadAction::Regroup:  return TEXT("重整");
+		default: return TEXT("待决策");
+		}
+	}
 }
 
 void AWSFMarchSandboxHUD::Label(const FString& Text, float X, float Y, float Height, FLinearColor Tint, bool bCenter, float MaxWidth)
@@ -206,7 +224,7 @@ void AWSFMarchSandboxHUD::DrawField(const WSFMarchSandbox::FReadout& Lab, bool b
 	{
 		DrawTactics(Lab);
 	}
-	if (!bDeploying)
+	if (!bDeploying || Lab.Scenario.GetActivePreset()->bCombatInspection)
 	{
 		return;
 	}
@@ -395,6 +413,163 @@ void AWSFMarchSandboxHUD::DrawTactics(const WSFMarchSandbox::FReadout& Lab)
 	}
 }
 
+void AWSFMarchSandboxHUD::DrawBallistics(const WSFMarchSandbox::FReadout& Lab)
+{
+	using namespace WSFMarchUI;
+	const auto& Sim = Lab.Battle.GetSimulation();
+	const auto& Shot = Sim.GetCombatTrace();
+	const auto& Units = Sim.GetUnits();
+	const float U = Scale;
+	const float Left = Canvas->SizeX - 338 * U;
+	const float Width = 326 * U;
+	AddHitBox(FVector2D(Left, 92 * U), FVector2D(Width, 475 * U), TEXT("Inspector"), true, 15);
+
+	// 只连接仿真已经走过的线段。相机投影、侧视图和落点读数共用一份记录。
+	for (int32 I = 1; I < Shot.Path.Num(); ++I)
+	{
+		const auto Start = Project(FVector(Shot.Path[I - 1]));
+		const auto End = Project(FVector(Shot.Path[I]));
+		DrawLine(Start.X, Start.Y, End.X, End.Y, Gold, 2 * U);
+		if (I == Shot.Path.Num() - 1)
+		{
+			DrawRect(Ink, End.X - 6 * U, End.Y - 6 * U, 12 * U, 12 * U);
+			DrawRect(Shot.Obstacle.IsValid() ? Coral : Gold, End.X - 4 * U, End.Y - 4 * U, 8 * U, 8 * U);
+		}
+	}
+	DrawRect(FLinearColor(Ink.R, Ink.G, Ink.B, 0.97f), Left, 92 * U, Width, 475 * U);
+	DrawRect(Jade, Left, 92 * U, Width, 2 * U);
+	auto Row = [&](float Y, const FString& Text, FLinearColor Color, float Size = 16)
+	{
+		Label(Text, Left + 16 * U, Y * U, Size * U, Color, false, 294 * U);
+	};
+	Row(116, TEXT("F4    战斗与弹道"), Jade, 20);
+	if (!Units.bAlive.IsValidIndex(Shot.Source))
+	{
+		Row(152, TEXT("选择一名在场成员"), Paper);
+		return;
+	}
+	const int32 Source = Shot.Source;
+	const int32 Locked = Units.LastTargetUnitIndex[Source];
+	const bool bSetup = Sim.GetPhase() == EWSFBattlePhase::PreBattleDeployment;
+	// 只对面板中的一名成员检查直达净空。失去锁定时明确标为参照，绝不把参照写回索敌。
+	const int32 Target = WSFMarchSandbox::ReferenceEnemy(Units, Source);
+	const auto Smoke = CastChecked<AWSFMarchSandboxController>(PlayerOwner)->GetSmokePoint();
+	if (Smoke.IsSet() && Sim.GetCellElement(Lab.Field.WorldToCell(Smoke.GetValue())).IsSmokeObscured())
+	{
+		const auto Point = Smoke.GetValue();
+		const auto At = Project(FVector(Point.X, Point.Y, Sim.SampleSurfaceHeight(Point) + 190.0f));
+		DrawRect(Tile, At.X - 54 * U, At.Y - 12 * U, 108 * U, 24 * U);
+		Label(TEXT("浓烟遮蔽"), At.X, At.Y, 16 * U, Paper, true);
+	}
+	using ECheck = FWSFCombatTrace::ECheck;
+	const auto Weapon = Sim.GetUnitTrajectory(Source);
+	const TCHAR* Mode = Weapon == EWSFProjectileTrajectory::None ? TEXT("近战")
+		: Weapon == EWSFProjectileTrajectory::DirectFlat ? TEXT("平射") : TEXT("抛射");
+	FString Reason;
+	switch (Shot.Check)
+	{
+	case ECheck::Unarmed: Reason = TEXT("未配备武器"); break;
+	case ECheck::Switching: Reason = TEXT("切换武器中"); break;
+	case ECheck::Orders: Reason = TEXT("当前战术未下达攻击意图"); break;
+	case ECheck::WithoutGrant: Reason = TEXT("攻击或索敌能力不可用"); break;
+	case ECheck::Routing: Reason = TEXT("已溃退"); break;
+	case ECheck::Stagger: Reason = FString::Printf(TEXT("硬直 %.2f s"), Units.StaggerTimer[Source]); break;
+	case ECheck::Stationary: Reason = TEXT("需要驻定"); break;
+	case ECheck::Cooling: Reason = FString::Printf(TEXT("冷却 %.2f s"), Units.AttackCooldown[Source]); break;
+	case ECheck::NoTarget: Reason = TEXT("没有合法目标"); break;
+	case ECheck::Space: Reason = TEXT("受压，射击空间不足"); break;
+	case ECheck::Turning: Reason = TEXT("目标在攻击扇区外"); break;
+	case ECheck::Preparing: Reason = TEXT("攻击准备中"); break;
+	case ECheck::Released: Reason = TEXT("本步已出手"); break;
+	case ECheck::Inactive: Reason = TEXT("已离场"); break;
+	default: Reason = bSetup ? TEXT("Enter 开战后暂停") : TEXT("等待下一步"); break;
+	}
+	if (Target != INDEX_NONE)
+	{
+		const auto A = Units.Pos2D[Source], B = Units.Pos2D[Target];
+		const bool bMelee = Weapon == EWSFProjectileTrajectory::None;
+		const float Gap = FMath::Max(0.0f, FVector2f::Distance(A, B) - (bMelee ? Units.Radius[Source] + Units.Radius[Target] : 0.0f));
+		const float Range = Sim.GetAttackRangeAgainst(Source, Target);
+		const bool bSee = Sim.HasUnitSight(Source, Target);
+		FWSFNavTerrainCostProfile Costs;
+		const auto Body = Sim.GetMovementBody(Source, Costs);
+		const bool bClear = Sim.GetObstacleField().IsCorridorClear(Lab.Field, A, B, Body);
+		Row(146, FString::Printf(TEXT("观察 #%d    %s #%d    %s"), Source + 1, Locked == Target ? TEXT("锁定") : TEXT("未锁 · 参照"), Target + 1, Mode), Paper);
+		Row(172, FString::Printf(TEXT("视线%s    直达%s    %s %.2f m"), bSee ? TEXT("通") : TEXT("断"), bClear ? TEXT("通") : TEXT("阻"),
+			bMelee ? TEXT("间隙") : TEXT("距离"), Gap * 0.01f), bSee && bClear ? Muted : Gold);
+		const float Inner = Sim.GetMinimumRange(Source);
+		const TCHAR* Limit = Gap > Range ? TEXT("超距") : Gap < Inner ? TEXT("过近") : TEXT("范围内");
+		Row(198, FString::Printf(TEXT("有效 %.1f–%.1f m    %s"), Inner * 0.01f, Range * 0.01f, Limit), Paper);
+		if (!bSetup && (Shot.Check == ECheck::NoTarget || Shot.Check == ECheck::Orders) && !bMelee && !bSee && Locked < 0)
+		{
+			Reason = TEXT("未锁定 · 参照目标不可见");
+		}
+	}
+	else
+	{
+		Row(151, TEXT("没有在场的敌方成员"), Muted);
+	}
+	Row(225, Reason, Jade);
+	DrawRect(Tile, Left + 14 * U, 245 * U, 298 * U, 110 * U);
+	if (Shot.Launch < 0)
+	{
+		Row(278, TEXT("等待首次出手"), Paper, 18);
+		Row(312, TEXT("N 单步    空格 连续推进"), Muted);
+	}
+	else
+	{
+		const TCHAR* Type = Shot.Trajectory == EWSFProjectileTrajectory::None ? TEXT("近战")
+			: Shot.Trajectory == EWSFProjectileTrajectory::DirectFlat ? TEXT("平射") : TEXT("抛射");
+		Row(265, FString::Printf(TEXT("%s    第 %lld 帧    瞄准 #%d"), Type, Shot.Launch, Shot.Target + 1), Paper);
+		if (!Shot.Path.IsEmpty())
+		{
+			const auto Origin = Shot.Path[0];
+			float Range = 1.0f, Low = Origin.Z, High = Origin.Z;
+			for (const auto& Point : Shot.Path)
+			{
+				Range = FMath::Max(Range, FVector3f::Dist2D(Origin, Point));
+				Low = FMath::Min(Low, Point.Z);
+				High = FMath::Max(High, Point.Z);
+			}
+			const float Ratio = FMath::Min(266.0f / Range, 52.0f / FMath::Max(1.0f, High - Low));
+			FVector2D Last = FVector2D::ZeroVector;
+			for (int32 I = 0; I < Shot.Path.Num(); ++I)
+			{
+				const auto Point = Shot.Path[I];
+				const FVector2D Next(Left + (28 + FVector3f::Dist2D(Origin, Point) * Ratio) * U, (340 - (Point.Z - Low) * Ratio) * U);
+				if (I > 0)
+				{
+					DrawLine(Last.X, Last.Y, Next.X, Next.Y, Gold, 2.5f * U);
+				}
+				Last = Next;
+			}
+			DrawRect(Coral, Last.X - 3 * U, Last.Y - 3 * U, 6 * U, 6 * U);
+			const auto Point = Shot.Path.Last();
+			Row(410, FString::Printf(TEXT("坐标   %.2f   %.2f   %.2f m"), Point.X * 0.01f, Point.Y * 0.01f, Point.Z * 0.01f), Muted);
+		}
+		const auto* Gate = Lab.Scenario.FindGateByObstacle(Shot.Obstacle);
+		FString Contact = Shot.End < 0 ? TEXT("飞行中") : Shot.bExpired ? TEXT("越界或到期")
+			: Gate ? Gate->Label.ToString()
+			: Shot.Obstacle.IsValid() ? FString::Printf(TEXT("障碍 #%d"), Shot.Obstacle.GetIndex())
+			: Shot.HitUnit >= 0 ? FString::Printf(TEXT("单位 #%d"), Shot.HitUnit + 1) : TEXT("地表");
+		if (Shot.End >= 0)
+		{
+			Contact = FString::Printf(TEXT("第 %lld 帧    %s"), Shot.End, *Contact);
+		}
+		Row(381, Contact, Shot.Obstacle.IsValid() ? Coral : Gold, 18);
+		if (Shot.Victim >= 0)
+		{
+			using ESide = FWSFCombatTrace::ESide;
+			const TCHAR* Side = Shot.Direction == ESide::Rear ? TEXT("背面") : Shot.Direction == ESide::Flank ? TEXT("侧面")
+				: Shot.Direction == ESide::Front ? TEXT("正面") : TEXT("无方向");
+			Row(441, FString::Printf(TEXT("受击 #%d    %s    修正 ×%.2f"), Shot.Victim + 1, Side, Shot.Multiplier), Paper);
+			Row(470, FString::Printf(TEXT("伤害 %.2f    士气损失 %.2f"), Shot.Damage, Shot.MoraleLoss), Paper);
+		}
+	}
+	Row(518, FString::Printf(TEXT("种子 %d   ·   F4 切换队伍详情"), Lab.Scenario.GetActivePreset()->RandomSeed), Muted, 15);
+	Row(544, TEXT("轨迹保留至下次出手或切换观察对象"), Muted, 14);
+}
+
 void AWSFMarchSandboxHUD::DrawInspector(const WSFMarchSandbox::FReadout& Lab)
 {
 	using namespace WSFMarchUI;
@@ -526,32 +701,96 @@ void AWSFMarchSandboxHUD::DrawSquadSelection(const WSFMarchSandbox::FReadout& La
 {
 	using namespace WSFMarchUI;
 	auto* Player = CastChecked<AWSFMarchSandboxController>(PlayerOwner);
+	const auto& Sim = Lab.Battle.GetSimulation();
+	const auto& Team = Lab.Tactics;
+	const auto& Decision = Team.Tactic;
+	const auto& Facts = Decision.Facts;
+	const bool bShowSituation = Player->ShowInspector() && Player->ShowBallistics() && Team.Profile
+		&& !Team.Profile->Tactics.IsEmpty() && Team.Squad && Sim.GetPhase() == EWSFBattlePhase::CombatActive;
+	if (!Player->HasMultipleSquads() && !bShowSituation)
+	{
+		return;
+	}
+	const float U = Scale;
+	const float Available = Canvas->SizeX - (Player->ShowInspector() ? WSFMarchSandbox::InspectorWidth : 0.0f) * U;
+	// 复用策略条的高度。F4 开启时沿用右侧单兵弹道读数，在左上角并排显示整队态势，不添加热区。
+	const float Span = FMath::Min(Available - 36 * U, (bShowSituation ? 888.0f : 550.0f) * U);
+	const float StrategyWidth = bShowSituation ? Span * 0.49f : Span;
+	if (!Decision.Strategy.IsNone() || bShowSituation)
+	{
+		DrawRect(Ink, 18 * U, 124 * U, Span, 54 * U);
+		const FString Head = Decision.Strategy.IsNone() ? FString(TEXT("当前未启用策略阶段"))
+			: FString::Printf(TEXT("%s  /  %s     %s    阶段 %lld 帧"),
+				*Decision.Strategy.ToString(), *Decision.Stage.ToString(), *Team.TacticReason(),
+				Decision.SampleFrame - Decision.StageFrame);
+		Label(Head, 30 * U, 139 * U, 16 * U, Gold, false, StrategyWidth - 24 * U);
+		const FString Body = Facts.Alive > 0
+			? FString::Printf(TEXT("发现 %d    接敌 %d    受冲锋 %d    支援 %d    归槽 %d/%d    就绪 %d"),
+				Facts.Targets, Facts.Contacts, Facts.Incoming, Decision.SupportCount, Facts.Formed, Facts.Alive, Facts.Ready)
+			: FString(TEXT("暂无本队采样"));
+		Label(Body, 30 * U, 163 * U, 15 * U, Paper, false, StrategyWidth - 24 * U);
+	}
+	if (bShowSituation)
+	{
+		const float Divider = 18 * U + StrategyWidth;
+		DrawRect(Tile, Divider, 128 * U, U, 46 * U);
+		auto Row = [&](float Y, const FString& Text, FLinearColor Color)
+		{
+			Label(Text, Divider + 12 * U, Y * U, 14 * U, Color, false, Span - StrategyWidth - 24 * U);
+		};
+		if (Facts.Alive <= 0)
+		{
+			// 强制调动或溃退会撤销策略。不能把清零快照解释成真实的零距离或持续追踪。
+			const auto* Focus = Team.Focus();
+			const TCHAR* State = Team.Squad->bIsRouting ? TEXT("溃逃")
+				: Sim.GetFactionMacroCommand(Team.Squad->FactionId) == EWSFMacroCommandType::SoundRetreat ? TEXT("鸣金")
+				: Focus && Focus->bMarchOrdered ? TEXT("军令行军") : TEXT("待决策");
+			Row(151, FString::Printf(TEXT("%s    无主敌    暂无射程覆盖数据"), State), Muted);
+		}
+		else
+		{
+			const auto& Sight = Facts.Situation;
+			const bool bSeen = Sight.Distance >= 0 && Sight.ObservedUnit != INDEX_NONE;
+			FString Enemy = TEXT("无主敌");
+			if (bSeen)
+			{
+				// 内部下标和场景队号可能不同。独立武将没有军团队号，保留本次目视的单位编号即可。
+				Enemy = Sim.GetSquads().IsValidIndex(Sight.EnemySquad)
+					? FString::Printf(TEXT("主敌 %d 队 · #%d"), Sim.GetSquads()[Sight.EnemySquad].SquadId.GetIndex(), Sight.ObservedUnit + 1)
+					: FString::Printf(TEXT("主敌 #%d"), Sight.ObservedUnit + 1);
+				Enemy += FString::Printf(TEXT("  %.1f m"), Sight.Distance * 0.01f);
+				// 只标记采样时确认的位置。四角留空给单兵索敌菱形和弹道，绝不跟随已失去视野的实时坐标。
+				const auto Point = Project(FVector(Sight.Position.X, Sight.Position.Y, Lab.Field.SampleGroundHeight(Sight.Position) + 8));
+				if (Point.X > 14 * U && Point.X < Available - 14 * U && Point.Y > 192 * U && Point.Y < Canvas->SizeY - 156 * U)
+				{
+					for (float X : {-1.0f, 1.0f})
+					{
+						for (float Y : {-1.0f, 1.0f})
+						{
+							const auto A = Point.X + X * 13 * U, B = Point.Y + Y * 13 * U;
+							DrawLine(A, B, A - X * 6 * U, B, Sky, 2 * U);
+							DrawLine(A, B, A, B - Y * 5 * U, Sky, 2 * U);
+						}
+					}
+				}
+			}
+			Row(134, FString::Printf(TEXT("%s    %s    本队确认 %d 人    采样帧 %lld"),
+				SquadActionName(Sight.Action), *Enemy, Sight.Observers, Decision.SampleFrame), Sky);
+			Row(151, FString::Printf(TEXT("报告人数  前%d  左%d  右%d  后%d    感知 %.1f m    接战 %.1f m"),
+				Sight.Front, Sight.Left, Sight.Right, Sight.Rear, Sight.DetectionDistance * 0.01f, Sight.EngagementDistance * 0.01f), Paper);
+			const FString Band = Sight.FarDistance > 0
+				? FString::Printf(TEXT("%.1f–%.1f m"), Sight.NearDistance * 0.01f, Sight.FarDistance * 0.01f) : FString(TEXT("—"));
+			Row(168, FString::Printf(TEXT("理想间距 %s    射程覆盖 %d/%d    即时可射 %d"),
+				*Band, Sight.Coverage, Sight.Available, Facts.Shooters), Jade);
+		}
+	}
 	if (!Player->HasMultipleSquads())
 	{
 		return;
 	}
-	const auto& Sim = Lab.Battle.GetSimulation();
 	const auto& Units = Sim.GetUnits();
-	const float U = Scale;
-	const float Available = Canvas->SizeX - (Player->ShowInspector() ? WSFMarchSandbox::InspectorWidth : 0.0f) * U;
 	TArray<FWSFSquadId> Friends;
 	Player->GetFriendlySquads(Friends);
-	// 策略与单兵规则分别展示。读数来自相同采样，暂停和选择成员不会推进策略。
-	const auto& Team = Lab.Tactics;
-	const auto& Decision = Team.Tactic;
-	if (!Decision.Strategy.IsNone())
-	{
-		const auto& Facts = Decision.Facts;
-		const float Span = FMath::Min(Available - 36 * U, 550 * U);
-		DrawRect(Ink, 18 * U, 124 * U, Span, 54 * U);
-		const FString Head = FString::Printf(TEXT("%s  /  %s     %s    阶段 %lld 帧"),
-			*Decision.Strategy.ToString(), *Decision.Stage.ToString(), *Team.TacticReason(),
-			Decision.SampleFrame - Decision.StageFrame);
-		Label(Head, 30 * U, 139 * U, 16 * U, Gold, false, Span - 24 * U);
-		const FString Body = FString::Printf(TEXT("发现 %d    接敌 %d    受冲锋 %d    支援 %d    归槽 %d/%d    就绪 %d"),
-			Facts.Targets, Facts.Contacts, Facts.Incoming, Decision.SupportCount, Facts.Formed, Facts.Alive, Facts.Ready);
-		Label(Body, 30 * U, 163 * U, 15 * U, Paper, false, Span - 24 * U);
-	}
 	const float Width = FMath::Min(192.0f * U, (Available - 36 * U) / FMath::Max(1, Friends.Num()));
 	for (int32 I = 0; I < Friends.Num(); ++I)
 	{
@@ -657,6 +896,7 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 	const bool bAutoCombat = bTactics && Preset.TacticalContactDistance > 0.0f;
 	const TCHAR* PhaseText = bDeployment ? (bAutoCombat ? TEXT("接敌前行军") : TEXT("战术布阵"))
 		: bFinished ? TEXT("战斗结束") : Phase == EWSFBattlePhase::Pursuit ? TEXT("追击")
+		: Player->IsFixedCombat() ? TEXT("定位交战 · 禁止移动")
 		: Progress.Status == EWSFMarchStatus::Blocked ? TEXT("移动受阻")
 		: Progress.Status == EWSFMarchStatus::Marching ? TEXT("交战中移动") : TEXT("自主交战");
 	const FString Summary = bTactics
@@ -851,18 +1091,25 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 			Player->IsOpponent() ? TEXT("对手") : TEXT("我方"),
 			Player->GetSelection().Num(), Primary.GetIndex());
 	}
+	if (Preset.bCombatInspection && !bFlow)
+	{
+		const TCHAR* Motion = !bCanAdjust ? TEXT("R 重新布阵")
+			: Player->IsFixedCombat() ? TEXT("定位禁止移动，R 重置后按 M 切换")
+			: Player->FixedDeployment() ? TEXT("右键布阵，开战后禁止移动") : TEXT("右键移动或拖出朝向");
+		Hint = FString::Printf(TEXT("%s   Y 换边   %s   数字键切换障碍   改弹道、散布会重开"), Player->IsOpponent() ? TEXT("对手") : TEXT("我方"), Motion);
+	}
 	Label(TEXT("WASD 平移    ·    ") + Hint, 24 * U, Top + 21 * U, 15 * U, Muted, false, W - 270 * U);
 	Label(Player->HasMultipleSquads() ? TEXT("Shift+R 恢复初始剧本") : TEXT("调人数保留战局，换兵种重开"), W - 226 * U, Top + 21 * U, 15 * U, Muted);
 
 	const auto& Gates = Scene.GetGates();
-	const int32 QuickGates = bDeployment ? FMath::Min(Gates.Num(), 9) : 0;
+	const int32 QuickGates = (bDeployment || (Preset.bCombatInspection && bCanAdjust)) ? FMath::Min(Gates.Num(), 9) : 0;
 	const int32 CostIndex = Preset.CostPaletteIndex;
 	const bool bWithCost = View.Costs.PaletteTraversalCosts.IsValidIndex(CostIndex);
 	const float Gap = 7 * U;
 	const float Left = 22 * U;
 	int32 Col = 0;
 	const bool bCommand = Player->HasMultipleSquads() && bTactics;
-	const int32 LowerColumns = bCommand ? 5 + !Gates.IsEmpty() : (bTactics ? 7 : 4) + !Gates.IsEmpty() + bWithCost;
+	const int32 LowerColumns = Preset.bCombatInspection ? 6 : bCommand ? 5 + !Gates.IsEmpty() : (bTactics ? 7 : 4) + !Gates.IsEmpty() + bWithCost;
 	auto Button = [&](EAction Action, int32 Row, const FString& Text, FLinearColor Tint, int32 Gate = INDEX_NONE, bool bEnabled = true)
 	{
 		const int32 Columns = Row == 0 ? 5 + QuickGates + (bTactics ? 2 : 0) : LowerColumns;
@@ -891,8 +1138,15 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 	{
 		const auto& Gate = Gates[I];
 		const FString Name = Gate.Label.IsEmpty() ? Gate.Key.ToString() : Gate.Label.ToString();
-		Button(EAction::ToggleGate, 0, FString::Printf(TEXT("%d  %s%s"), I + 1,
-			Gate.bClosed ? TEXT("开") : TEXT("关"), *Name), Paper, I);
+		if (Preset.bCombatInspection)
+		{
+			Button(EAction::ToggleGate, 0, FString::Printf(TEXT("%d  %s%s"), I + 1, *Name, Gate.bClosed ? TEXT(" ●") : TEXT("")), Gate.bClosed ? Gold : Paper, I);
+		}
+		else
+		{
+			Button(EAction::ToggleGate, 0, FString::Printf(TEXT("%d  %s%s"), I + 1,
+				Gate.bClosed ? TEXT("开") : TEXT("关"), *Name), Paper, I);
+		}
 	}
 	Button(EAction::Flow, 0, bFlow ? TEXT("F3  隐藏流场") : TEXT("F3  查看流场"), bFlow ? Jade : Paper);
 	Button(EAction::Step, 0, TEXT("N  单步"), Paper, INDEX_NONE, !bFinished);
@@ -909,6 +1163,17 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 		AddHitBox(FVector2D(0, 82 * U), FVector2D(W, Top - 82 * U), TEXT("Field"), true);
 	}
 	Col = 0;
+	if (Preset.bCombatInspection)
+	{
+		Button(EAction::Trajectory, 1, Options.TrajectoryOverride == EWSFProjectileTrajectory::DirectFlat ? TEXT("Z  远程平射")
+			: Options.TrajectoryOverride == EWSFProjectileTrajectory::ParabolicArc ? TEXT("Z  远程抛射") : TEXT("Z  原始弹道"), Jade);
+		Button(EAction::Scatter, 1, Options.bDisableScatter ? TEXT("I  无散布") : TEXT("I  正常散布"), Paper);
+		Button(EAction::Motion, 1, Player->FixedDeployment() ? TEXT("M  定位交战") : TEXT("M  自由交战"), Paper, INDEX_NONE, bDeployment);
+		Button(EAction::Smoke, 1, TEXT("O  施放浓烟"), Paper, INDEX_NONE, Player->ShowBallistics() && Phase == EWSFBattlePhase::CombatActive);
+		Button(EAction::Ballistics, 1, Player->ShowBallistics() ? TEXT("F4  战斗诊断") : TEXT("F4  队伍详情"), Jade);
+		Button(EAction::Combat, 1, bDeployment ? TEXT("Enter  开战") : PhaseText, Gold, INDEX_NONE, bDeployment && !bAutoCombat);
+		return;
+	}
 	if (bTactics)
 	{
 		const auto* Layout = Scene.GetFormationProfile(Primary);
@@ -978,7 +1243,11 @@ void AWSFMarchSandboxHUD::DrawHUD()
 	const WSFMarchSandbox::FReadout Readout(*Scene, Player->GetObservedMember(), Player->GetFocusSquad());
 	DrawField(Readout, Player->ShowFlow());
 	DrawSquadSelection(Readout);
-	if (Player->ShowInspector() && Readout.Tactics.Profile)
+	if (Player->ShowInspector() && Player->ShowBallistics())
+	{
+		DrawBallistics(Readout);
+	}
+	else if (Player->ShowInspector() && Readout.Tactics.Profile)
 	{
 		DrawInspector(Readout);
 	}
@@ -1038,7 +1307,7 @@ void AWSFMarchSandboxHUD::NotifyHitBoxClick(FName BoxName)
 	else
 	{
 		const int32 Value = FCString::Atoi(*Id) - 1;
-		if (Value >= 0 && Value <= static_cast<int32>(EAction::Combat))
+		if (Value >= 0 && Value <= static_cast<int32>(EAction::Ballistics))
 		{
 			Player->ExecuteAction(static_cast<EAction>(Value));
 		}

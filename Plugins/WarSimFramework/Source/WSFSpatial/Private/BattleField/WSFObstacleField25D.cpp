@@ -380,6 +380,7 @@ void FWSFObstacleField25D::Reset()
 	ClearanceTerrainHash = 0;
 	ClearanceGeometryHash = 0;
 	Obstacles.Reset();
+	ActiveShapeLayers = 0;
 	AliveObstacleHandles.Reset();
 	Barriers.Reset();
 	BarrierCellOffsets.Reset();
@@ -410,6 +411,7 @@ void FWSFObstacleField25D::RebuildFromField(
 	{
 		GridWidth = 0;
 		GridHeight = 0;
+		ActiveShapeLayers = 0xff;
 		ClearanceTerrainHash = 0;
 		ClearanceGeometryHash = 0;
 		Barriers.Reset();
@@ -440,6 +442,26 @@ void FWSFObstacleField25D::RebuildFromField(
 	++GeometryRevision;
 }
 
+void FWSFObstacleField25D::RefreshShapeIndex(const FWSFBattleField25D& Field)
+{
+	if (!Field.IsValidGrid())
+	{
+		// 仍允许脱离有效网格使用三维射线。屏蔽过期的矩形和通道缓存，退回有序遍历。
+		InteractionPrefixSum.Reset();
+		ActiveShapeLayers = 0xff;
+	}
+	else if (!IsSynchronizedWithField(Field))
+	{
+		RebuildFromField(Field, CachedMinSlopeBarrierHeightStep);
+		return;
+	}
+	else
+	{
+		RebuildShapeSpatialIndexAndPrefixSum();
+	}
+	++GeometryRevision;
+}
+
 FWSFObstacleId FWSFObstacleField25D::AddObstacle(const FWSFBattleField25D& Field, const FWSFObstacleShape25D& InShape)
 {
 	FWSFObstacleShape25D Sanitized = InShape;
@@ -447,18 +469,7 @@ FWSFObstacleId FWSFObstacleField25D::AddObstacle(const FWSFBattleField25D& Field
 
 	const FWSFObstacleId NewId = Obstacles.Emplace(Sanitized);
 	RefreshAliveHandleCache();
-
-	if (Field.IsValidGrid())
-	{
-		if (!IsSynchronizedWithField(Field))
-		{
-			RebuildFromField(Field, CachedMinSlopeBarrierHeightStep);
-			return NewId;
-		}
-		RebuildShapeSpatialIndexAndPrefixSum();
-	}
-
-	++GeometryRevision;
+	RefreshShapeIndex(Field);
 	return NewId;
 }
 
@@ -469,18 +480,7 @@ bool FWSFObstacleField25D::RemoveObstacle(const FWSFBattleField25D& Field, FWSFO
 		return false;
 	}
 	RefreshAliveHandleCache();
-
-	if (Field.IsValidGrid())
-	{
-		if (!IsSynchronizedWithField(Field))
-		{
-			RebuildFromField(Field, CachedMinSlopeBarrierHeightStep);
-			return true;
-		}
-		RebuildShapeSpatialIndexAndPrefixSum();
-	}
-
-	++GeometryRevision;
+	RefreshShapeIndex(Field);
 	return true;
 }
 
@@ -498,17 +498,7 @@ bool FWSFObstacleField25D::SetObstacleEnabled(const FWSFBattleField25D& Field, F
 	}
 
 	ShapePtr->bEnabled = bNewEnabled;
-	if (Field.IsValidGrid())
-	{
-		if (!IsSynchronizedWithField(Field))
-		{
-			RebuildFromField(Field, CachedMinSlopeBarrierHeightStep);
-			return true;
-		}
-		RebuildShapeSpatialIndexAndPrefixSum();
-	}
-
-	++GeometryRevision;
+	RefreshShapeIndex(Field);
 	return true;
 }
 
@@ -522,18 +512,7 @@ bool FWSFObstacleField25D::UpdateObstacle(const FWSFBattleField25D& Field, FWSFO
 
 	*ShapePtr = NewShape;
 	ShapePtr->RefreshDerivedGeometry();
-
-	if (Field.IsValidGrid())
-	{
-		if (!IsSynchronizedWithField(Field))
-		{
-			RebuildFromField(Field, CachedMinSlopeBarrierHeightStep);
-			return true;
-		}
-		RebuildShapeSpatialIndexAndPrefixSum();
-	}
-
-	++GeometryRevision;
+	RefreshShapeIndex(Field);
 	return true;
 }
 
@@ -734,6 +713,7 @@ void FWSFObstacleField25D::RebuildShapeSpatialIndexAndPrefixSum()
 
 	FWSFChecksum GeometryHash;
 	GeometryHash.AddUInt64(ClearanceTerrainHash);
+	ActiveShapeLayers = 0;
 	ForEachObstacle([&](FWSFObstacleId /*Handle*/, const FWSFObstacleShape25D& Shape)
 	{
 		if (!Shape.bEnabled)
@@ -741,6 +721,7 @@ void FWSFObstacleField25D::RebuildShapeSpatialIndexAndPrefixSum()
 			return;
 		}
 		Shape.AppendChecksum(GeometryHash);
+		ActiveShapeLayers |= Shape.CollisionLayerMask;
 		int32 X0 = 0, X1 = 0, Y0 = 0, Y1 = 0;
 		if (!ComputeShapeCellBounds(Shape, X0, X1, Y0, Y1))
 		{
@@ -1493,7 +1474,7 @@ FVector2f FWSFObstacleField25D::ClipMotion(
 	return ContactDelta;
 }
 
-bool FWSFObstacleField25D::HasUnobstructedInteractionRect(FVector2f PosA, FVector2f PosB) const
+bool FWSFObstacleField25D::HasUnobstructedInteractionRect(FVector2f PosA, FVector2f PosB, FIntRect* OutBounds) const
 {
 	if (InteractionPrefixSum.IsEmpty() || GridWidth <= 0 || GridHeight <= 0)
 	{
@@ -1515,6 +1496,10 @@ bool FWSFObstacleField25D::HasUnobstructedInteractionRect(FVector2f PosA, FVecto
 	const int32 Y0 = FMath::Clamp(FMath::FloorToInt((FMath::Min(PosA.Y, PosB.Y) - Origin2D.Y) * InvCell), 0, GridHeight - 1);
 	const int32 X1 = FMath::Clamp(FMath::FloorToInt((FMath::Max(PosA.X, PosB.X) - Origin2D.X) * InvCell), 0, GridWidth - 1) + 1;
 	const int32 Y1 = FMath::Clamp(FMath::FloorToInt((FMath::Max(PosA.Y, PosB.Y) - Origin2D.Y) * InvCell), 0, GridHeight - 1) + 1;
+	if (OutBounds)
+	{
+		*OutBounds = FIntRect(X0, Y0, X1, Y1);
+	}
 
 	const int32 Stride = GridWidth + 1;
 	const int32 BlockedCount = InteractionPrefixSum[Y1 * Stride + X1]
@@ -1692,7 +1677,9 @@ bool FWSFObstacleField25D::RaycastShapes3D(
 	OutHit = FWSFSpatialRayHit3D();
 
 	const FVector3f RayDelta = End3D - Start3D;
-	if (RayDelta.SizeSquared() <= 1.0e-10f)
+	FIntRect Bounds(0, 0, 0, 0);
+	if (!HasActiveShapeLayers(BlockingLayerMask) || RayDelta.SizeSquared() <= 1.0e-10f
+		|| HasUnobstructedInteractionRect({Start3D.X, Start3D.Y}, {End3D.X, End3D.Y}, &Bounds))
 	{
 		return false;
 	}
@@ -1742,7 +1729,12 @@ bool FWSFObstacleField25D::RaycastShapes3D(
 			}
 		}
 
-		if (TZMin >= BestHitT)
+		// 分桶顺序与对象池顺序不同。命中距离相等时仍选槽位较小者，形状内部沿用原分解顺序。
+		const auto IsEarlier = [&](float T)
+		{
+			return T < BestHitT || (T == BestHitT && Handle.Value < OutHit.HitObstacleId.Value);
+		};
+		if (!IsEarlier(TZMin))
 		{
 			return;
 		}
@@ -1786,7 +1778,7 @@ bool FWSFObstacleField25D::RaycastShapes3D(
 				TExit = FMath::Min(TExit, TCyl1);
 			}
 
-			if (TEnter <= TExit && TEnter < BestHitT)
+			if (TEnter <= TExit && IsEarlier(TEnter))
 			{
 				BestHitT = TEnter;
 				OutHit.bBlocked = true;
@@ -1859,7 +1851,7 @@ bool FWSFObstacleField25D::RaycastShapes3D(
 					return;
 				}
 
-				if (TEnter <= TExit && TEnter < BestHitT)
+				if (TEnter <= TExit && IsEarlier(TEnter))
 				{
 					BestHitT = TEnter;
 					OutHit.bBlocked = true;
@@ -1908,7 +1900,7 @@ bool FWSFObstacleField25D::RaycastShapes3D(
 					TExit = FMath::Min(TExit, TCyl1);
 				}
 
-				if (TEnter <= TExit && TEnter < BestHitT)
+				if (TEnter <= TExit && IsEarlier(TEnter))
 				{
 					BestHitT = TEnter;
 					OutHit.bBlocked = true;
@@ -1972,7 +1964,52 @@ bool FWSFObstacleField25D::RaycastShapes3D(
 		}
 	};
 
-	ForEachObstacle(TestSingleShape3D);
+	// 形状桶按行连续。短射线只读其包围盒覆盖的各段，无需分配候选数组。
+	// 对场外射线、形状很少或跨格重复过多的场地回退一次有序扫描，限制最坏开销。
+	// 长墙会在多个相邻格反复出现。读取桶下标和跳过重复句柄的成本低于一次三维求交，
+	// 分别限制读桶数与精判次数，既能处理门洞两侧长墙，也避免在巨大重复区域扫描整张图。
+	int32 ShapeBudget = AliveObstacleHandles.Num();
+	int32 ReadBudget = 4 * ShapeBudget;
+	if (ShapeBudget > 1 && Bounds.Height() > 0 && Bounds.Height() < ReadBudget)
+	{
+		FWSFObstacleId Previous;
+		for (int32 Y = Bounds.Min.Y; Y < Bounds.Max.Y; ++Y)
+		{
+			const int32 Start = ShapeCellOffsets[Y * GridWidth + Bounds.Min.X];
+			const int32 End = ShapeCellOffsets[Y * GridWidth + Bounds.Max.X];
+			ReadBudget -= End - Start;
+			if (ReadBudget < 0)
+			{
+				ShapeBudget = 0;
+				break;
+			}
+			for (int32 I = Start; I < End; ++I)
+			{
+				const FWSFObstacleId Handle = ShapeCellHandles[I];
+				if (Handle != Previous)
+				{
+					TestSingleShape3D(Handle, *Obstacles.TryGet(Handle));
+					Previous = Handle;
+					if (--ShapeBudget == 0)
+					{
+						break;
+					}
+				}
+			}
+			if (ShapeBudget == 0)
+			{
+				break;
+			}
+		}
+	}
+	else
+	{
+		ShapeBudget = 0;
+	}
+	if (ShapeBudget == 0)
+	{
+		ForEachObstacle(TestSingleShape3D);
+	}
 
 	if (OutHit.bBlocked && GridWidth > 0 && GridHeight > 0 && CellSize > KINDA_SMALL_NUMBER)
 	{

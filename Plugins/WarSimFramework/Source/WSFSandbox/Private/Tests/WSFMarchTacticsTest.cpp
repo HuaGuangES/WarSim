@@ -598,6 +598,8 @@ namespace WSFMarchTests
 		FEngagementStudy Study;
 		int32 Shots = 0, CloseShots = 0, Strikes = 0;
 		int32 Still = 0, Longest = 0, Limited = 0;
+		int32 Quiet = 0, LongestQuiet = 0, StartShots = 0, StartStrikes = 0;
+		int32 EndStill = 0, StationaryShots = 0, StationaryStrikes = 0;
 		int32 Elapsed = 0, LastMelee = 0, Stalled = 0;
 		TMap<int32, int32> Attacks;
 		bool bCountsMatch = true;
@@ -608,6 +610,7 @@ namespace WSFMarchTests
 			const auto& Units = Sim.GetUnits();
 			bool bMoving = false;
 			bool bContact = false;
+			const int32 PreviousShots = Shots, PreviousStrikes = Strikes;
 			for (const int32 SquadIndex : {1, 3})
 			{
 				const auto& Squad = Sim.GetSquads()[SquadIndex];
@@ -640,8 +643,22 @@ namespace WSFMarchTests
 					}
 				}
 			}
+			// 同时保留旧的纯位移口径和双方均无出手的口径，识别持续互击但阵线没有移动的片段。
+			if (Still == 0)
+			{
+				StartShots = PreviousShots;
+				StartStrikes = PreviousStrikes;
+			}
 			Still = bContact && !bMoving ? Still + 1 : 0;
-			Longest = FMath::Max(Longest, Still);
+			Quiet = Still && PreviousShots == Shots && PreviousStrikes == Strikes ? Quiet + 1 : 0;
+			LongestQuiet = FMath::Max(LongestQuiet, Quiet);
+			if (Still > Longest)
+			{
+				Longest = Still;
+				EndStill = Elapsed - 1;
+				StationaryShots = Shots - StartShots;
+				StationaryStrikes = Strikes - StartStrikes;
+			}
 		}
 
 		FString Describe(int32 Frame) const
@@ -852,6 +869,8 @@ namespace WSFMarchTests
 		AddInfo(FString::Printf(TEXT("战中交接 | 首次自主射击 %d | 首次近战 %d | 末次行军 %d | 射击 %d | 近战 %d | 中段近战 %d | 末段 %d 人 %d 箭"),
 			FirstVolley, FirstMelee, LastOrder, Shots, Strikes, MiddleStrikes, Shooters.Num(), TailShots));
 		AddInfo(Probe.Describe(3342));
+		AddInfo(FString::Printf(TEXT("接触观察 %d 至 %d 帧，远射 %d 近战 %d，整局接触无位移也未出手最长 %d 帧"),
+			Probe.EndStill - Probe.Longest + 1, Probe.EndStill, Probe.StationaryShots, Probe.StationaryStrikes, Probe.LongestQuiet));
 		TestTrue(TEXT("第一局单项对照"), CompareDecisions(*this, Lab, Probe, Orders, 148, 3342));
 		TestTrue(TEXT("远射准备有操作空间，接触后不会长期僵住"), Probe.CloseShots == 0 && Probe.Longest < 240);
 		TestTrue(TEXT("跨越多次军令仍完整累计出手"), Probe.bCountsMatch);
@@ -886,7 +905,9 @@ namespace WSFMarchTests
 		{
 			Scene.StepOnce();
 		}
-		if (!Scene.BeginCombat() || !Scene.ChangeCapability(Horse, INDEX_NONE, WSFTags::Capability::Follow,
+		// 主动推进现在能把原本超距的队伍带进射程。单独锁住射手移动，保持 120 步全员超距的试验条件。
+		if (!Scene.BeginCombat() || !Scene.ChangeCapability(Id, INDEX_NONE, WSFTags::Capability::Move,
+			EWSFCapabilityChange::Disable) || !Scene.ChangeCapability(Horse, INDEX_NONE, WSFTags::Capability::Follow,
 			EWSFCapabilityChange::Disable) || !Scene.RequestMarch(Horse, FVector2D(-2100, 2050)))
 		{
 			return false;
@@ -903,7 +924,9 @@ namespace WSFMarchTests
 			bMoved |= Member.bMoving;
 			if (Team.Stage != TEXT("待射") || Team.Facts.Shooters || Member.ExecutedMove == EWSFBehaviorMove::Slot)
 			{
-				AddError(TEXT("全员超距却启动齐射，或禁用跟随后仍主动入槽"));
+				AddError(FString::Printf(TEXT("全员超距或跟随授权异常，帧 %d 阶段 %s 可射 %d 距离 %.1f 阵位 %d 行为 %d"),
+					I, *Team.Stage.ToString(), Team.Facts.Shooters, Team.Facts.Situation.Distance, Team.Facts.Situation.Coverage,
+					static_cast<int32>(Member.ExecutedMove)));
 				return false;
 			}
 		}

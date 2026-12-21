@@ -75,12 +75,22 @@ void AWSFScenarioBarrier::ShowSections(const FWSFBattleSimulation& Battle, TCons
 		const float Length = Section->HalfExtents2D.Y * 2;
 		const int32 Count = FMath::Max(1, FMath::RoundToInt(Length / Size.Y));
 		const float Span = Length / Count;
-		const FVector Scale(Section->HalfExtents2D.X * 2 / Size.X, Span / Size.Y, 1.0);
+		FVector Scale(Section->HalfExtents2D.X * 2 / Size.X, Span / Size.Y, 1.0);
 		const FRotator Rotation(0, FMath::RadiansToDegrees(Section->YawRadians), 0);
 		for (int32 Index = 0; Index < Count; ++Index)
 		{
 			const auto Point = Section->Center2D + Section->CachedAxisY * ((Index + 0.5f) * Span - Length * 0.5f);
-			const FVector Position(Point.X, Point.Y, Field.SampleGroundHeight(Point));
+			FVector Position(Point.X, Point.Y, Field.SampleGroundHeight(Point));
+			if (bFitHeight && Size.Z > UE_SMALL_NUMBER)
+			{
+				Position.Z = FMath::Max(Position.Z, static_cast<double>(Section->BottomZ));
+				Scale.Z = (Section->TopZ - Position.Z) / Size.Z;
+				if (Scale.Z <= 0)
+				{
+					continue;
+				}
+				Position.Z -= FenceMesh->GetBoundingBox().Min.Z * Scale.Z;
+			}
 			Fences->AddInstance(FTransform(Rotation, Position, Scale), true);
 		}
 	}

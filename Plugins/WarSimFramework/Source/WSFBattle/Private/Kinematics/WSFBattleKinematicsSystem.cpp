@@ -524,7 +524,25 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 		float BestDistSq = MAX_FLT;
 		FVector2f EnemyGoalPos = FVector2f(bIsLeft ? (FieldMax.X - 300.0f) : (FieldMin.X + 300.0f), Squad.AnchorPos2D.Y);
 
-		for (int32 OtherIdx = 0; OtherIdx < Squads.Num(); ++OtherIdx)
+		// 先服从上一轮整队目视结果。没有本队目视时仍允许按阵营情报行军，
+		// 但不得把全局最近阵心当作已达射击线的证据。只读上次观察位置，不读取视野外敌人的新坐标。
+		const auto* Commanded = Squad.TacticalGroup == INDEX_NONE ? nullptr
+			: TacticalGroups[Squad.TacticalGroup].Members.FindByPredicate(
+				[SquadIdx](const FTacticalSquad& Item) { return Item.Index == SquadIdx; });
+		const auto* Sight = Commanded ? &Commanded->Tactic.Facts.Situation : nullptr;
+		// 正常交战时，溃逃队伍只保留就近自卫机会。仍有可见的有组织敌军时，不能把它们留给别的军团。
+		const bool bFront = Commanded && !Squad.BehaviorProfile->Tactics.IsEmpty() && CurrentPhase == EWSFBattlePhase::CombatActive;
+		const bool bConfirmed = Sight && !(bFront && Squads.IsValidIndex(Sight->EnemySquad) && Squads[Sight->EnemySquad].bIsRouting)
+			&& Units.bAlive.IsValidIndex(Sight->ObservedUnit) && Units.bAlive[Sight->ObservedUnit]
+			&& (Sight->EnemySquad != INDEX_NONE ? Squads[Sight->EnemySquad].bVisibleToEnemy
+				: Heroes[Units.HeroRuntimeIndex[Sight->ObservedUnit]].bVisibleToEnemy);
+		if (bConfirmed)
+		{
+			BestEnemySquadIdx = Sight->EnemySquad;
+			EnemyGoalPos = Sight->Position;
+			BestDistSq = FVector2f::DistSquared(Squad.AnchorPos2D, EnemyGoalPos);
+		}
+		for (int32 OtherIdx = 0; !bConfirmed && OtherIdx < Squads.Num(); ++OtherIdx)
 		{
 			const FWSFSquadRuntime& Other = Squads[OtherIdx];
 			if (Other.FactionId == Squad.FactionId || Other.AliveCount <= 0 || !Other.bVisibleToEnemy)
@@ -539,7 +557,9 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 			{
 				continue;
 			}
-			if (DistSq < BestDistSq)
+			const bool bWasRouting = BestEnemySquadIdx != INDEX_NONE && Squads[BestEnemySquadIdx].bIsRouting;
+			if (bFront && BestEnemySquadIdx != INDEX_NONE && bWasRouting != Other.bIsRouting
+				? bWasRouting : DistSq < BestDistSq)
 			{
 				BestDistSq = DistSq;
 				BestEnemySquadIdx = OtherIdx;
@@ -548,7 +568,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 		}
 
 		// 只有视野内没有敌方军团时才考虑独立武将，沿用相同的可见性快照。
-		if (BestEnemySquadIdx == INDEX_NONE)
+		if (!bConfirmed && BestEnemySquadIdx == INDEX_NONE)
 		{
 			for (const FWSFHeroBattleRuntime& EnemyHero : Heroes)
 			{
@@ -603,6 +623,13 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 		}
 
 		const bool bIsRangedSquad = (Squad.TrajectoryType != EWSFProjectileTrajectory::None);
+		// 新策略不再用某一位存活者的单次换装替全队决定射击线。旧模式仍保留原军令停距。
+		const bool bHasLine = Commanded && !Squad.BehaviorProfile->Tactics.IsEmpty() && !Commanded->bSuspended;
+		const auto StopForFire = [&](float LegacyRatio)
+		{
+			return bHasLine ? bConfirmed && Sight->bFireLine && Sight->Ranged > 0 && Sight->Action == EWSFSquadAction::Engage
+				: bIsRangedSquad && BestDistSq < MAX_FLT && DistToEnemy <= RepresentativeRange * LegacyRatio;
+		};
 
 		switch (ActiveCmd)
 		{
@@ -621,8 +648,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 		case EWSFMacroCommandType::AdvanceAndEngage:
 		{
 			Squad.bIsBracing = false;
-			const float HoldFireRange = bIsRangedSquad ? (RepresentativeRange * 0.85f) : 0.0f;
-			if (bIsRangedSquad && BestDistSq < MAX_FLT && DistToEnemy <= HoldFireRange)
+			if (StopForFire(0.85f))
 			{
 				// 保持射击线的位置，后排的推挤不应转化为新的推进命令。
 				if (!DirectToEnemy.IsNearlyZero())
@@ -643,8 +669,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 		case EWSFMacroCommandType::AllOutCharge:
 		{
 			Squad.bIsBracing = false;
-			const float ChargeStopRange = bIsRangedSquad ? (RepresentativeRange * 0.65f) : 0.0f;
-			if (bIsRangedSquad && BestDistSq < MAX_FLT && DistToEnemy <= ChargeStopRange)
+			if (StopForFire(0.65f))
 			{
 				Squad.TargetAnchorPos2D = Squad.AnchorPos2D;
 			}
@@ -675,7 +700,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 				ManeuverDir = ((Waypoint - Squad.AnchorPos2D).GetSafeNormal() * 0.65f + FlowSteer * 0.35f).GetSafeNormal();
 			}
 
-			if (bIsRangedSquad && BestDistSq < MAX_FLT && DistToEnemy <= RepresentativeRange * 0.80f)
+			if (StopForFire(0.80f))
 			{
 				Squad.TargetAnchorPos2D = Squad.AnchorPos2D;
 			}
@@ -1286,7 +1311,10 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 
 		// 结算阶段已复核距离、遮挡和行为许可。即使尚未进入攻击扇区，也朝该目标转身准备出手。
 		const int32 Tracked = Units.LastTargetUnitIndex[UnitIdx];
-		if (!bDeployment && !bUnitRouting && Tracked != INDEX_NONE && Units.bAlive[Tracked] && CanUnitAttack(UnitIdx))
+		// 换主敌之后旧瞄准不得覆盖本次转向。已经贴身自卫或明确派援时不锁定主攻军团。
+		if (!bDeployment && !bUnitRouting && Tracked != INDEX_NONE && Units.bAlive[Tracked] && CanUnitAttack(UnitIdx)
+			&& (!bTactical || TacticalUnits[UnitIdx].AssignedEnemy == INDEX_NONE
+				|| TacticalEnemyKey(Tracked) == TacticalUnits[UnitIdx].AssignedEnemy))
 		{
 			const FVector2f Aim = Units.Pos2D[Tracked] - CurPos;
 			if (!Aim.IsNearlyZero())

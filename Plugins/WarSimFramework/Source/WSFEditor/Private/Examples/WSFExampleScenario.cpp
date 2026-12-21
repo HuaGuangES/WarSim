@@ -191,6 +191,7 @@ namespace WSFExamples
 				return false;
 			}
 			Data.TryGetBoolField(TEXT("unlimitedCombat"), Preset.bUnlimitedCombat);
+			Data.TryGetBoolField(TEXT("combatInspection"), Preset.bCombatInspection);
 			Data.TryGetNumberField(TEXT("costPalette"), Preset.CostPaletteIndex);
 			Data.TryGetNumberField(TEXT("tacticalContactDistance"), Preset.TacticalContactDistance);
 			Preset.Title = FText::FromString(Title);
@@ -248,6 +249,11 @@ namespace WSFExamples
 				return false;
 			}
 			Actor.FenceMesh = Resolve<UStaticMesh>(Mesh);
+			if (Data.HasField(TEXT("channels")) && !Data.TryGetNumberField(TEXT("channels"), Actor.CollisionLayerMask))
+			{
+				return false;
+			}
+			Data.TryGetBoolField(TEXT("fitHeight"), Actor.bFitHeight);
 			Actor.Gates.Reset(Gates->Num());
 			for (const auto& Value : *Gates)
 			{
@@ -336,6 +342,14 @@ namespace WSFExamples
 			return false;
 		}
 		Entrance->Preset = Preset;
+		int32 Trajectory = 0;
+		if ((*Settings)->HasField(TEXT("trajectory")) && (!(*Settings)->TryGetNumberField(TEXT("trajectory"), Trajectory)
+			|| Trajectory < 0 || Trajectory > static_cast<int32>(EWSFProjectileTrajectory::ParabolicArc)))
+		{
+			return false;
+		}
+		Entrance->Options.TrajectoryOverride = static_cast<EWSFProjectileTrajectory>(Trajectory);
+		(*Settings)->TryGetBoolField(TEXT("disableScatter"), Entrance->Options.bDisableScatter);
 
 		// 可选标签用于筛选一组场景。目录和自动化测试均可沿用标识，地图重命名无需修改代码。
 		TArray<FString> Tags;

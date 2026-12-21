@@ -17,6 +17,7 @@ bool FWSFScenarioPlan::AddBarrier(AWSFScenarioBarrier& Actor, const FWSFBattleFi
 	const auto Rotation = Actor.GetActorRotation();
 	if (!FMath::IsFinite(Actor.HalfLength) || Actor.HalfLength <= 0 || !FMath::IsFinite(Actor.HalfThickness)
 		|| Actor.HalfThickness <= 0 || !FMath::IsFinite(Actor.TopZ) || !FMath::IsFinite(Actor.BottomZ)
+		|| Actor.CollisionLayerMask < 1 || Actor.CollisionLayerMask > MAX_uint8
 		|| Actor.TopZ <= Actor.BottomZ || Origin.ContainsNaN() || Rotation.ContainsNaN()
 		|| !FMath::IsNearlyZero(Rotation.Pitch) || !FMath::IsNearlyZero(Rotation.Roll)
 		|| !Actor.GetActorScale3D().Equals(FVector::OneVector))
@@ -64,6 +65,7 @@ bool FWSFScenarioPlan::AddBarrier(AWSFScenarioBarrier& Actor, const FWSFBattleFi
 			FVector2f(Actor.HalfThickness, (To - From) * 0.5f), Yaw);
 		Shape.BottomZ = Actor.BottomZ;
 		Shape.TopZ = Actor.TopZ;
+		Shape.CollisionLayerMask = static_cast<uint8>(Actor.CollisionLayerMask);
 		Shape.bEnabled = Gate == INDEX_NONE || Gates[Gate].bClosed;
 		Wall.Shapes.Add(Shape);
 		Wall.GateIndices.Add(Gate);

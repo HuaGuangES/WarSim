@@ -110,9 +110,15 @@ void FWSFBattleSimulation::UpdateEscapeRoute(int32 Unit, FVector2f Away, float C
 	const auto Body = GetMovementBody(Unit, Costs);
 	// 威胁聚合已完成。只收集可能挡住候选落点的近邻，避免每个方向重复遍历远射范围内的所有单位。
 	QueryNeighborScratch.Reset();
-	SpatialHash.QueryOverlappingDiscs(Origin, Body.Radius * 3.0f, Units.Pos2D, Units.Radius, QueryNeighborScratch, Unit);
+	// 重试时会降低上一条路线的得分。若原本仍有向内退路，不能因这一轮降权就误认自己已经被围死。
+	const bool bTrapped = bRetry && Agent.PressingEnemy != INDEX_NONE && Agent.EscapeDirection.IsNearlyZero();
+	const float Radius = bTrapped
+		? FMath::Max(Body.Radius * 3.0f, Clearance + 2.0f * Body.Radius) : Body.Radius * 3.0f;
+	SpatialHash.QueryOverlappingDiscs(Origin, Radius, Units.Pos2D, Units.Radius, QueryNeighborScratch, Unit);
 	float Best = -MAX_flt;
 	FVector2f Chosen = FVector2f::ZeroVector;
+	FVector2f EdgeExit = FVector2f::ZeroVector;
+	float BestExit = -MAX_flt;
 	for (const auto Direction : { Back, (Back + Side).GetSafeNormal(), (Back - Side).GetSafeNormal(), Side, -Side })
 	{
 		const auto Point = Origin + Direction * (Body.Radius * 2.0f);
@@ -120,11 +126,17 @@ void FWSFBattleSimulation::UpdateEscapeRoute(int32 Unit, FVector2f Away, float C
 		{
 			continue;
 		}
-		// 先检查离阵边界，允许沿边界寻找缺口。失败后换方向，避免每次都冲向同一堵墙。
+		// 保留接近边界时的预防性收束。受压者若沿斜向侧移一个身位仍在纪律圈内，
+		// 且能拉开和最近近战威胁的间距，就不能只因有少量向外分量而否决整条退路。
+		// 必须从起步就远离最近的威胁。只比终点距离会允许先贴近敌人再绕到另一侧，
+		// 实际上下一轮决策前可能只能走出几厘米，导致越退越危险。
 		const float Limit = Agent.Discipline.Limit;
 		const auto Offset = Origin - Agent.Slot;
-		if (Limit > 0 && Offset.SizeSquared() >= FMath::Square(Limit * 0.95f)
-			&& FVector2f::DotProduct(Offset, Direction) > 0.0f)
+		const bool bEdge = Limit > 0 && Offset.SizeSquared() >= FMath::Square(Limit * 0.95f)
+			&& FVector2f::DotProduct(Offset, Direction) > 0.0f;
+		if (bEdge && (!bTrapped || !Chosen.IsNearlyZero()
+			|| FVector2f::DistSquared(Point, Agent.Slot) > FMath::Square(Limit)
+			|| FVector2f::DotProduct(Direction, Origin - Units.Pos2D[Agent.PressingEnemy]) <= 0.0f))
 		{
 			continue;
 		}
@@ -138,13 +150,26 @@ void FWSFBattleSimulation::UpdateEscapeRoute(int32 Unit, FVector2f Away, float C
 				Score -= Units.FactionId[Other] == Units.FactionId[Unit] ? 0.8f : 2.0f;
 			}
 		}
-		if (Score > Best && Score > -0.5f)
+		if (bEdge)
+		{
+			// 只有极少数边界重试需要看落点周围。用同一空间索引确认最近敌人的间距确有净增益。
+			if (Score > BestExit && Score > -0.5f && !QueryNeighborScratch.ContainsByPredicate([&](int32 Other)
+				{
+					return Units.bAlive[Other] && Units.FactionId[Other] != Units.FactionId[Unit]
+						&& FVector2f::DistSquared(Point, Units.Pos2D[Other]) <= FMath::Square(Clearance);
+				}))
+			{
+				BestExit = Score;
+				EdgeExit = Direction;
+			}
+		}
+		else if (Score > Best && Score > -0.5f)
 		{
 			Best = Score;
 			Chosen = Direction;
 		}
 	}
-	Agent.EscapeDirection = Chosen;
+	Agent.EscapeDirection = Chosen.IsNearlyZero() ? EdgeExit : Chosen;
 }
 
 // 军团写回新目标之前冻结上轮请求。只记录当前仍可见、仍够得到友军的敌人。
@@ -235,7 +260,8 @@ void FWSFBattleSimulation::UpdateSquadDecision(FTacticalSquad& Member, FTactical
 	// 旧模式仍按单位错峰。有策略的军团按同一快照求值，每三帧采样一次，伤亡和换令立即更新。
 	if (bActive && !bReset && bAdvance && State.bStationary == bStationary
 		&& TacticalFrame - Member.LastDecisionFrame < 3
-		&& State.Facts.Alive == Squad.AliveCount && (Member.Focus == INDEX_NONE || Units.bAlive[Member.Focus]))
+		&& State.Facts.Alive == Squad.AliveCount && (Member.Focus == INDEX_NONE || Units.bAlive[Member.Focus])
+		&& (State.Facts.Situation.ObservedUnit == INDEX_NONE || Units.bAlive[State.Facts.Situation.ObservedUnit]))
 	{
 		return;
 	}
@@ -250,7 +276,13 @@ void FWSFBattleSimulation::UpdateSquadDecision(FTacticalSquad& Member, FTactical
 		Member.LastDecisionFrame = TacticalFrame;
 	}
 	auto& Facts = State.Facts;
+	const auto PreviousSight = Facts.Situation;
 	Facts = {};
+	const float Search = FMath::Max3(1250.0f, Profile.SafeDistance, FMath::Max(Squad.SoldierDefaults.AttackRange, Squad.MaxWeaponRange) * 1.25f);
+	Facts.Situation.DetectionDistance = Profile.DetectionDistance > 0 ? Profile.DetectionDistance
+		: FMath::Max(Search, Profile.EngagementDistance);
+	Facts.Situation.EngagementDistance = Profile.EngagementDistance > 0 ? Profile.EngagementDistance
+		: Facts.Situation.DetectionDistance;
 	Facts.bLeaderActive = Leader != INDEX_NONE;
 	Facts.bLeaderInMelee = Group.bLeaderInMelee;
 	Facts.MoraleRatio = Squad.CurrentMorale / FMath::Max(1.0f, Squad.MaxMorale);
@@ -305,14 +337,13 @@ void FWSFBattleSimulation::UpdateSquadDecision(FTacticalSquad& Member, FTactical
 		}
 
 		// 与个人索敌共用一次空间查询。视野内隔墙目标可供绕路，但不能算近战接触。
-		const float Radius = FMath::Max(FMath::Max(1250.0f, Profile.SafeDistance),
-			FMath::Max(Units.AttackRange[Unit], Squad.MaxWeaponRange) * 1.25f);
+		// 近身自卫不因人为缩短警戒距离失效。整队观察仍严格受感知上限约束。
+		const float Radius = FMath::Max(Facts.Situation.DetectionDistance, FMath::Max(Search, Units.AttackRange[Unit] * 1.25f));
 		Agent.LocalTarget = FindTacticalTarget(Unit, Origin, Radius, INDEX_NONE, false, Agent.LocalTarget);
 		if (Agent.LocalTarget == INDEX_NONE)
 		{
 			continue;
 		}
-		++Facts.Targets;
 		int32 Incoming = INDEX_NONE;
 		float FirstImpact = MAX_flt;
 		const float Danger = bContinue ? Profile.SafeDistance : Profile.AvoidDistance;
@@ -353,7 +384,8 @@ void FWSFBattleSimulation::UpdateSquadDecision(FTacticalSquad& Member, FTactical
 			const float Closing = FVector2f::DotProduct(Units.Vel2D[Unit] - Units.Vel2D[Other], Delta) / FMath::Max(1.0f, Gap);
 			const bool bDanger = EnemyReach > 0 && Danger > 0 && Gap <= Profile.SafeDistance
 				&& Gap <= Danger + FMath::Max(0.0f, Closing) * 0.4f;
-			if ((!bClosing && !bMelee && !bDanger) || !ObstacleField.CanInteractLocally(BattleField, Origin, Units.Pos2D[Other]))
+			if ((!bClosing && !bMelee && !bDanger) || !ObstacleField.CanInteractLocally(BattleField, Origin, Units.Pos2D[Other])
+				|| (!bMelee && !HasUnitSight(Unit, Other)))
 			{
 				continue;
 			}
@@ -422,11 +454,11 @@ void FWSFBattleSimulation::UpdateSquadDecision(FTacticalSquad& Member, FTactical
 			UpdateEscapeRoute(Unit, Away, Clearance, bContinue, bAdvance);
 		}
 
-		// 射击窗口要求同一名成员同时具备目标、距离、射角和授权。遮挡与实际出手仍由战斗层复核。
+		// 射击窗口要求同一名成员同时具备目标、距离、射角、视线和授权。移动后的实际出手由战斗层复核。
 		const auto& Grants = UnitCapabilities(Unit);
 		// 安全成员可以原地转火。用预计可投入人数摊薄重复投入，续瞄有小幅优势。
 		// 选敌不授予移动或射击，具体动作仍由阶段规则裁决。
-		if (!Agent.bAvoiding && !Agent.bContact && !Agent.bIncoming && Profile.AvoidDistance > 0
+		if (!Agent.bAvoiding && !Agent.bContact && !Agent.bIncoming
 			&& UnitTrajectory(Unit) != EWSFProjectileTrajectory::None && !Group.FireRequests.IsEmpty()
 #if WITH_DEV_AUTOMATION_TESTS
 			&& !TestProbe.bSkipCover
@@ -447,7 +479,7 @@ void FWSFBattleSimulation::UpdateSquadDecision(FTacticalSquad& Member, FTactical
 				}
 				const float Score = Request.Weight * (Agent.Target == Enemy ? 1.15f : 1.0f)
 					/ ((1 + Request.Reserved) * (1 + DistSq / FMath::Square(Range)));
-				if (Score > Priority || (Score == Priority && Chosen && Enemy < Chosen->Enemy))
+				if ((Score > Priority || (Score == Priority && Chosen && Enemy < Chosen->Enemy)) && HasUnitSight(Unit, Enemy))
 				{
 					Chosen = &Request;
 					Priority = Score;
@@ -462,27 +494,13 @@ void FWSFBattleSimulation::UpdateSquadDecision(FTacticalSquad& Member, FTactical
 				++Chosen->Reserved;
 			}
 		}
-		const int32 Target = Agent.CoverTarget == INDEX_NONE ? Agent.LocalTarget : Agent.CoverTarget;
-		const auto* Mode = ActiveWeapon(Unit);
-		const bool bNeedsSpace = Mode ? Mode->bNeedsFiringSpace : Profile.bNeedsFiringSpace && Profile.AvoidDistance > 0;
-		if (UnitTrajectory(Unit) != EWSFProjectileTrajectory::None && Units.StaggerTimer[Unit] <= 0.0f
-			&& !(bNeedsSpace && Agent.PressingEnemy != INDEX_NONE)
-			&& (!Mode || ((!WeaponClocks.IsValidIndex(Unit) || WeaponClocks[Unit].ReadyAt <= WeaponFrame)
-				&& (!Mode->bStationary || Units.Vel2D[Unit].SizeSquared() <= 400.0f)))
-			&& Units.AttackCooldown[Unit] <= 0.0f && Grants.CanUseAll(EWSFCapability::Ranged | EWSFCapability::Turn)
-			&& (Units.Vel2D[Unit].SizeSquared() <= 400.0f || Grants.CanUseAll(EWSFCapability::MovingFire)))
-		{
-			const auto Aim = Units.Pos2D[Target] - Origin;
-			if (Aim.SizeSquared() <= FMath::Square(GetAttackRangeAgainst(Unit, Target))
-				&& (!Mode || Aim.SizeSquared() >= FMath::Square(Mode->MinimumRange)))
-			{
-				FVector2f Facing;
-				WSFFloatMath::SinCosRad(Units.FacingRad[Unit], Facing.Y, Facing.X);
-				Facts.Shooters += FVector2f::DotProduct(Facing, Aim.GetSafeNormal()) + 0.000001f >= Units.AttackArcCos[Unit];
-			}
-		}
 	}
 	Member.EscapeDirection = Pressure.GetSafeNormal();
+	if (bActive)
+	{
+		ResolveSquadSight(Member, FVector2f(Cos, Sin), PreviousSight);
+		ResolveEngagement(Member, PreviousSight);
+	}
 	const bool bChanged = bActive && State.Update(*Squad.BehaviorProfile, Squad.BaseCapabilities, TacticalFrame, bAdvance);
 	State.SampleFrame = TacticalFrame;
 	const bool bKeep = !bReset && !bChanged && Member.Focus == Focus;

@@ -7,6 +7,7 @@
 #include "Engine/AssetManager.h"
 #include "EngineUtils.h"
 #include "Skills/WSFSkillDataAsset.h"
+#include "SpatialHash/WSFSpatialHash2D.h"
 #include "Terrain/WSFTerrainProfile.h"
 
 /**
@@ -22,6 +23,124 @@ namespace WSFScenarioPlan
 		const FVector2D Local = Point - FVector2D(Field.Origin2D);
 		return Local.X >= 0 && Local.X < Field.GridWidth * Field.CellSize
 			&& Local.Y >= 0 && Local.Y < Field.GridHeight * Field.CellSize;
+	}
+
+	/**
+	 * 增援可以在原队附近落位，重开时却需要把完整编制一次放回原阵型。若新阵宽使边缘槽位
+	 * 压上陡坡，在摆放点附近选一个能放下全阵的中心。只写临时计划，不改地图、表行和旧局。
+	 * 原点非法、硬障碍、禁行地表、军团或武将相互重叠都沿用严格拒绝，不能靠搬迁掩盖。
+	 */
+	static bool FitChangedRosters(FWSFScenarioPlan& Plan, const FWSFBattleSimulation& Sim, int32 FirstBlocked)
+	{
+		if (Sim.GetInitialOverlapCount() > 0)
+		{
+			return false;
+		}
+		const auto& Field = Sim.GetBattleField();
+		const auto& Obstacles = Sim.GetObstacleField();
+		const auto& Units = Sim.GetUnits();
+		TArray<int32, TInlineAllocator<4>> Pending;
+		for (int32 I = FirstBlocked; I < Units.NumUnits; ++I)
+		{
+			FWSFNavTerrainCostProfile Costs;
+			auto Body = Sim.GetMovementBody(I, Costs);
+			if (Obstacles.IsFree(Field, Units.Pos2D[I], Body))
+			{
+				continue;
+			}
+			const int32 Index = Units.SquadIndex[I];
+			if (!Plan.Deployments.IsValidIndex(Index) || !Plan.Deployments[Index].bRosterChanged
+				|| !Obstacles.IsFree(Field, Plan.Context.ParticipatingSquads[Index].DeployOffset2D, Body))
+			{
+				return false;
+			}
+			// 仅用来鉴别失败原因，最终落点仍须用原始通行能力复核。
+			Body.MaxClimbHeightDelta = -1.0f;
+			if (!Obstacles.IsFree(Field, Units.Pos2D[I], Body))
+			{
+				return false;
+			}
+			Pending.AddUnique(Index);
+		}
+
+		// 按实际偏移由近及远，等距以格坐标稳定裁决。半径四格共 48 个候选，编制规模不影响上限。
+		TArray<FIntPoint, TInlineAllocator<48>> Offsets;
+		constexpr int32 Limit = 4;
+		for (int32 Y = -Limit; Y <= Limit; ++Y)
+		{
+			for (int32 X = -Limit; X <= Limit; ++X)
+			{
+				const int32 D = X * X + Y * Y;
+				if (D > 0 && D <= Limit * Limit)
+				{
+					Offsets.Emplace(X, Y);
+				}
+			}
+		}
+		Offsets.Sort([](FIntPoint A, FIntPoint B)
+		{
+			return A.SizeSquared() != B.SizeSquared() ? A.SizeSquared() < B.SizeSquared()
+				: A.Y != B.Y ? A.Y < B.Y : A.X < B.X;
+		});
+
+		// 只在预检确实失败时建临时占位索引。每队复用同一批槽位和障碍，试探期间不重建战局。
+		FWSFSpatialHash2D Occupied;
+		Occupied.Initialize(Field.Origin2D, Field.CellSize * 2.0f, (Field.GridWidth + 1) / 2, (Field.GridHeight + 1) / 2);
+		auto Positions = Units.Pos2D;
+		for (const int32 Index : Pending)
+		{
+			Occupied.RebuildWithRadii(Positions, Units.Radius);
+			const auto& Members = Sim.GetSquads()[Index].MemberUnitIndices;
+			auto& Origin = Plan.Context.ParticipatingSquads[Index].DeployOffset2D;
+			FWSFNavTerrainCostProfile Costs;
+			const auto Body = Sim.GetMovementBody(Members[0], Costs);
+			auto WithoutSlope = Body;
+			WithoutSlope.MaxClimbHeightDelta = -1.0f;
+			const auto Fits = [&](FVector2f Delta)
+			{
+				if (!Obstacles.IsCorridorClear(Field, Origin, Origin + Delta, Body))
+				{
+					return false;
+				}
+				for (int32 Unit : Members)
+				{
+					const FVector2f Point = Positions[Unit] + Delta;
+					// 原槽本就压坡，平移扫掠只排除硬障碍。新中心到每个新槽都要按完整能力连通，
+					// 避免把边缘成员摆到悬崖另一侧。走廊检测包含终点的圆盘净空。
+					if (!Obstacles.IsCorridorClear(Field, Origin + Delta, Point, Body)
+						|| !Obstacles.IsCorridorClear(Field, Positions[Unit], Point, WithoutSlope))
+					{
+						return false;
+					}
+					bool bOverlap = false;
+					Occupied.ForEachOverlappingDisc(Point, Body.Radius, Positions, Units.Radius, Unit, [&](int32 Other)
+					{
+						bOverlap |= Units.SquadIndex[Other] != Index
+							&& FVector2f::DistSquared(Point, Positions[Other]) < FMath::Square(Body.Radius + Units.Radius[Other]);
+					});
+					if (bOverlap)
+					{
+						return false;
+					}
+				}
+				return true;
+			};
+			const FIntPoint* Cell = Offsets.FindByPredicate([&](FIntPoint Offset)
+			{
+				return Fits(FVector2f(Offset.X, Offset.Y) * Field.CellSize);
+			});
+			if (!Cell)
+			{
+				return false;
+			}
+			const FVector2f Delta = FVector2f(Cell->X, Cell->Y) * Field.CellSize;
+			Origin += Delta;
+			for (int32 Unit : Members)
+			{
+				Positions[Unit] += Delta;
+			}
+		}
+		return !Pending.IsEmpty();
 	}
 }
 
@@ -72,6 +191,12 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 	// 关卡的摆放坐标即部署契约，不能通过裁剪士兵位置来掩盖越界或重叠。
 	Context.bStrictDeployment = true;
 	Context.bUnlimitedCombat = Preset->bUnlimitedCombat;
+	Context.bDisableScatter = Settings.bDisableScatter;
+	if (Settings.TrajectoryOverride > EWSFProjectileTrajectory::ParabolicArc)
+	{
+		Error = TEXT("弹道类型无效");
+		return false;
+	}
 	Context.Environment = Preset->Environment;
 	Context.RuleConfigOverride = Preset->Rules;
 	Context.TerrainPalette = Preset->FieldAsset->Palette;
@@ -184,6 +309,21 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		auto Row = *Source;
 		if (Name == Primary)
 		{
+			// 只改部署副本中已有的远程方式。纯近战、未装备武器和能力授权保持不变。
+			if (Settings.TrajectoryOverride != EWSFProjectileTrajectory::None)
+			{
+				if (Row.TrajectoryType != EWSFProjectileTrajectory::None)
+				{
+					Row.TrajectoryType = Settings.TrajectoryOverride;
+				}
+				for (auto& Weapon : Row.AttackModes)
+				{
+					if (Weapon.Trajectory != EWSFProjectileTrajectory::None)
+					{
+						Weapon.Trajectory = Settings.TrajectoryOverride;
+					}
+				}
+			}
 			if (Settings.CollisionRadius > 0)
 			{
 				Row.CollisionRadius = Settings.CollisionRadius;
@@ -218,7 +358,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		const int32 Count = bPrimary && Settings.PrimarySquadSize > 0 ? Settings.PrimarySquadSize : Size ? *Size : Spawn->Count;
 		Context.ParticipatingSquads.Add({Id, Spawn->bRightSide ? Context.RightSideFactionId : Context.LeftSideFactionId,
 			Name, Count, FVector2f(Position), Facing, Spawn->Formation});
-		auto& Deployment = Plan.Deployments.Add_GetRef({Id, {}});
+		auto& Deployment = Plan.Deployments.Add_GetRef({Id, {}, Count != Spawn->Count || Name != Spawn->TroopRow});
 		if (!Spawn->InitialTarget.IsNone())
 		{
 			const auto* Point = Targets.Find(Spawn->InitialTarget);
@@ -313,7 +453,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 	return true;
 }
 
-bool FWSFScenarioPlan::Deploy(FWSFBattleSimulation& Sim, FString& Error)
+bool FWSFScenarioPlan::Deploy(FWSFBattleSimulation& Sim, FString& Error, int32* BlockedUnit)
 {
 	if (Sim.GetSquads().Num() != Deployments.Num())
 	{
@@ -350,6 +490,10 @@ bool FWSFScenarioPlan::Deploy(FWSFBattleSimulation& Sim, FString& Error)
 		const auto Body = Sim.GetMovementBody(I, Costs);
 		if (!Sim.GetObstacleField().IsFree(Field, Units.Pos2D[I], Body))
 		{
+			if (BlockedUnit)
+			{
+				*BlockedUnit = I;
+			}
 			Error = FString::Printf(TEXT("单位 %d 的初始位置与障碍或禁行地形冲突"), I);
 			return false;
 		}
@@ -379,15 +523,30 @@ bool FWSFScenarioPlan::Deploy(FWSFBattleSimulation& Sim, FString& Error)
 	return Sim.RefreshDeploymentMarches();
 }
 
-bool FWSFScenarioPlan::Preview(const UWSFBattleScenarioAsset& Preset, FString& Error)
+bool FWSFScenarioPlan::Preview(const UWSFBattleScenarioAsset& Preset, FString& Error, bool bFitRoster)
 {
 	FWSFBattleSimulation Simulation;
-	if (!Simulation.InitializeBattle(Context, Preset.FieldAsset->Field, Troops, Heroes, Preset.ReactionMatrix))
+	const auto Check = [&](int32* BlockedUnit)
 	{
-		Error = TEXT("战局初始化失败，请检查阵营、编制和武将配置");
+		if (!Simulation.InitializeBattle(Context, Preset.FieldAsset->Field, Troops, Heroes, Preset.ReactionMatrix))
+		{
+			Error = TEXT("战局初始化失败，请检查阵营、编制和武将配置");
+			return false;
+		}
+		return Deploy(Simulation, Error, BlockedUnit);
+	};
+	int32 Blocked = INDEX_NONE;
+	if (Check(&Blocked))
+	{
+		return true;
+	}
+	if (!bFitRoster || Blocked == INDEX_NONE || !WSFScenarioPlan::FitChangedRosters(*this, Simulation, Blocked))
+	{
 		return false;
 	}
-	return Deploy(Simulation, Error);
+	// 全部军团确认新阵心后，只再跑一次完整预检。武将、重叠、领袖和初始行军仍按正式部署裁决。
+	Error.Reset();
+	return Check(nullptr);
 }
 
 bool AWSFBattleScenario::ValidateScenario(FString& OutError) const
