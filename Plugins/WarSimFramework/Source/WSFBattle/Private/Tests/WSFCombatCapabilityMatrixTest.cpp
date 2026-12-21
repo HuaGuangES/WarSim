@@ -370,6 +370,120 @@ namespace WSFCombatCapabilityMatrix
 		return true;
 	}
 
+	/** 初筛和出手使用不同的时点。准备期中已经有稳定覆盖，直到完成整段准备才允许离弦。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FShotReadout, "WarSim.M2.Battle.Tactics.Matrix.ShotReadout", Flags)
+
+	bool FShotReadout::RunTest(const FString&)
+	{
+		FTrial Trial;
+		auto Shot = MakeShot();
+		Shot.PrepareFrames = 9;
+		Trial.Add(Trial.Shooter, TEXT("Battery"), MakeRow({Shot}, true), {-550, 0});
+		Trial.Add(Trial.Target, TEXT("Marker"), MakeRow({}), {550, 0});
+		if (!Trial.Start(*this)) { return false; }
+		auto& Sim = Trial.Sim;
+		Sim.ObserveCombat(0);
+		int32 Overlap = 0;
+		for (int32 Step = 1; Step <= 60; ++Step)
+		{
+			FWSFTacticalStatus Unit;
+			FWSFTacticStatus Team;
+			if (!Trial.Sample(*this, Unit) || !Sim.GetSquadTactic(Trial.Shooter, Team)) { return false; }
+			const auto Check = Sim.GetCombatTrace().Check;
+			if (Check == FWSFCombatTrace::ECheck::Preparing)
+			{
+				if (!TestTrue(TEXT("准备中实际攻击计数仍为零"), Unit.PreparingFrames > 0 && !Unit.AttacksExecuted))
+				{
+					return false;
+				}
+				Overlap += Team.Facts.Shooters == 1 && Team.Facts.Situation.Coverage == 1;
+			}
+			if (Check == FWSFCombatTrace::ECheck::Released)
+			{
+				AddInfo(FString::Printf(TEXT("战术读数 | 准备与初筛重叠 %d 首发 %d"), Overlap, Step));
+				return TestTrue(TEXT("实际出手读数与攻击执行同步"), Overlap > 0 && Unit.AttacksExecuted == 1
+					&& Unit.ExecutedAttack == EAttack::Ranged);
+			}
+		}
+		AddError(TEXT("无遮挡且准备完成后没有实际出手"));
+		return false;
+	}
+
+	/** 不改变压制方的授权或生命。先在侧翼近战压力下守位，再用两条真实军令撤离。
+	 *  阵外有正面远靶。退路被堵时必须保持禁射，打开通路后按当前武器的驻定和准备规则恢复。
+	 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPressureRelease, "WarSim.M2.Battle.Tactics.Matrix.PressureRelease", Flags)
+
+	bool FPressureRelease::RunTest(const FString&)
+	{
+		for (int32 Variant = 0; Variant < 3; ++Variant)
+		{
+			FTrial Trial;
+			auto Shot = MakeShot();
+			Shot.bStationary = Variant == 1;
+			Shot.bNeedsFiringSpace = true;
+			Shot.Trajectory = Variant == 0 ? EWSFProjectileTrajectory::ParabolicArc : EWSFProjectileTrajectory::DirectFlat;
+			auto Row = MakeRow({Shot}, true);
+			Row.Capabilities.AddTag(WSFTags::Capability::MovingFire);
+			FWSFAttackMode Strike;
+			Strike.Range = 130;
+			Strike.Damage = 0;
+			Trial.Add(Trial.Shooter, TEXT("Observer"), Row, {0, 0}, 1, Variant == 0 ? 0 : 75);
+			Trial.Add(Trial.Target, TEXT("Receiver"), MakeRow({}), {1000, 0});
+			Trial.Add(Trial.Threat, TEXT("Pin"), MakeRow({Strike}), {0, -160}, 1, 90);
+			if (!Trial.Start(*this)) { return false; }
+			auto& Sim = Trial.Sim;
+			if (Variant == 2 && !TestTrue(TEXT("撤销移动射击授权"), Sim.ChangeCapability(
+				Trial.Shooter, 0, WSFTags::Capability::MovingFire, EChange::Disable))) { return false; }
+
+			// 横贯场地的移动屏位于身后，不能替射手隔开身边的威胁。
+			auto& Field = Sim.GetObstacleFieldMutable();
+			const auto Barrier = Field.AddObstacle(Trial.Field, FWSFObstacleShape25D::MakeGroundRelativeBox(
+				Trial.Field, {-100, 0}, {10, 1250}, 0, 0, 300, WSFToObstacleMask(EWSFObstacleCollisionLayer::Movement)));
+			FWSFTacticalStatus Unit;
+			if (!TestTrue(TEXT("封锁退路"), Barrier.IsValid())) { return false; }
+			if (!Trial.Sample(*this, Unit) || !TestTrue(TEXT("军令前侧翼确实受压"), Unit.bUnderMeleePressure)) { return false; }
+			// 目标合法时可先接令再等待通道，是否穿墙必须以实际位置判断。
+			Sim.RequestSquadMarch(Trial.Shooter, {-450, 0});
+			for (int32 Step = 0; Step < 30; ++Step)
+			{
+				if (!Trial.Sample(*this, Unit) || !TestTrue(TEXT("屏障有效时留在原侧"),
+					Sim.GetUnits().Pos2D[0].X >= -51)) { return false; }
+			}
+			if (!TestTrue(TEXT("侧面仍受压时不能向远靶发射或预备"), !Unit.AttacksExecuted && !Unit.PreparingFrames
+				&& FVector2f::Distance(Sim.GetUnits().Pos2D[0], Sim.GetUnits().Pos2D[2]) <= 210)) { return false; }
+			if (!TestTrue(TEXT("解除封锁后接受撤离命令"), Field.RemoveObstacle(Trial.Field, Barrier)
+				&& Sim.RequestSquadMarch(Trial.Shooter, {-450, 0}))) { return false; }
+			int32 First = 0, Mobile = 0, Still = 0, Clear = 0;
+			const auto& Units = Sim.GetUnits();
+			for (int32 Step = 1; Step <= 140; ++Step)
+			{
+				if (Step == 12 && !TestTrue(TEXT("行进中可重新指定侧后方落点"),
+					Sim.RequestSquadMarch(Trial.Shooter, {-650, 200}))) { return false; }
+				if (!Trial.Sample(*this, Unit)) { return false; }
+				// 行军暂停战术采样。以本例近战净距 130 加双方半径各 40 验证实际脱压。
+				const bool bClear = FVector2f::Distance(Units.Pos2D[0], Units.Pos2D[2]) > 210;
+				if (!Clear && bClear) { Clear = Step; }
+				if (Unit.ExecutedAttack != EAttack::Ranged) { continue; }
+				if (!First) { First = Step; }
+				// 撤离后原近战威胁也可能成为合法射击目标，允许自主转火。
+				const int32 Victim = Unit.ExecutedTarget;
+				const float Range = Victim == 1 || Victim == 2
+					? FVector2f::Distance(Units.Pos2D[0], Units.Pos2D[Victim]) : -1;
+				if (!TestTrue(FString::Printf(TEXT("组 %d 步 %d 实射目标 %d 距 %.1f 脱压 %d 准备 %d"),
+					Variant, Step, Victim, Range, int32(bClear), Unit.PreparingFrames), Range >= Shot.MinimumRange
+					&& Range <= Shot.Range && bClear && Unit.PreparingFrames == 0)) { return false; }
+				if (Units.Vel2D[0].SizeSquared() > 400) { ++Mobile; } else { ++Still; }
+			}
+			const FString Result = FString::Printf(TEXT("脱压 | 组 %d | 脱压 %d 恢复 %d 移动 %d 驻定 %d"),
+				Variant, Clear, First, Mobile, Still);
+			AddInfo(Result);
+			TestTrue(Result, Clear > 0 && First >= Clear && Still > 0 && (Mobile > 0) == (Variant == 0)
+				&& !Unit.bMarchOrdered && FVector2f::Distance(Units.Pos2D[0], {-650, 200}) < 60);
+		}
+		return true;
+	}
+
 	/** 投射下限为中心距 300，近战上限为净距 300，两个半径均为 40。两种方式在 300～380 内同时可用。
 	 *  目标只靠真实行军往返。已有手段仍可用时保持，离开重叠带后切换；每次换装均保留原攻击间隔。 */
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FModeOverlap, "WarSim.M2.Battle.Tactics.Matrix.ModeOverlap", Flags)
@@ -664,6 +778,9 @@ namespace WSFCombatCapabilityMatrix
 				&& Sight.Distance == 500 && Sight.Distance > Sight.EngagementDistance
 				&& Sight.EngagementDistance == 400 && Sight.DetectionDistance == 900);
 			if (!Observe(Trial, State, 24)) { return false; }
+			TestTrue(TEXT("接战圈外两名目击者不等于已派靶"), Sight.Observers == 2 && !State.Facts.Targets);
+			AddInfo(FString::Printf(TEXT("战术读数 | 圈外 目击 %d 有目标 %d 初筛 %d"),
+				Sight.Observers, State.Facts.Targets, State.Facts.Shooters));
 			for (int32 I = 0; I < 3; ++I)
 			{
 				FWSFTacticalStatus Unit;
@@ -974,7 +1091,7 @@ namespace WSFCombatCapabilityMatrix
 		const auto& Units = Sim.GetUnits();
 		const float Left = Units.Pos2D[0].Y;
 		float Drift = 0;
-		bool bTwoDirections = false, bLine = false;
+		bool bTwoDirections = false, bLine = false, bOpportunity = false;
 		FWSFTacticStatus State;
 		for (int32 Tick = 0; Tick < 120; ++Tick)
 		{
@@ -983,6 +1100,7 @@ namespace WSFCombatCapabilityMatrix
 			const auto& Sight = State.Facts.Situation;
 			bTwoDirections |= Sight.EnemySquad == 1 && Sight.Observers == 2 && Sight.Left == 1;
 			bLine |= Sight.EnemySquad == 1 && Sight.Action == EWSFSquadAction::Engage && Sight.Coverage == 3;
+			bOpportunity |= State.Facts.Shooters > 0;
 			for (int32 I = 0; I < 3; ++I)
 			{
 				FWSFTacticalStatus Unit;
@@ -995,6 +1113,8 @@ namespace WSFCombatCapabilityMatrix
 				Drift = FMath::Max(Drift, Left - Units.Pos2D[I].Y);
 			}
 		}
+		TestTrue(TEXT("通过射击初筛也不能越过只接近的阶段许可"), bOpportunity);
+		AddInfo(FString::Printf(TEXT("战术读数 | 只接近 初筛 %d 实射 0"), State.Facts.Shooters));
 		const FString Result = FString::Printf(TEXT("正面接战 | 两向报告 %d | 形成射击线 %d | 阵心前进 %.1f | 左翼外移 %.1f"),
 			int32(bTwoDirections), int32(bLine), Sim.GetSquads()[0].AnchorPos2D.X, Drift);
 		AddInfo(Result);

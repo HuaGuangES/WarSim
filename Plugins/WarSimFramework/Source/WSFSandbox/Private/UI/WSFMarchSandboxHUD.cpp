@@ -509,7 +509,8 @@ void AWSFMarchSandboxHUD::DrawBallistics(const WSFMarchSandbox::FReadout& Lab)
 	{
 		Row(151, TEXT("没有在场的敌方成员"), Muted);
 	}
-	Row(225, Reason, Jade);
+	// 左侧来自军团最近一次采样，右侧始终显示当前成员本步的正式检查结果。
+	Row(225, bSetup ? Reason : FString::Printf(TEXT("单兵 · %s"), *Reason), Jade);
 	DrawRect(Tile, Left + 14 * U, 245 * U, 298 * U, 110 * U);
 	if (Shot.Launch < 0)
 	{
@@ -567,7 +568,7 @@ void AWSFMarchSandboxHUD::DrawBallistics(const WSFMarchSandbox::FReadout& Lab)
 		}
 	}
 	Row(518, FString::Printf(TEXT("种子 %d   ·   F4 切换队伍详情"), Lab.Scenario.GetActivePreset()->RandomSeed), Muted, 15);
-	Row(544, TEXT("轨迹保留至下次出手或切换观察对象"), Muted, 14);
+	Row(544, bSetup ? TEXT("布阵按 Shift+M 重开主队单人定位") : TEXT("射击初筛未计阶段许可和攻击准备"), Muted, 14);
 }
 
 void AWSFMarchSandboxHUD::DrawInspector(const WSFMarchSandbox::FReadout& Lab)
@@ -725,7 +726,7 @@ void AWSFMarchSandboxHUD::DrawSquadSelection(const WSFMarchSandbox::FReadout& La
 				Decision.SampleFrame - Decision.StageFrame);
 		Label(Head, 30 * U, 139 * U, 16 * U, Gold, false, StrategyWidth - 24 * U);
 		const FString Body = Facts.Alive > 0
-			? FString::Printf(TEXT("发现 %d    接敌 %d    受冲锋 %d    支援 %d    归槽 %d/%d    就绪 %d"),
+			? FString::Printf(TEXT("有目标 %d    接敌 %d    受冲锋 %d    支援 %d    归槽 %d/%d    就绪 %d"),
 				Facts.Targets, Facts.Contacts, Facts.Incoming, Decision.SupportCount, Facts.Formed, Facts.Alive, Facts.Ready)
 			: FString(TEXT("暂无本队采样"));
 		Label(Body, 30 * U, 163 * U, 15 * U, Paper, false, StrategyWidth - 24 * U);
@@ -774,13 +775,14 @@ void AWSFMarchSandboxHUD::DrawSquadSelection(const WSFMarchSandbox::FReadout& La
 					}
 				}
 			}
-			Row(134, FString::Printf(TEXT("%s    %s    本队确认 %d 人    采样帧 %lld"),
+			Row(134, FString::Printf(TEXT("%s    %s    目击主敌 %d 人    采样帧 %lld"),
 				SquadActionName(Sight.Action), *Enemy, Sight.Observers, Decision.SampleFrame), Sky);
 			Row(151, FString::Printf(TEXT("报告人数  前%d  左%d  右%d  后%d    感知 %.1f m    接战 %.1f m"),
 				Sight.Front, Sight.Left, Sight.Right, Sight.Rear, Sight.DetectionDistance * 0.01f, Sight.EngagementDistance * 0.01f), Paper);
 			const FString Band = Sight.FarDistance > 0
 				? FString::Printf(TEXT("%.1f–%.1f m"), Sight.NearDistance * 0.01f, Sight.FarDistance * 0.01f) : FString(TEXT("—"));
-			Row(168, FString::Printf(TEXT("理想间距 %s    射程覆盖 %d/%d    即时可射 %d"),
+			// 初筛只统计采样时的射界、冷却与移动条件等。不能等同于本步有攻击意图或已经完成准备。
+			Row(168, FString::Printf(TEXT("理想间距 %s    射程覆盖 %d/%d    射击初筛 %d"),
 				*Band, Sight.Coverage, Sight.Available, Facts.Shooters), Jade);
 		}
 	}
@@ -1096,7 +1098,8 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 		const TCHAR* Motion = !bCanAdjust ? TEXT("R 重新布阵")
 			: Player->IsFixedCombat() ? TEXT("定位禁止移动，R 重置后按 M 切换")
 			: Player->FixedDeployment() ? TEXT("右键布阵，开战后禁止移动") : TEXT("右键移动或拖出朝向");
-		Hint = FString::Printf(TEXT("%s   Y 换边   %s   数字键切换障碍   改弹道、散布会重开"), Player->IsOpponent() ? TEXT("对手") : TEXT("我方"), Motion);
+		Hint = FString::Printf(TEXT("%s   Y 换边   %s   数字键切换障碍   %s"), Player->IsOpponent() ? TEXT("对手") : TEXT("我方"), Motion,
+			bDeployment ? TEXT("Shift+M 重开主队单人定位") : TEXT("改弹道、散布会重开"));
 	}
 	Label(TEXT("WASD 平移    ·    ") + Hint, 24 * U, Top + 21 * U, 15 * U, Muted, false, W - 270 * U);
 	Label(Player->HasMultipleSquads() ? TEXT("Shift+R 恢复初始剧本") : TEXT("调人数保留战局，换兵种重开"), W - 226 * U, Top + 21 * U, 15 * U, Muted);

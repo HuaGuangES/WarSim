@@ -94,10 +94,19 @@ namespace WSFMarchTests
 				{
 					return true;
 				}
+				Test.TestEqual(TEXT("默认自由交战采用完整横排"), Sim.GetSquads()[0].AliveCount, 9);
 				Capture(TEXT("L03_Initial.png"));
+				Player->InputKey(FInputKeyEventArgs(nullptr, FInputDeviceId::CreateFromInternalId(0),
+					EKeys::LeftShift, IE_Pressed, FPlatformTime::Cycles64()));
+				break;
+			case 14:
+				if (!Command(EAction::Motion)) { return true; }
+				Player->InputKey(FInputKeyEventArgs(nullptr, FInputDeviceId::CreateFromInternalId(0),
+					EKeys::LeftShift, IE_Released, FPlatformTime::Cycles64()));
+				Test.TestEqual(TEXT("Shift+M 直接进入单人对照"), Sim.GetSquads()[0].AliveCount, 1);
 				break;
 			case 16:
-				if (!Command(EAction::Motion) || !Click(TEXT("Quick0"))
+				if (!Click(TEXT("Quick0"))
 					|| !Test.TestTrue(TEXT("选择定位交战，只升起矮墙，布阵继续暂停"), Player->FixedDeployment() && LowWallOnly() && Clean()))
 				{
 					return true;
@@ -180,6 +189,10 @@ namespace WSFMarchTests
 				{
 					Scene->StepOnce();
 				}
+				FWSFTacticStatus State;
+				Test.TestTrue(TEXT("烟中军团失去目击、派靶和覆盖"),
+					Sim.GetSquadTactic(Scene->GetPrimarySquad(), State) && State.Facts.Alive == 1
+					&& !State.Facts.Targets && !State.Facts.Situation.Observers && !State.Facts.Situation.Coverage);
 				Test.TestTrue(TEXT("烟中不开火，不伪造锁定或命中"), Trace.Launch < 0 && Sim.GetProjectiles().IsEmpty()
 					&& Sim.GetUnits().LastTargetUnitIndex[0] == INDEX_NONE);
 				break;
@@ -188,22 +201,28 @@ namespace WSFMarchTests
 				Capture(TEXT("L03_Smoke.png"));
 				break;
 			case 68:
+			{
+				FWSFTacticStatus State;
 				for (int32 Step = 0; Step < 180 && Sim.GetCombatTrace().End < 0; ++Step)
 				{
 					Scene->StepOnce();
 				}
+				Test.TestTrue(TEXT("烟消后恢复目击、派靶和射程覆盖"),
+					Sim.GetSquadTactic(Scene->GetPrimarySquad(), State) && State.Facts.Targets == 1
+					&& State.Facts.Situation.Observers == 1 && State.Facts.Situation.Coverage == 1);
 				Test.TestTrue(TEXT("浓烟消散后重获目标并越过矮墙"), Sim.HasUnitSight(0, 1)
 					&& Sim.GetCombatTrace().Launch > 30 && Sim.GetCombatTrace().Damage > 0);
 				Session = Battle->GetSessionRevision();
 				Player->InputKey(FInputKeyEventArgs(nullptr, FInputDeviceId::CreateFromInternalId(0),
 					EKeys::LeftShift, IE_Pressed, FPlatformTime::Cycles64()));
 				break;
+			}
 			case 71:
 				Command(EAction::Reset);
 				Player->InputKey(FInputKeyEventArgs(nullptr, FInputDeviceId::CreateFromInternalId(0),
 					EKeys::LeftShift, IE_Released, FPlatformTime::Cycles64()));
 				Test.TestTrue(TEXT("Shift+R 恢复最初的自由交战、平射和空靶道"),
-					Session != Battle->GetSessionRevision() && Clean() && !Player->FixedDeployment()
+					Session != Battle->GetSessionRevision() && Clean() && !Player->FixedDeployment() && Sim.GetSquads()[0].AliveCount == 9
 					&& Scene->Options.TrajectoryOverride == EWSFProjectileTrajectory::DirectFlat
 					&& !Scene->GetGates().ContainsByPredicate([](const auto& Gate) { return Gate.bClosed; }));
 				return true;

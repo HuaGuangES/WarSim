@@ -7,7 +7,7 @@ from layouts import Board, tint
 
 
 def combat():
-    """平地靶道两端各一人，北侧可登射台，南侧留出近战朝向对照区。"""
+    """平地靶道左侧一排九人，右侧一人，北侧可登射台，南侧留出近战朝向对照区。"""
     seed = 103
     b = Board("03_Combat", 51, 33, 64, 48, -90, seed, lawn=False)
 
@@ -48,7 +48,7 @@ def combat():
             "groups": [{"leaderSquad": 1, "leaderMember": 0, "squads": [{"number": 1, "formation": 0}]},
                        {"leaderSquad": 0, "leaderMember": 0, "squads": [{"number": 2, "formation": 0}]}],
         },
-        "squads": [{"number": 1, "rightSide": False, "troop": "Archer", "count": 1,
+        "squads": [{"number": 1, "rightSide": False, "troop": "Archer", "count": 9,
                     "spacing": 210, "x": -700, "y": 0, "yaw": 0},
                    {"number": 2, "rightSide": True, "troop": "WoodenDummy", "count": 1,
                     "spacing": 210, "x": 700, "y": 0, "yaw": 180}],

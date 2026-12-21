@@ -99,6 +99,7 @@ namespace WSFMarchTests::CombatInspection
 		const auto Restart = [&](EShot Shot)
 		{
 			auto Settings = Initial;
+			Settings.PrimarySquadSize = 1;
 			Settings.TrajectoryOverride = Shot;
 			const auto Old = Scene.GetPrimarySquad();
 			return Scene.RestartScenario(Settings) && Scene.GetPrimarySquad() != Old && Battle.IsBattlePaused()

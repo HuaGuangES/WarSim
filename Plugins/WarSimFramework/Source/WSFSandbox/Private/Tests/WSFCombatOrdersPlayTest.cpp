@@ -58,7 +58,12 @@ namespace WSFMarchTests
 				return true;
 			}
 
-			const auto Initial = Entry->Options;
+			const auto Original = Entry->Options;
+			auto Initial = Original;
+			// 旧输入从单人开始加员。显式还原起始编制，另以原地图直接开战验证当前默认体验。
+			Initial.PrimarySquadSize = 1;
+			if (!Test.TestTrue(TEXT("按历史编制进入"), Entry->RestartScenario(Initial))) { return true; }
+			Player->SelectSquad(Entry->GetPrimarySquad(), false);
 			auto& Battle = *Entry->GetBattle();
 			const auto& Sim = Battle.GetSimulation();
 			const auto Choose = [&](FName Name)
@@ -174,6 +179,37 @@ namespace WSFMarchTests
 			Test.TestEqual(TEXT("四次 18 人切换成功"), Changed, 4);
 			Test.TestTrue(TEXT("两种规模均能原编制重开"), bReset18 && bReset11);
 			Test.TestEqual(TEXT("五段接令后都有主动位移"), MovingSegments, 5);
+			// 先还原原日志中单人战斗的两次命令。另删最后一令并保留同一开局，
+			// 默认不开令和小队不开令用来区分受压封锁、军令打断及同伴创造的攻击机会。
+			const FInput Solo[] = {
+				{0,-100,-100}, {17,300,-600}, {34,200,400}, {52,-600,500}, {72,600,600}, {89,800,900},
+				{111,-1000,200}, {127,-1700,400}, {166,-1600,-900}, {189,-200,-500}, {204,200,-100},
+				{233,EAction::Combat}, {233,100,400}, {393,-1200,-100}
+			};
+			const FInput Wait[] = {{0,EAction::Combat}};
+			const FInput Smoke[] = {
+				{0,-400,200}, {44,-900,-200}, {61,-800,0,79.748,6.677}, {254,-700,0},
+				{301,EAction::Combat}, {301,-100,0}, {1901,EAction::Smoke}
+			};
+			const auto Start = [&](int32 Count)
+			{
+				auto Setup = Initial;
+				Setup.PrimarySquadSize = Count;
+				if (!Test.TestTrue(TEXT("按对照人数重新装配"), Entry->RestartScenario(Setup))) { return false; }
+				Player->SelectSquad(Entry->GetPrimarySquad(), false);
+				return true;
+			};
+			if (!Start(1) || !Replay(*Player, *Entry, 6, Solo, 1, 12500)
+				|| !Start(1) || !Replay(*Player, *Entry, 8, MakeArrayView(Solo, UE_ARRAY_COUNT(Solo) - 1), 1, 12500)
+				|| !Start(1) || !Replay(*Player, *Entry, 9, Wait, 1, 12500)
+				|| !Entry->RestartScenario(Original) || !Replay(*Player, *Entry, 10, Wait, 9, 5400)
+				|| !Start(1) || !Choose(TEXT("Infantry")) || !Choose(TEXT("Archer")))
+			{
+				Test.AddError(TEXT("受压对照未完成"));
+				return true;
+			}
+			for (int32 I = 1; I < 9; ++I) { Player->ExecuteAction(EAction::MoreMembers); }
+			if (!Replay(*Player, *Entry, 7, Smoke, 9, 2110)) { Test.AddError(TEXT("烟幕复演未完成")); }
 			return true;
 		}
 
@@ -182,7 +218,7 @@ namespace WSFMarchTests
 			TConstArrayView<FInput> Inputs, int32 Size, int32 End)
 		{
 			auto& Battle = *Entry.GetBattle();
-			const auto& Sim = Battle.GetSimulation();
+			auto& Sim = Battle.GetSimulation();
 			const auto& Units = Sim.GetUnits();
 			const auto Tick = [&]() { return Battle.GetStepAccumulator().CurrentTickIndex; };
 			if (!Test.TestTrue(TEXT("每段从同一初始时刻开始"), Tick() == 0 && Sim.GetSquads().Num() == 2
@@ -194,6 +230,15 @@ namespace WSFMarchTests
 			const float Health = Units.Health[Target];
 			TArray<FVector2f> Start;
 			int32 Open = INDEX_NONE, Orders = 0, Accepted = 0, Active = 0, Attacks = 0;
+			// 只在离屏复演采集。射击检查是实际战斗路径的首个拒绝原因，压力与其重叠。
+			// 单人额外检查“已驻定、未受压、无冷却且看得见”的连续窗口，供定位错失机会。
+			const bool bAudit = Segment > 5;
+			if (bAudit) { Sim.ObserveCombat(Sim.GetSquads()[0].MemberUnitIndices[0]); }
+			int32 First = 0, Last = 0, Gap = 0, Pressed = 0, Withdraw = 0, Lost = 0, Window = 0, Longest = 0;
+			int32 WindowEnd = 0, PressureStart = 0, FirstWithdraw = 0, LastOrder = 0;
+			int32 OrdersOff = 0, Stationary = 0, Space = 0, Turning = 0, Preparing = 0;
+			TArray<int32> Shots;
+			Shots.Init(0, Size);
 			float Peak = 0;
 			const auto Report = [&]()
 			{
@@ -207,7 +252,7 @@ namespace WSFMarchTests
 				{
 					// 新规则可能在最后一条输入之后、原操作重开之前已经全灭结算。记录真实结束帧，
 					// 不空跑剩余时间，也不允许借此跳过尚未复演的军令。
-					if (To == End && Sim.GetPhase() == EWSFBattlePhase::Settlement && !Units.bAlive[Target])
+					if (To == End && Sim.GetPhase() == EWSFBattlePhase::Settlement && (bAudit || !Units.bAlive[Target]))
 					{
 						return true;
 					}
@@ -217,6 +262,7 @@ namespace WSFMarchTests
 						Test.AddError(FString::Printf(TEXT("靶场复演段 %d 无法推进第 %lld 帧，%s"), Segment, Before, *Entry.LastMessage));
 						return false;
 					}
+					if (bAudit && To == End && Sim.GetPhase() == EWSFBattlePhase::Settlement) { return true; }
 					if (Open == INDEX_NONE)
 					{
 						continue;
@@ -231,8 +277,40 @@ namespace WSFMarchTests
 							return false;
 						}
 						Active += Status.bMarchOrdered && Status.bMoving && Status.ExecutedMove != EWSFBehaviorMove::Hold;
-						Attacks += Status.ExecutedAttack == EWSFBehaviorAttack::Melee || Status.ExecutedAttack == EWSFBehaviorAttack::Ranged;
 						const int32 Unit = Sim.GetSquads()[0].MemberUnitIndices[I];
+						if (Status.ExecutedAttack == EWSFBehaviorAttack::Melee
+							|| Status.ExecutedAttack == EWSFBehaviorAttack::Ranged)
+						{
+							++Shots[I];
+							++Attacks;
+							if (!First) { First = int32(Tick()); }
+							Gap = FMath::Max(Gap, int32(Tick()) - (Last ? Last : Open));
+							Last = int32(Tick());
+						}
+						if (bAudit && Size == 1)
+						{
+							using ECheck = FWSFCombatTrace::ECheck;
+							const auto Check = Sim.GetCombatTrace().Check;
+							Pressed += Status.bUnderMeleePressure;
+							Withdraw += Status.ExecutedMove == EWSFBehaviorMove::Withdraw;
+							OrdersOff += Check == ECheck::Orders;
+							Stationary += Check == ECheck::Stationary;
+							Space += Check == ECheck::Space;
+							Turning += Check == ECheck::Turning;
+							Preparing += Check == ECheck::Preparing;
+							const bool bSight = Sim.HasUnitSight(Unit, Target);
+							Lost += !bSight;
+							const float D = FVector2f::Distance(Units.Pos2D[Unit], Units.Pos2D[Target]);
+							const bool bCandidate = !Status.bMarchOrdered && !Status.bUnderMeleePressure && !Status.bStaggered
+								&& !Status.bRouting && Status.AttackCooldown <= 0 && bSight && Units.Vel2D[Unit].SizeSquared() <= 400
+								&& D >= Sim.GetMinimumRange(Unit) && D <= Sim.GetAttackRangeAgainst(Unit, Target)
+								&& Check != ECheck::Released;
+							Window = bCandidate ? Window + 1 : 0;
+							if (Window > Longest) { Longest = Window; WindowEnd = int32(Tick()); }
+							if (!PressureStart && Status.bUnderMeleePressure) { PressureStart = int32(Tick()); }
+							if (!FirstWithdraw && Status.ExecutedMove == EWSFBehaviorMove::Withdraw) { FirstWithdraw = int32(Tick()); }
+							if (Status.bMarchOrdered) { LastOrder = int32(Tick()); }
+						}
 						Peak = FMath::Max(Peak, FVector2f::Distance(Start[Unit], Units.Pos2D[Unit]));
 					}
 				}
@@ -244,6 +322,7 @@ namespace WSFMarchTests
 				{
 					return false;
 				}
+				if (Segment == 7 && Input.Frame == 1901) { Report(); }
 				if (Input.Action.IsSet())
 				{
 					Player.ExecuteAction(Input.Action.GetValue(), Input.Index);
@@ -260,6 +339,9 @@ namespace WSFMarchTests
 					continue;
 				}
 
+				const auto OldRevision = Entry.Revision;
+				const bool bPaused = Battle.IsBattlePaused();
+				const auto Progress = Entry.GetMarchProgress(Entry.GetPrimarySquad());
 				bool bAccepted = false;
 				if (!Input.Facing.IsZero())
 				{
@@ -293,6 +375,22 @@ namespace WSFMarchTests
 						return false;
 					}
 				}
+				// 同一批 18 人换为大半径单位后，有两次布阵和两次战中落点实际放不下。
+				// 每条原输入分别核对，避免一次误收与一次误拒在总数中抵消。
+				const bool bNoRoom = Segment == 4 && (Input.Frame == 0 || Input.Frame == 559
+					|| Input.Frame == 591 || Input.Frame == 621);
+				if (!Test.TestTrue(FString::Printf(TEXT("段 %d 第 %d 帧受理符合原落点净空"),
+					Segment, Input.Frame), bAccepted != bNoRoom)) { return false; }
+				if (bNoRoom)
+				{
+					const auto Now = Entry.GetMarchProgress(Entry.GetPrimarySquad());
+					if (!Test.TestTrue(TEXT("拒绝原因可见且原军令、时钟状态保持"),
+						Player.GetFeedback().Contains(TEXT("无法容纳全队")) && bPaused == Battle.IsBattlePaused()
+						&& Entry.Revision == OldRevision && Now.Goal.Equals(Progress.Goal) && Now.Status == Progress.Status))
+					{
+						return false;
+					}
+				}
 				if (Open != INDEX_NONE)
 				{
 					++Orders;
@@ -308,6 +406,39 @@ namespace WSFMarchTests
 				return false;
 			}
 			Report();
+			int32 Participants = 0;
+			for (int32 Count : Shots) { Participants += Count > 0; }
+			Gap = FMath::Max(Gap, int32(Tick()) - (Last ? Last : Open));
+			Test.AddInfo(FString::Printf(TEXT("交战审计 | 段 %d | 首末 %d/%d | 最长未出手间隔 %d | 参与 %d/%d"),
+				Segment, First, Last, Gap, Participants, Size));
+			if (bAudit && Size == 1)
+			{
+				Test.AddInfo(FString::Printf(TEXT("单人审计 | 段 %d | 末次奉令 %d 初压 %d 初撤 %d | 受压 %d 后撤 %d 失视 %d | 无意图 %d 需驻定 %d 空间 %d 转身 %d 准备 %d | 最长静止候选 %d 至 %d"),
+					Segment, LastOrder, PressureStart, FirstWithdraw, Pressed, Withdraw, Lost, OrdersOff, Stationary, Space,
+					Turning, Preparing, Longest ? WindowEnd - Longest + 1 : 0, WindowEnd));
+			}
+			if (bAudit)
+			{
+				if (Segment == 7)
+				{
+					Test.TestTrue(TEXT("烟幕交战仍有队员恢复出手"), Last > 1991 && Participants == Size);
+				}
+				else if (Segment == 10)
+				{
+					Test.TestTrue(TEXT("自由开战小队均有实际贡献，无持续空转并正常结束"),
+						Participants == Size && Gap <= 300 && !Units.bAlive[Target]
+						&& Sim.GetPhase() == EWSFBattlePhase::Settlement);
+				}
+				else if (Size == 1)
+				{
+					Test.TestTrue(TEXT("跟踪单人压力直到结算"), Pressed > 0 && Sim.GetPhase() == EWSFBattlePhase::Settlement);
+				}
+				return true;
+			}
+			// 单靶近战受接触位置限制，按各段实测下界检出大面积掉队，保留接敌次序变化。
+			constexpr int32 MinimumContributors[] = {0, 12, 3, 8, 8, 3};
+			Test.TestTrue(FString::Printf(TEXT("段 %d 到达后多人真实出手且造成伤害"), Segment),
+				Participants >= MinimumContributors[Segment] && Units.Health[Target] < Health);
 			MovingSegments += !Player.FixedDeployment() && Active > 0 && Peak > 100.0f;
 			if (Segment == 5)
 			{

@@ -569,6 +569,21 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 				LocalFeedback = TEXT("重置后可选择交战位移");
 				return;
 			}
+			// 单人对照从初始剧本重开。保持原有 M 的纯模式切换，避免改人数时悄悄覆盖玩家布阵。
+			if (IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift))
+			{
+				Command = TEXT("重开主队单人定位");
+				auto Single = InitialOptions;
+				Single.PrimarySquadSize = 1;
+				bAccepted = Entry->RestartScenario(Single);
+				if (bAccepted)
+				{
+					ResetView();
+					bFixedDeployment = true;
+					LocalFeedback = TEXT("主队单人定位 · M 切自由交战 · Shift+R 恢复初始剧本");
+				}
+				return;
+			}
 			bFixedDeployment = !bFixedDeployment;
 			LocalFeedback = bFixedDeployment ? TEXT("定位交战 · 开战后禁止移动") : TEXT("自由交战 · 开战后可移动");
 			bAccepted = true;

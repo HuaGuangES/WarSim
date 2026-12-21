@@ -104,23 +104,57 @@ namespace WSFMarchTests
 					&& !Scene->GetGates().ContainsByPredicate([](const auto& Item) { return Item.bClosed; });
 			};
 
+			// 按真实 HUD 命中区和右键事件派发。跨帧检查 PlayerTick 消费，不直接调拾取函数。
+			const auto Right = [&](EInputEvent Event, int32 Delta = 0)
+			{
+				Player->SetMouseLocation(Origin.X, Origin.Y + Delta);
+				Key(EKeys::RightMouseButton, Event);
+			};
+			const auto PressGround = [&]()
+			{
+				FVector2D At;
+				if (!Player->ProjectWorldLocationToScreen(FVector(0, 0, 0), At)) { return false; }
+				Origin = FIntPoint(FMath::RoundToInt(At.X), FMath::RoundToInt(At.Y));
+				RouteBefore = Scene->Revision;
+				Right(IE_Pressed);
+				return true;
+			};
+			const auto CheckMarch = [&](bool bFacing)
+			{
+				const auto* March = Sim.GetSquadMarch(Scene->GetPrimarySquad());
+				FVector2f Mark;
+				bool bAccepted = false;
+				const float Heading = March ? March->GetArrivalHeading() : 0;
+				Test.AddInfo(FString::Printf(TEXT("操作边界 | 拖动 %d | 路线增量 %d 朝向 %.3f"),
+					bFacing ? 12 : 11, int32(Scene->Revision - RouteBefore), Heading));
+				return Test.TestTrue(TEXT("只发一次、起点格心正确、十二像素起按拖向布阵"),
+					March && March->GetGoal().IsNearlyZero() && Scene->Revision == RouteBefore + 1
+					&& Player->GetClickFeedback(Mark, bAccepted) && bAccepted && Mark.IsNearlyZero()
+					// 普通点击的朝向取进场末段，可能受队形和地形影响；拖动时才指定世界朝向。
+					&& (!bFacing || FMath::Abs(FMath::Abs(Heading) - 1.5707963f) < 0.1f));
+			};
+
 			switch (++Frame)
 			{
 			case 1:
 				FAssetCompilingManager::Get().FinishAllCompilation();
+				break;
+			case 10:
+				Key(EKeys::LeftShift, IE_Pressed);
 				break;
 			case 12:
 				if (!Test.TestTrue(TEXT("默认自由交战并观察弹道，挡箭屏和视野屏均收起"), Player->ShowBallistics()
 					&& !Player->FixedDeployment() && Battle.IsBattlePaused() && Scene->Options.bDisableScatter
 					&& Scene->GetGates().Num() >= 5 && Scene->GetGates()[3].Key == TEXT("ShotScreen")
 					&& Scene->GetGates()[4].Key == TEXT("SightScreen") && !Scene->GetGates()[3].bClosed
-					&& !Scene->GetGates()[4].bClosed && Units.NumUnits == 2)
+					&& !Scene->GetGates()[4].bClosed && Units.NumUnits == 10)
 					|| !Command(EAction::Motion) || !Test.TestTrue(TEXT("显式选择定位，布阵仍可移动"),
-						Player->FixedDeployment() && !Player->IsFixedCombat()))
+						Player->FixedDeployment() && !Player->IsFixedCombat() && Units.NumUnits == 2))
 				{
 					return true;
 				}
 				Session = Battle.GetSessionRevision();
+				Key(EKeys::LeftShift, IE_Released);
 				Health = Units.Health[1];
 				Key(EKeys::Enter, IE_Pressed);
 				break;
@@ -342,7 +376,114 @@ namespace WSFMarchTests
 			case 89:
 				Capture(TEXT("L03_Melee.png"));
 				break;
+			case 90:
+			{
+				// 在同一靶道复用玩家的定位重开，双方距离不变，只改变受击者到达时的朝向。
+				// 逐个对照 F4 取用的记录与生命、士气变化，不向仿真直接写入位置或受击数据。
+				using ESide = FWSFCombatTrace::ESide;
+				const FVector2D Facing[] = {{-1, 0}, {0, 1}, {0, -1}, {1, 0}};
+				const ESide Expected[] = {ESide::Front, ESide::Flank, ESide::Flank, ESide::Rear};
+				for (int32 I = 0; I < UE_ARRAY_COUNT(Facing); ++I)
+				{
+					Player->ExecuteAction(EAction::Reset);
+					if (!Player->FixedDeployment()) { Player->ExecuteAction(EAction::Motion); }
+					const auto Opponent = Scene->GetSquadByNumber(2);
+					if (!Test.TestTrue(TEXT("定位重试，布阵指定对手朝向并将攻击方移到近战距离"),
+						Player->FixedDeployment() && Units.NumUnits == 2 && Trace.End < 0
+						&& Scene->RequestFacingMarch({Opponent}, {900, 0}, Facing[I])
+						&& Until(240, [&]() { return Scene->GetMarchProgress(Opponent).Status == EWSFMarchStatus::Arrived; })
+						&& Pick(800) && Until(360, [&]() { return Scene->GetMarchProgress(Scene->GetPrimarySquad()).Status == EWSFMarchStatus::Arrived; })))
+					{
+						return true;
+					}
+					const float Before = Units.Health[1], Morale = Sim.GetSquads()[1].CurrentMorale;
+					Player->ExecuteAction(EAction::Combat);
+					if (!Test.TestTrue(TEXT("定位近战首次接触产生实伤"), Player->IsFixedCombat()
+						&& Until(180, [&]() { return Trace.End >= 0; }) && Trace.HitUnit == 1 && Trace.Damage > 0))
+					{
+						return true;
+					}
+					const float Loss = Before - Units.Health[1], Shock = Morale - Sim.GetSquads()[1].CurrentMorale;
+					Test.AddInfo(FString::Printf(TEXT("定位近战 | 面向 %.0f %.0f | 分区 %d 倍率 %.2f 扣血 %.2f 士气 %.3f"),
+						Facing[I].X, Facing[I].Y, int32(Trace.Direction), Trace.Multiplier, Loss, Shock));
+					Test.TestTrue(TEXT("受击分区、生命和士气与观察记录一致"), Trace.Direction == Expected[I]
+						&& Trace.Launch == Trace.End && FMath::IsNearlyEqual(Trace.Damage, Loss, 0.001f)
+						&& FMath::IsNearlyEqual(Trace.MoraleLoss, Shock, 0.001f));
+				}
+				break;
+			}
 			case 92:
+				// 保持 Shift 跨过一个真实输入帧，使按键状态与普通玩家操作一致。
+				Key(EKeys::LeftShift, IE_Pressed);
+				break;
+			case 93:
+				Player->ExecuteAction(EAction::Reset);
+				Key(EKeys::LeftShift, IE_Released);
+				break;
+			case 97:
+			{
+				// 从右侧面板内沿点击。该位置不能将点地发给被覆盖的战场。
+				int32 W = 0, H = 0;
+				Player->GetViewportSize(W, H);
+				const int32 Y = H / 2;
+				int32 X = W / 2;
+				for (; X < W; ++X)
+				{
+					const auto* Box = HUD->GetHitBoxAtCoordinates(FVector2D(X, Y), true);
+					if (Box && Box->GetName() == TEXT("Inspector")) { break; }
+				}
+				if (!Test.TestTrue(TEXT("视口右侧存在面板边界"), X > W / 2 && X + 2 < W)) { return true; }
+				Origin = FIntPoint(X + 1, Y);
+				RouteBefore = Scene->Revision;
+				Right(IE_Pressed);
+				Right(IE_Released);
+				break;
+			}
+			case 99:
+				if (!Test.TestTrue(TEXT("右击面板边缘不穿透"), Scene->Revision == RouteBefore && Battle.IsBattlePaused())
+					|| !Test.TestTrue(TEXT("右键按下"), PressGround())) { return true; }
+				break;
+			case 100:
+				{
+					FVector2D Start, End;
+					Player->SetMouseLocation(Origin.X, Origin.Y + 11);
+					Test.TestFalse(TEXT("十一像素保持普通进场朝向"), Player->GetOrderDrag(Start, End));
+				}
+				Right(IE_Released, 11);
+				break;
+			case 102:
+				if (!CheckMarch(false)) { return true; }
+				Player->ExecuteAction(EAction::Reset);
+				break;
+			case 105:
+				if (!Test.TestTrue(TEXT("右键开始拖向"), PressGround())) { return true; }
+				break;
+			case 106:
+				{
+					FVector2D Start, End;
+					Player->SetMouseLocation(Origin.X, Origin.Y + 12);
+					Test.TestTrue(TEXT("十二像素显示指定朝向"), Player->GetOrderDrag(Start, End));
+				}
+				Right(IE_Released, 12);
+				break;
+			case 108:
+				if (!CheckMarch(true)) { return true; }
+				if (!Test.TestTrue(TEXT("重开前按下右键"), PressGround())) { return true; }
+				Player->ExecuteAction(EAction::Reset);
+				RouteBefore = Scene->Revision;
+				break;
+			case 109:
+				Right(IE_Released, 15);
+				break;
+			case 111:
+				if (!Test.TestTrue(TEXT("松开旧局拖动不改新局"), Scene->Revision == RouteBefore && Battle.IsBattlePaused())
+					|| !Test.TestTrue(TEXT("换边前按下右键"), PressGround())) { return true; }
+				Player->SwitchSide();
+				Right(IE_Released, 15);
+				break;
+			case 113:
+				Test.TestTrue(TEXT("换边取消旧队拖动"), Player->IsOpponent() && Battle.IsBattlePaused()
+					&& Scene->Revision == RouteBefore && !Sim.GetSquadMarch(Scene->GetSquadByNumber(2)));
 				return true;
 			}
 			return false;
@@ -364,6 +505,8 @@ namespace WSFMarchTests
 		uint64 Session = 0;
 		float Health = 0;
 		int64 First = -1, Blocked = -1, Second = -1;
+		int32 RouteBefore = 0;
+		FIntPoint Origin = FIntPoint::ZeroValue;
 	};
 
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFCombatLivePlayTest, "WarSim.Interactive.CombatLive",
