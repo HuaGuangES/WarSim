@@ -12,6 +12,7 @@
 class AWSFBattlePlayerController;
 class FWSFBattleSimulation;
 class UCanvas;
+struct FWSFSquadId;
 
 /**
  * 只读采样战局，通过画布叠加五个独立调试层。
@@ -22,6 +23,9 @@ class UCanvas;
 class WSFSANDBOX_API FWSFBattleVisualDebugger
 {
 public:
+	/** 复用 F5 只读绘制。独立沙盒可直接传入主选军团，无须使用正式战斗控制器。 */
+	static void DrawNightIllumination(UCanvas* Canvas, const FWSFBattleSimulation& Sim, FWSFSquadId Selected);
+
 	static void DrawActiveLayers(
 		UCanvas* Canvas,
 		const AWSFBattlePlayerController* BattlePC,

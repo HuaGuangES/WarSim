@@ -720,6 +720,22 @@ bool FWSFViewGeometryRefreshTest::RunTest(const FString& Parameters)
 	Terrain->Tick(0.5f);
 	TestTrue(TEXT("涨水只改写水面"), Water->GetShapeChangeStamp() != InitialWater
 		&& Ground->GetShapeChangeStamp() == InitialGround);
+	// 同一格在晴昼下取样，消除夜间光源熄灭引起的明暗差，只比较烟色和几何。
+	Sim.SandboxSetTimeOfDayNormalized(.5f);
+	Terrain->Tick(.5f);
+	const uint32 WetStamp = Water->GetShapeChangeStamp();
+	const auto WaterColor = [&]() { return Water->Attributes()->PrimaryColors()->GetElement(0); };
+	const auto Clear = WaterColor();
+	const FVector2f WetCenter = Sim.GetBattleField().CellToWorldCenter(0, 0);
+	Sim.ApplySurfaceElementCircle(WetCenter, 45, EWSFBuiltinElementType::Fire, 12);
+	Terrain->Tick(.5f);
+	const auto Steam = WaterColor();
+	TestTrue(TEXT("水中点火立即呈现蒸汽色并保持透明度"), Sim.GetCellElement(0, 0).IsSmokeObscured()
+		&& Steam.X > Clear.X + .1f && Steam.W == Clear.W);
+	Sim.ApplySurfaceElementCircle(WetCenter, 45, EWSFBuiltinElementType::None, 0);
+	Terrain->Tick(.5f);
+	TestTrue(TEXT("蒸汽清除后回到水色，不改变水面几何"), FMath::Abs(WaterColor().X - Clear.X) < .02f
+		&& Water->GetShapeChangeStamp() == WetStamp);
 	Sim.GetBattleFieldMutable().GetCellMutable(0, 0).BaseHeight += 50.0f;
 	Terrain->Tick(0.5f);
 	TestTrue(TEXT("地面形变刷新几何"), Ground->GetShapeChangeStamp() != InitialGround);

@@ -19,7 +19,8 @@ namespace WSFMarchSandbox
 		March, Step, Reset, Troop, Radius, Slope, Narrow, Cost, Ground, Flow, Speed, ChooseTroop, ToggleGate,
 		FewerMembers, MoreMembers, DefaultMembers,
 		Inspect, Observe, Formation, ToggleLeader, NextLeader, Capability, Focus, Combat,
-		Trajectory, Scatter, Motion, Smoke, Ballistics, RaiseBed, Levee, Freeze, Thaw, Impact
+		Trajectory, Scatter, Motion, Smoke, Ballistics, RaiseBed, Levee, Freeze, Thaw, Impact,
+		DayNight, Fog, Campfire, Illumination, WindDirection, WindStrength, Oil, Ignite, Rain, Count
 	};
 
 	/** 面板宽度连同两侧留白。全景镜头与 HUD 使用同一可用区域，调试时仍能点击远端目标。 */
@@ -96,10 +97,12 @@ public:
 	bool ShowFlow() const { return bFlow; }
 	bool IsTool(WSFMarchSandbox::EAction Action) const { return Tool.IsSet() && Tool.GetValue() == Action; }
 	TOptional<FIntPoint> GetLeveeStart() const { return LeveeStart; }
+	bool ShowIllumination() const { return bIllumination; }
 	bool ShowBallistics() const { return bBallistics; }
 	bool FixedDeployment() const { return bFixedDeployment; }
 	/** 布阵时即便选择定位交战也允许移动。仅开战后锁定双方的主动军令。 */
 	bool IsFixedCombat() const;
+	TOptional<FIntPoint> GetSurfaceSample() const { return SurfaceSample; }
 	TOptional<FVector2f> GetSmokePoint() const { return SmokePoint; }
 	bool IsTracking() const { return bTracking; }
 	bool ShowInspector() const { return bInspector; }
@@ -129,9 +132,12 @@ private:
 	/** 水区工具只消费本次战局的右键，完成一次后自动回到发令模式。 */
 	TOptional<WSFMarchSandbox::EAction> Tool;
 	TOptional<FIntPoint> LeveeStart;
-	void UseWaterTool(FIntPoint Cell);
+	void UseSurfaceTool(FIntPoint Cell);
+	bool bIllumination = false;
 	bool bBallistics = false;
 	bool bFixedDeployment = false;
+	/** 最近一次落笔的格号。观察火势时鼠标可以离开场地，重开后不继承旧格号。 */
+	TOptional<FIntPoint> SurfaceSample;
 	TOptional<FVector2f> SmokePoint;
 	bool ExecuteTactic(WSFMarchSandbox::EAction Action, int32 Index, AWSFBattleScenario& Entry);
 	void RecordInput(FString Command, int64 InputFrame, bool bAccepted);
@@ -209,6 +215,12 @@ private:
 	/** 翻页只改变列表，直到点选具体兵种才执行重开。 */
 	FName LastSelectedTroop;
 	static constexpr int32 MembersPerPage = 6;
+	/** 仅在查看环境时按战局和地表版本统计，正常渲染帧不重复遍历全场。 */
+	uint64 SurfaceSession = MAX_uint64;
+	uint32 SurfaceRevision = 0;
+	int32 BurningCells = 0;
+	int32 AshCells = 0;
+	int32 OilCells = 0;
 	uint64 RecoverySession = 0;
 	FWSFSquadId RecoverySquad;
 	WSFMarchSandbox::FRecovery Recovery;

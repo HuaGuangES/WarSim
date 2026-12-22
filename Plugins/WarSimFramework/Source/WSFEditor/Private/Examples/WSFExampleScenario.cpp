@@ -190,6 +190,28 @@ namespace WSFExamples
 			{
 				return false;
 			}
+			// 格号必须为非负整数。避免 JSON 小数截断后悄悄移到相邻格。
+			auto Integer = [](const TSharedPtr<FJsonObject>* Row, const TCHAR* Name, int32& Out)
+			{
+				double Number = 0;
+				if (!(*Row)->TryGetNumberField(Name, Number) || !FMath::IsFinite(Number)
+					|| Number < 0 || Number > MAX_int32) { return false; }
+				Out = int32(Number);
+				return Number == double(Out);
+			};
+			if (Data.HasField(TEXT("inspectionLights")))
+			{
+				const FEntries* Lights = nullptr;
+				if (!Data.TryGetArrayField(TEXT("inspectionLights"), Lights)) { return false; }
+				for (const auto& Value : *Lights)
+				{
+					const TSharedPtr<FJsonObject>* Row = nullptr;
+					FIntPoint Cell;
+					if (!Value->TryGetObject(Row) || !Integer(Row, TEXT("x"), Cell.X)
+						|| !Integer(Row, TEXT("y"), Cell.Y)) { return false; }
+					Preset.InspectionLightCells.Add(Cell);
+				}
+			}
 			// 水区使用场地格号，保留可选的门标识。格号不可截断，范围、重叠和水深由剧本统一预检。
 			if (Data.HasField(TEXT("waterRegions")))
 			{
@@ -200,17 +222,9 @@ namespace WSFExamples
 					const TSharedPtr<FJsonObject>* Row = nullptr;
 					auto& Region = Preset.WaterRegions.AddDefaulted_GetRef();
 					if (!Value->TryGetObject(Row)) { return false; }
-					auto Integer = [&](const TCHAR* Name, int32& Out)
-					{
-						double Number = 0;
-						if (!(*Row)->TryGetNumberField(Name, Number) || !FMath::IsFinite(Number)
-							|| Number < 0 || Number > MAX_int32) { return false; }
-						Out = int32(Number);
-						return Number == double(Out);
-					};
 					FString Gate;
-					if (!Integer(TEXT("x0"), Region.First.X) || !Integer(TEXT("y0"), Region.First.Y)
-						|| !Integer(TEXT("x1"), Region.Last.X) || !Integer(TEXT("y1"), Region.Last.Y)
+					if (!Integer(Row, TEXT("x0"), Region.First.X) || !Integer(Row, TEXT("y0"), Region.First.Y)
+						|| !Integer(Row, TEXT("x1"), Region.Last.X) || !Integer(Row, TEXT("y1"), Region.Last.Y)
 						|| !(*Row)->TryGetNumberField(TEXT("depth"), Region.Depth)
 						|| ((*Row)->HasField(TEXT("damGate")) && !(*Row)->TryGetStringField(TEXT("damGate"), Gate)))
 					{

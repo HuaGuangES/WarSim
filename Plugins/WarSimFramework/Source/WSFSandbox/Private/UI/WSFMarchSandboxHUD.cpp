@@ -1,6 +1,8 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "UI/WSFMarchSandbox.h"
+#include "Debug/WSFBattleVisualDebugger.h"
+#include "Tags/WSFEnvironmentTags.h"
 
 #include "UI/WSFMarchReadout.h"
 #include "Engine/Canvas.h"
@@ -470,7 +472,8 @@ void AWSFMarchSandboxHUD::DrawBallistics(const WSFMarchSandbox::FReadout& Lab)
 	{
 		Label(Text, Left + 16 * U, Y * U, Size * U, Color, false, 294 * U);
 	};
-	Row(116, TEXT("F4    战斗与弹道"), Jade, 20);
+	const bool bEnvironment = !Lab.Scenario.GetActivePreset()->InspectionLightCells.IsEmpty();
+	Row(116, bEnvironment ? TEXT("F4    视野与出手") : TEXT("F4    战斗与弹道"), Jade, 20);
 	if (!Units.bAlive.IsValidIndex(Shot.Source))
 	{
 		Row(152, TEXT("选择一名在场成员"), Paper);
@@ -512,25 +515,25 @@ void AWSFMarchSandboxHUD::DrawBallistics(const WSFMarchSandbox::FReadout& Lab)
 	case ECheck::Inactive: Reason = TEXT("已离场"); break;
 	default: Reason = bSetup ? TEXT("Enter 开战后暂停") : TEXT("等待下一步"); break;
 	}
+	const bool bSee = Target != INDEX_NONE && Sim.HasUnitSight(Source, Target);
 	if (Target != INDEX_NONE)
 	{
 		const auto A = Units.Pos2D[Source], B = Units.Pos2D[Target];
 		const bool bMelee = Weapon == EWSFProjectileTrajectory::None;
 		const float Gap = FMath::Max(0.0f, FVector2f::Distance(A, B) - (bMelee ? Units.Radius[Source] + Units.Radius[Target] : 0.0f));
 		const float Range = Sim.GetAttackRangeAgainst(Source, Target);
-		const bool bSee = Sim.HasUnitSight(Source, Target);
 		FWSFNavTerrainCostProfile Costs;
 		const auto Body = Sim.GetMovementBody(Source, Costs);
 		const bool bClear = Sim.GetObstacleField().IsCorridorClear(Lab.Field, A, B, Body);
 		Row(146, FString::Printf(TEXT("观察 #%d    %s #%d    %s"), Source + 1, Locked == Target ? TEXT("锁定") : TEXT("未锁 · 参照"), Target + 1, Mode), Paper);
-		Row(172, FString::Printf(TEXT("视线%s    直达%s    %s %.2f m"), bSee ? TEXT("通") : TEXT("断"), bClear ? TEXT("通") : TEXT("阻"),
-			bMelee ? TEXT("间隙") : TEXT("距离"), Gap * 0.01f), bSee && bClear ? Muted : Gold);
+		Row(172, FString::Printf(TEXT("%s    直达%s    %s %.2f m"), bEnvironment ? TEXT("地面") : bSee ? TEXT("视线通") : TEXT("视线断"), bClear ? TEXT("通") : TEXT("阻"),
+			bMelee ? TEXT("间隙") : TEXT("距离"), Gap * 0.01f), (bEnvironment || bSee) && bClear ? Muted : Gold);
 		const float Inner = Sim.GetMinimumRange(Source);
 		const TCHAR* Limit = Gap > Range ? TEXT("超距") : Gap < Inner ? TEXT("过近") : TEXT("范围内");
 		Row(198, FString::Printf(TEXT("有效 %.1f–%.1f m    %s"), Inner * 0.01f, Range * 0.01f, Limit), Paper);
 		if (!bSetup && (Shot.Check == ECheck::NoTarget || Shot.Check == ECheck::Orders) && !bMelee && !bSee && Locked < 0)
 		{
-			Reason = TEXT("未锁定 · 参照目标不可见");
+			Reason = TEXT("未锁定 · 个人视线受限");
 		}
 	}
 	else
@@ -539,6 +542,71 @@ void AWSFMarchSandboxHUD::DrawBallistics(const WSFMarchSandbox::FReadout& Lab)
 	}
 	// 左侧来自军团最近一次采样，右侧始终显示当前成员本步的正式检查结果。
 	Row(225, bSetup ? Reason : FString::Printf(TEXT("单兵 · %s"), *Reason), Jade);
+	if (bEnvironment)
+	{
+		// 阵营情报、个人视线和上次实际出手来自三个独立读数，切换开关后旧弹丸仍可继续飞行。
+		const auto& State = Sim.GetEnvironment();
+		const bool bNight = State.IsNightBattle();
+		const bool bFog = State.WeatherTag.MatchesTag(WSFTags::Weather::DenseFog);
+		DrawRect(Tile, Left + 12 * U, 247 * U, 302 * U, 104 * U);
+		if (Target != INDEX_NONE)
+		{
+			const auto P = Units.Pos2D[Target];
+			const bool bVisible = Sim.IsPositionVisibleToFaction(P, Units.FactionId[Source]);
+			Row(269, FString::Printf(TEXT("阵营情报    %s"), bVisible ? TEXT("可见") : TEXT("不可见")), bVisible ? Jade : Gold, 18);
+			Row(298, FString::Printf(TEXT("个人视线    %s"), bSee ? TEXT("畅通") : TEXT("受限")), bSee ? Jade : Gold, 18);
+		}
+		else { Row(269, TEXT("没有存活的参照目标"), Muted); }
+		Row(329, Shot.Launch < 0 ? FString(TEXT("尚未出手")) : FString::Printf(TEXT("上次出手    第 %lld 帧"), Shot.Launch), Paper);
+		const bool bRain = State.WeatherTag.MatchesTag(WSFTags::Weather::HeavyRain);
+		Row(380, FString::Printf(TEXT("%s   %s   湿度 %.0f%%   视距 ×%.2f"), bNight ? TEXT("子夜") : TEXT("白昼"),
+			bRain ? TEXT("暴雨") : bFog ? TEXT("浓雾") : TEXT("晴朗"), State.AmbientWetness * 100, State.GlobalVisionMultiplier), Sky, 17);
+		if (bNight)
+		{
+			Row(411, FString::Printf(TEXT("自身持炬 %s    参照目标 %s"), Units.bCarriesTorch[Source] ? TEXT("是") : TEXT("否"),
+				Target == INDEX_NONE ? TEXT("—") : Sim.IsWorldPosIlluminated(Units.Pos2D[Target]) ? TEXT("受照") : TEXT("暗处")), Paper);
+		}
+		else
+		{
+			Row(411, Sim.IsDayVisionLimited() ? FString::Printf(TEXT("当前视距    %.1f m"), Sim.GetDayVisionRadius() * .01f)
+				: FString(TEXT("晴昼不限制可视距离")), Paper);
+		}
+		int32 Remaining = 0;
+		if (Smoke.IsSet())
+		{
+			const auto& Element = Sim.GetCellElement(Lab.Field.WorldToCell(Smoke.GetValue()));
+			Remaining = FMath::Max(Element.SmokeOverlayTicks, Element.bObscuredBySmoke ? Element.RemainingTicks : uint16(0));
+		}
+		Row(443, FString::Printf(TEXT("烟幕中心    剩余 %d 环境步"), Remaining), Remaining ? Gold : Muted);
+		const auto Revision = Sim.GetTerrainRenderRevision();
+		if (SurfaceSession != Lab.Battle.GetSessionRevision() || SurfaceRevision != Revision)
+		{
+			SurfaceSession = Lab.Battle.GetSessionRevision();
+			SurfaceRevision = Revision;
+			BurningCells = OilCells = AshCells = 0;
+			for (const auto& Cell : Sim.GetEnvironmentSimulator().GetElementCells())
+			{
+				BurningCells += Cell.ElementIndex == uint8(EWSFBuiltinElementType::Fire);
+				OilCells += Cell.ElementIndex == uint8(EWSFBuiltinElementType::FlammableOil);
+				AshCells += Cell.bScorchedInert;
+			}
+		}
+		Row(471, FString::Printf(TEXT("燃烧 %d    铺油 %d    焦土 %d 格"), BurningCells, OilCells, AshCells), Gold);
+		const auto Sample = CastChecked<AWSFMarchSandboxController>(PlayerOwner)->GetSurfaceSample();
+		if (Sample.IsSet())
+		{
+			const auto Cell = Sample.GetValue();
+			const auto& Elem = Sim.GetCellElement(Cell);
+			const auto Type = static_cast<EWSFBuiltinElementType>(Elem.ElementIndex);
+			Row(500, FString::Printf(TEXT("落点 (%d,%d)   %s   %s %d 步"), Cell.X, Cell.Y,
+				Elem.bScorchedInert ? TEXT("焦土") : *Lab.GroundName(Cell),
+				Type == EWSFBuiltinElementType::DenseSmoke ? TEXT("烟雾") : Type == EWSFBuiltinElementType::Fire ? TEXT("燃料")
+				: Type == EWSFBuiltinElementType::FlammableOil ? TEXT("油料") : TEXT("剩余"), int32(Elem.RemainingTicks)), Paper);
+		}
+		else { Row(500, TEXT("指向地表查看燃料与水深"), Muted); }
+		Row(531, bNight ? TEXT("F5    金线照明    蓝圈我方夜视") : TEXT("布阵时按逗号切换昼夜"), Sky);
+		return;
+	}
 	DrawRect(Tile, Left + 14 * U, 245 * U, 298 * U, 110 * U);
 	if (Shot.Launch < 0)
 	{
@@ -1094,7 +1162,7 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 		: View.March ? TEXT("箭头 集结流场    青线 槽位路线") : TEXT("箭头 交战流场");
 	FString Hint = bFlow ? TEXT("F3    红格 禁行     黄格 无路     圆环 净空    ") + Legend
 		: TEXT("右键移动    ·    滚轮缩放    ·    金圈提示推挤    ·    点击门标记切换通行");
-	FIntPoint Cell;
+	FIntPoint Cell = FIntPoint::ZeroValue;
 	float PointerX, PointerY;
 	if (bTactics && !bFlow)
 	{
@@ -1107,10 +1175,12 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 		Hint = bDeployment ? TEXT("Enter 开战后水流开始演算    数字键开闸    右键移动")
 			: TEXT("数字键开闸    右键移动    F3 查看通行    R 恢复初始水位");
 	}
+	bool bHoverCell = false;
 	if (Player->GetMousePosition(PointerX, PointerY) && PointerY > 82 * U && PointerY < Top
 		&& (!bTactics || !Player->ShowInspector() || PointerX < W - WSFMarchSandbox::InspectorWidth * U)
 		&& Player->ResolveCell(FVector2D(PointerX, PointerY), Cell))
 	{
+		bHoverCell = true;
 		using namespace WSFSandboxNavigation;
 		const auto State = View.Sample(Cell.X, Cell.Y);
 		const FString Cost = State == ECellState::Reachable
@@ -1141,6 +1211,31 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 		Hint = FString::Printf(TEXT("%s   Y 换边   %s   数字键切换障碍   %s"), Player->IsOpponent() ? TEXT("对手") : TEXT("我方"), Motion,
 			bDeployment ? TEXT("Shift+M 重开主队单人定位") : TEXT("改弹道、散布会重开"));
 	}
+	const bool bEnvironment = Preset.bCombatInspection && !Preset.InspectionLightCells.IsEmpty();
+	if (bEnvironment && !bFlow)
+	{
+		Hint = bDeployment ? FString::Printf(TEXT("布阵时选择昼夜    M %s    T 换兵    Enter 开战并锁定时辰"),
+			Player->FixedDeployment() ? TEXT("定位交战") : TEXT("自由交战"))
+			: TEXT("点铺油或点火后右键落笔    方括号调风    F4 切换详情    R 重新布阵");
+		if (bHoverCell)
+		{
+			const auto& Sim = Lab.Battle.GetSimulation();
+			const auto& Surface = Sim.GetCellElement(Cell);
+			const auto Type = static_cast<EWSFBuiltinElementType>(Surface.ElementIndex);
+			const TCHAR* Status = Type == EWSFBuiltinElementType::Fire ? TEXT("燃烧")
+				: Type == EWSFBuiltinElementType::FlammableOil ? TEXT("油料")
+				: Type == EWSFBuiltinElementType::DenseSmoke ? TEXT("烟雾")
+				: Type == EWSFBuiltinElementType::MudBog ? TEXT("泥泞")
+				: Surface.bScorchedInert ? TEXT("焦土") : TEXT("无附着");
+			Hint = FString::Printf(TEXT("格 (%d,%d)  %s  %s  剩余 %d 步  水深 %.1f cm"), Cell.X, Cell.Y,
+				*Lab.GroundName(Cell), Status, int32(Surface.RemainingTicks), Sim.GetEnvironmentSimulator().GetWaterDepth(Field.GetCellIndex(Cell)));
+		}
+		if (Player->IsTool(EAction::Oil) || Player->IsTool(EAction::Ignite))
+		{
+			Hint = FString(Player->IsTool(EAction::Oil) ? TEXT("右键铺油    ") : TEXT("右键点火    "))
+				+ (bHoverCell ? Hint : FString(TEXT("再按工具取消")));
+		}
+	}
 	if (Player->IsTool(EAction::Impact)) { Hint = TEXT("右键重击单格冰面    破冰后自动暂停    回暖后按空格继续"); }
 	if (Player->IsTool(EAction::RaiseBed)) { Hint = TEXT("右键选择河床中心    再按一次按钮取消"); }
 	if (Player->IsTool(EAction::Levee))
@@ -1162,7 +1257,7 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 	const bool bCommand = Player->HasMultipleSquads() && bTactics;
 	const bool bAdjustWidth = !Gates.IsEmpty() && !Preset.WaterRegions.ContainsByPredicate([](const auto& R) { return !R.DamGate.IsNone(); });
 	const bool bHydrology = !Preset.WaterRegions.IsEmpty() && !Preset.bCombatInspection;
-	const int32 LowerColumns = Preset.bCombatInspection ? 6 : bHydrology ? 7 : bCommand ? 5 + bAdjustWidth : (bTactics ? 7 : 4) + !Gates.IsEmpty() + bWithCost;
+	const int32 LowerColumns = bEnvironment ? 11 : Preset.bCombatInspection ? 6 : bHydrology ? 7 : bCommand ? 5 + bAdjustWidth : (bTactics ? 7 : 4) + !Gates.IsEmpty() + bWithCost;
 	auto Button = [&](EAction Action, int32 Row, const FString& Text, FLinearColor Tint, int32 Gate = INDEX_NONE, bool bEnabled = true)
 	{
 		const int32 Columns = Row == 0 ? 5 + QuickGates + (bTactics ? 2 : 0) : LowerColumns;
@@ -1216,7 +1311,7 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 		Button(EAction::Inspect, 0, Player->ShowInspector() ? TEXT("Q  收起调试") : TEXT("Q  查看队伍"), Jade);
 	}
 
-	if (bCanAdjust && Preset.bAllowMarch)
+	if (bCanAdjust && (Preset.bAllowMarch || bEnvironment))
 	{
 		AddHitBox(FVector2D(0, 82 * U), FVector2D(W, Top - 82 * U), TEXT("Field"), true);
 	}
@@ -1232,6 +1327,31 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 		Button(EAction::Freeze, 1, bCold ? TEXT("严寒中") : TEXT("降温结冰"), Jade, INDEX_NONE, bLive && !bCold);
 		Button(EAction::Impact, 1, Player->IsTool(EAction::Impact) ? TEXT("取消重击") : TEXT("重击破冰"), Coral, INDEX_NONE, bLive);
 		Button(EAction::Thaw, 1, TEXT("回暖解冻"), Gold, INDEX_NONE, bLive);
+		Button(EAction::Combat, 1, bDeployment ? TEXT("Enter  开战") : PhaseText, Gold, INDEX_NONE, bDeployment && !bAutoCombat);
+		return;
+	}
+	if (bEnvironment)
+	{
+		const auto& Sim = Lab.Battle.GetSimulation();
+		const auto& State = Sim.GetEnvironment();
+		const bool bNight = State.IsNightBattle();
+		const bool bFog = State.WeatherTag.MatchesTag(WSFTags::Weather::DenseFog);
+		const bool bLit = Sim.GetCellElement(Preset.InspectionLightCells[0]).bStaticLightSource;
+		Button(EAction::DayNight, 1, bNight ? TEXT(",  子夜") : TEXT(",  白昼"), Sky, INDEX_NONE, bDeployment);
+		const bool bRain = State.WeatherTag.MatchesTag(WSFTags::Weather::HeavyRain);
+		Button(EAction::Fog, 1, bFog ? TEXT(".  散雾") : TEXT(".  起雾"), Sky, INDEX_NONE, bCanAdjust);
+		Button(EAction::Rain, 1, bRain ? TEXT("停雨") : TEXT("降雨"), Sky, INDEX_NONE, bCanAdjust);
+		Button(EAction::Campfire, 1, bLit ? TEXT("/  篝火亮") : TEXT("/  篝火灭"), bLit ? Gold : Paper, INDEX_NONE, bCanAdjust);
+		Button(EAction::Smoke, 1, TEXT("O  施放浓烟"), Paper, INDEX_NONE, Player->ShowBallistics() && Phase == EWSFBattlePhase::CombatActive);
+		const bool bLive = Phase == EWSFBattlePhase::CombatActive;
+		const auto D = State.WindDirection;
+		const TCHAR* Heading = FMath::Abs(D.X) >= FMath::Abs(D.Y) ? (D.X >= 0 ? TEXT("右") : TEXT("左"))
+			: D.Y >= 0 ? TEXT("下") : TEXT("上");
+		Button(EAction::WindDirection, 1, FString::Printf(TEXT("[  吹向%s"), Heading), Sky, INDEX_NONE, bCanAdjust);
+		Button(EAction::WindStrength, 1, FString::Printf(TEXT("]  风力 %.0f%%"), State.WindStrength * 100), Sky, INDEX_NONE, bCanAdjust);
+		Button(EAction::Oil, 1, Player->IsTool(EAction::Oil) ? TEXT("取消铺油") : TEXT("铺油"), Gold, INDEX_NONE, bLive);
+		Button(EAction::Ignite, 1, Player->IsTool(EAction::Ignite) ? TEXT("取消点火") : TEXT("点火"), Coral, INDEX_NONE, bLive);
+		Button(EAction::Illumination, 1, Player->ShowIllumination() ? TEXT("F5  夜视开") : TEXT("F5  夜视关"), Jade);
 		Button(EAction::Combat, 1, bDeployment ? TEXT("Enter  开战") : PhaseText, Gold, INDEX_NONE, bDeployment && !bAutoCombat);
 		return;
 	}
@@ -1314,6 +1434,22 @@ void AWSFMarchSandboxHUD::DrawHUD()
 	}
 	const WSFMarchSandbox::FReadout Readout(*Scene, Player->GetObservedMember(), Player->GetFocusSquad());
 	DrawField(Readout, Player->ShowFlow());
+	const auto& Sim = Readout.Battle.GetSimulation();
+	if (Player->ShowIllumination())
+	{
+		FWSFBattleVisualDebugger::DrawNightIllumination(Canvas, Sim, Player->GetFocusSquad());
+	}
+	if (Player->ShowInspector())
+	{
+		for (const FIntPoint Cell : Scene->GetActivePreset()->InspectionLightCells)
+		{
+			const auto P = Readout.Field.CellToWorldCenter(Cell.X, Cell.Y);
+			const auto At = Project(FVector(P.X, P.Y, Sim.SampleSurfaceHeight(P) + 10));
+			const bool bLit = Sim.GetCellElement(Cell).bStaticLightSource;
+			DrawRect(Ink, At.X - 39 * Scale, At.Y - 11 * Scale, 78 * Scale, 22 * Scale);
+			Label(bLit ? TEXT("篝火 · 亮") : TEXT("篝火 · 灭"), At.X, At.Y, 15 * Scale, bLit ? Gold : Muted, true);
+		}
+	}
 	DrawSquadSelection(Readout);
 	if (Player->ShowInspector() && Player->ShowBallistics())
 	{
@@ -1379,7 +1515,7 @@ void AWSFMarchSandboxHUD::NotifyHitBoxClick(FName BoxName)
 	else
 	{
 		const int32 Value = FCString::Atoi(*Id) - 1;
-		if (Value >= 0 && Value <= static_cast<int32>(EAction::Impact))
+		if (Value >= 0 && Value < static_cast<int32>(EAction::Count))
 		{
 			Player->ExecuteAction(static_cast<EAction>(Value));
 		}

@@ -65,6 +65,34 @@ namespace WSFScenarioTests
 		}
 	};
 
+	/** 检查光源格的资产边界。没有沙盒时，调试预设不得改变正式场景的照明。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInspectionLights, "WarSim.M2.Scenario.InspectionLights", Flags)
+
+	bool FInspectionLights::RunTest(const FString&)
+	{
+		FScene Scene;
+		auto& Entry = *Scene.Entry;
+		auto& Lights = Entry.Preset->InspectionLightCells;
+		FString Error;
+		Lights.Add(FIntPoint(-1, 1));
+		TestFalse(TEXT("拒绝越界光源"), Entry.ValidateScenario(Error));
+		Lights[0] = FIntPoint(2, 3);
+		Lights.Add(FIntPoint(2, 3));
+		TestFalse(TEXT("拒绝重复光源"), Entry.ValidateScenario(Error));
+		Lights[1] = FIntPoint(3, 3);
+		if (!TestTrue(TEXT("合法光源预设可以装配"), Entry.ValidateScenario(Error) && Entry.RestartScenario({})))
+		{
+			AddError(Error + Entry.LastMessage);
+			return false;
+		}
+		const auto& Sim = Entry.GetBattle()->GetSimulation();
+		for (const FIntPoint Cell : Lights)
+		{
+			TestFalse(TEXT("正式装配不自动点灯"), Sim.GetCellElement(Cell).bStaticLightSource);
+		}
+		return true;
+	}
+
 	/** 在没有关卡或手动控制器的场景中验证水区预检、开闸联动和重开隔离。 */
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FScenarioWater, "WarSim.M2.Scenario.WaterRegions", Flags)
 

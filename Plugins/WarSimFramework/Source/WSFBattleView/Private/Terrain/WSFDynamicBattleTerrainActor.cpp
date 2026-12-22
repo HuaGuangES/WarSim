@@ -691,6 +691,15 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 				SurfaceColor.B += Ripple * 0.032f;
 			}
 
+			// 水面遮住河床时，仍须显示水火反应的蒸汽及叠加烟幕。只改顶点色，沿用水深、
+			// 波纹和局部照明，烟雾散去后由本格实时状态恢复。火自身的烟标记不计入遮蔽。
+			if (Element.SmokeOverlayTicks > 0 || (Element.bObscuredBySmoke
+				&& Element.ElementIndex != uint8(EWSFBuiltinElementType::Fire)))
+			{
+				const float Alpha = SurfaceColor.A;
+				SurfaceColor = FMath::Lerp(SurfaceColor, SmokeVeilGrey, .85f);
+				SurfaceColor.A = Alpha;
+			}
 			if (Environment.IsNightBattle())
 			{
 				const float LitAlpha = FMath::Clamp(Simulation.GetCellLight(Index), 0.0f, 1.0f);

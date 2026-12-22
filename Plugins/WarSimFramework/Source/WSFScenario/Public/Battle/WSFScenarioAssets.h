@@ -148,6 +148,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Inspection")
 	bool bCombatInspection = false;
 
+	/** 供沙盒对照照明的固定光源格。默认熄灭，调试工具可成组切换，正式战局不自动点亮。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Inspection")
+	TArray<FIntPoint> InspectionLightCells;
+
 	/** 持续演练可关闭交战时限。全灭、溃败和追击仍使用常规结算。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Interaction")
 	bool bUnlimitedCombat = false;

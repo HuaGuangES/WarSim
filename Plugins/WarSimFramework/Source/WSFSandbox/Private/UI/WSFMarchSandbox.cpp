@@ -2,6 +2,7 @@
 
 #include "UI/WSFMarchSandbox.h"
 #include "Tags/WSFEnvironmentTags.h"
+#include "Weather/WSFWeatherSystem.h"
 
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
@@ -50,8 +51,8 @@ void AWSFMarchSandboxController::StartExperiment()
 
 	InitialOptions = Scenario->Options;
 	bBallistics = Scenario->IsReady() && Scenario->GetActivePreset()->bCombatInspection;
-	// 查看弹道与禁用移动分别控制。普通对战默认可移动，定位只用于主动选择的定点对照。
-	bFixedDeployment = false;
+	// 光照对照默认固定阵位，消除双方移动对视距的干扰。仍可在布阵时切回自由交战。
+	bFixedDeployment = bBallistics && !Scenario->GetActivePreset()->InspectionLightCells.IsEmpty();
 	RefreshSelection();
 	RefreshObservation();
 	RecordInput(TEXT("开始实验"), 0, Scenario->IsReady());
@@ -245,6 +246,7 @@ void AWSFMarchSandboxController::RefreshSelection()
 		Opponent = {};
 		OrderStart.Reset();
 		SmokePoint.Reset();
+		SurfaceSample.Reset();
 		OrderEnd.Reset();
 		PendingClick.Reset();
 	}
@@ -485,9 +487,11 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 		TEXT("开关队伍调试"), TEXT("观察队员"), TEXT("变阵"),
 		TEXT("卸任或任命领袖"), TEXT("轮换领袖"), TEXT("切换能力"), TEXT("切换跟拍"), TEXT("开战"),
 		TEXT("主兵种弹道"), TEXT("随机散布"), TEXT("交战位移"), TEXT("施放浓烟"), TEXT("战斗诊断"),
-		TEXT("抬升地表"), TEXT("筑堤"), TEXT("降温"), TEXT("回暖"), TEXT("重击冰面")
+		TEXT("抬升地表"), TEXT("筑堤"), TEXT("降温"), TEXT("回暖"), TEXT("重击冰面"),
+		TEXT("选择昼夜"), TEXT("切换浓雾"), TEXT("开关固定光源"), TEXT("夜视调试层"),
+		TEXT("切换风向"), TEXT("切换风力"), TEXT("选择铺油"), TEXT("选择点火"), TEXT("切换降雨")
 	};
-	static_assert(UE_ARRAY_COUNT(Commands) == static_cast<int32>(EAction::Impact) + 1);
+	static_assert(UE_ARRAY_COUNT(Commands) == static_cast<int32>(EAction::Count));
 	const int32 Code = static_cast<int32>(Action);
 	if (Code >= static_cast<int32>(UE_ARRAY_COUNT(Commands)))
 	{
@@ -519,7 +523,7 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 			// 普通重置沿用所选模式。恢复原剧本失败时旧战局仍在，不能提前解除输入限制。
 			if (bAccepted)
 			{
-				bFixedDeployment = false;
+				bFixedDeployment = Entry->GetActivePreset()->bCombatInspection && !Entry->GetActivePreset()->InspectionLightCells.IsEmpty();
 			}
 			return;
 		}
@@ -533,6 +537,87 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 	}
 
 	auto* Battle = Entry->GetBattle();
+	if (Action >= EAction::DayNight)
+	{
+		const auto& Preset = *Entry->GetActivePreset();
+		if (!Preset.bCombatInspection || Preset.InspectionLightCells.IsEmpty()) { return; }
+
+		auto& Sim = Battle->GetSimulation();
+		const auto& State = Sim.GetEnvironment();
+		if (Action == EAction::Illumination)
+		{
+			bIllumination = !bIllumination;
+			bAccepted = true;
+			return;
+		}
+		if (Sim.GetPhase() == EWSFBattlePhase::Settlement) { return; }
+		if (Action == EAction::Oil || Action == EAction::Ignite)
+		{
+			if (Sim.GetPhase() != EWSFBattlePhase::CombatActive)
+			{
+				LocalFeedback = TEXT("开战后可铺油、点火");
+				return;
+			}
+			if (IsTool(Action)) { Tool.Reset(); }
+			else { Tool = Action; }
+			LocalFeedback = Tool.IsSet() ? TEXT("右键选择地表格") : TEXT("已取消落笔");
+		}
+		else if (Action == EAction::WindDirection || Action == EAction::WindStrength)
+		{
+			// 风向指向火势受助的一侧。旋转只改方向，风力独立在静风、半强和满强之间循环。
+			FVector2f Direction = State.WindDirection;
+			float Strength = State.WindStrength;
+			if (Action == EAction::WindDirection)
+			{
+				if (Direction.IsNearlyZero()) { Direction = FVector2f(1, 0); }
+				else { Direction = FVector2f(-Direction.Y, Direction.X); }
+			}
+			else { Strength = Strength < .5f ? .5f : Strength < 1 ? 1 : 0; }
+			Sim.SandboxSetWeatherAndWind(State.WeatherTag, Direction, Strength, State.AmbientWetness, State.AmbientColdness);
+			Command += FString::Printf(TEXT(" 方向 (%.2f, %.2f) 风力 %.2f"), State.WindDirection.X, State.WindDirection.Y, State.WindStrength);
+			LocalFeedback = Strength > 0 ? TEXT("风场已更新") : TEXT("静风 · 调高风力后生效");
+		}
+		else if (Action == EAction::DayNight)
+		{
+			if (Sim.GetPhase() != EWSFBattlePhase::PreBattleDeployment)
+			{
+				LocalFeedback = TEXT("时辰已锁定，按 R 重新布阵后调整");
+				return;
+			}
+			Sim.SandboxSetTimeOfDayNormalized(State.IsNightBattle() ? 0.5f : 0.0f);
+			LocalFeedback = State.IsNightBattle() ? TEXT("子夜开战") : TEXT("白昼开战");
+		}
+		else if (Action == EAction::Fog || Action == EAction::Rain)
+		{
+			// 这里是互斥天气预设。先从晴天基线推导温湿度，避免由雨转雾时残留上一种天气的湿度。
+			const FGameplayTag Wanted = Action == EAction::Rain ? WSFTags::Weather::HeavyRain : WSFTags::Weather::DenseFog;
+			const bool bClear = State.WeatherTag.MatchesTag(Wanted);
+			FWSFBattleEnvironmentState Preview = State;
+			FWSFWeatherSystem::ApplyWeatherTagTransition(Preview, WSFTags::Weather::Clear);
+			if (!bClear) { FWSFWeatherSystem::ApplyWeatherTagTransition(Preview, Wanted); }
+			Sim.SandboxSetWeatherAndWind(Preview.WeatherTag, State.WindDirection, State.WindStrength,
+				Preview.AmbientWetness, Preview.AmbientColdness);
+			// 浓雾转夜雨时旧视距可能更短。沿用固定时辰，按新的天气重新求值。
+			if (State.GlobalVisionMultiplier != Preview.GlobalVisionMultiplier)
+			{
+				Sim.SandboxSetTimeOfDayNormalized(State.FixedTimeOfDayNormalized);
+			}
+			LocalFeedback = bClear ? TEXT("已放晴") : Action == EAction::Rain ? TEXT("暴雨 · 燃料消耗加快") : TEXT("浓雾压缩基础视距");
+		}
+		else if (Action == EAction::Campfire)
+		{
+			// 成组切换一次，最后统一更新可见性。暂停时没有环境步，沿用原时辰刷新光源版本。
+			const bool bEnable = !Sim.GetCellElement(Preset.InspectionLightCells[0]).bStaticLightSource;
+			for (const FIntPoint Cell : Preset.InspectionLightCells)
+			{
+				Sim.GetEnvironmentSimulator().SetStaticLightSource(Sim.GetBattleField(), Cell.X, Cell.Y, bEnable);
+			}
+			Sim.SandboxSetTimeOfDayNormalized(State.FixedTimeOfDayNormalized);
+			LocalFeedback = bEnable ? TEXT("固定光源已点亮") : TEXT("固定光源已熄灭");
+		}
+		bAccepted = true;
+		return;
+	}
 	if (Action >= EAction::RaiseBed)
 	{
 		if (Entry->GetActivePreset()->WaterRegions.IsEmpty()
@@ -802,7 +887,7 @@ bool AWSFMarchSandboxController::GetOrderDrag(FVector2D& Start, FVector2D& End) 
 	return FVector2D::Distance(Start, End) >= 12.0;
 }
 
-void AWSFMarchSandboxController::UseWaterTool(FIntPoint Cell)
+void AWSFMarchSandboxController::UseSurfaceTool(FIntPoint Cell)
 {
 	using WSFMarchSandbox::EAction;
 	auto& Battle = *Scenario->GetBattle();
@@ -812,6 +897,41 @@ void AWSFMarchSandboxController::UseWaterTool(FIntPoint Cell)
 	{
 		Tool.Reset();
 		LeveeStart.Reset();
+		return;
+	}
+	if (IsTool(EAction::Oil) || IsTool(EAction::Ignite))
+	{
+		// 点火的持续参数为零，优先走配置的元素反应，否则由地表燃料决定。
+		// 每次落笔只覆盖目标格心，邻格蔓延必须等待环境步。记录反应后的实际状态。
+		const bool bOil = IsTool(EAction::Oil);
+		Tool.Reset();
+		SurfaceSample = Cell;
+		// 点火工具只请求起燃。已燃烧时不再次覆盖元素，避免重置燃料或缩短油料寿命。
+		// 需要补充燃料时使用铺油，技能指定持续时长的行为保持不变。
+		const auto& Existing = Sim.GetCellElement(Cell);
+		if (!bOil && Existing.HasActiveElement() && Existing.ElementIndex == uint8(EWSFBuiltinElementType::Fire))
+		{
+			LocalFeedback = TEXT("已在燃烧 · 铺油可补充燃料");
+			RecordInput(FString::Printf(TEXT("点火 格 (%d,%d) 已燃烧"), Cell.X, Cell.Y), Battle.GetStepAccumulator().CurrentTickIndex, false);
+			return;
+		}
+		const uint32 Before = Sim.GetTerrainRenderRevision();
+		Sim.ApplySurfaceElementCircle(Field.CellToWorldCenter(Cell), Field.CellSize * .45f,
+			bOil ? EWSFBuiltinElementType::FlammableOil : EWSFBuiltinElementType::Fire, bOil ? 100 : 0);
+		const auto& Result = Sim.GetCellElement(Cell);
+		const bool bChanged = Sim.GetTerrainRenderRevision() != Before;
+		const auto Type = static_cast<EWSFBuiltinElementType>(Result.ElementIndex);
+		if (bChanged && Type == EWSFBuiltinElementType::DenseSmoke)
+		{
+			// 复用烟幕读数，标出最近一次实际产生蒸汽的落点和剩余环境步。
+			SmokePoint = Field.CellToWorldCenter(Cell);
+		}
+		LocalFeedback = !bChanged ? TEXT("该格未发生反应")
+			: Type == EWSFBuiltinElementType::Fire ? TEXT("地表燃烧")
+			: Type == EWSFBuiltinElementType::FlammableOil ? TEXT("已铺油")
+			: Type == EWSFBuiltinElementType::DenseSmoke ? TEXT("产生烟雾") : TEXT("地表反应");
+		RecordInput(FString::Printf(TEXT("%s 格 (%d,%d) 结果 %d 剩余 %d"), bOil ? TEXT("铺油") : TEXT("点火"),
+			Cell.X, Cell.Y, int32(Result.ElementIndex), int32(Result.RemainingTicks)), Battle.GetStepAccumulator().CurrentTickIndex, bChanged);
 		return;
 	}
 	if (IsTool(EAction::Impact))
@@ -859,7 +979,7 @@ void AWSFMarchSandboxController::PickDestination(FVector2D Screen, TOptional<FVe
 	{
 		if (Tool.IsSet())
 		{
-			UseWaterTool(Cell);
+			UseSurfaceTool(Cell);
 			return;
 		}
 		const auto& Field = Scenario->GetBattle()->GetSimulation().GetBattleField();
@@ -1344,6 +1464,9 @@ void AWSFMarchSandboxController::PlayerTick(float DeltaSeconds)
 		{ EKeys::G, EAction::Ground }, { EKeys::V, EAction::Speed },
 		{ EKeys::F4, EAction::Ballistics }, { EKeys::Z, EAction::Trajectory },
 		{ EKeys::I, EAction::Scatter }, { EKeys::M, EAction::Motion },
+		{ EKeys::F5, EAction::Illumination }, { EKeys::Comma, EAction::DayNight },
+		{ EKeys::LeftBracket, EAction::WindDirection }, { EKeys::RightBracket, EAction::WindStrength },
+		{ EKeys::Period, EAction::Fog }, { EKeys::Slash, EAction::Campfire },
 		{ EKeys::O, EAction::Smoke }, { EKeys::U, EAction::RaiseBed },
 		{ EKeys::Q, EAction::Inspect }, { EKeys::F, EAction::Formation },
 		{ EKeys::L, EAction::ToggleLeader }, { EKeys::K, EAction::NextLeader }, { EKeys::J, EAction::Capability },
@@ -1351,7 +1474,12 @@ void AWSFMarchSandboxController::PlayerTick(float DeltaSeconds)
 	};
 	for (const auto& Pair : Bindings)
 	{
-		if (Pair.Value >= EAction::RaiseBed && (!Scenario->IsReady() || Scenario->GetActivePreset()->WaterRegions.IsEmpty()))
+		if (Pair.Value >= EAction::DayNight && (!Scenario->IsReady() || Scenario->GetActivePreset()->InspectionLightCells.IsEmpty()))
+		{
+			continue;
+		}
+		if (Pair.Value >= EAction::RaiseBed && Pair.Value <= EAction::Impact
+			&& (!Scenario->IsReady() || Scenario->GetActivePreset()->WaterRegions.IsEmpty() || Scenario->GetActivePreset()->bCombatInspection))
 		{
 			continue;
 		}

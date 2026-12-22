@@ -1,0 +1,172 @@
+L-05   B～D 验证摘录   UE 5.9 Win64 Development   D3D12 离屏 PIE
+同一台机器串行测试。环境步为 5 Hz，战斗逻辑步为 30 Hz。
+光照负载为 64×144 格，16 支百人队，全员持炬，种子 2718。每轮预热 15 步，实测 120 步。
+仿真包含实际光照更新。独立重建在同一帧的全部火把位置另算一次，逐格比对，不再累加到仿真耗时内。
+F5 统计实际视口 CPU 绘制提交，不含 GPU 时间或完整画面耗时。每步与无 F5 的对照战局核对指纹。
+性能随机器负载浮动。计时不作为仿真分支或自动化的通过条件。
+
+B 风火与燃料    50/50    其中交互验证 6 项
+Display: Found 50 automation tests based on 'WarSim.Interactive.SurfaceElements+WarSim.Interactive.Visibility+WarSim.Interactive.Water+WarSim.M2.Environment+WarSim.M2.Battle.Sight+WarSim.M2.TorchAndSmokeVisibility+WarSim.M2.Sandbox+WarSim.M1.PluginPurityAndDeterminismAudit+WarSim.M2.Battle.Tactics.CombatScale+WarSim.M2.Battle.Tactics.CombatPassages+WarSim.M2.Battle.Tactics.CombatLongRange'
+Display: Test Completed. Result={Success} Name={SurfaceElements} Path={WarSim.Interactive.SurfaceElements}
+风火对照 | 草地 45 林地 90 油料 100 环境步
+风火对照 | 横风 1.0 第 60 帧 燃烧 122 格 横向重心偏移 3.97 格
+风火对照 | 横风 -1.0 第 60 帧 燃烧 106 格 横向重心偏移 -4.38 格
+风火对照 | 横风 0.0 第 60 帧 燃烧 73 格 横向重心偏移 -0.99 格
+风火对照 | 静风双侧点火 第 186 帧 观察者存活 0 结算 1
+Display: Test Completed. Result={Success} Name={PluginPurityAndDeterminismAudit} Path={WarSim.M1.PluginPurityAndDeterminismAudit}
+1600 人战术 远射 | 预热 15 步，实测 120 步 | 平均 10.975 ms，P95 27.441 ms，P99 28.329 ms | 近战 2341，远射 734，退避峰值 323
+1600 人战术 狭道 | 预热 15 步，实测 120 步 | 平均 15.464 ms，P95 32.902 ms，P99 34.037 ms | 近战 1815，远射 871，退避峰值 308
+1600 人战术 混战 | 预热 15 步，实测 120 步 | 平均 8.991 ms，P95 21.497 ms，P99 21.900 ms | 近战 2339，远射 791，退避峰值 323
+Display: **** TEST COMPLETE. EXIT CODE: 0 ****
+
+C 降雨与水火交界    97/97    其中交互验证 7 项
+Display: Found 97 automation tests based on 'WarSim.Interactive.SurfaceElements+WarSim.Interactive.Visibility+WarSim.Interactive.Water+WarSim.M2.Environment+WarSim.M2.Battle.Sight+WarSim.M2.TorchAndSmokeVisibility+WarSim.M2.Sandbox+WarSim.M1.PluginPurityAndDeterminismAudit+WarSim.M2.Battle.Tactics.CombatScale+WarSim.M2.Battle.Tactics.CombatPassages+WarSim.M2.Battle.Tactics.CombatLongRange+WarSim.Interactive.RainSurface+WarSim.M2.Scenario+WarSim.M2.BattleView'
+Display: Test Completed. Result={Success} Name={RainSurface} Path={WarSim.Interactive.RainSurface}
+水火对照 | 湿度 0.85 水深 30.00 cm 第 5 环境步 重复点火后岸边燃料 30 水中蒸汽 15
+水火对照 | 第 20 环境步 岸边焦土 1 水中烟雾 0 水中焦土 0
+水火对照 | 同种子静风 第 60 帧 晴天 73 格 暴雨 16 格
+Display: Test Completed. Result={Success} Name={SurfaceElements} Path={WarSim.Interactive.SurfaceElements}
+风火对照 | 草地 45 林地 90 油料 100 环境步
+风火对照 | 横风 1.0 第 60 帧 燃烧 122 格 横向重心偏移 3.97 格
+风火对照 | 横风 -1.0 第 60 帧 燃烧 106 格 横向重心偏移 -4.38 格
+风火对照 | 横风 0.0 第 60 帧 燃烧 73 格 横向重心偏移 -0.99 格
+风火对照 | 静风双侧点火 第 186 帧 观察者存活 0 结算 1
+Display: Test Completed. Result={Success} Name={PluginPurityAndDeterminismAudit} Path={WarSim.M1.PluginPurityAndDeterminismAudit}
+1600 人战术 远射 | 预热 15 步，实测 120 步 | 平均 11.235 ms，P95 28.443 ms，P99 28.744 ms | 近战 2341，远射 734，退避峰值 323
+1600 人战术 狭道 | 预热 15 步，实测 120 步 | 平均 15.976 ms，P95 34.454 ms，P99 35.300 ms | 近战 1815，远射 871，退避峰值 308
+1600 人战术 混战 | 预热 15 步，实测 120 步 | 平均 9.460 ms，P95 22.465 ms，P99 22.734 ms | 近战 2339，远射 791，退避峰值 323
+Display: Test Completed. Result={Success} Name={GeometryRefresh} Path={WarSim.M2.BattleView.GeometryRefresh}
+Display: **** TEST COMPLETE. EXIT CODE: 0 ****
+
+D 优化前    28/28    其中交互验证 1 项
+Display: Found 28 automation tests based on 'WarSim.Interactive.NightScale+WarSim.M2.Battle.Tactics.CombatScale+WarSim.M2.Environment+WarSim.M2.Battle.Sight+WarSim.M1.PluginPurityAndDeterminismAudit'
+Display: Test Completed. Result={Success} Name={NightScale} Path={WarSim.Interactive.NightScale}
+光照负载 | 持炬 1600 人 120 步 火峰值 0 烟峰值 0 逐帧一致 5dc4779ac825bb6f
+光照负载 | 持炬 仿真 均值 10.516 P95 22.343 P99 24.390 峰值 25.273 ms 超时 0 最长连续 0
+光照负载 | 持炬 独立重建 均值 1.308 P95 1.586 P99 1.824 峰值 2.010 ms F5 提交 均值 0.215 P95 0.387 P99 0.588 峰值 0.595 ms
+光照负载 | 持炬加火 1600 人 120 步 火峰值 5273 烟峰值 0 逐帧一致 aba9f357e2761fff
+光照负载 | 持炬加火 仿真 均值 11.169 P95 26.844 P99 27.669 峰值 27.748 ms 超时 0 最长连续 0
+光照负载 | 持炬加火 独立重建 均值 1.590 P95 1.926 P99 2.007 峰值 2.104 ms F5 提交 均值 0.285 P95 0.472 P99 0.807 峰值 0.976 ms
+光照负载 | 持炬火烟 1600 人 120 步 火峰值 5273 烟峰值 264 逐帧一致 582320cbad5083a5
+光照负载 | 持炬火烟 仿真 均值 11.240 P95 27.079 P99 27.813 峰值 28.057 ms 超时 0 最长连续 0
+光照负载 | 持炬火烟 独立重建 均值 1.606 P95 1.912 P99 1.983 峰值 2.149 ms F5 提交 均值 0.261 P95 0.414 P99 0.657 峰值 0.668 ms
+Display: Test Completed. Result={Success} Name={PluginPurityAndDeterminismAudit} Path={WarSim.M1.PluginPurityAndDeterminismAudit}
+Display: **** TEST COMPLETE. EXIT CODE: 0 ****
+
+D 优化后    32/32    其中交互验证 4 项
+Display: Found 32 automation tests based on 'WarSim.Interactive.NightScale+WarSim.M2.Battle.Tactics.CombatScale+WarSim.M2.Environment+WarSim.M2.Battle.Sight+WarSim.M1.PluginPurityAndDeterminismAudit+WarSim.Interactive.SurfaceElements+WarSim.Interactive.Visibility+WarSim.Interactive.RainSurface'
+Display: Test Completed. Result={Success} Name={NightScale} Path={WarSim.Interactive.NightScale}
+光照负载 | 持炬 1600 人 120 步 火峰值 0 烟峰值 0 逐帧一致 5dc4779ac825bb6f
+光照负载 | 持炬 仿真 均值 9.138 P95 20.131 P99 20.631 峰值 20.675 ms 超时 0 最长连续 0
+光照负载 | 持炬 独立重建 均值 0.303 P95 0.331 P99 0.474 峰值 0.590 ms F5 提交 均值 0.229 P95 0.408 P99 0.729 峰值 1.224 ms
+光照负载 | 持炬加火 1600 人 120 步 火峰值 5273 烟峰值 0 逐帧一致 aba9f357e2761fff
+光照负载 | 持炬加火 仿真 均值 9.702 P95 23.862 P99 24.344 峰值 30.428 ms 超时 0 最长连续 0
+光照负载 | 持炬加火 独立重建 均值 0.456 P95 0.549 P99 0.701 峰值 0.739 ms F5 提交 均值 0.227 P95 0.311 P99 0.463 峰值 0.583 ms
+光照负载 | 持炬火烟 1600 人 120 步 火峰值 5273 烟峰值 264 逐帧一致 582320cbad5083a5
+光照负载 | 持炬火烟 仿真 均值 9.764 P95 24.091 P99 25.109 峰值 26.398 ms 超时 0 最长连续 0
+光照负载 | 持炬火烟 独立重建 均值 0.455 P95 0.532 P99 0.669 峰值 0.734 ms F5 提交 均值 0.241 P95 0.419 P99 1.086 峰值 1.318 ms
+Display: Test Completed. Result={Success} Name={RainSurface} Path={WarSim.Interactive.RainSurface}
+Display: Test Completed. Result={Success} Name={SurfaceElements} Path={WarSim.Interactive.SurfaceElements}
+Display: Test Completed. Result={Success} Name={PluginPurityAndDeterminismAudit} Path={WarSim.M1.PluginPurityAndDeterminismAudit}
+Display: Test Completed. Result={Success} Name={IlluminationDiscs} Path={WarSim.M2.Environment.IlluminationDiscs}
+Display: **** TEST COMPLETE. EXIT CODE: 0 ****
+
+D 主工程全量    364/364    其中交互验证 16 项
+Display: Found 364 automation tests based on 'WarSim.M1+WarSim.M2+WarSim.M3+WarSim.Interactive'
+Display: Test Completed. Result={Success} Name={NightScale} Path={WarSim.Interactive.NightScale}
+光照负载 | 持炬 1600 人 120 步 火峰值 0 烟峰值 0 逐帧一致 5dc4779ac825bb6f
+光照负载 | 持炬 仿真 均值 9.469 P95 21.297 P99 22.272 峰值 22.751 ms 超时 0 最长连续 0
+光照负载 | 持炬 独立重建 均值 0.309 P95 0.366 P99 0.402 峰值 0.596 ms F5 提交 均值 0.215 P95 0.327 P99 0.696 峰值 0.782 ms
+光照负载 | 持炬加火 1600 人 120 步 火峰值 5273 烟峰值 0 逐帧一致 aba9f357e2761fff
+光照负载 | 持炬加火 仿真 均值 9.746 P95 24.211 P99 24.855 峰值 24.949 ms 超时 0 最长连续 0
+光照负载 | 持炬加火 独立重建 均值 0.452 P95 0.516 P99 0.588 峰值 0.654 ms F5 提交 均值 0.237 P95 0.423 P99 0.791 峰值 0.795 ms
+光照负载 | 持炬火烟 1600 人 120 步 火峰值 5273 烟峰值 264 逐帧一致 582320cbad5083a5
+光照负载 | 持炬火烟 仿真 均值 9.880 P95 24.669 P99 25.615 峰值 29.064 ms 超时 0 最长连续 0
+光照负载 | 持炬火烟 独立重建 均值 0.478 P95 0.678 P99 1.195 峰值 1.806 ms F5 提交 均值 0.246 P95 0.597 P99 0.898 峰值 0.950 ms
+Display: Test Completed. Result={Success} Name={RainSurface} Path={WarSim.Interactive.RainSurface}
+水火对照 | 湿度 0.85 水深 30.00 cm 第 5 环境步 重复点火后岸边燃料 30 水中蒸汽 15
+水火对照 | 第 20 环境步 岸边焦土 1 水中烟雾 0 水中焦土 0
+水火对照 | 同种子静风 第 60 帧 晴天 73 格 暴雨 16 格
+Display: Test Completed. Result={Success} Name={SurfaceElements} Path={WarSim.Interactive.SurfaceElements}
+风火对照 | 草地 45 林地 90 油料 100 环境步
+风火对照 | 横风 1.0 第 60 帧 燃烧 122 格 横向重心偏移 3.97 格
+风火对照 | 横风 -1.0 第 60 帧 燃烧 106 格 横向重心偏移 -4.38 格
+风火对照 | 横风 0.0 第 60 帧 燃烧 73 格 横向重心偏移 -0.99 格
+风火对照 | 静风双侧点火 第 186 帧 观察者存活 0 结算 1
+视野对照 | 晴昼 F5=0 可见=1 视线=1 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 雾中 F5=0 可见=0 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 雾散 F5=0 可见=1 视线=1 发射=63 伤害=13.64 距离=1600.0
+视野对照 | 子夜 F5=1 可见=0 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 点亮 F5=1 可见=1 视线=1 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 烟中 F5=1 可见=1 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 烟散 F5=1 可见=1 视线=1 发射=150 伤害=13.64 距离=1600.0
+视野对照 | 熄灯 F5=1 可见=0 视线=0 发射=150 伤害=13.64 距离=1600.0
+视野对照 | 子夜 F5=0 可见=0 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 点亮 F5=0 可见=1 视线=1 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 烟中 F5=0 可见=1 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 烟散 F5=0 可见=1 视线=1 发射=150 伤害=13.64 距离=1600.0
+视野对照 | 熄灯 F5=0 可见=0 视线=0 发射=150 伤害=13.64 距离=1600.0
+Display: Test Completed. Result={Success} Name={PluginPurityAndDeterminismAudit} Path={WarSim.M1.PluginPurityAndDeterminismAudit}
+涨水负载 | 逐步一致 f8f3233ce3ec9a0c
+涨水负载 | 逐步一致 bca560d5d9e409d1
+涨水负载 | 逐步一致 ac414f164a3e3251
+1600 人长测 远射 串并行 2700 步逐帧一致，序列指纹 71535968d55e8ce8
+1600 人长测 混战 串并行 2700 步逐帧一致，序列指纹 a8136905de9924f0
+1600 人长测 狭道 并行 | 2700 步 | 均值 11.555 ms，P95 24.794 ms，P99 32.791 ms，峰值 126.649 ms | 超时 27，最长连续 2 | 近战 72099，远射 19762 | 采样邻域访问 366412846，路径重算 14477，临时缓冲扩容 1，双向流场 290
+1600 人长测 狭道 串并行 2700 步逐帧一致，序列指纹 7516cadc88abe492
+1600 人战术 远射 | 预热 15 步，实测 120 步 | 平均 10.999 ms，P95 27.756 ms，P99 28.835 ms | 近战 2341，远射 734，退避峰值 323
+1600 人战术 狭道 | 预热 15 步，实测 120 步 | 平均 15.323 ms，P95 32.663 ms，P99 33.256 ms | 近战 1815，远射 871，退避峰值 308
+1600 人战术 混战 | 预热 15 步，实测 120 步 | 平均 9.081 ms，P95 21.929 ms，P99 22.328 ms | 近战 2339，远射 791，退避峰值 323
+Display: Test Completed. Result={Success} Name={GeometryRefresh} Path={WarSim.M2.BattleView.GeometryRefresh}
+Display: Test Completed. Result={Success} Name={IlluminationDiscs} Path={WarSim.M2.Environment.IlluminationDiscs}
+Display: Test Completed. Result={Success} Name={ReimportSources} Path={WarSim.M3.Examples.ReimportSources}
+Display: **** TEST COMPLETE. EXIT CODE: 0 ****
+
+D 空白宿主全量    261/261    其中交互验证 16 项
+Display: Found 261 automation tests based on 'WarSim.M1+WarSim.M2+WarSim.M3+WarSim.Interactive'
+Display: Test Completed. Result={Success} Name={NightScale} Path={WarSim.Interactive.NightScale}
+光照负载 | 持炬 1600 人 120 步 火峰值 0 烟峰值 0 逐帧一致 5dc4779ac825bb6f
+光照负载 | 持炬 仿真 均值 9.254 P95 20.970 P99 21.377 峰值 21.894 ms 超时 0 最长连续 0
+光照负载 | 持炬 独立重建 均值 0.305 P95 0.377 P99 0.522 峰值 0.591 ms F5 提交 均值 0.232 P95 0.526 P99 0.901 峰值 0.943 ms
+光照负载 | 持炬加火 1600 人 120 步 火峰值 5273 烟峰值 0 逐帧一致 aba9f357e2761fff
+光照负载 | 持炬加火 仿真 均值 9.827 P95 24.436 P99 25.429 峰值 25.984 ms 超时 0 最长连续 0
+光照负载 | 持炬加火 独立重建 均值 0.456 P95 0.531 P99 0.747 峰值 0.966 ms F5 提交 均值 0.252 P95 0.478 P99 0.749 峰值 1.592 ms
+光照负载 | 持炬火烟 1600 人 120 步 火峰值 5273 烟峰值 264 逐帧一致 582320cbad5083a5
+光照负载 | 持炬火烟 仿真 均值 9.987 P95 24.605 P99 26.295 峰值 27.841 ms 超时 0 最长连续 0
+光照负载 | 持炬火烟 独立重建 均值 0.465 P95 0.563 P99 0.865 峰值 1.022 ms F5 提交 均值 0.270 P95 0.518 P99 1.349 峰值 1.711 ms
+Display: Test Completed. Result={Success} Name={RainSurface} Path={WarSim.Interactive.RainSurface}
+水火对照 | 湿度 0.85 水深 30.00 cm 第 5 环境步 重复点火后岸边燃料 30 水中蒸汽 15
+水火对照 | 第 20 环境步 岸边焦土 1 水中烟雾 0 水中焦土 0
+水火对照 | 同种子静风 第 60 帧 晴天 73 格 暴雨 16 格
+Display: Test Completed. Result={Success} Name={SurfaceElements} Path={WarSim.Interactive.SurfaceElements}
+风火对照 | 草地 45 林地 90 油料 100 环境步
+风火对照 | 横风 1.0 第 60 帧 燃烧 122 格 横向重心偏移 3.97 格
+风火对照 | 横风 -1.0 第 60 帧 燃烧 106 格 横向重心偏移 -4.38 格
+风火对照 | 横风 0.0 第 60 帧 燃烧 73 格 横向重心偏移 -0.99 格
+风火对照 | 静风双侧点火 第 186 帧 观察者存活 0 结算 1
+视野对照 | 晴昼 F5=0 可见=1 视线=1 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 雾中 F5=0 可见=0 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 雾散 F5=0 可见=1 视线=1 发射=63 伤害=13.64 距离=1600.0
+视野对照 | 子夜 F5=1 可见=0 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 点亮 F5=1 可见=1 视线=1 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 烟中 F5=1 可见=1 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 烟散 F5=1 可见=1 视线=1 发射=150 伤害=13.64 距离=1600.0
+视野对照 | 熄灯 F5=1 可见=0 视线=0 发射=150 伤害=13.64 距离=1600.0
+视野对照 | 子夜 F5=0 可见=0 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 点亮 F5=0 可见=1 视线=1 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 烟中 F5=0 可见=1 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 烟散 F5=0 可见=1 视线=1 发射=150 伤害=13.64 距离=1600.0
+视野对照 | 熄灯 F5=0 可见=0 视线=0 发射=150 伤害=13.64 距离=1600.0
+涨水负载 | 逐步一致 f8f3233ce3ec9a0c
+涨水负载 | 逐步一致 bca560d5d9e409d1
+涨水负载 | 逐步一致 ac414f164a3e3251
+1600 人长测 远射 串并行 2700 步逐帧一致，序列指纹 71535968d55e8ce8
+1600 人长测 混战 串并行 2700 步逐帧一致，序列指纹 a8136905de9924f0
+1600 人长测 狭道 并行 | 2700 步 | 均值 11.410 ms，P95 24.854 ms，P99 32.601 ms，峰值 124.844 ms | 超时 23，最长连续 2 | 近战 72099，远射 19762 | 采样邻域访问 366412846，路径重算 14477，临时缓冲扩容 1，双向流场 290
+1600 人长测 狭道 串并行 2700 步逐帧一致，序列指纹 7516cadc88abe492
+1600 人战术 远射 | 预热 15 步，实测 120 步 | 平均 10.786 ms，P95 27.302 ms，P99 28.852 ms | 近战 2341，远射 734，退避峰值 323
+1600 人战术 狭道 | 预热 15 步，实测 120 步 | 平均 15.286 ms，P95 32.357 ms，P99 32.968 ms | 近战 1815，远射 871，退避峰值 308
+1600 人战术 混战 | 预热 15 步，实测 120 步 | 平均 8.774 ms，P95 21.138 ms，P99 21.523 ms | 近战 2339，远射 791，退避峰值 323
+Display: Test Completed. Result={Success} Name={GeometryRefresh} Path={WarSim.M2.BattleView.GeometryRefresh}
+Display: Test Completed. Result={Success} Name={IlluminationDiscs} Path={WarSim.M2.Environment.IlluminationDiscs}
+Display: **** TEST COMPLETE. EXIT CODE: 0 ****

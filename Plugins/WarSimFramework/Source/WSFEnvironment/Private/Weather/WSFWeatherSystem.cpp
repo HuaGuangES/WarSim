@@ -67,29 +67,34 @@ namespace WSFWeatherInternal
 		const int32 MinY = FMath::Clamp(CenterCell.Y - CellRadius, 0, Field.GridHeight - 1);
 		const int32 MaxY = FMath::Clamp(CenterCell.Y + CellRadius, 0, Field.GridHeight - 1);
 
-		for (int32 Y = MinY; Y <= MaxY; ++Y)
+		// 正交格的 X 距离只与列有关。分段缓存平方项，任意光源半径均只使用固定大小的栈空间。
+		// 坐标仍由格心函数逐列计算，不递推坐标，避免亚格火把在边界累积舍入误差。
+		constexpr int32 Block = 32;
+		float HorizontalSq[Block];
+		for (int32 Base = MinX; Base <= MaxX; Base += Block)
 		{
-			const int32 RowOffset = Y * Field.GridWidth;
-			for (int32 X = MinX; X <= MaxX; ++X)
+			const int32 Count = FMath::Min(Block, MaxX - Base + 1);
+			for (int32 I = 0; I < Count; ++I)
 			{
-				const int32 CellIdx = RowOffset + X;
-				if (OutLightData[CellIdx] >= PeakIntensity)
-				{
-					continue;
-				}
+				const float DX = Field.CellToWorldCenter(Base + I, MinY).X - LightWorldPos.X;
+				HorizontalSq[I] = DX * DX;
+			}
+			for (int32 Y = MinY; Y <= MaxY; ++Y)
+			{
+				const float DY = Field.CellToWorldCenter(Base, Y).Y - LightWorldPos.Y;
+				const float VerticalSq = DY * DY;
+				if (VerticalSq > WorldRadiusSq) { continue; }
 
-				const float DistSq = FVector2f::DistSquared(LightWorldPos, Field.CellToWorldCenter(X, Y));
-				if (DistSq > WorldRadiusSq)
+				// 圆与一行的交集是连续区间。用和原逐格算法相同的平方和裁两端，圆周仍包含在内。
+				int32 First = 0, Last = Count - 1;
+				while (First <= Last && HorizontalSq[First] + VerticalSq > WorldRadiusSq) { ++First; }
+				while (First <= Last && HorizontalSq[Last] + VerticalSq > WorldRadiusSq) { --Last; }
+				float* Row = OutLightData + Y * Field.GridWidth + Base;
+				for (int32 I = First; I <= Last; ++I)
 				{
-					continue;
-				}
-
-				// Smooth radial quadratic falloff with a 0.10 rim floor inside WorldRadiusSq so illuminated perimeter cells remain > 0
-				const float Falloff = FMath::Max(0.10f, 1.0f - (DistSq * InvWorldRadiusSq) * 0.90f);
-				const float Contribution = PeakIntensity * Falloff;
-				if (Contribution > OutLightData[CellIdx])
-				{
-					OutLightData[CellIdx] = Contribution;
+					const float DistSq = HorizontalSq[I] + VerticalSq;
+					const float Falloff = FMath::Max(0.10f, 1.0f - (DistSq * InvWorldRadiusSq) * 0.90f);
+					Row[I] = FMath::Max(Row[I], PeakIntensity * Falloff);
 				}
 			}
 		}
@@ -233,7 +238,7 @@ void FWSFWeatherSystem::BuildIlluminationGrid(
 
 	float* RESTRICT LightData = OutCellLightValues.GetData();
 
-	// Daytime / non-night battles enjoy full sky illumination [1.0] across the entire battlefield
+	// 非夜战时所有格均有满强度天光。
 	if (!EnvState.IsNightBattle())
 	{
 		for (int32 CellIdx = 0; CellIdx < NumCells; ++CellIdx)
@@ -243,7 +248,7 @@ void FWSFWeatherSystem::BuildIlluminationGrid(
 		return;
 	}
 
-	// Midnight night battle: base darkness is 0.0, lit by static braziers, burning surface elements, and mobile torches
+	// 夜战从全暗开始，逐格叠加固定光源、燃烧地表与移动火把的最大亮度。
 	FMemory::Memzero(LightData, sizeof(float) * static_cast<SIZE_T>(NumCells));
 
 	const float StaticLightRadiusCm = FMath::Max(0.0f, BrazierRadiusCells) * Field.CellSize;

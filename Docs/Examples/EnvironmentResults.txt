@@ -1,0 +1,49 @@
+L-05 A    2026-12-22    UE 5.9 Win64 Development    D3D12 离屏 PIE
+种子 105    目标间距 1600 cm    发射为最近一次出手逻辑帧，-1 表示尚未出手。
+调试对照的第二轮夜战同时关闭 F5 和检查面板。以下为自动化输出节选，移除时间戳。
+1600 人战术为既有通用短测，不含 L-05 夜间光照与调试层专项开销。
+
+WarSim    124/124
+Display: Found 124 automation tests based on 'WarSim.Interactive+WarSim.M1.PluginPurityAndDeterminismAudit+WarSim.M2.Scenario+WarSim.M2.Environment+WarSim.M2.Battle.Sight+WarSim.M2.Battle.AIVisibility+WarSim.M2.BattleView+WarSim.M2.Sandbox+WarSim.M2.TorchAndSmokeVisibility+WarSim.M2.Battle.Tactics.CombatScale+WarSim.M2.Battle.Tactics.CombatPassages+WarSim.M2.Battle.Tactics.CombatLongRange+WarSim.M3.Navigation'
+Display: Test Completed. Result={Success} Name={Visibility} Path={WarSim.Interactive.Visibility}
+视野对照 | 晴昼 F5=0 可见=1 视线=1 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 雾中 F5=0 可见=0 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 雾散 F5=0 可见=1 视线=1 发射=63 伤害=13.64 距离=1600.0
+视野对照 | 子夜 F5=1 可见=0 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 点亮 F5=1 可见=1 视线=1 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 烟中 F5=1 可见=1 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 烟散 F5=1 可见=1 视线=1 发射=150 伤害=13.64 距离=1600.0
+视野对照 | 熄灯 F5=1 可见=0 视线=0 发射=150 伤害=13.64 距离=1600.0
+视野对照 | 子夜 F5=0 可见=0 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 点亮 F5=0 可见=1 视线=1 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 烟中 F5=0 可见=1 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 烟散 F5=0 可见=1 视线=1 发射=150 伤害=13.64 距离=1600.0
+视野对照 | 熄灯 F5=0 可见=0 视线=0 发射=150 伤害=13.64 距离=1600.0
+Display: Test Completed. Result={Success} Name={PluginPurityAndDeterminismAudit} Path={WarSim.M1.PluginPurityAndDeterminismAudit}
+1600 人战术 远射 | 预热 15 步，实测 120 步 | 平均 11.142 ms，P95 28.309 ms，P99 29.372 ms | 近战 2341，远射 734，退避峰值 323
+1600 人战术 狭道 | 预热 15 步，实测 120 步 | 平均 15.584 ms，P95 32.643 ms，P99 33.506 ms | 近战 1815，远射 871，退避峰值 308
+1600 人战术 混战 | 预热 15 步，实测 120 步 | 平均 9.136 ms，P95 21.711 ms，P99 22.394 ms | 近战 2339，远射 791，退避峰值 323
+Display: Test Completed. Result={Success} Name={InspectionLights} Path={WarSim.M2.Scenario.InspectionLights}
+Display: **** TEST COMPLETE. EXIT CODE: 0 ****
+
+TP_Blank    100/100
+Display: Found 100 automation tests based on 'WarSim.Interactive+WarSim.M1.PluginPurityAndDeterminismAudit+WarSim.M2.Scenario+WarSim.M2.Environment+WarSim.M2.Battle.Sight+WarSim.M2.Battle.AIVisibility+WarSim.M2.BattleView+WarSim.M2.Sandbox+WarSim.M2.Battle.Tactics.CombatScale+WarSim.M2.Battle.Tactics.CombatPassages+WarSim.M2.Battle.Tactics.CombatLongRange+WarSim.M3.Navigation'
+Display: Test Completed. Result={Success} Name={Visibility} Path={WarSim.Interactive.Visibility}
+视野对照 | 晴昼 F5=0 可见=1 视线=1 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 雾中 F5=0 可见=0 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 雾散 F5=0 可见=1 视线=1 发射=63 伤害=13.64 距离=1600.0
+视野对照 | 子夜 F5=1 可见=0 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 点亮 F5=1 可见=1 视线=1 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 烟中 F5=1 可见=1 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 烟散 F5=1 可见=1 视线=1 发射=150 伤害=13.64 距离=1600.0
+视野对照 | 熄灯 F5=1 可见=0 视线=0 发射=150 伤害=13.64 距离=1600.0
+视野对照 | 子夜 F5=0 可见=0 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 点亮 F5=0 可见=1 视线=1 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 烟中 F5=0 可见=1 视线=0 发射=-1 伤害=0.00 距离=1600.0
+视野对照 | 烟散 F5=0 可见=1 视线=1 发射=150 伤害=13.64 距离=1600.0
+视野对照 | 熄灯 F5=0 可见=0 视线=0 发射=150 伤害=13.64 距离=1600.0
+1600 人战术 远射 | 预热 15 步，实测 120 步 | 平均 11.185 ms，P95 27.961 ms，P99 29.231 ms | 近战 2341，远射 734，退避峰值 323
+1600 人战术 狭道 | 预热 15 步，实测 120 步 | 平均 15.592 ms，P95 32.906 ms，P99 33.804 ms | 近战 1815，远射 871，退避峰值 308
+1600 人战术 混战 | 预热 15 步，实测 120 步 | 平均 8.962 ms，P95 21.215 ms，P99 22.078 ms | 近战 2339，远射 791，退避峰值 323
+Display: Test Completed. Result={Success} Name={InspectionLights} Path={WarSim.M2.Scenario.InspectionLights}
+Display: **** TEST COMPLETE. EXIT CODE: 0 ****

@@ -160,6 +160,20 @@ bool UWSFBattleScenarioAsset::ValidateReferences(FString& OutError) const
 	{
 		return false;
 	}
+	if (!InspectionLightCells.IsEmpty())
+	{
+		const auto& Field = FieldAsset->Field;
+		TBitArray<> Used(false, Field.GetNumCells());
+		for (const FIntPoint Cell : InspectionLightCells)
+		{
+			if (!Field.IsValidCell(Cell) || Used[Field.GetCellIndex(Cell.X, Cell.Y)])
+			{
+				OutError = FString::Printf(TEXT("照明对照格 (%d, %d) 越界或重复"), Cell.X, Cell.Y);
+				return false;
+			}
+			Used[Field.GetCellIndex(Cell.X, Cell.Y)] = true;
+		}
+	}
 	// 同一格只允许一个初始来源，避免资产顺序影响水量。没有水区的旧剧本不分配标记。
 	if (!WaterRegions.IsEmpty())
 	{

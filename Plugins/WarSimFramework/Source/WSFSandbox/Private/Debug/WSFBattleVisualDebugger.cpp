@@ -849,7 +849,7 @@ namespace WSFVisualDebugInternal
 	// F5：金色边界为所有光源合成后的真实照明范围，蓝圈为己方独立夜视。
 	static void DrawLayerF5_NightIllumination(
 		UCanvas* Canvas,
-		const AWSFBattlePlayerController* BattlePC,
+		FWSFSquadId Selected,
 		const FWSFBattleSimulation& Sim)
 	{
 		const FWSFBattleField25D& Field = Sim.GetBattleField();
@@ -859,41 +859,35 @@ namespace WSFVisualDebugInternal
 		}
 		const FLinearColor Amber(1.0f, 0.68f, 0.15f, 0.95f);
 		const FLinearColor Blue(0.24f, 0.74f, 1.0f, 0.90f);
-		auto IsLit = [&](int32 X, int32 Y)
-		{
-			return Field.IsValidCell(X, Y) && Sim.GetCellLight(Field.GetCellIndex(X, Y)) > 0.0f;
-		};
 		auto Vertex = [&](int32 X, int32 Y)
 		{
 			const FVector2f P = Field.Origin2D + FVector2f(static_cast<float>(X), static_cast<float>(Y)) * Field.CellSize;
 			return FVector(P.X, P.Y, Sim.SampleSurfaceHeight(P) + 26.0f);
 		};
 
-		// 只画明暗交界，避免在密集军团内重复叠画每名士兵的光圈。
-		for (int32 Y = 0; Y < Field.GridHeight; ++Y)
+		// 逐行比较左、上两条边，内部共边只判断一次。最右列和最底行外补暗格，
+		// 保留贴边光源的完整轮廓。逐段取实际地表高度，避免跨过坡顶或水面。
+		const int32 Width = Field.GridWidth, Height = Field.GridHeight;
+		for (int32 Y = 0; Y <= Height; ++Y)
 		{
-			for (int32 X = 0; X < Field.GridWidth; ++X)
+			bool bLeftLit = false;
+			for (int32 X = 0; X < Width; ++X)
 			{
-				if (!IsLit(X, Y))
-				{
-					continue;
-				}
-				if (!IsLit(X - 1, Y))
+				const bool bLit = Y < Height && Sim.GetCellLight(Y * Width + X) > 0;
+				const bool bAboveLit = Y > 0 && Sim.GetCellLight((Y - 1) * Width + X) > 0;
+				if (bLit != bLeftLit)
 				{
 					DrawLine3D(Canvas, Vertex(X, Y), Vertex(X, Y + 1), Amber, 2.0f);
 				}
-				if (!IsLit(X + 1, Y))
-				{
-					DrawLine3D(Canvas, Vertex(X + 1, Y), Vertex(X + 1, Y + 1), Amber, 2.0f);
-				}
-				if (!IsLit(X, Y - 1))
+				if (bLit != bAboveLit)
 				{
 					DrawLine3D(Canvas, Vertex(X, Y), Vertex(X + 1, Y), Amber, 2.0f);
 				}
-				if (!IsLit(X, Y + 1))
-				{
-					DrawLine3D(Canvas, Vertex(X, Y + 1), Vertex(X + 1, Y + 1), Amber, 2.0f);
-				}
+				bLeftLit = bLit;
+			}
+			if (bLeftLit)
+			{
+				DrawLine3D(Canvas, Vertex(Width, Y), Vertex(Width, Y + 1), Amber, 2.0f);
 			}
 		}
 
@@ -911,7 +905,7 @@ namespace WSFVisualDebugInternal
 		{
 			if (Squad.AliveCount > 0 && Squad.FactionId == LeftFaction)
 			{
-				const bool bIsSelected = Squad.SquadId == BattlePC->GetSelectedSquadId();
+				const bool bIsSelected = Squad.SquadId == Selected;
 				DrawTerrainCircle3D(Canvas, Sim, Squad.AnchorPos2D, Sim.GetNightVisionRadius(Squad),
 					26.0f, bIsSelected ? FLinearColor(0.38f, 0.86f, 1.0f, 0.96f) : Blue,
 					bIsSelected ? 2.6f : 1.8f, GCircleLUT.Ring36, FPrecomputedUnitCircle::LargeRingSegs);
@@ -956,6 +950,14 @@ namespace WSFVisualDebugInternal
 	}
 }
 
+void FWSFBattleVisualDebugger::DrawNightIllumination(UCanvas* Canvas, const FWSFBattleSimulation& Sim, FWSFSquadId Selected)
+{
+	if (Canvas)
+	{
+		WSFVisualDebugInternal::DrawLayerF5_NightIllumination(Canvas, Selected, Sim);
+	}
+}
+
 void FWSFBattleVisualDebugger::DrawActiveLayers(
 	UCanvas* Canvas,
 	const AWSFBattlePlayerController* BattlePC,
@@ -989,7 +991,7 @@ void FWSFBattleVisualDebugger::DrawActiveLayers(
 	}
 	if (BattlePC->IsDebugLayerEnabled(EWSFBattleDebugLayerFlags::F5_NightIllumination))
 	{
-		DrawLayerF5_NightIllumination(Canvas, BattlePC, Sim);
+		DrawNightIllumination(Canvas, Sim, BattlePC->GetSelectedSquadId());
 	}
 	if (BattlePC->IsDebugLayerEnabled(EWSFBattleDebugLayerFlags::F2_FormationAndSlots))
 	{

@@ -271,6 +271,51 @@
 
 本图由[布局](../Tools/Art/hydrology_layout.py)生成。需要重新生产时，在空输出位置用已有依赖资产和 `-Stage=Scenario -Layout=04_Hydrology` 重建。独立预览用 `python Tools/Art/preview.py --map Hydrology`。日常 PIE 无需运行脚本。
 
+## 05 天气与视野
+
+本关于 2026-12-23 封板。[验收记录与性能数据](Roadmap_Status.md#l-05-天气元素与视野)
+
+打开 [L_05_Environment](../Plugins/WarSimFramework/Content/Examples/Maps/L_05_Environment.umap)，点击 PIE，再点入视口。双方在中央相距 16 米，初始暂停，开战后保持阵位。先用默认平射和无散布设置对照，避免改变距离和武器条件。
+
+| 操作 | 观察重点 |
+| --- | --- |
+| 白昼按 **.** 切换浓雾，再按 **Enter** 开战 | 雾中视距为 15 米。按空格推进，目标仍在射程内但不可见。再按 **.** 放晴，观察上次出手帧。 |
+| **R** 重开，按 **,** 选子夜，按 **F5**、**Enter** | 蓝圈为我方夜视范围。时辰在开战时锁定，子夜远处暗区内的目标隐藏。 |
+| 暂停时按 **/** 点亮固定篝火 | 金线为真实光照边界。目标受照后阵营可见。按 **N** 单步或空格继续，观察射手何时出手。 |
+| 按 **O** 在观察者与参照目标之间放烟 | 阵营仍知道受照目标的位置，射手视线已断。观察 15 个环境步的烟幕寿命和烟散后的发射。已经出手的弹丸仍可命中。 |
+| 再按 **/** 熄灭光源 | 目标离开视野。上次出手帧是历史记录，继续推进可验证是否再次发射。 |
+
+| 子夜暗处 | 目标受照 | 受照且隔烟 |
+| --- | --- | --- |
+| [![目标隐藏](Examples/EnvironmentDark.png)](Examples/EnvironmentDark.png) | [![目标显现](Examples/EnvironmentNight.png)](Examples/EnvironmentNight.png) | [![阵营可见但个人视线受限](Examples/EnvironmentSmoke.png)](Examples/EnvironmentSmoke.png) |
+
+**F4** 在视野与队伍面板间切换，施放烟幕需开启视野面板。**Q** 隐藏或显示检查面板。**M** 在布阵时切换定位和自由交战。按 **T** 换兵后重选子夜，持炬兵会照亮周围。**Shift+R** 恢复初始剧本。点火、降雨与固定光源可以组合使用。
+
+### 风火、燃料与降雨
+
+默认暂停。按 **Enter** 开战后，点「铺油」或「点火」，再在场地上**右键单击**。每次只作用于一个格心。再次点同一工具可取消。鼠标移入场地查看格号、地表、附着状态和水深，移出后看右侧最近落点读数。**N** 推进一帧，6 帧为一个环境步。风向指火势吹去的一侧。
+
+| 对照 | 复演方法 | 默认场景的观察结果 |
+| --- | --- | --- |
+| 风向 | **R** 重开，按 **]** 两次到满风力，**[** 每次顺时针旋转 90°。先向右、再重开向左。两轮均在格 `(22,13)` 点火，推进 60 帧 | 右风燃烧 122 格，左风 106 格。火势重心分别向右 3.97 格、向左 4.38 格。静风对照为 73 格 |
+| 燃料与夜视 | 子夜向右满风，开启 F5。开战 24 帧后暂停，在草地 `(30,17)`、林地 `(34,6)` 点火，在 `(35,18)` 先铺油再点火 | 三处起始燃料分别为 45、90、100 个环境步。草地火光照亮目标，第 27 帧实际出手。燃尽后形成焦土 |
+| 晴雨对照 | 关闭风力，白昼开战前点「降雨」，在 `(22,13)` 点火，推进 60 帧 | 湿度 85%，燃烧 16 格。雨中每个环境步消耗 3 份燃料，晴天消耗 1 份。低地可转为泥泞 |
+| 水火交界 | 子夜暴雨，开战后推进 6 帧，分别在岸边 `(22,20)` 和水中 `(22,21)` 点火 | 岸火在点火后第 15 个环境步燃尽。水深 30 cm，立即产生蒸汽，无瞬时火光，20 步后烟散，水格无焦土 |
+
+重复点火不会给已燃烧的格子续时。需要添燃料时使用「铺油」。燃尽后的焦土不能直接复燃。起雾和降雨互斥，重复点击当前天气可放晴，切换不会改变风场或开战时辰。固定阵位仍会受到火焰伤害，火势波及观察者可提前结束战斗。要完整观察燃尽过程，建议把火源放在观察者的下风侧。
+
+| 林地、草地与火油 | 向右满风 | 暴雨下的岸火和蒸汽 |
+| --- | --- | --- |
+| [![燃料与照明](Examples/EnvironmentFuel.png)](Examples/EnvironmentFuel.png) | [![风火传播](Examples/EnvironmentWind.png)](Examples/EnvironmentWind.png) | [![雨中水火边界](Examples/EnvironmentRain.png)](Examples/EnvironmentRain.png) |
+
+[场景预设](../Plugins/WarSimFramework/Content/Examples/Data/DA_Scenario_05_Environment.uasset)启用战斗检查并配置 `InspectionLightCells` 即可复用上述对照。固定光源只提供照明，不消耗地表燃料。地图由[布局](../Tools/Art/environment_layout.py)生成，按需在空输出位置用 `-Stage=Scenario -Layout=05_Environment` 重建。日常 PIE 无需脚本。
+
+### 夜战负载复验
+
+在编辑器自动化面板运行 `WarSim.Interactive.NightScale`。使用真实视口或 D3D12 离屏渲染。每轮设置 16 个百人队、64×144 格，预热 15 步后测量 120 步。基准依次为全员持炬、叠加四片持续外扩的火区、再叠加三片烟幕。两份战局逐步推进，仅一份在 HUD 的真实画布绘制 F5。计时分别列出完整逻辑步、独立再算一次光照、F5 绘制提交。F5 数据不含 GPU 渲染时间，独立重建的耗时也不应重复计入仿真。
+
+自动化按逐步结果一致性验收，单步超出 33.33 ms 的次数和最长连续步数另记。[本轮数据与复跑范围](Examples/EnvironmentAcceptance.txt)包含优化前后及两个宿主的记录。另可单跑 `WarSim.M2.Environment.IlluminationDiscs` 核验光盘边界与强度。
+
 ## 用现有能力搭建战术场景
 
 最快的做法是在插件内复制 01 的地图、[剧本](../Plugins/WarSimFramework/Content/Examples/Data/DA_Scenario_01_Navigation.uasset)和[场地](../Plugins/WarSimFramework/Content/Examples/Data/DA_Field_01_Navigation.uasset)。将新剧本的 Field Asset 改为新场地，再将地图里场景入口的 Preset 改为新剧本。仅复制地图会继续共享原配置。若只想换目标、改门或增减军团，直接编辑摆放对象即可。
@@ -340,6 +385,8 @@ python Tools/Art/preview.py
 python Tools/Art/preview.py --map Combat
 # 独立预览水文渡口
 python Tools/Art/preview.py --map Hydrology
+# 独立预览天气与视野
+python Tools/Art/preview.py --map Environment
 ```
 
 [预览脚本](../Tools/Art/preview.py)默认为本次运行新建 `Saved/Art03/Preview-*/`，复制源码、配置和仓库内的资产，在副本内编译后启动实战。可复制终端打印的独立工程目录，后续加 `--project "该目录"` 复用该次编译。复用时读取副本已有的源码和资产。修改仓库后省略该参数即可重新取样。指定现有工程时，UE 会在该工程内写入日志及本地配置。
