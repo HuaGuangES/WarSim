@@ -20,7 +20,7 @@ DESCRIPTOR = PLUGIN / "WarSimFramework.uplugin"
 EDITOR = Path("Binaries/Win64/UnrealEditor-Cmd.exe")
 DOTNET = Path("Binaries/ThirdParty/DotNet/10.0/win-x64/dotnet.exe")
 UBT = Path("Binaries/DotNET/UnrealBuildTool/UnrealBuildTool.dll")
-STAGES = ("Materials", "Meshes", "Hero", "Data", "Tactics", "Elements", "Maps")
+STAGES = ("Materials", "Meshes", "Hero", "Data", "SkillLibrary", "Tactics", "Elements", "Maps")
 MODELS = ("Figures", "Scenery", "Elements")
 HERO_FILES = ("Hero.fbx", "Idle.fbx", "March.fbx", "Charge.fbx")
 

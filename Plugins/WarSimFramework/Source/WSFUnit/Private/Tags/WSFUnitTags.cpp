@@ -6,6 +6,11 @@
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 
+namespace WSFTags::Status
+{
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Empowered, "WSF.Status.Empowered", "技能属性强化");
+}
+
 namespace WSFTags::MoveType
 {
 	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Infantry, "WSF.MoveType.Infantry", "徒步步兵移动介质：全地形适应性均衡，可攀爬斜坡与涉浅滩");

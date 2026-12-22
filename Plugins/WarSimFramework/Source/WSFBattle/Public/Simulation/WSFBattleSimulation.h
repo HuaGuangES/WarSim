@@ -427,6 +427,10 @@ struct WSFBATTLE_API FWSFHeroBattleRuntime
 	/** 各技能本局已成功施放的次数。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Hero")
 	TArray<int32> SkillUsesCount;
+
+	/** 局内技能增益的独立层。到期逐层扣除，平时不写入成长属性。 */
+	TArray<FWSFAttributeModifier> SkillModifiers;
+	FWSFTagCountLedger SkillStatuses;
 };
 
 /**
@@ -539,6 +543,20 @@ struct FWSFSkillKeySnapshot
 		: TimeSeconds(Key.TimeSeconds), Value(TInPlaceType<TKey>(), Key)
 	{
 	}
+};
+
+/** 同步只读的技能观测点。每个命中键只发送一次汇总，回调不得推进或重建战局。 */
+enum class EWSFSkillMoment : uint8 { Cast, Animation, Hit, Environment, Granted, Expired };
+
+struct FWSFSkillMoment
+{
+	int64 Frame = 0;
+	FWSFHeroId Hero;
+	EWSFSkillMoment Kind = EWSFSkillMoment::Cast;
+	/** 施法、命中与环境记录为技能名，动作为段落名，状态为来源标签。 */
+	FName Name;
+	/** 命中人数或变更后剩余层数。 */
+	int32 Count = 0;
 };
 
 /** 单次施放持有独立游标。相邻逻辑步不重复扫描已执行的关键帧。 */
@@ -743,6 +761,9 @@ public:
 	/** 动画通知只携带表现数据，按逻辑帧同步派发，不参与仿真判定。 */
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FSkillAnimation, FWSFHeroId, const FWSFSkillAnimTrackKey&);
 	FSkillAnimation OnSkillAnimation;
+
+	DECLARE_MULTICAST_DELEGATE_OneParam(FSkillMomentSignal, const FWSFSkillMoment&);
+	FSkillMomentSignal OnSkillMoment;
 
 	/** 处理器由宿主在开战前按结构类型注册。每次成功施放按载荷数组顺序调用一次，禁止递归施放。 */
 	using FPayloadHandler = void (*)(FWSFBattleSimulation&, FWSFHeroId, FVector2f, const FInstancedStruct&);

@@ -5,7 +5,6 @@
 #include "BattleField/WSFBattleField25D.h"
 #include "Camera/WSFBattlePawn.h"
 #include "Camera/WSFBattlePlayerController.h"
-#include "CanvasItem.h"
 #include "Debug/WSFBattleVisualDebugger.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
@@ -14,7 +13,6 @@
 #include "Misc/App.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Skills/WSFSkillDataAsset.h"
-#include "Styling/CoreStyle.h"
 #include "UI/SWSFBattleTacticalOverlay.h"
 #include "UI/WSFSandboxPreview.h"
 #include "Determinism/WSFFloatDeterminism.h"
@@ -129,11 +127,15 @@ void AWSFBattleSandboxHUD::DrawCanvasSlateText(
 		return;
 	}
 
-	const FSlateFontInfo FontInfo = FCoreStyle::GetDefaultFontStyle(bBold ? "Bold" : "Regular", FontSize);
-	FCanvasTextItem TextItem(ScreenPos, TextToDraw, FontInfo, TextColor);
-	TextItem.EnableShadow(FLinearColor(0.0f, 0.0f, 0.0f, 0.88f), FVector2D(1.0f, 1.0f));
-	TextItem.bCentreX = bCenterHorizontally;
-	Canvas->DrawItem(TextItem);
+	// HUD 在游戏画布中绘制，不能依赖编辑器的 Slate 字体缓存。按运行时字体的实际行高
+	// 换算字号，保证空白宿主也能显示武将技力、军团名称与施放失败原因。
+	auto* Font = bBold ? GEngine->GetLargeFont() : GEngine->GetMediumFont();
+	const FString Label = TextToDraw.ToString();
+	float Width = 0, Height = 0;
+	GetTextSize(Label, Width, Height, Font);
+	const float Scale = FontSize * 1.4f / FMath::Max(Height, 1.f);
+	DrawText(Label, TextColor, ScreenPos.X - (bCenterHorizontally ? Width * Scale * .5f : 0.f),
+		ScreenPos.Y, Font, Scale);
 }
 
 void AWSFBattleSandboxHUD::DrawTerrainCircle3D(
@@ -373,6 +375,7 @@ bool WSFSandboxPreview::BuildReticle(const UWSFSkillDataAsset& Skill, FVector2f 
 		Out.Extents.Y = Key->TargetElementOrWeatherTag.MatchesTag(WSFTags::Element::FreezeIce)
 			|| FWSFElementalSurfaceSolver::ResolveElementTagToIndex(Key->TargetElementOrWeatherTag) == 0 ? 90.0f : 60.0f;
 		break;
+	case EWSFEnvironmentMutationOp::ShatterIce:
 	case EWSFEnvironmentMutationOp::DeformTerrainHeight:
 		Out.Shape = EWSFSkillShape25D::Circle;
 		break;
@@ -499,9 +502,16 @@ void AWSFBattleSandboxHUD::DrawSkillAimingGroundReticle(
 		DrawTerrainCircle3D(Simulation, Center, EffectiveRadius * 0.24f, ReticleColor, 1.6f, 16);
 	}
 
-	// 瞄准时将风向投影到地面，便于判断技能朝向。
+	// 顺风蔓延只对施加火焰的轨道有意义。普通震击、冰冻等技能不能暗示落点会被风吹偏。
 	const FWSFBattleEnvironmentState& Env = Simulation.GetEnvironment();
-	if (Env.WindStrength > 0.04f)
+	if (Env.WindStrength > 0.04f && (Skill->EnvironmentTrack.ContainsByPredicate([](const auto& Key)
+		{
+			return Key.Operation == EWSFEnvironmentMutationOp::ApplyElementSurface
+				&& Key.TargetElementOrWeatherTag.MatchesTag(WSFTags::Element::Fire);
+		}) || Skill->HitboxTrack.ContainsByPredicate([](const auto& Key)
+		{
+			return Key.ElementTagToApply.MatchesTag(WSFTags::Element::Fire);
+		})))
 	{
 		const FVector2f WindDir = Env.WindDirection.GetSafeNormal();
 		const FVector2f PerpDir(-WindDir.Y, WindDir.X);
@@ -682,7 +692,8 @@ void AWSFBattleSandboxHUD::DrawHeroCommanderPlates(const FWSFBattleSimulation& S
 		constexpr float PlateW = 136.0f;
 		constexpr float PlateH = 50.0f;
 		const float LeftX = ScreenPos.X - PlateW * 0.5f;
-		const float TopY = ScreenPos.Y - PlateH - 8.0f;
+		// 武将与随行军团靠近时，将武将信息放在军团牌上方，留出一行状态文字的空间。
+		const float TopY = ScreenPos.Y - PlateH - 30.0f;
 
 		const FLinearColor GoldTrim = bIsLeft
 			? FLinearColor(0.95f, 0.78f, 0.25f, 0.98f)
@@ -692,9 +703,8 @@ void AWSFBattleSandboxHUD::DrawHeroCommanderPlates(const FWSFBattleSimulation& S
 		DrawRect(FLinearColor(0.020f, 0.024f, 0.038f, 0.92f), LeftX, TopY, PlateW, PlateH);
 
 		const FString HeroName = Hero.DisplayName.IsEmpty() ? Hero.HeroRowName.ToString() : Hero.DisplayName.ToString();
-		const FString HeaderStr = bIsSurrounded
-			? FString::Printf(TEXT("★ %s [被围!]"), *HeroName)
-			: FString::Printf(TEXT("★ %s"), *HeroName);
+		const FString HeaderStr = FString::Printf(TEXT("★ %s%s  技力 %d"), *HeroName,
+			bIsSurrounded ? TEXT(" [被围]") : TEXT(""), FMath::FloorToInt(Hero.CurrentMana));
 
 		const FLinearColor HeaderColor = bIsSurrounded
 			? FLinearColor(1.0f, 0.28f + 0.35f * FMath::Abs(FMath::Sin(HudAnimTimeSeconds * 8.0f)), 0.18f, 1.0f)
@@ -711,12 +721,12 @@ void AWSFBattleSandboxHUD::DrawHeroCommanderPlates(const FWSFBattleSimulation& S
 			bIsLeft ? FLinearColor(0.20f, 0.88f, 0.42f, 1.0f) : FLinearColor(0.96f, 0.26f, 0.18f, 1.0f),
 			BarX, TopY + 21.0f, BarW * HpRatio, 6.0f);
 
-		// Mana (技力 MP) Blue Bar
+		// 技力条。
 		DrawCanvasSlateText(FText::FromString(TEXT("技力")), FVector2D(LeftX + 5.0f, TopY + 29.0f), 7, FLinearColor(0.45f, 0.78f, 1.0f, 1.0f), false, false);
 		DrawRect(FLinearColor(0.10f, 0.12f, 0.18f, 0.95f), BarX, TopY + 31.0f, BarW, 5.5f);
 		DrawRect(FLinearColor(0.18f, 0.62f, 1.0f, 1.0f), BarX, TopY + 31.0f, BarW * ManaRatio, 5.5f);
 
-		// Rage (战意) Gold/Orange Bar
+		// 战意条。
 		DrawCanvasSlateText(FText::FromString(TEXT("战意")), FVector2D(LeftX + 5.0f, TopY + 39.0f), 7, FLinearColor(1.0f, 0.74f, 0.24f, 1.0f), false, false);
 		DrawRect(FLinearColor(0.16f, 0.12f, 0.08f, 0.95f), BarX, TopY + 41.0f, BarW, 5.5f);
 		DrawRect(FLinearColor(1.0f, 0.62f, 0.12f, 1.0f), BarX, TopY + 41.0f, BarW * RageRatio, 5.5f);

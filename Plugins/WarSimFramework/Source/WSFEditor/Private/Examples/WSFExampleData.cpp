@@ -307,6 +307,65 @@ namespace WSFExamples
 		return Save(Visual);
 	}
 
+	/** 补充可供任意剧本引用的技能与武将表，不改写基础表，原有实战演示的槽序保持不变。 */
+	bool BuildSkillLibrary()
+	{
+		using namespace WSFTags;
+		auto* Base = Load<UDataTable>(TEXT("Examples/Data/DT_Heroes"));
+		const auto* Original = Base ? Base->FindRow<FWSFHeroTableRow>(TEXT("Commander"), TEXT("SkillLibrary")) : nullptr;
+		auto* Table = Create<UDataTable>(TEXT("Examples/Data/DT_SkillHeroes"));
+		auto* Boost = Create<UWSFSkillDataAsset>(TEXT("Battle/Skills/DA_Empower"));
+		auto* Raise = Create<UWSFSkillDataAsset>(TEXT("Battle/Skills/DA_Earthwork"));
+		auto* Freeze = Create<UWSFSkillDataAsset>(TEXT("Battle/Skills/DA_Freeze"));
+		auto* Impact = Create<UWSFSkillDataAsset>(TEXT("Battle/Skills/DA_Shatter"));
+		if (!Table || !Original || Original->InitialSkills.IsEmpty() || !Boost || !Raise || !Freeze || !Impact) { return false; }
+		for (auto* Item : { Boost, Raise, Freeze, Impact })
+		{
+			Item->SkillCategoryTag = Skill::Category::HeroActive;
+			Item->AllowedPhaseTags.AddTag(Phase::CombatActive);
+			Item->ManaCost = 10;
+			Item->CooldownSeconds = 2;
+			Item->CastRange = 1800;
+			Item->TotalDuration = 1;
+			Item->AnimTrack.AddDefaulted_GetRef().SectionOrSlotName = TEXT("Attack");
+			if (Item != Boost)
+			{
+				auto& Key = Item->EnvironmentTrack.AddDefaulted_GetRef();
+				Key.TimeSeconds = .2f;
+				Key.Radius = 210;
+			}
+		}
+		Boost->DisplayName = LOCTEXT("Empower", "激励");
+		Boost->Description = LOCTEXT("EmpowerDesc", "三秒内自身技能伤害计算时武力增加四十。同源逐层到期。");
+		Boost->CastRange = 0;
+		auto& Effect = Boost->CustomPayloads.AddDefaulted_GetRef().InitializeAs<FWSFSkillScalingEffect>();
+		Effect.Status = Status::Empowered;
+		Effect.Attribute = Attr::Hero::Martial;
+		Effect.Magnitude = 40;
+		Effect.DurationSteps = 90;
+		Raise->DisplayName = LOCTEXT("Earthwork", "筑台");
+		Raise->EnvironmentTrack[0].Operation = EWSFEnvironmentMutationOp::DeformTerrainHeight;
+		Raise->EnvironmentTrack[0].HeightDelta = 60;
+		Freeze->DisplayName = LOCTEXT("Freeze", "凝冰");
+		Freeze->EnvironmentTrack[0].TargetElementOrWeatherTag = Element::FreezeIce;
+		Impact->DisplayName = LOCTEXT("Shatter", "破冰");
+		Impact->EnvironmentTrack[0].Operation = EWSFEnvironmentMutationOp::ShatterIce;
+		for (auto* Item : { Boost, Raise, Freeze, Impact })
+		{
+			if (!Item->HasValidCastParameters() || !Save(Item)) { return false; }
+		}
+		Table->RowStruct = FWSFHeroTableRow::StaticStruct();
+		Table->AddRow(TEXT("Commander"), *Original);
+		auto Specialist = *Original;
+		Specialist.DisplayName = LOCTEXT("Engineer", "工师");
+		Specialist.InitialSkills.Reset();
+		Specialist.InitialSkills.Emplace(Boost);
+		Specialist.InitialSkills.Add(Original->InitialSkills[0]);
+		for (auto* Item : { Raise, Freeze, Impact }) { Specialist.InitialSkills.Emplace(Item); }
+		Table->AddRow(TEXT("Engineer"), Specialist);
+		return Save(Table);
+	}
+
 	bool BuildData()
 	{
 		auto* Rules = Create<UWSFBattleRuleConfig>(TEXT("Battle/DA_BattleRules"));

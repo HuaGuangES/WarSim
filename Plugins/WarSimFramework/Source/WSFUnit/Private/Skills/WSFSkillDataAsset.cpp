@@ -95,6 +95,16 @@ bool UWSFSkillDataAsset::HasValidCastParameters() const
 			return false;
 		}
 	}
+	// 只约束内置载荷。宿主自定义结构仍交给其已注册的处理器。
+	for (const auto& Payload : CustomPayloads)
+	{
+		const auto* Effect = Payload.GetPtr<FWSFSkillScalingEffect>();
+		if (Effect && (!Effect->Status.IsValid() || !Effect->Attribute.IsValid() || Effect->DurationSteps <= 0
+			|| !FMath::IsFinite(Effect->Magnitude) || Effect->Operation > EWSFModifierOp::Override))
+		{
+			return false;
+		}
+	}
 	return FMath::IsFinite(ManaCost) && ManaCost >= 0.0f
 		&& FMath::IsFinite(RageCost) && RageCost >= 0.0f
 		&& FMath::IsFinite(CooldownSeconds) && CooldownSeconds >= 0.0f

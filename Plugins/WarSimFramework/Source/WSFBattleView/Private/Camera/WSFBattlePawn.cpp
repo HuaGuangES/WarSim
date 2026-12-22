@@ -34,6 +34,9 @@ AWSFBattlePawn::AWSFBattlePawn()
 	SpringArmComponent->SetupAttachment(FocusRootComponent);
 	SpringArmComponent->bDoCollisionTest = false;
 	SpringArmComponent->bUsePawnControlRotation = false;
+	// 横轴偏航与缩放俯角均为世界角。仅关闭继承会让弹簧臂在计算目标时改读局部角，
+	// 导致带旋转的出生点抵消战场偏航，镜头方向与平移、地表拾取的坐标系不一致。
+	SpringArmComponent->SetUsingAbsoluteRotation(true);
 	SpringArmComponent->bInheritPitch = false;
 	SpringArmComponent->bInheritYaw = false;
 	SpringArmComponent->bInheritRoll = false;

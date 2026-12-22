@@ -333,6 +333,7 @@ bool FWSFBattleSimulation::InitializeBattle(
 	Heroes.Reset(InContext.ParticipatingHeroes.Num() + 4);
 	Projectiles.Reset(512);
 	ActiveSkills.Reset(16);
+	ObservationFrame = 0;
 
 	LeftMacroCommand = EWSFMacroCommandType::AdvanceAndEngage;
 	RightMacroCommand = EWSFMacroCommandType::AdvanceAndEngage;
@@ -873,7 +874,7 @@ bool FWSFBattleSimulation::StartCombat()
 	PursuitElapsedSeconds = 0.0f;
 	bFlowFieldsDirty = true;
 
-	AnnounceBanner(NSLOCTEXT("WSFBattle", "BattleStartBanner", "Drums of War — Clash Begins!"), 2.5f);
+	AnnounceBanner(NSLOCTEXT("WSFBattle", "BattleStartBanner", "擂鼓开战！"), 2.5f);
 	return true;
 }
 

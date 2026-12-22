@@ -78,6 +78,8 @@ namespace WSFMarchTests
 				Test.TestTrue(TEXT("范例自动相机与出生点同址"), bHasOverview);
 				Test.TestTrue(TEXT("正式视角已交回战场镜头"), PC->GetViewTarget() == Pawn);
 				PC->GetPlayerViewPoint(BeforePan, Rotation);
+				Test.TestTrue(TEXT("出生点的旋转不改变战场世界偏航"),
+					FMath::Abs(FMath::FindDeltaAngleDegrees(Rotation.Yaw, double(Pawn->BroadsideYawDegrees))) < .1);
 				Input(IE_Pressed);
 				break;
 			}

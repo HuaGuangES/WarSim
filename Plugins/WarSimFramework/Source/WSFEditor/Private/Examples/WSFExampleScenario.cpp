@@ -2,6 +2,7 @@
 
 #include "Examples/WSFExampleBuilder.h"
 
+#include "Animation/AnimMontage.h"
 #include "Battle/WSFBattleScenario.h"
 #include "Dom/JsonObject.h"
 #include "Elements/WSFElementReactionMatrix.h"
@@ -10,6 +11,7 @@
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/WorldSettings.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Skills/WSFSkillDataAsset.h"
 
 /**
  * @file WSFExampleScenario.cpp
@@ -199,6 +201,52 @@ namespace WSFExamples
 				Out = int32(Number);
 				return Number == double(Out);
 			};
+			// 参战实例与武将表分开描述。同一行可在两侧多次出场，技能槽默认沿用模板。
+			// 编号与等级要求严格正整数，阵营编号与场景装配对军团的左右侧映射一致。
+			if (Data.HasField(TEXT("participants")))
+			{
+				const FEntries* People = nullptr;
+				if (!Data.TryGetArrayField(TEXT("participants"), People)) { return false; }
+				TSet<int32> Ids;
+				for (const auto& Value : *People)
+				{
+					const TSharedPtr<FJsonObject>* Row = nullptr;
+					int32 Id = 0, Level = 1;
+					bool bRight = false;
+					FString Name;
+					if (!Value->TryGetObject(Row) || !Integer(Row, TEXT("id"), Id) || Id == 0 || Ids.Contains(Id)
+						|| !(*Row)->TryGetStringField(TEXT("row"), Name) || Name.IsEmpty()
+						|| !(*Row)->TryGetBoolField(TEXT("rightSide"), bRight)
+						|| ((*Row)->HasField(TEXT("level")) && (!Integer(Row, TEXT("level"), Level) || Level == 0)))
+					{
+						return false;
+					}
+					Ids.Add(Id);
+					auto& Hero = Preset.Heroes.AddDefaulted_GetRef();
+					Hero.HeroId = FWSFHeroId(Id);
+					Hero.HeroRowName = FName(*Name);
+					Hero.FactionId = FWSFFactionId(bRight ? 2 : 1);
+					Hero.Level = Level;
+				}
+			}
+			if (Data.HasField(TEXT("extraSkills")))
+			{
+				TArray<FString> Paths;
+				if (!Data.TryGetStringArrayField(TEXT("extraSkills"), Paths)) { return false; }
+				for (const auto& Path : Paths)
+				{
+					auto* Skill = Resolve<UWSFSkillDataAsset>(Path);
+					if (!Skill) { return false; }
+					Preset.ExtraSkills.AddUnique(Skill);
+				}
+			}
+			if (Data.HasField(TEXT("skillMontage")))
+			{
+				FString Path;
+				if (!Data.TryGetStringField(TEXT("skillMontage"), Path)) { return false; }
+				Preset.SkillMontage = Resolve<UAnimMontage>(Path);
+				if (!Preset.SkillMontage) { return false; }
+			}
 			if (Data.HasField(TEXT("inspectionLights")))
 			{
 				const FEntries* Lights = nullptr;
@@ -213,6 +261,13 @@ namespace WSFExamples
 				}
 			}
 			// 水区使用场地格号，保留可选的门标识。格号不可截断，范围、重叠和水深由剧本统一预检。
+			if (Data.HasField(TEXT("ambientColdness"))
+				&& (!Data.TryGetNumberField(TEXT("ambientColdness"), Preset.Environment.AmbientColdness)
+					|| !FMath::IsFinite(Preset.Environment.AmbientColdness)
+					|| !FMath::IsWithinInclusive(Preset.Environment.AmbientColdness, 0.f, 1.f)))
+			{
+				return false;
+			}
 			if (Data.HasField(TEXT("waterRegions")))
 			{
 				const FEntries* Regions = nullptr;

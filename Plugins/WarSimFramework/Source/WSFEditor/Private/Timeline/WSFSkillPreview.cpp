@@ -98,6 +98,7 @@ void FWSFSkillPreview::Sample(const UWSFSkillDataAsset& Skill, float Seconds, fl
 			Area.Extents.Y = Key.TargetElementOrWeatherTag.MatchesTag(WSFTags::Element::FreezeIce)
 				|| FWSFElementalSurfaceSolver::ResolveElementTagToIndex(Key.TargetElementOrWeatherTag) == 0 ? 90.0f : 60.0f;
 			break;
+		case EWSFEnvironmentMutationOp::ShatterIce:
 		case EWSFEnvironmentMutationOp::DeformTerrainHeight:
 			Area.Shape = EWSFSkillShape25D::Circle;
 			break;

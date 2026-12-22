@@ -22,8 +22,8 @@
  */
 namespace WSFMarchTests
 {
-	/** 从范例目录中选择声明行军交互的场景。允许通过命令行指定同类地图进行对照。 */
-	inline UWorld* FindMap(FName Tag = TEXT("WSF.MarchComparison"))
+	/** 同时按场景标签与模式查找，避免正式实战场景与行军实验共用标签时选错入口。 */
+	inline UWorld* FindMap(FName Tag = TEXT("WSF.MarchComparison"), UClass* RequiredMode = AWSFMarchSandboxMode::StaticClass())
 	{
 		TArray<FString> Paths;
 		FString Override;
@@ -50,7 +50,7 @@ namespace WSFMarchTests
 			if (Map && Map->PersistentLevel && Map->GetWorldSettings())
 			{
 				const auto Mode = Map->GetWorldSettings()->DefaultGameMode;
-				if (Mode && Mode->IsChildOf(AWSFMarchSandboxMode::StaticClass()))
+				if (Mode && Mode->IsChildOf(RequiredMode))
 				{
 					// 通用模式可供其他布局共用。默认回归只认显式标记的对照场，避免按文件名碰巧选中别的地图。
 					for (const AActor* Actor : Map->PersistentLevel->Actors)

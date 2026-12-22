@@ -6,6 +6,7 @@
 #include "Engine/DataAsset.h"
 #include "GameplayTagContainer.h"
 #include "StructUtils/InstancedStruct.h"
+#include "Types/WSFTagValueMap.h"
 #include "WSFSkillDataAsset.generated.h"
 
 /** 技能判定及环境变化共用的 2.5D 投影形状。 */
@@ -27,7 +28,33 @@ enum class EWSFEnvironmentMutationOp : uint8
 	SpawnDynamicObstacle UMETA(DisplayName = "Spawn Dynamic Obstacle"),
 	BreachObstacleOrDam  UMETA(DisplayName = "Breach Obstacle or Dam"),
 	ChangeWindVector     UMETA(DisplayName = "Change Wind Vector"),
-	ChangeWeather        UMETA(DisplayName = "Change Weather")
+	ChangeWeather        UMETA(DisplayName = "Change Weather"),
+	ShatterIce           UMETA(DisplayName = "范围破冰")
+};
+
+/**
+ * 内置的施法者限时增益载荷。只参与命中轨的属性换算，不覆写武将基础表或普攻面板。
+ * 每次成功施放增加独立一层，同源按标签记账。期限按战局逻辑步计，自施放帧起算。
+ */
+USTRUCT(BlueprintType)
+struct WSFUNIT_API FWSFSkillScalingEffect
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, Category = "WSF|Skill")
+	FGameplayTag Status;
+
+	UPROPERTY(EditAnywhere, Category = "WSF|Skill")
+	FGameplayTag Attribute;
+
+	UPROPERTY(EditAnywhere, Category = "WSF|Skill")
+	EWSFModifierOp Operation = EWSFModifierOp::FlatAdd;
+
+	UPROPERTY(EditAnywhere, Category = "WSF|Skill")
+	float Magnitude = 0;
+
+	UPROPERTY(EditAnywhere, Category = "WSF|Skill", meta = (ClampMin = "1"))
+	int32 DurationSteps = 90;
 };
 
 /** 动画轨关键帧，指定蒙太奇段落或插槽。 */

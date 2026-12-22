@@ -81,7 +81,7 @@ bool FWSFBattleSimulation::CanCastHeroSkill(FWSFHeroId HeroId, int32 SkillSlotIn
 
 	if (CurrentPhase != EWSFBattlePhase::PreBattleDeployment && CurrentPhase != EWSFBattlePhase::CombatActive)
 	{
-		return SetReason(TEXT("Skills can only be cast during PreBattleDeployment or CombatActive."));
+		return SetReason(TEXT("只有布阵和交战阶段可以施放技能。"));
 	}
 
 	const FWSFHeroBattleRuntime* FoundHero = nullptr;
@@ -95,29 +95,29 @@ bool FWSFBattleSimulation::CanCastHeroSkill(FWSFHeroId HeroId, int32 SkillSlotIn
 	}
 	if (FoundHero == nullptr)
 	{
-		return SetReason(TEXT("Hero not found in active battle."));
+		return SetReason(TEXT("本场找不到该武将。"));
 	}
 
 	if (!Units.bAlive.IsValidIndex(FoundHero->UnitSoAIndex) || !Units.bAlive[FoundHero->UnitSoAIndex])
 	{
-		return SetReason(TEXT("Hero has fallen in battle."));
+		return SetReason(TEXT("武将已阵亡。"));
 	}
 
 	if (!FoundHero->Skills.IsValidIndex(SkillSlotIndex) || FoundHero->Skills[SkillSlotIndex] == nullptr)
 	{
-		return SetReason(TEXT("Invalid skill slot index."));
+		return SetReason(TEXT("技能槽无效。"));
 	}
 
 	const UWSFSkillDataAsset* Skill = FoundHero->Skills[SkillSlotIndex];
 
 	if (!Skill->HasValidCastParameters())
 	{
-		return SetReason(TEXT("Invalid skill cast parameters."));
+		return SetReason(TEXT("技能施放参数无效。"));
 	}
 
 	if (!IsSkillAllowedInPhase(*Skill, CurrentPhase))
 	{
-		return SetReason(TEXT("Skill is not permitted in the current battle phase."));
+		return SetReason(TEXT("当前阶段无法施放此技能。"));
 	}
 
 	const int32 UsesSoFar = FoundHero->SkillUsesCount.IsValidIndex(SkillSlotIndex)
@@ -125,7 +125,7 @@ bool FWSFBattleSimulation::CanCastHeroSkill(FWSFHeroId HeroId, int32 SkillSlotIn
 		: 0;
 	if (Skill->MaxUsesPerBattle > 0 && UsesSoFar >= Skill->MaxUsesPerBattle)
 	{
-		return SetReason(TEXT("Maximum uses per battle reached for this skill."));
+		return SetReason(TEXT("本场施放次数已用完。"));
 	}
 
 	const float RemainingCD = FoundHero->SkillCooldownRemaining.IsValidIndex(SkillSlotIndex)
@@ -133,17 +133,17 @@ bool FWSFBattleSimulation::CanCastHeroSkill(FWSFHeroId HeroId, int32 SkillSlotIn
 		: 0.0f;
 	if (RemainingCD > KINDA_SMALL_NUMBER)
 	{
-		return SetReason(TEXT("Skill is on cooldown."));
+		return SetReason(TEXT("技能冷却中。"));
 	}
 
 	if (FoundHero->CurrentMana + KINDA_SMALL_NUMBER < Skill->ManaCost)
 	{
-		return SetReason(TEXT("Insufficient Mana."));
+		return SetReason(TEXT("技力不足。"));
 	}
 
 	if (FoundHero->CurrentRage + KINDA_SMALL_NUMBER < Skill->RageCost)
 	{
-		return SetReason(TEXT("Insufficient Rage."));
+		return SetReason(TEXT("战意不足。"));
 	}
 
 	return true;
@@ -160,8 +160,17 @@ bool FWSFBattleSimulation::TryCastHeroSkill(
 	{
 		if (OutFailReason)
 		{
-			*OutFailReason = TEXT("Invalid skill target or recursive skill dispatch.");
+			*OutFailReason = TEXT("目标无效或技能重复嵌套施放。");
 		}
+		return false;
+	}
+	// 直接调用也必须给出场内落点。采用与格号相同的半开区间，先比较坐标再换算，
+	// 避免极大有限值进入整型格号转换。场内超出技能射程的落点仍按既有规则裁剪。
+	const FVector2f MaxCorner = BattleField.Origin2D + FVector2f(BattleField.GridWidth, BattleField.GridHeight) * BattleField.CellSize;
+	if (TargetWorldPos2D.X < BattleField.Origin2D.X || TargetWorldPos2D.Y < BattleField.Origin2D.Y
+		|| TargetWorldPos2D.X >= MaxCorner.X || TargetWorldPos2D.Y >= MaxCorner.Y)
+	{
+		if (OutFailReason) { *OutFailReason = TEXT("技能落点超出战场。"); }
 		return false;
 	}
 	if (!CanCastHeroSkill(HeroId, SkillSlotIndex, OutFailReason))
@@ -242,9 +251,9 @@ bool FWSFBattleSimulation::TryCastHeroSkill(
 	}
 	Units.AnimState[CasterUnitIdx] = EWSFUnitAnimState::Attack;
 
-	const FText SkillLabel = Skill->DisplayName.IsEmpty() ? FText::FromString(TEXT("Stratagem")) : Skill->DisplayName;
+	const FText SkillLabel = Skill->DisplayName.IsEmpty() ? FText::FromString(TEXT("战法")) : Skill->DisplayName;
 	AnnounceBanner(
-		FText::Format(NSLOCTEXT("WSFBattle", "HeroCastCallout", "{0}: {1}!"), Hero.DisplayName, SkillLabel), 2.8f);
+		FText::Format(NSLOCTEXT("WSFBattle", "HeroCastCallout", "{0}施放了{1}"), Hero.DisplayName, SkillLabel), 2.8f);
 
 	FWSFActiveSkillExecution Exec;
 	Exec.SkillAsset = Skill;
@@ -286,8 +295,24 @@ bool FWSFBattleSimulation::TryCastHeroSkill(
 
 	// 载荷只在施放成功后触发一次。按资产顺序派发，未注册类型不得执行任意仿真逻辑。
 	TGuardValue<bool> DispatchGuard(bDispatchingSkill, true);
+	if (OnSkillMoment.IsBound())
+	{
+		OnSkillMoment.Broadcast({ObservationFrame, HeroId, EWSFSkillMoment::Cast, Skill->GetFName()});
+	}
 	for (const FInstancedStruct& Payload : Skill->CustomPayloads)
 	{
+		if (const auto* Effect = Payload.GetPtr<FWSFSkillScalingEffect>())
+		{
+			auto& Modifier = Hero.SkillModifiers.AddDefaulted_GetRef();
+			Modifier.SourceTag = Effect->Status;
+			Modifier.AttributeTag = Effect->Attribute;
+			Modifier.Operation = Effect->Operation;
+			Modifier.Magnitude = Effect->Magnitude;
+			Modifier.ExpireAtTick = ObservationFrame + Effect->DurationSteps;
+			const int32 Layers = Hero.SkillStatuses.AddTag(Effect->Status);
+			OnSkillMoment.Broadcast({ObservationFrame, HeroId, EWSFSkillMoment::Granted, Effect->Status.GetTagName(), Layers});
+			continue;
+		}
 		const UScriptStruct* Type = Payload.GetScriptStruct();
 		const FPayloadHandler Handler = Type ? PayloadHandlers.FindRef(FObjectKey(Type)) : nullptr;
 		if (Handler)
@@ -345,6 +370,11 @@ void FWSFBattleSimulation::AdvanceSkillTimeline(FWSFActiveSkillExecution& Exec, 
 		else if (const auto* EnvironmentKey = Value.TryGet<FWSFSkillEnvironmentTrackKey>())
 		{
 			ExecuteSkillEnvironmentKey(Exec, *EnvironmentKey);
+			if (OnSkillMoment.IsBound())
+			{
+				OnSkillMoment.Broadcast({ObservationFrame, Heroes[Exec.CasterHeroRuntimeIndex].HeroId,
+					EWSFSkillMoment::Environment, Exec.SkillAsset->GetFName()});
+			}
 		}
 		else if (const auto* Hitbox = Value.TryGet<FWSFSkillHitboxTrackKey>())
 		{
@@ -352,7 +382,9 @@ void FWSFBattleSimulation::AdvanceSkillTimeline(FWSFActiveSkillExecution& Exec, 
 		}
 		else if (const auto* Animation = Value.TryGet<FWSFSkillAnimTrackKey>())
 		{
-			OnSkillAnimation.Broadcast(Heroes[Exec.CasterHeroRuntimeIndex].HeroId, *Animation);
+			const auto Id = Heroes[Exec.CasterHeroRuntimeIndex].HeroId;
+			OnSkillAnimation.Broadcast(Id, *Animation);
+			OnSkillMoment.Broadcast({ObservationFrame, Id, EWSFSkillMoment::Animation, Animation->SectionOrSlotName});
 		}
 	}
 	Exec.bFinished = Exec.ElapsedTimeSeconds >= Exec.Duration;
@@ -360,12 +392,20 @@ void FWSFBattleSimulation::AdvanceSkillTimeline(FWSFActiveSkillExecution& Exec, 
 
 void FWSFBattleSimulation::StepActiveSkillTimelines(float FixedDt)
 {
-	if (ActiveSkills.IsEmpty())
-	{
-		return;
-	}
-
 	TGuardValue<bool> DispatchGuard(bDispatchingSkill, true);
+	// 增益寿命独立于施法动画。先清理本帧到期层，再处理同帧命中。只检查武将，绝不逐兵扫描状态。
+	for (auto& Hero : Heroes)
+	{
+		if (Hero.SkillModifiers.IsEmpty()) { continue; }
+		Hero.SkillModifiers.RemoveAll([&](const FWSFAttributeModifier& Modifier)
+		{
+			if (!Modifier.IsExpiredAtTick(ObservationFrame)) { return false; }
+			const int32 Left = Hero.SkillStatuses.RemoveTag(Modifier.SourceTag);
+			OnSkillMoment.Broadcast({ObservationFrame, Hero.HeroId, EWSFSkillMoment::Expired, Modifier.SourceTag.GetTagName(), Left});
+			return true;
+		});
+	}
+	if (ActiveSkills.IsEmpty()) { return; }
 	for (FWSFActiveSkillExecution& Exec : ActiveSkills)
 	{
 		if (Exec.bFinished || Exec.SkillAsset == nullptr)
@@ -408,8 +448,10 @@ void FWSFBattleSimulation::ExecuteSkillHitboxKey(const FWSFActiveSkillExecution&
 	float ScaledDamage = Key.BaseDamage;
 	if (Key.ScalingAttributeTag.IsValid() && Heroes.IsValidIndex(Exec.CasterHeroRuntimeIndex))
 	{
-		const float AttrVal = Heroes[Exec.CasterHeroRuntimeIndex].EvaluatedAttributes.GetBaseValue(
-			Key.ScalingAttributeTag, 0.0f);
+		const auto& Hero = Heroes[Exec.CasterHeroRuntimeIndex];
+		const float Base = Hero.EvaluatedAttributes.GetBaseValue(Key.ScalingAttributeTag, 0.0f);
+		const float AttrVal = Hero.SkillModifiers.IsEmpty() ? Base : FWSFAttributeSetData::EvaluateModifierStack(
+			Base, Key.ScalingAttributeTag, Hero.SkillModifiers, -MAX_flt, ObservationFrame);
 		ScaledDamage += AttrVal * Key.ScalingCoefficient;
 	}
 	ScaledDamage = FMath::Max(0.0f, ScaledDamage);
@@ -417,6 +459,7 @@ void FWSFBattleSimulation::ExecuteSkillHitboxKey(const FWSFActiveSkillExecution&
 	const uint8 ElementIdx = FWSFElementalSurfaceSolver::ResolveElementTagToIndex(Key.ElementTagToApply);
 	const float HeroFallenShock = ActiveRuleConfig ? ActiveRuleConfig->HeroFallenArmyMoraleShock : 24.0f;
 
+	int32 NumHit = 0;
 	TMap<int32, int32> HitCountBySquad;
 
 	// 按单位索引顺序结算命中，军团士气在遍历结束后按命中覆盖率统一扣减。
@@ -434,6 +477,7 @@ void FWSFBattleSimulation::ExecuteSkillHitboxKey(const FWSFActiveSkillExecution&
 			continue;
 		}
 
+		++NumHit;
 		const float ArmorMitigation = 100.0f / (100.0f + FMath::Max(0.0f, Units.Armor[UnitIdx]) * 1.5f);
 		const float FinalDamage = ScaledDamage * ArmorMitigation;
 		Units.Health[UnitIdx] -= FinalDamage;
@@ -503,6 +547,11 @@ void FWSFBattleSimulation::ExecuteSkillHitboxKey(const FWSFActiveSkillExecution&
 		}
 	}
 
+	if (OnSkillMoment.IsBound())
+	{
+		OnSkillMoment.Broadcast({ObservationFrame, Heroes[Exec.CasterHeroRuntimeIndex].HeroId,
+			EWSFSkillMoment::Hit, Exec.SkillAsset->GetFName(), NumHit});
+	}
 	// 按命中人数占初始编制的比例结算士气，同一军团的冲击限制在关键帧配置量的 25% 至 100%。
 	if (Key.MoraleDamage > 0.0f)
 	{
@@ -727,6 +776,17 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(
 			EnvironmentSimulator.RefreshHazardCosts(BattleField);
 			++TerrainRenderRevision;
 			bFlowFieldsDirty = true;
+		}
+		break;
+	}
+
+	case EWSFEnvironmentMutationOp::ShatterIce:
+	{
+		// 复用弹丸与外部冲击的破冰求解，不能在固定步内再次调用外部命令入口。
+		if (ResolveIceImpact(Center, EffectiveRadius, [this](int32 Unit, float Damage)
+			{ ApplyEnvironmentImpact(Unit, Damage, 0.0f); }))
+		{
+			RefreshVisibility();
 		}
 		break;
 	}

@@ -1,0 +1,115 @@
+L-06 武将与技能 B～D　2026-12-23　UE 5.9 Win64 Development　D3D12 离屏 PIE
+独立 WarSim 与 TP_Blank 副本串行运行。下列记录摘自各阶段完成日志。坐标单位为厘米，时间单位为毫秒。
+实战验证使用真实场景、暂停和单步。震慑通过正式控制器瞄准并左键确认。其他技能由自动化调用施放接口，编组调用 HUD 共用命令。
+时间轴试验走编辑事务、临时包保存和独立重载，读取实际生命变化。另在 PIE 核对骨骼角色的蒙太奇段落。
+千人战使用种子 6106，远近混编双方各 800 兵 8 将。16 将每 30 步同时施放，依次打空地、分队、集中、分队。
+每轮第 0 步首击，第 9 步二次命中与动作通知，第 12 步落烟。增益持续 39 步，第 2～4 轮的二次命中与旧层到期同帧。
+对照战局逐步轮换先后，计入正式施法和仿真，排除比较快照、重复施放拒绝探针、界面组织和渲染。记录开启侧也统计动作通知。
+短测取 120 步，30 Hz 单步预算约 33.33 ms。分位数和峰值是当次观测。远射、混战、狭道另用既有 2700 步负载。
+
+L06B　87 / 87
+Interactive 4　M1 1　M2 82　M3 0
+'WarSim.Interactive.Skills+WarSim.Interactive.ScenarioCamera+WarSim.M2.Scenario+WarSim.M2.Unit+WarSim.M2.Sandbox+WarSim.M2.BattleView+WarSim.M1.PluginPurityAndDeterminismAudit+WarSim.Interactive.NightScale'
+光照负载 | 持炬 仿真 均值 5.188 P95 11.479 P99 11.596 峰值 11.690 ms 超时 0 最长连续 0
+光照负载 | 持炬加火 仿真 均值 5.581 P95 14.057 P99 14.410 峰值 14.875 ms 超时 0 最长连续 0
+光照负载 | 持炬火烟 仿真 均值 5.639 P95 14.028 P99 14.197 峰值 14.417 ms 超时 0 最长连续 0
+Test Completed. Result={Success} Name={Skills} Path={WarSim.Interactive.Skills}
+技能对照 | 瞄准 1 落点 299.3 20.0
+技能对照 | 提交后 瞄准 0 慢放 0 次数 1 技力 65.0 冷却 6.000 活动技能 1
+技能对照 | 震慑 +9 步 命中 3 技力 65.4 冷却 5.700
+技能对照 | 引燃 +12 步 燃烧剩余 90 技力 46.0
+Test Completed. Result={Success} Name={SkillsRoster} Path={WarSim.Interactive.SkillsRoster}
+技能编组 | 两将技力 60 / 80 共享槽冷却 10.0 近队 4 远队 1
+Test Completed. Result={Success} Name={PluginPurityAndDeterminismAudit} Path={WarSim.M1.PluginPurityAndDeterminismAudit}
+
+L06C　135 / 135
+Interactive 5　M1 1　M2 129　M3 0
+'WarSim.Interactive.Skills+WarSim.Interactive.ScenarioCamera+WarSim.M2.Scenario+WarSim.M2.Unit+WarSim.M2.Sandbox+WarSim.M2.BattleView+WarSim.M1.PluginPurityAndDeterminismAudit+WarSim.Interactive.NightScale+WarSim.M2.Editor+WarSim.M2.Battle.SkillFrame+WarSim.M2.Battle.IndependentSkillPacing+WarSim.M2.Environment'
+光照负载 | 持炬 仿真 均值 5.181 P95 11.513 P99 11.627 峰值 11.654 ms 超时 0 最长连续 0
+光照负载 | 持炬加火 仿真 均值 5.529 P95 13.902 P99 14.123 峰值 14.150 ms 超时 0 最长连续 0
+光照负载 | 持炬火烟 仿真 均值 5.595 P95 14.094 P99 14.188 峰值 14.323 ms 超时 0 最长连续 0
+Test Completed. Result={Success} Name={Skills} Path={WarSim.Interactive.Skills}
+技能对照 | 瞄准 1 落点 298.9 28.4
+技能对照 | 提交后 瞄准 0 慢放 0 次数 1 技力 65.0 冷却 6.000 活动技能 1
+技能对照 | 震慑 +9 步 命中 3 技力 65.4 冷却 5.700
+技能对照 | 引燃 +12 步 燃烧剩余 90 技力 46.0
+Test Completed. Result={Success} Name={SkillsEffects} Path={WarSim.Interactive.SkillsEffects}
+状态复验 | 动作 1 +9 步 命中 3 实伤 46.51 护甲 5.00
+状态复验 | +61 步双层 +90 步单层 +151 步清空
+环境复验 | 初始寒冷度 0.30 水深 65.00 cm
+环境复验 | 筑台升高 60.00 cm 水面 0 → 1 → 0
+Test Completed. Result={Success} Name={SkillsRoster} Path={WarSim.Interactive.SkillsRoster}
+技能编组 | 两将技力 60 / 80 共享槽冷却 10.0 近队 4 远队 1
+Test Completed. Result={Success} Name={PluginPurityAndDeterminismAudit} Path={WarSim.M1.PluginPurityAndDeterminismAudit}
+Test Completed. Result={Success} Name={SkillRoundTrip} Path={WarSim.M2.Editor.SkillRoundTrip}
+时间轴复验 | 原件 时间尺 9 试演 9 实战 9 动作 Attack 第 0 步 通知 1 次
+时间轴复验 | 重载副本 时间尺 15 试演 15 实战 15 动作 Attack 第 0 步 通知 1 次
+
+WarSim　369 / 369
+Interactive 19　M1 29　M2 277　M3 44
+'WarSim.M1+WarSim.M2+WarSim.M3+WarSim.Interactive'
+光照负载 | 持炬 仿真 均值 5.178 P95 11.529 P99 11.596 峰值 11.608 ms 超时 0 最长连续 0
+光照负载 | 持炬加火 仿真 均值 5.528 P95 13.922 P99 14.146 峰值 14.195 ms 超时 0 最长连续 0
+光照负载 | 持炬火烟 仿真 均值 5.642 P95 14.100 P99 14.292 峰值 14.315 ms 超时 0 最长连续 0
+Test Completed. Result={Success} Name={Skills} Path={WarSim.Interactive.Skills}
+技能对照 | 瞄准 1 落点 299.5 2.8
+技能对照 | 提交后 瞄准 0 慢放 0 次数 1 技力 65.0 冷却 6.000 活动技能 1
+技能对照 | 震慑 +9 步 命中 3 技力 65.4 冷却 5.700
+技能对照 | 引燃 +12 步 燃烧剩余 90 技力 46.0
+Test Completed. Result={Success} Name={SkillsEffects} Path={WarSim.Interactive.SkillsEffects}
+状态复验 | 动作 1 +9 步 命中 3 实伤 46.51 护甲 5.00
+状态复验 | +61 步双层 +90 步单层 +151 步清空
+环境复验 | 初始寒冷度 0.30 水深 65.00 cm
+环境复验 | 筑台升高 60.00 cm 水面 0 → 1 → 0
+Test Completed. Result={Success} Name={SkillsRoster} Path={WarSim.Interactive.SkillsRoster}
+技能编组 | 两将技力 60 / 80 共享槽冷却 10.0 近队 4 远队 1
+Test Completed. Result={Success} Name={PluginPurityAndDeterminismAudit} Path={WarSim.M1.PluginPurityAndDeterminismAudit}
+1600 人长测 远射 串并行 2700 步逐帧一致，序列指纹 71535968d55e8ce8
+1600 人长测 混战 串并行 2700 步逐帧一致，序列指纹 a8136905de9924f0
+1600 人长测 狭道 并行 | 2700 步 | 均值 5.797 ms，P95 14.399 ms，P99 18.802 ms，峰值 66.378 ms | 超时 1，最长连续 1 | 近战 72099，远射 19762 | 采样邻域访问 366412846，路径重算 14477，临时缓冲扩容 1，双向流场 290
+1600 人长测 狭道 串并行 2700 步逐帧一致，序列指纹 7516cadc88abe492
+Test Completed. Result={Success} Name={SkillRoundTrip} Path={WarSim.M2.Editor.SkillRoundTrip}
+时间轴复验 | 原件 时间尺 9 试演 9 实战 9 动作 Attack 第 0 步 通知 1 次
+时间轴复验 | 重载副本 时间尺 15 试演 15 实战 15 动作 Attack 第 0 步 通知 1 次
+Test Completed. Result={Success} Name={SkillScale} Path={WarSim.M2.Sandbox.SkillScale}
+技能负载 | 1600 兵 16 将 15 步预热 120 步实测 | 施放 64 动作 64 历史 64 烟峰值 451 | 逐帧一致 7d46c8a025294395
+技能负载 | 第 1 轮 即时受击 0 人 | 施法含首击 关 0.081 开 0.112 ms
+技能负载 | 第 2 轮 即时受击 1347 人 | 施法含首击 关 0.142 开 0.091 ms
+技能负载 | 第 3 轮 即时受击 138 人 | 施法含首击 关 0.088 开 0.116 ms
+技能负载 | 第 4 轮 即时受击 1270 人 | 施法含首击 关 0.115 开 0.094 ms
+技能负载 | 记录关 含施法 均值 5.327 P95 13.750 P99 14.554 峰值 14.763 ms 超时 0 最长连续 0 | 二次命中步峰值 12.475 落烟步峰值 14.763 ms
+技能负载 | 记录开 含施法 均值 5.295 P95 14.093 P99 14.622 峰值 14.906 ms 超时 0 最长连续 0 | 二次命中步峰值 12.487 落烟步峰值 14.560 ms
+
+TP_Blank　266 / 266
+Interactive 19　M1 9　M2 196　M3 42
+'WarSim.M1+WarSim.M2+WarSim.M3+WarSim.Interactive'
+光照负载 | 持炬 仿真 均值 5.217 P95 11.570 P99 11.721 峰值 11.766 ms 超时 0 最长连续 0
+光照负载 | 持炬加火 仿真 均值 5.580 P95 14.070 P99 14.433 峰值 14.475 ms 超时 0 最长连续 0
+光照负载 | 持炬火烟 仿真 均值 5.810 P95 14.768 P99 14.950 峰值 15.313 ms 超时 0 最长连续 0
+Test Completed. Result={Success} Name={Skills} Path={WarSim.Interactive.Skills}
+技能对照 | 瞄准 1 落点 298.6 -2.0
+技能对照 | 提交后 瞄准 0 慢放 0 次数 1 技力 65.0 冷却 6.000 活动技能 1
+技能对照 | 震慑 +9 步 命中 3 技力 65.4 冷却 5.700
+技能对照 | 引燃 +12 步 燃烧剩余 90 技力 46.0
+Test Completed. Result={Success} Name={SkillsEffects} Path={WarSim.Interactive.SkillsEffects}
+状态复验 | 动作 1 +9 步 命中 3 实伤 46.51 护甲 5.00
+状态复验 | +61 步双层 +90 步单层 +151 步清空
+环境复验 | 初始寒冷度 0.30 水深 65.00 cm
+环境复验 | 筑台升高 60.00 cm 水面 0 → 1 → 0
+Test Completed. Result={Success} Name={SkillsRoster} Path={WarSim.Interactive.SkillsRoster}
+技能编组 | 两将技力 60 / 80 共享槽冷却 10.0 近队 4 远队 1
+1600 人长测 远射 串并行 2700 步逐帧一致，序列指纹 71535968d55e8ce8
+1600 人长测 混战 串并行 2700 步逐帧一致，序列指纹 a8136905de9924f0
+1600 人长测 狭道 并行 | 2700 步 | 均值 5.762 ms，P95 13.774 ms，P99 18.735 ms，峰值 67.667 ms | 超时 1，最长连续 1 | 近战 72099，远射 19762 | 采样邻域访问 366412846，路径重算 14477，临时缓冲扩容 1，双向流场 290
+1600 人长测 狭道 串并行 2700 步逐帧一致，序列指纹 7516cadc88abe492
+Test Completed. Result={Success} Name={SkillRoundTrip} Path={WarSim.M2.Editor.SkillRoundTrip}
+时间轴复验 | 原件 时间尺 9 试演 9 实战 9 动作 Attack 第 0 步 通知 1 次
+时间轴复验 | 重载副本 时间尺 15 试演 15 实战 15 动作 Attack 第 0 步 通知 1 次
+Test Completed. Result={Success} Name={SkillScale} Path={WarSim.M2.Sandbox.SkillScale}
+技能负载 | 1600 兵 16 将 15 步预热 120 步实测 | 施放 64 动作 64 历史 64 烟峰值 451 | 逐帧一致 7d46c8a025294395
+技能负载 | 第 1 轮 即时受击 0 人 | 施法含首击 关 0.103 开 0.111 ms
+技能负载 | 第 2 轮 即时受击 1347 人 | 施法含首击 关 0.122 开 0.090 ms
+技能负载 | 第 3 轮 即时受击 138 人 | 施法含首击 关 0.102 开 0.179 ms
+技能负载 | 第 4 轮 即时受击 1270 人 | 施法含首击 关 0.122 开 0.093 ms
+技能负载 | 记录关 含施法 均值 5.259 P95 13.968 P99 14.439 峰值 14.496 ms 超时 0 最长连续 0 | 二次命中步峰值 11.961 落烟步峰值 14.496 ms
+技能负载 | 记录开 含施法 均值 5.282 P95 14.069 P99 14.406 峰值 14.906 ms 超时 0 最长连续 0 | 二次命中步峰值 11.995 落烟步峰值 14.305 ms

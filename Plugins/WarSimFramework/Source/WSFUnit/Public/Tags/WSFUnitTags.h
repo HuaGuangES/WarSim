@@ -10,6 +10,11 @@
  * @brief 单位与技能数据契约层（WSFUnit）注册导出的分层嵌套原生 GameplayTags。
  * 涵盖移动介质类型、兵种战术分类、技能大类、可叠加状态标签与核心武将/部队属性标签。
  */
+namespace WSFTags::Status
+{
+	WSFUNIT_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(Empowered);
+}
+
 namespace WSFTags::MoveType
 {
 	/** 徒步步兵移动介质（WSF.MoveType.Infantry） */

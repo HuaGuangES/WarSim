@@ -13,6 +13,7 @@
 #include "Tags/WSFEnvironmentTags.h"
 #include "Tags/WSFUnitTags.h"
 #include "UI/WSFBattleSandboxHUD.h"
+#include "UI/WSFBattleSandboxMode.h"
 #include "WSFBattleWorldSubsystem.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBorder.h"
@@ -238,7 +239,7 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildTopStatusStrip()
 				.ColorAndOpacity(WSFSandboxUIColors::TextParchment)
 			]
 
-			// Speed Controls: 暂停 | 子弹时间 | 1x | 2x | 4x (正交暂停 + 无级浮点倍速)
+			// 暂停、战术慢放与玩家倍率分别保存，退出瞄准后恢复原有速度。
 			+ SHorizontalBox::Slot()
 			.AutoWidth()
 			.VAlign(VAlign_Center)
@@ -359,13 +360,13 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildPreBattleDeck()
 						FVector2D(92.0f, 36.0f), 11)
 				]
 
-				// Pre-Battle Advisor Stratagems (军师技)
+				// 战前可用的军师技。
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(4.0f, 0.0f, 16.0f, 0.0f)
 				[
 					SAssignNew(PreBattleSkillsContainer, SHorizontalBox)
 				]
 
-				// Large 【擂鼓开战】 Start Battle Button
+				// 擂鼓开战。
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 				[
 					MakeStyledActionButton(
@@ -420,7 +421,7 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildCombatDeck()
 				+ SHorizontalBox::Slot().AutoWidth().Padding(2.0f, 0.0f) [ MakeDrumBtn(TEXT("鸣金收兵"), EWSFMacroCommandType::SoundRetreat) ]
 			]
 
-			// Row 2: Player Hero Active Skills (武将决胜技 -> enters 0.1x Tactical Bullet-Time aiming)
+			// 武将技的实际瞄准倍率取自战斗规则，暂停时仍可确认落点。
 			+ SVerticalBox::Slot()
 			.AutoHeight()
 			[
@@ -428,7 +429,7 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildCombatDeck()
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.0f, 0.0f, 10.0f, 0.0f)
 				[
 					SNew(STextBlock)
-					.Text(FText::FromString(TEXT("武将决胜技 (点击进入0.1x子弹时间瞄准):")))
+					.Text(FText::FromString(TEXT("武将技　点击瞄准 · 左键施放 · 右键取消")))
 					.Font(FCoreStyle::GetDefaultFontStyle("Regular", 10))
 					.ColorAndOpacity(WSFSandboxUIColors::TextMuted)
 				]
@@ -541,6 +542,27 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildRightSandboxDrawer()
 			];
 	};
 
+	// 实战沙盒按剧本提供编组操作。普通宿主复用战术界面时不增加空面板。
+	const TWeakObjectPtr<AWSFBattleSandboxMode> Mode = OwningHUD.IsValid()
+		? OwningHUD->GetWorld()->GetAuthGameMode<AWSFBattleSandboxMode>() : nullptr;
+	using Action = EWSFRosterAction;
+	auto Row = [this, Mode](std::initializer_list<TPair<const TCHAR*, Action>> Items)
+	{
+		auto Buttons = SNew(SHorizontalBox);
+		for (const auto& Item : Items)
+		{
+			Buttons->AddSlot().FillWidth(1).Padding(1.f)
+			[
+				MakeStyledActionButton(FText::FromString(Item.Key), FOnClicked::CreateLambda([Mode, Command = Item.Value]()
+				{
+					if (Mode.IsValid()) { Mode->Compare(Command); }
+					return FReply::Handled();
+				}), FSlateColor(WSFSandboxUIColors::BtnIdleSlate), FVector2D(40, 24), 10, false)
+			];
+		}
+		return Buttons;
+	};
+
 	return SNew(SBox)
 		.WidthOverride(288.0f)
 		.MaxDesiredHeight(620.0f)
@@ -570,6 +592,27 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildRightSandboxDrawer()
 				.Padding(FMargin(10.0f, 8.0f))
 				[
 					SNew(SScrollBox)
+
+					+ SScrollBox::Slot().Padding(0, 0, 0, 5)
+					[
+						SNew(SVerticalBox)
+						.Visibility_Lambda([Mode]() { return Mode.IsValid() && Mode->HasRoster() ? EVisibility::Visible : EVisibility::Collapsed; })
+						+ SVerticalBox::Slot().AutoHeight()[MakeSectionHeader(TEXT("编组对照 · 改编会重新布阵"))]
+						+ SVerticalBox::Slot().AutoHeight().Padding(2, 4)
+						[
+							SNew(STextBlock).AutoWrapText(true).Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+							.Text_Lambda([Mode]() { return Mode.IsValid() ? Mode->Describe() : FText::GetEmpty(); })
+						]
+						+ SVerticalBox::Slot().AutoHeight()[Row({{TEXT("切将"), Action::Hero}, {TEXT("换模板"), Action::Template}, {TEXT("增将"), Action::Add}, {TEXT("减将"), Action::Remove}})]
+						+ SVerticalBox::Slot().AutoHeight()[Row({{TEXT("选槽"), Action::Slot}, {TEXT("换技能"), Action::Equip}, {TEXT("选敌队"), Action::Target}})]
+						+ SVerticalBox::Slot().AutoHeight()[Row({{TEXT("换敌兵种"), Action::Troop}, {TEXT("敌 −1"), Action::Fewer}, {TEXT("敌 +1"), Action::More}})]
+						+ SVerticalBox::Slot().AutoHeight()[Row({{TEXT("重开"), Action::Retry}, {TEXT("还原"), Action::Restore}, {TEXT("单步"), Action::Step}, {TEXT("记录"), Action::Record}})]
+						+ SVerticalBox::Slot().AutoHeight().Padding(2, 4)
+						[
+							SNew(STextBlock).AutoWrapText(true).Font(FCoreStyle::GetDefaultFontStyle("Regular", 10))
+							.Text_Lambda([Mode]() { return Mode.IsValid() ? Mode->DescribeHistory() : FText::GetEmpty(); })
+						]
+					]
 
 					// 五个透视层与键盘快捷键共用开关。
 					+ SScrollBox::Slot().Padding(0.0f, 2.0f, 0.0f, 4.0f) [ MakeSectionHeader(TEXT("【透视调试层 (F1~F5)】")) ]
@@ -774,10 +817,12 @@ void SWSFBattleTacticalOverlay::RefreshDynamicSkillButtonsIfNeeded()
 	const EWSFBattlePhase Phase = Sim.GetPhase();
 	const FWSFFactionId LeftFaction = Sim.GetLeftFactionId();
 
-	uint64 Signature = static_cast<uint64>(Phase) * 1099511628211ULL;
+	const auto* Mode = BattleSubsystem->GetWorld()->GetAuthGameMode<AWSFBattleSandboxMode>();
+	const FWSFHeroId Selected = Mode ? Mode->SelectedHero() : FWSFHeroId();
+	uint64 Signature = static_cast<uint64>(Phase) * 1099511628211ULL + BattleSubsystem->GetSessionRevision();
 	for (const FWSFHeroBattleRuntime& Hero : Sim.GetHeroes())
 	{
-		if (Hero.FactionId == LeftFaction)
+		if (Hero.FactionId == LeftFaction && (!Selected.IsValid() || Hero.HeroId == Selected))
 		{
 			Signature ^= static_cast<uint64>(GetTypeHash(Hero.HeroId)) * 1469598103934665603ULL;
 			Signature ^= static_cast<uint64>(GetTypeHash(Hero.HeroRowName)) * 1099511628211ULL;
@@ -807,7 +852,7 @@ void SWSFBattleTacticalOverlay::RefreshDynamicSkillButtonsIfNeeded()
 		PreBattleSkillsContainer->ClearChildren();
 		for (const FWSFHeroBattleRuntime& Hero : Sim.GetHeroes())
 		{
-			if (Hero.FactionId != LeftFaction)
+			if (Hero.FactionId != LeftFaction || (Selected.IsValid() && Hero.HeroId != Selected))
 			{
 				continue;
 			}
@@ -860,7 +905,7 @@ void SWSFBattleTacticalOverlay::RefreshDynamicSkillButtonsIfNeeded()
 		CombatSkillsContainer->ClearChildren();
 		for (const FWSFHeroBattleRuntime& Hero : Sim.GetHeroes())
 		{
-			if (Hero.FactionId != LeftFaction)
+			if (Hero.FactionId != LeftFaction || (Selected.IsValid() && Hero.HeroId != Selected))
 			{
 				continue;
 			}
@@ -1207,19 +1252,26 @@ FText SWSFBattleTacticalOverlay::GetSelectedSquadLabel() const
 	const AWSFBattlePlayerController* PC = GetBattlePlayerController();
 	if (!Sub || !Sub->IsBattleActive() || !PC)
 	{
-		return FText::FromString(TEXT("左键点击我方部队选定阵型，点击左侧阵地调整站位"));
+		return FText::FromString(TEXT("等待战局就绪"));
 	}
 
+	if (PC->IsSkillAiming())
+	{
+		return FText::FromString(TEXT("军师技瞄准中　左键施放 · 右键取消"));
+	}
+	const TCHAR* Hint = PC->IsDeploymentMarchEnabled()
+		? TEXT("左键选军 · 右键行军 · 右键拖动镜头")
+		: TEXT("左键选军 · 左键点击我方阵地调整站位");
 	const FWSFSquadId SelId = PC->GetSelectedSquadId();
 	for (const FWSFSquadRuntime& Squad : Sub->GetSimulation().GetSquads())
 	{
 		if (Squad.SquadId == SelId)
 		{
 			const FString NameStr = Squad.DisplayName.IsEmpty() ? Squad.TroopRowName.ToString() : Squad.DisplayName.ToString();
-			return FText::FromString(FString::Printf(TEXT("当前选定: 【%s】 (%d人) — 左键点击我方阵地调整布阵位置"), *NameStr, Squad.AliveCount));
+			return FText::FromString(FString::Printf(TEXT("已选【%s】%d 人　%s"), *NameStr, Squad.AliveCount, Hint));
 		}
 	}
-	return FText::FromString(TEXT("左键点击我方部队选定阵型，点击左侧阵地调整站位"));
+	return FText::FromString(Hint);
 }
 
 FSlateColor SWSFBattleTacticalOverlay::GetFormationButtonTint(EWSFFormationType FormationType) const

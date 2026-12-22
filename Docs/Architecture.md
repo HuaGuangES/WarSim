@@ -15,6 +15,15 @@
 
 关卡负责组织操作和呈现反馈，正式模块负责规则及计算，调试能力复用 WSFSandbox。运行时不得依赖 WSFEditor，底层模块不得反向依赖范例。发现通用缺陷或能力不足时允许迭代所属模块，补充回归并在发现问题的关卡复验。0.2.0 是兼容性基线，涉及架构及公开契约的变更按原有约定单独评审。2026-12-17 经评审确定采用十一模块方案。已有功能的关卡搭建使用编辑器、配置资产和蓝图，禁止要求为单张地图新增 C++、Editor 分支或宿主逻辑。详见[场景接入整改计划](ScenarioRefactor.md)。
 
+#### 实战沙盒与武将装配（2026-12-23）
+
+[实战沙盒模式](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/WSFBattleSandboxMode.h)继承正式场景模式，复用战术 HUD，提供编组试验与事件记录。剧本继续承担战局生命周期与表现绑定。技能按钮读取己方武将的实际技能槽，瞄准、暂停、落点、施放与重开沿用正式控制器和战斗子系统。无需在宿主注册模式或输入。
+
+[布局导入](../Plugins/WarSimFramework/Source/WSFEditor/Private/Examples/WSFExampleScenario.cpp)可选填 `participants` 和 `skillMontage`。前者按顺序写入剧本已有的武将实例，要求唯一正整数编号、武将表行、左右侧以及可选的正整数等级，技能默认继承表行。后者解析插件内的动作蒙太奇。`extraSkills` 按顺序补充可换装技能，`ambientColdness` 设定 0 到 1 的初始寒冷度。省略时沿用原布局。运行时只读取装配后的资产，模块依赖保持不变。
+
+- [宽幅镜头](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Camera/WSFBattlePawn.cpp)的弹簧臂使用世界旋转，避免出生点的旋转抵消横轴偏航。回归同时检查实际玩家视角、世界正 X 方向在屏幕上的投影和地表点击。
+- [战术界面](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/WSFBattleSandboxHUD.cpp)使用运行时画布字体显示名称、技力与反馈。风向罗盘始终反映全场风况，只有施加火焰的环境轨或命中轨才附加落点风向箭头。检查仅遍历正在瞄准的技能轨道，不逐兵查询。
+
 #### 光照与视野对照（2026-12-22）
 
 [L-05 天气、元素与视野](ExampleLevels.md#05-天气元素与视野)于 2026-12-23 作为通用环境与战斗视野验证关卡封板。
@@ -256,6 +265,12 @@ flowchart TD
 **技能执行**。阶段和类别由战斗与沙盒共用的查询判定。通过校验后，施放者按时间稳定排序并快照有效区间内的关键帧。相同时间按反馈、环境、判定、动画顺序执行，同轨保留原编排，同帧多技能按施放顺序推进。正在执行的帧不受资产热改影响。BattleView 接收动画通知，内置实例网格以速率驱动前倾，配置动画蓝图与蒙太奇的骨骼角色按有效段落名和倍率播放。动画通知不回写仿真。
 
 **扩展载荷**。宿主通过 `RegisterSkillPayloadHandler` 按结构类型向仿真实例注册确定性函数，传入空函数解除注册。处理器随仿真实例保留，成功施放后、零时刻关键帧之前按数组顺序调用一次。未注册类型报告警告并跳过。处理器不得递归施放、推进或重建战局。
+
+#### 技能状态与观测（2026-12-23）
+
+- **施放与边界**　[执行器](../Plugins/WarSimFramework/Source/WSFBattle/Private/Skills/WSFBattleSkillExecutor.cpp)在扣费前校验场地坐标，包含最小边界、排除最大边界。场内超距按射程裁剪。原有军师技与武将技继续共用阶段、次数、资源与冷却判定。
+- **数据扩展**　[技能资产](../Plugins/WarSimFramework/Source/WSFUnit/Public/Skills/WSFSkillDataAsset.h)沿用 `CustomPayloads`，新增内置类型 `FWSFSkillScalingEffect`。成功施放时按数组顺序给施法者登记标签与独立修饰器。到期步等于施放步加持续步数，在当步命中前移除。命中键按当前有效层求值，不改基础表与普通攻击。其他载荷沿用宿主注册规则。环境操作枚举末尾追加 `ShatterIce`，沿用范围冲击、冰面承载与落水结算。
+- **调试事件**　[仿真](../Plugins/WarSimFramework/Source/WSFBattle/Public/Simulation/WSFBattleSimulation.h)的 `OnSkillMoment` 发布逻辑步、武将句柄、事件类型、名称和数量。命中按判定键汇总，状态数量为变化后的同标签层数。订阅方只读，禁止在回调中改动战局。[实战沙盒](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/WSFBattleSandboxMode.cpp)用临时剧本与正式预检接口重开，按句柄筛选技能按钮，事件环形缓冲保留 64 条。刷新记录无需扫描单位，命中仍按原有单位索引顺序结算。正式模块不引用沙盒。
 
 ### 3.4 `WSFBattle`（战局仿真与可选战术编组）
 

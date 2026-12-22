@@ -316,6 +316,36 @@
 
 自动化按逐步结果一致性验收，单步超出 33.33 ms 的次数和最长连续步数另记。[本轮数据与复跑范围](Examples/EnvironmentAcceptance.txt)包含优化前后及两个宿主的记录。另可单跑 `WarSim.M2.Environment.IlluminationDiscs` 核验光盘边界与强度。
 
+## 06 武将与技能
+
+> 2026-12-23 正式封板。参见[封板记录](Roadmap_Status.md#l-06-武将与技能)。
+
+[布阵](Examples/SkillDeployment.png) · [震慑瞄准](Examples/SkillAiming.png) · [工师施法记录](Examples/SkillHistory.png) · [A 阶段验收](Examples/SkillsAcceptance.txt) · [B～D 验收](Examples/SkillsStages.txt)
+
+在插件内容中打开 [L_06_Skills](../Plugins/WarSimFramework/Content/Examples/Maps/L_06_Skills.umap)，点击 PIE。左侧统领带三名卫队，右侧近处三人、远处一人。初始位置距统领分别为 6 米和 15 米。开战后双方会自行移动，对照判定时请先暂停。
+
+1. 布阵时点「军师技·起风」，再左键确认。风力变为 80%，消耗 15 技力。本场再次使用不会重复扣费。要单独观察骤雨，可重开 PIE 后改选骤雨。
+2. 点击「擂鼓开战」。在正常流速下选震慑，瞄准时进入 0.1 倍速。按右键取消，原倍率恢复，技能不进入冷却。空格切换暂停，暂停中也能确认技能。
+3. 要复现固定的近靶命中，布阵时先暂停再开战。选震慑，左键点近处三人中间，再按空格继续。射程 7.5 米，作用半径 3.2 米，消耗 20 技力，冷却 6 秒。落点超射程时会沿瞄准方向收回射程边缘。点击未拾取到战场时保留瞄准。
+4. 选引燃，左键点右侧林地。射程 18 米。观察落点火势，和预先施放骤雨的战局对照。结算后点「再来一局」恢复初始条件。
+
+**如何看瞄准圈。** 浅蓝圈是施法距离，橙圈是预计判定范围。地面上的顺风箭头只提示火势方向。武将头顶显示当前技力，布阵阶段未瞄准时左键选军、右键行军。为保证初始距离相同，首轮对照可保持默认阵位。
+
+### 对照两名武将
+
+布阵时展开右侧「编组对照」。点「增将」复制当前武将并选中新将。点「选槽」循环选择要改的槽位，再点「换技能」依次选择模板技能、剧本补充技能或空槽。点「切将」切换底部的施法栏。**右侧选槽用于换装，实际施法点底部技能。** 同将两个槽装同一技能时共享次数和冷却，另一名武将可独立施放。
+
+用「选敌队」切换近队或远队，「换敌兵种」「敌 −1」「敌 +1」仅调整当前敌队，至少保留一人。修改编制或装备会重新布阵。开战后先点「重开」保留当前组合回到布阵，点「还原」恢复进图时的配置。切将会取消瞄准，场外坐标无法直接提交。
+
+### 逐步核对状态和环境
+
+1. 还原后点「换模板」切到工师，暂停并开战。先选激励，再点场内确认。紧接着对近队施放震慑。右侧「单步」每次推进 1/30 秒。第 9 步应命中三人，护甲为 5 的目标损失约 46.51 点生命。激励的每层武力加成 40 仅参与技能命中换算。
+2. 从首次激励起数到第 61 步，再次施放激励。第 90 步减到一层，第 151 步归零。面板的帧号从本局初始化起算，包含布阵时间。面板显示最近六条，按「记录」关闭，再开启会清空旧记录。
+3. 重开工师局，暂停并开战。在空地放筑台，推进 6 步观察地面抬升。向画面下方浅水中心放凝冰，推进 6 步，再向同一点放破冰并推进 6 步。保留初始天气，避免升温化冰或严寒自动结冰。事件栏的「环境键」表示已执行该键，是否改变地表还取决于落点与环境条件。
+4. 在内容浏览器复制 [DA_Sweep](../Plugins/WarSimFramework/Content/Battle/Skills/DA_Sweep.uasset)，打开副本的技能时间轴，把命中键从 0.3 秒移至 0.5 秒，保留第 0 步的 `Attack` 动作。保存并重开副本试演。将副本加入自用剧本的 `ExtraSkills`，让场景引用该剧本，重开 PIE 并换装副本。暂停下对同一近队比较，首次受伤应从第 9 步移至第 15 步。
+
+[剧本](../Plugins/WarSimFramework/Content/Examples/Data/DA_Scenario_06_Skills.uasset)引用[武将表](../Plugins/WarSimFramework/Content/Examples/Data/DT_SkillHeroes.uasset)。日常 PIE 无需脚本。重建时在独立空输出目录准备基础资产，按[生成脚本](../Tools/Art/rebuild.py)先执行 `Data` 和 `SkillLibrary`，再按[布局](../Tools/Art/skills_layout.py)执行 `-Stage=Scenario -Layout=06_Skills`。
+
 ## 用现有能力搭建战术场景
 
 最快的做法是在插件内复制 01 的地图、[剧本](../Plugins/WarSimFramework/Content/Examples/Data/DA_Scenario_01_Navigation.uasset)和[场地](../Plugins/WarSimFramework/Content/Examples/Data/DA_Field_01_Navigation.uasset)。将新剧本的 Field Asset 改为新场地，再将地图里场景入口的 Preset 改为新剧本。仅复制地图会继续共享原配置。若只想换目标、改门或增减军团，直接编辑摆放对象即可。
@@ -375,7 +405,7 @@
 
 ## 从仓库启动
 
-检出 `codex/review-fixes-20261215` 后，先看[插件内容](../Plugins/WarSimFramework/Content)。插件已包含四张交互验证地图和四张陈列地图。只看效果不需要 Blender、MCP 或重新导入 FBX。
+检出 `codex/review-fixes-20261215` 后，先看[插件内容](../Plugins/WarSimFramework/Content)。插件已包含六张交互验证地图和四张陈列地图。只看效果不需要 Blender、MCP 或重新导入 FBX。
 
 在 Windows 工程根目录运行下列命令。脚本使用 Python 3.10 及以上版本的标准库，编译需要 UE 5.9 Win64、Visual Studio C++ 工具链与 Windows SDK。若脚本无法定位引擎，追加 `--engine "本机的 UE 5.9 Engine 目录"`，或设置 `UE_ENGINE_DIR`。
 
@@ -387,6 +417,7 @@ python Tools/Art/preview.py --map Combat
 python Tools/Art/preview.py --map Hydrology
 # 独立预览天气与视野
 python Tools/Art/preview.py --map Environment
+python Tools/Art/preview.py --map Skills
 ```
 
 [预览脚本](../Tools/Art/preview.py)默认为本次运行新建 `Saved/Art03/Preview-*/`，复制源码、配置和仓库内的资产，在副本内编译后启动实战。可复制终端打印的独立工程目录，后续加 `--project "该目录"` 复用该次编译。复用时读取副本已有的源码和资产。修改仓库后省略该参数即可重新取样。指定现有工程时，UE 会在该工程内写入日志及本地配置。
@@ -447,7 +478,7 @@ python Tools/Art/preview.py --map Environment
 python Tools/Art/rebuild.py
 ```
 
-可用 `--blender` 和 `--engine` 分别指定可执行文件与引擎目录。也可设置 `BLENDER_EXE` 和 `UE_ENGINE_DIR`。只生成源数据可加 `--inputs-only`。使用 `--reuse-inputs "上次的 Inputs 目录"` 将跳过 Blender 和布局生成，仍会创建新的 UE 副本。若旧输入缺少 01 或 02 布局、`field` 高度场或 `scenario` 剧本描述，请先运行 `python Tools/Art/layouts.py "上次的 Inputs 目录/Layouts"` 重新生成六张布局，手改过的布局请提前备份。
+可用 `--blender` 和 `--engine` 分别指定可执行文件与引擎目录。也可设置 `BLENDER_EXE` 和 `UE_ENGINE_DIR`。只生成源数据可加 `--inputs-only`。使用 `--reuse-inputs "上次的 Inputs 目录"` 将跳过 Blender 和布局生成，仍会创建新的 UE 副本。若旧输入缺少 01～06 中任一布局、`field` 高度场或 `scenario` 剧本描述，请先运行 `python Tools/Art/layouts.py "上次的 Inputs 目录/Layouts"` 重新生成十张布局，手改过的布局请提前备份。
 
 1. [重建脚本](../Tools/Art/rebuild.py)在 `Saved/Art03/Rebuild-*/Inputs` 下独立生成角色、场景、元素与布局。Blender 使用后台进程，不依赖桌面已打开的文件。
 2. 复制白名单内的工程文件，跳过已有插件内容和构建目录。按模块编译后将本次生成的 DLL 登记到副本内的模块清单。

@@ -4,6 +4,7 @@
 
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
+#include "Components/DirectionalLightComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/LightComponent.h"
 #include "Dom/JsonObject.h"
@@ -40,6 +41,8 @@ namespace WSFExamples
 		Component->SetIntensity(Intensity);
 		Component->SetLightColor(Color);
 		Component->SetCastShadows(bShadow);
+		// 主光负责前向着色和半透明物体。辅光只作补光，避免两个同优先级的光源争用主光。
+		CastChecked<UDirectionalLightComponent>(Component)->SetForwardShadingPriority(bShadow ? 1 : 0);
 		Light->SetActorLabel(bShadow ? TEXT("Sun") : TEXT("Sky Fill"));
 		return true;
 	}
