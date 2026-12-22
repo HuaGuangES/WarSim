@@ -160,6 +160,36 @@ bool UWSFBattleScenarioAsset::ValidateReferences(FString& OutError) const
 	{
 		return false;
 	}
+	// 同一格只允许一个初始来源，避免资产顺序影响水量。没有水区的旧剧本不分配标记。
+	if (!WaterRegions.IsEmpty())
+	{
+		const auto& Field = FieldAsset->Field;
+		TBitArray<> Used(false, Field.GetNumCells());
+		for (const auto& Region : WaterRegions)
+		{
+			if (!Field.IsValidCell(Region.First) || !Field.IsValidCell(Region.Last)
+				|| Region.First.X > Region.Last.X || Region.First.Y > Region.Last.Y
+				|| !FMath::IsFinite(Region.Depth) || Region.Depth < 0
+				|| (Region.DamGate.IsNone() ? Region.Depth == 0 : Region.Depth != 0))
+			{
+				OutError = TEXT("水区格号或水深无效，蓄水区需要正水深，坝口须为干格");
+				return false;
+			}
+			for (int32 Y = Region.First.Y; Y <= Region.Last.Y; ++Y)
+			{
+				for (int32 X = Region.First.X; X <= Region.Last.X; ++X)
+				{
+					const int32 Index = Field.GetCellIndex(X, Y);
+					if (Used[Index])
+					{
+						OutError = FString::Printf(TEXT("水区在格 (%d, %d) 重叠"), X, Y);
+						return false;
+					}
+					Used[Index] = true;
+				}
+			}
+		}
+	}
 	if (CostPaletteIndex != INDEX_NONE && !FieldAsset->Palette.IsValidIndex(CostPaletteIndex))
 	{
 		OutError = TEXT("代价覆盖的地表索引超出范围");

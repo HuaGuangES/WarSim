@@ -296,15 +296,18 @@ void FWSFFlowField25D::GenerateFlowField(
 	}
 
 	// 校验两个相邻 KxK 足迹锚点 FromAnchor -> ToAnchor 之间是否可物理平滑推移（无悬崖跳变且无跨格缝三维形状阻挡）
+	const bool bHasShapes = CostParams.ObstacleField && CostParams.ObstacleField->HasActiveShapeLayers(CostParams.ObstacleBlockingLayerMask);
 	auto CanStepFootprint = [&](int32 FromFX, int32 FromFY, int32 ToFX, int32 ToFY) -> bool
 	{
 		if (ClearanceK == 1)
 		{
-			if (!CostParams.TerrainCosts.CanTraverseSlopeBetweenCells(Field, FromFX, FromFY, ToFX, ToFY, CostParams.MaxClimbHeightDelta))
+			// 调用处已经筛过边界和单格代价。同高相邻格必然通过坡度检查，无需为每条边重复解算抓地力。
+			if (CellData[FromFY * GridWidth + FromFX].BaseHeight != CellData[ToFY * GridWidth + ToFX].BaseHeight
+				&& !CostParams.TerrainCosts.CanTraverseSlopeBetweenCells(Field, FromFX, FromFY, ToFX, ToFY, CostParams.MaxClimbHeightDelta))
 			{
 				return false;
 			}
-			if (CostParams.ObstacleField
+			if (bHasShapes
 				&& CostParams.ObstacleField->IsCellStepBlockedByShapes(
 					Field,
 					FromFX,

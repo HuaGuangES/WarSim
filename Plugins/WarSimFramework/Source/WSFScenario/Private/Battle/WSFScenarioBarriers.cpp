@@ -124,8 +124,30 @@ bool AWSFBattleScenario::SetGateClosed(FName Key, bool bClosed)
 	auto& Sim = GetBattle()->GetSimulation();
 	auto& Gate = GateStates[Index];
 	FString Reason;
+	// 先解除阻水，再由物理门的统一入口发布路线和表现，通知监听者只能看到一致状态。
+	// 若物理操作被拒绝，恢复这一门对应的坝格。开门永远不额外注水。
+	const bool bDam = ActivePreset->WaterRegions.ContainsByPredicate([Key](const auto& R) { return R.DamGate == Key; });
+	if (bDam && bClosed && !Gate.bClosed)
+	{
+		return Reject(Gate.Label.ToString() + TEXT("已决口，重开可恢复"));
+	}
+	auto SetDam = [&](bool bIntact)
+	{
+		const auto& Field = Sim.GetBattleField();
+		for (const auto& R : ActivePreset->WaterRegions)
+		{
+			if (R.DamGate == Key)
+			{
+				Sim.GetEnvironmentSimulator().SetWaterDamRect(Field,
+					Field.CellToWorldCenter(R.First), Field.CellToWorldCenter(R.Last), bIntact);
+			}
+		}
+	};
+	const bool bBreach = bDam && Gate.bClosed && !bClosed;
+	if (bBreach) { SetDam(false); }
 	if (!Sim.SetDeploymentObstacleEnabled(GateHandles[Index], bClosed, &Reason))
 	{
+		if (bBreach) { SetDam(true); }
 		return Reject(Gate.Label.ToString() + Reason);
 	}
 	if (Gate.bClosed == bClosed)
@@ -135,7 +157,8 @@ bool AWSFBattleScenario::SetGateClosed(FName Key, bool bClosed)
 	}
 	Gate.bClosed = bClosed;
 	++Revision;
-	LastMessage = Gate.Label.ToString() + (bClosed ? TEXT("已关，路线已重算") : TEXT("已开，路线已重算"));
+	LastMessage = Gate.Label.ToString() + (bBreach ? TEXT("已决口，重开可恢复")
+		: bClosed ? TEXT("已关，路线已重算") : TEXT("已开，路线已重算"));
 	RefreshBarriers();
 	// 门先改变，行军状态随之更新。两种通知共用同一队列，回调重新开门时仍按实际顺序送达。
 	auto& Event = EnqueueNotification(ENotification::Gate);

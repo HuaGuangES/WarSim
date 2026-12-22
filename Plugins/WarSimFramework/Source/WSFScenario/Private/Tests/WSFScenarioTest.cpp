@@ -65,6 +65,63 @@ namespace WSFScenarioTests
 		}
 	};
 
+	/** 在没有关卡或手动控制器的场景中验证水区预检、开闸联动和重开隔离。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FScenarioWater, "WarSim.M2.Scenario.WaterRegions", Flags)
+
+	bool FScenarioWater::RunTest(const FString&)
+	{
+		FScene Scene;
+		auto& Entry = *Scene.Entry;
+		auto& Regions = Entry.Preset->WaterRegions;
+		FString Error;
+		FWSFScenarioWaterRegion Pool;
+		Pool.First = FIntPoint(3, 3);
+		Pool.Last = FIntPoint(4, 4);
+		Pool.Depth = 120;
+		Regions.Add(Pool);
+		FWSFScenarioWaterRegion Mouth;
+		Mouth.First = FIntPoint(19, 11);
+		Mouth.Last = FIntPoint(20, 12);
+		Mouth.DamGate = TEXT("Missing");
+		Regions.Add(Mouth);
+		TestFalse(TEXT("未绑定实际门的坝口拒绝部署"), Entry.ValidateScenario(Error));
+		Regions[1].DamGate = TEXT("Pass");
+		TestFalse(TEXT("坝体不能引用初始打开的门"), Entry.ValidateScenario(Error));
+		Scene.Wall->Gates[0].bClosed = true;
+		Regions.Add(Pool);
+		TestFalse(TEXT("水区重叠不允许重复蓄水"), Entry.ValidateScenario(Error));
+		Regions.Pop();
+		Regions[0].Depth = -1;
+		TestFalse(TEXT("非法水深在写入前拒绝"), Entry.ValidateScenario(Error));
+		Regions[0] = Pool;
+		Regions[0].Last.X = 40;
+		TestFalse(TEXT("越界区域不能截断后继续"), Entry.ValidateScenario(Error));
+		Regions[0] = Pool;
+		if (!TestTrue(TEXT("封坝开局"), Entry.ValidateScenario(Error) && Entry.RestartScenario({})))
+		{
+			AddError(Error + Entry.LastMessage);
+			return false;
+		}
+		auto* Battle = Entry.GetBattle();
+		const auto& Sim = Battle->GetSimulation();
+		const auto Session = Battle->GetSessionRevision();
+		const auto& Env = Sim.GetEnvironmentSimulator();
+		TestTrue(TEXT("正好达到深水线，包含矩形末端且不外扩"),
+			Env.IsCellDeepLiquidWater(Sim.GetBattleField().GetCellIndex(4, 4))
+			&& !Env.HasLiquidWater(Sim.GetBattleField().GetCellIndex(5, 4)) && Sim.GetCellElement(20, 12).bWaterDamBarrier);
+		Regions[0].First = FIntPoint(10, 10);
+		Regions[0].Last = FIntPoint(14, 14);
+		TestTrue(TEXT("深水淹没起点时保留原局"), !Entry.RestartScenario({}) && Entry.IsReady()
+			&& Battle->GetSessionRevision() == Session && Entry.GetGates()[0].bClosed);
+		Regions[0] = Pool;
+		Regions[1].DamGate = TEXT("Other");
+		TestTrue(TEXT("沿用本局坝口引用，开门立即恢复原令"), Entry.SetGateClosed(TEXT("Pass"), false)
+			&& !Sim.GetCellElement(19, 11).bWaterDamBarrier && !Sim.GetCellElement(20, 12).bWaterDamBarrier
+			&& Entry.GetMarchProgress(Entry.GetPrimarySquad()).Status == EWSFMarchStatus::Marching);
+		TestFalse(TEXT("不能在场上复建已冲开的坝体"), Entry.SetGateClosed(TEXT("Pass"), true));
+		return true;
+	}
+
 	/** 两支军团共用初始表行。增员不重开，换兵重开后只保留按地图编号记录的配置。 */
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FScenarioSquadOverrides, "WarSim.M2.Scenario.SquadOverrides", Flags)
 

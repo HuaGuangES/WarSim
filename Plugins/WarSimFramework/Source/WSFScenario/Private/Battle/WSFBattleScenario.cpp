@@ -352,7 +352,7 @@ bool AWSFBattleScenario::RestartScenario(FWSFScenarioOptions NewOptions)
 		|| !NewOptions.SquadTroops.IsEmpty() || !Options.SquadTroops.IsEmpty()
 		|| !NewOptions.TroopRow.IsNone() || !Options.TroopRow.IsNone();
 	if (!Assemble(NewOptions, Plan, Error)
-		|| (IsReady() && (bCheckRoster || !Plan.Groups.IsEmpty()) && !Plan.Preview(*Preset, Error, bCheckRoster)))
+		|| (IsReady() && (bCheckRoster || !Plan.Groups.IsEmpty() || !Plan.WaterRegions.IsEmpty()) && !Plan.Preview(*Preset, Error, bCheckRoster)))
 	{
 		return Reject(MoveTemp(Error));
 	}

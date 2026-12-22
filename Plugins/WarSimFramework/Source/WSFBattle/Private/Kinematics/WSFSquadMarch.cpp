@@ -1,6 +1,7 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Simulation/WSFSquadMarch.h"
+#include "Async/ParallelFor.h"
 
 #include "Determinism/WSFFloatDeterminism.h"
 #include "Simulation/WSFBattleSimulation.h"
@@ -589,13 +590,14 @@ bool FWSFBattleSimulation::IsSquadMarchDirty(FWSFSquadId Id) const
 void FWSFBattleSimulation::UpdateMarchRoutes(TArrayView<FWSFSquadMarch> Marches)
 {
 	PrepareMarchNavigation();
+	TArray<FWSFSquadMarch*, TInlineAllocator<32>> Pending;
 	for (auto& March : Marches)
 	{
 		auto& Squad = Squads[Units.SquadIndex[March.Members[0].UnitIndex]];
 		// 独立预览直到整批通过 StepDeploymentMarch 校验才写回军团。
 		Squad.FacingRad = March.ArrivalHeading;
 		Squad.TargetAnchorPos2D = March.Goal;
-		if (IsMarchRouteDirty(March) || March.DeploymentRevision != Squad.DeploymentRevision
+		if (March.PendingSlices > 0 || IsMarchRouteDirty(March) || March.DeploymentRevision != Squad.DeploymentRevision
 			|| March.Members.Num() != Squad.AliveCount)
 		{
 			const float Scale = March.DeploymentRevision == Squad.DeploymentRevision ? March.SlotScale : 1.0f;
@@ -610,9 +612,84 @@ void FWSFBattleSimulation::UpdateMarchRoutes(TArrayView<FWSFSquadMarch> Marches)
 					continue;
 				}
 			}
-			BuildSquadMarch(Squad, March.Goal, March, false, nullptr, Scale);
+			Pending.Add(&March);
 		}
 	}
+
+	// 完成朝向和槽位的串行提交后，军令各自拥有流场、路径和搜索缓冲。只读同一帧地形快照。
+	const auto Rebuild = [&](int32 Index)
+	{
+		auto& March = *Pending[Index];
+		const auto& Squad = Squads[Units.SquadIndex[March.Members[0].UnitIndex]];
+		const float Scale = March.DeploymentRevision == Squad.DeploymentRevision ? March.SlotScale : 1.0f;
+		// 持续漫灌会每个环境步改变代价。大队战中行军先刷新集结流场并立即截断失效路段，
+		// 将剩余的逐人加权寻路均摊在六个逻辑步内。持续变化也不重置轮次，尾排不会饿死。
+		const bool bHazard = March.HazardCostRevision != EnvironmentSimulator.GetHazardCostRevision();
+		if (CurrentPhase == EWSFBattlePhase::CombatActive && March.Members.Num() >= 32
+			&& (bHazard || March.PendingSlices > 0)
+			&& March.GeometryRevision == ObstacleField.GetGeometryRevision() && March.PaletteRevision == PaletteRevision
+			&& March.DeploymentRevision == Squad.DeploymentRevision && March.Members.Num() == Squad.AliveCount)
+		{
+			FWSFTacticalPathParams Params;
+			Params.BodySpec = GetSquadMovementBody(Squad.SquadId, Params.TerrainCosts);
+			constexpr int32 Slices = 6;
+			if (bHazard)
+			{
+				FWSFFlowFieldCostParams Costs;
+				Costs.TerrainCosts = Params.TerrainCosts;
+				Costs.MaxClimbHeightDelta = Params.BodySpec.MaxClimbHeightDelta;
+				Costs.ObstacleField = &ObstacleField;
+				Costs.ObstacleProbeRadius = Params.BodySpec.Radius;
+				const FIntPoint Target = BattleField.WorldToCell(March.Goal);
+				March.Directions.GenerateFlowField(BattleField, MakeArrayView(&Target, 1), Costs);
+				March.HazardCostRevision = EnvironmentSimulator.GetHazardCostRevision();
+				March.PendingSlices = Slices;
+			}
+			TArray<FWSFTacticalPathfinder25D::FRouteRequest, TInlineAllocator<32>> Routes;
+			for (int32 I = 0; I < March.Members.Num(); ++I)
+			{
+				auto& M = March.Members[I];
+				const auto Pos = Units.Pos2D[M.UnitIndex];
+				const auto Goal = March.Goal + M.Offset;
+				if (I % Slices == March.NextSlice)
+				{
+					Routes.Add({Pos, Goal, M.Route});
+					M.Next = 0;
+					M.StalledTicks = 0;
+					M.YieldOffset = FVector2f::ZeroVector;
+				}
+				else if (bHazard && M.Route.IsSuccess())
+				{
+					FVector2f From = Pos;
+					for (int32 J = M.Next; J < M.Route.Waypoints.Num(); ++J)
+					{
+						const auto To = M.Route.Waypoints[J];
+						if (!ObstacleField.IsCorridorClear(BattleField, From, To, Params.BodySpec))
+						{
+							M.Route.Reset();
+							M.Next = 0;
+							break;
+						}
+						From = To;
+					}
+				}
+			}
+			March.Pathfinder.PlanRoutes(BattleField, ObstacleField, Params, Routes);
+#if WITH_DEV_AUTOMATION_TESTS
+			FPlatformAtomics::InterlockedAdd(&TestProbe.PathRebuilds, static_cast<int64>(Routes.Num()));
+#endif
+			--March.PendingSlices;
+			March.NextSlice = (March.NextSlice + 1) % Slices;
+			return;
+		}
+		BuildSquadMarch(Squad, March.Goal, March, false, nullptr, Scale);
+	};
+	bool bParallel = Pending.Num() > 1 && CurrentPhase == EWSFBattlePhase::CombatActive;
+#if WITH_DEV_AUTOMATION_TESTS
+	bParallel &= !TestProbe.bForceSerialFlow;
+#endif
+	if (bParallel) { ParallelFor(Pending.Num(), Rebuild); }
+	else { for (int32 I = 0; I < Pending.Num(); ++I) { Rebuild(I); } }
 }
 
 void FWSFBattleSimulation::UpdateOwnedMarches()
@@ -780,6 +857,7 @@ bool FWSFBattleSimulation::BuildSquadMarch(const FWSFSquadRuntime& Squad, FVecto
 	{
 		March.Directions.GenerateFlowField(BattleField, MakeArrayView(&Target, 1), Costs);
 	}
+	March.PendingSlices = March.NextSlice = 0;
 	March.SlotScale = SlotScale;
 	March.BestRemaining = MAX_flt;
 	March.StaleFrames = March.ApproachFrames = 0;
@@ -832,7 +910,7 @@ bool FWSFBattleSimulation::BuildSquadMarch(const FWSFSquadRuntime& Squad, FVecto
 	}
 	March.Pathfinder.PlanRoutes(BattleField, ObstacleField, Params, Routes);
 #if WITH_DEV_AUTOMATION_TESTS
-	TestProbe.PathRebuilds += Routes.Num();
+	FPlatformAtomics::InterlockedAdd(&TestProbe.PathRebuilds, static_cast<int64>(Routes.Num()));
 #endif
 	for (auto& Member : March.Members)
 	{

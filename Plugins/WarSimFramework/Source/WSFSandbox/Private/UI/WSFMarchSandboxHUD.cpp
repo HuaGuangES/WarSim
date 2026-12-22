@@ -126,7 +126,7 @@ void AWSFMarchSandboxHUD::DrawField(const WSFMarchSandbox::FReadout& Lab, bool b
 		{
 			FVector2D P = Screen(Point);
 			// 全景给调试栏留出空间后，地表采样标注可能挨着门控按钮。只让开文字，取样仍使用原坐标。
-			if (bDeploying)
+			if (bDeploying && Lab.Scenario.GetActivePreset()->WaterRegions.IsEmpty())
 			{
 				for (const auto& Gate : Gates)
 				{
@@ -145,6 +145,29 @@ void AWSFMarchSandboxHUD::DrawField(const WSFMarchSandbox::FReadout& Lab, bool b
 			const auto Cell = Field.WorldToCell(Point);
 			if (!Field.IsValidCell(Cell))
 			{
+				return;
+			}
+			// 水区沿用剧本采样点，读取当前逻辑格。冰面与液态深水分开显示，实际可达性由 F3 判断。
+			if (!bSlope && !Lab.Scenario.GetActivePreset()->WaterRegions.IsEmpty())
+			{
+				const auto& Sim = Lab.Battle.GetSimulation();
+				const auto& Env = Sim.GetEnvironmentSimulator();
+				const int32 Index = Field.GetCellIndex(Cell);
+				const bool bDeep = Env.IsCellDeepLiquidWater(Index);
+				const TCHAR* State = Sim.GetCellElement(Cell).bFrozenSurface ? TEXT("冰面") : bDeep ? TEXT("深水")
+					: Env.HasLiquidWater(Index) ? TEXT("浅水") : TEXT("干地");
+				// 交战后上方策略条会遮住高处采样点，沿引线下移文字，仍采样原格。
+				if (!bDeploying && P.Y < 202 * Scale)
+				{
+					const auto Anchor = P;
+					P.Y = 202 * Scale;
+					Line(Anchor, P, Paper, 1);
+				}
+				const float Depth = Env.GetWaterDepth(Index);
+				const auto Text = Depth > 0 && Depth < 1 ? FString::Printf(TEXT("%s <1 cm"), State)
+					: FString::Printf(TEXT("%s %.0f cm"), State, Depth);
+				DrawRect(FLinearColor(0.018f, 0.045f, 0.049f, 0.90f), P.X - 51 * Scale, P.Y - 11 * Scale, 102 * Scale, 22 * Scale);
+				Label(Text, P.X, P.Y, 14 * Scale, bDeep ? Coral : Jade, true, 98 * Scale);
 				return;
 			}
 			const FString Caption = bSlope
@@ -233,6 +256,11 @@ void AWSFMarchSandboxHUD::DrawField(const WSFMarchSandbox::FReadout& Lab, bool b
 	for (int32 I = 0; I < Gates.Num(); ++I)
 	{
 		const auto& Gate = Gates[I];
+		// 底栏已显示一次性坝口的操作，场内不再绘制可反复切换的开关。
+		if (I < 9 && Lab.Scenario.GetActivePreset()->WaterRegions.ContainsByPredicate([&](const auto& R) { return R.DamGate == Gate.Key; }))
+		{
+			continue;
+		}
 		const FVector2f Center(Gate.Center);
 		const FVector2f Axis(Gate.Axis);
 		const FVector2f Side = Axis * Gate.Width * 0.5f;
@@ -1074,6 +1102,11 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 		Hint += !bCanAdjust ? TEXT("R 重置") : !bDeployment ? TEXT("右键整队移动，到位后自主交战")
 			: bAutoCombat ? TEXT("右键整队移动，接敌自动开战") : TEXT("右键整队移动，回车开战");
 	}
+	if (!Preset.WaterRegions.IsEmpty() && !bFlow)
+	{
+		Hint = bDeployment ? TEXT("Enter 开战后水流开始演算    数字键开闸    右键移动")
+			: TEXT("数字键开闸    右键移动    F3 查看通行    R 恢复初始水位");
+	}
 	if (Player->GetMousePosition(PointerX, PointerY) && PointerY > 82 * U && PointerY < Top
 		&& (!bTactics || !Player->ShowInspector() || PointerX < W - WSFMarchSandbox::InspectorWidth * U)
 		&& Player->ResolveCell(FVector2D(PointerX, PointerY), Cell))
@@ -1086,8 +1119,15 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 		Hint = FString::Printf(TEXT("格 (%d, %d)    %s ×%.1f    高 %.1f m    坡 %.0f°    %s    |    %s"),
 			Cell.X, Cell.Y, *Lab.GroundName(Cell), Lab.GroundCost(Cell), Field.GetCell(Cell).BaseHeight * 0.01f,
 			Lab.SlopeDegrees(Field.CellToWorldCenter(Cell.X, Cell.Y)), *Cost, bFlow ? *Legend : TEXT("右键移动    滚轮缩放    金圈 推挤"));
+		if (!Preset.WaterRegions.IsEmpty())
+		{
+			const auto& Env = Lab.Battle.GetSimulation().GetEnvironmentSimulator();
+			Hint = FString::Printf(TEXT("格 (%d, %d)    高程 %.0f cm    %s %.1f cm    深水线 %.0f cm    %s    %s"),
+				Cell.X, Cell.Y, Field.GetCell(Cell).BaseHeight, Lab.Battle.GetSimulation().GetCellElement(Cell).bFrozenSurface ? TEXT("冰下") : TEXT("水深"), Env.GetWaterDepth(Field.GetCellIndex(Cell)),
+				Env.DefaultDeepWaterThreshold, *Cost, bDeployment ? TEXT("Enter 开战后水流开始演算") : TEXT("右键移动"));
+		}
 	}
-	if (Player->HasMultipleSquads() && !bFlow)
+	if (Player->HasMultipleSquads() && !bFlow && Preset.WaterRegions.IsEmpty())
 	{
 		Hint = FString::Printf(TEXT("%s   Y 换边   P 对手前出   右键移动 %d 队，拖出朝向   主选 %d"),
 			Player->IsOpponent() ? TEXT("对手") : TEXT("我方"),
@@ -1101,18 +1141,28 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 		Hint = FString::Printf(TEXT("%s   Y 换边   %s   数字键切换障碍   %s"), Player->IsOpponent() ? TEXT("对手") : TEXT("我方"), Motion,
 			bDeployment ? TEXT("Shift+M 重开主队单人定位") : TEXT("改弹道、散布会重开"));
 	}
+	if (Player->IsTool(EAction::Impact)) { Hint = TEXT("右键重击单格冰面    破冰后自动暂停    回暖后按空格继续"); }
+	if (Player->IsTool(EAction::RaiseBed)) { Hint = TEXT("右键选择河床中心    再按一次按钮取消"); }
+	if (Player->IsTool(EAction::Levee))
+	{
+		const auto Start = Player->GetLeveeStart();
+		Hint = Start.IsSet() ? FString::Printf(TEXT("起点 (%d,%d)    右键选终点，沿横轴或纵轴筑堤    再按按钮取消"), Start->X, Start->Y)
+			: TEXT("右键选择堤坝起点    再按一次按钮取消");
+	}
 	Label(TEXT("WASD 平移    ·    ") + Hint, 24 * U, Top + 21 * U, 15 * U, Muted, false, W - 270 * U);
 	Label(Player->HasMultipleSquads() ? TEXT("Shift+R 恢复初始剧本") : TEXT("调人数保留战局，换兵种重开"), W - 226 * U, Top + 21 * U, 15 * U, Muted);
 
 	const auto& Gates = Scene.GetGates();
-	const int32 QuickGates = (bDeployment || (Preset.bCombatInspection && bCanAdjust)) ? FMath::Min(Gates.Num(), 9) : 0;
+	const int32 QuickGates = (bDeployment || ((Preset.bCombatInspection || !Preset.WaterRegions.IsEmpty()) && bCanAdjust)) ? FMath::Min(Gates.Num(), 9) : 0;
 	const int32 CostIndex = Preset.CostPaletteIndex;
 	const bool bWithCost = View.Costs.PaletteTraversalCosts.IsValidIndex(CostIndex);
 	const float Gap = 7 * U;
 	const float Left = 22 * U;
 	int32 Col = 0;
 	const bool bCommand = Player->HasMultipleSquads() && bTactics;
-	const int32 LowerColumns = Preset.bCombatInspection ? 6 : bCommand ? 5 + !Gates.IsEmpty() : (bTactics ? 7 : 4) + !Gates.IsEmpty() + bWithCost;
+	const bool bAdjustWidth = !Gates.IsEmpty() && !Preset.WaterRegions.ContainsByPredicate([](const auto& R) { return !R.DamGate.IsNone(); });
+	const bool bHydrology = !Preset.WaterRegions.IsEmpty() && !Preset.bCombatInspection;
+	const int32 LowerColumns = Preset.bCombatInspection ? 6 : bHydrology ? 7 : bCommand ? 5 + bAdjustWidth : (bTactics ? 7 : 4) + !Gates.IsEmpty() + bWithCost;
 	auto Button = [&](EAction Action, int32 Row, const FString& Text, FLinearColor Tint, int32 Gate = INDEX_NONE, bool bEnabled = true)
 	{
 		const int32 Columns = Row == 0 ? 5 + QuickGates + (bTactics ? 2 : 0) : LowerColumns;
@@ -1141,7 +1191,12 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 	{
 		const auto& Gate = Gates[I];
 		const FString Name = Gate.Label.IsEmpty() ? Gate.Key.ToString() : Gate.Label.ToString();
-		if (Preset.bCombatInspection)
+		if (Preset.WaterRegions.ContainsByPredicate([&](const auto& R) { return R.DamGate == Gate.Key; }))
+		{
+			Button(EAction::ToggleGate, 0, FString::Printf(TEXT("%d  %s%s"), I + 1, *Name,
+				Gate.bClosed ? TEXT("放水") : TEXT("已开")), Gate.bClosed ? Gold : Muted, I, Gate.bClosed);
+		}
+		else if (Preset.bCombatInspection)
 		{
 			Button(EAction::ToggleGate, 0, FString::Printf(TEXT("%d  %s%s"), I + 1, *Name, Gate.bClosed ? TEXT(" ●") : TEXT("")), Gate.bClosed ? Gold : Paper, I);
 		}
@@ -1166,6 +1221,20 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 		AddHitBox(FVector2D(0, 82 * U), FVector2D(W, Top - 82 * U), TEXT("Field"), true);
 	}
 	Col = 0;
+	if (bHydrology)
+	{
+		const bool bLive = Phase == EWSFBattlePhase::CombatActive;
+		Button(EAction::Troop, 1, FString::Printf(TEXT("T  换兵种 · %s"), *Lab.TroopLabel(Scene.GetSquadTroop(Primary))), Jade);
+		Button(EAction::RaiseBed, 1, Player->IsTool(EAction::RaiseBed) ? TEXT("U  取消抬升") : TEXT("U  抬升河床"), Jade, INDEX_NONE, bLive);
+		Button(EAction::Levee, 1, Player->IsTool(EAction::Levee) ? TEXT("取消筑堤") : TEXT("筑堤导流"), Paper, INDEX_NONE, bLive);
+		const bool bCold = Lab.Battle.GetSimulation().GetEnvironment().AmbientColdness
+			>= Lab.Battle.GetSimulation().GetEnvironmentSimulator().HydrologyConfig.FreezingColdThreshold;
+		Button(EAction::Freeze, 1, bCold ? TEXT("严寒中") : TEXT("降温结冰"), Jade, INDEX_NONE, bLive && !bCold);
+		Button(EAction::Impact, 1, Player->IsTool(EAction::Impact) ? TEXT("取消重击") : TEXT("重击破冰"), Coral, INDEX_NONE, bLive);
+		Button(EAction::Thaw, 1, TEXT("回暖解冻"), Gold, INDEX_NONE, bLive);
+		Button(EAction::Combat, 1, bDeployment ? TEXT("Enter  开战") : PhaseText, Gold, INDEX_NONE, bDeployment && !bAutoCombat);
+		return;
+	}
 	if (Preset.bCombatInspection)
 	{
 		Button(EAction::Trajectory, 1, Options.TrajectoryOverride == EWSFProjectileTrajectory::DirectFlat ? TEXT("Z  远程平射")
@@ -1200,7 +1269,7 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 	}
 	if (bCommand)
 	{
-		if (!Gates.IsEmpty())
+		if (bAdjustWidth)
 		{
 			Button(EAction::Narrow, 1, FString::Printf(TEXT("E  门宽 %.1f m"), Gates[0].Width * 0.01f), Paper);
 		}
@@ -1310,7 +1379,7 @@ void AWSFMarchSandboxHUD::NotifyHitBoxClick(FName BoxName)
 	else
 	{
 		const int32 Value = FCString::Atoi(*Id) - 1;
-		if (Value >= 0 && Value <= static_cast<int32>(EAction::Ballistics))
+		if (Value >= 0 && Value <= static_cast<int32>(EAction::Impact))
 		{
 			Player->ExecuteAction(static_cast<EAction>(Value));
 		}

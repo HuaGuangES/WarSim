@@ -228,7 +228,17 @@ namespace WSFExamples
 			UE_LOG(LogWSFEditor, Error, TEXT("布局 %s 必须同时提供场地与剧本，旧版布局请重新生成"), *Name);
 			return false;
 		}
-		return AddModel(*World, Ground, TEXT("Ground"), FTransform::Identity, bScenario)
+		// 纯背景台座不提供碰撞与导航。动态地形只需隐藏替代地表的静态网格，保留低于河床的背景。
+		bool bBackdrop = false;
+		if (bScenario)
+		{
+			const auto Settings = Layout->GetObjectField(TEXT("scenario"));
+			if (Settings->HasField(TEXT("groundBackdrop")) && !Settings->TryGetBoolField(TEXT("groundBackdrop"), bBackdrop))
+			{
+				return false;
+			}
+		}
+		return AddModel(*World, Ground, TEXT("Ground"), FTransform::Identity, bScenario && !bBackdrop)
 			&& AddSun(*World, FRotator(-52, -33, 0), 4.2f, FLinearColor(1.0f, 0.91f, 0.77f), true)
 			&& AddSun(*World, FRotator(-32, 147, 0), 1.9f, FLinearColor(0.63f, 0.81f, 1.0f), false)
 			&& AddView(*World, Layout->GetArrayField(TEXT("camera")))

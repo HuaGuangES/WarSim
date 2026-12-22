@@ -21,7 +21,7 @@ namespace WSFCombatScaleTests
 	constexpr float Dt = 1.0f / Frequency;
 	constexpr int32 FullSteps = Frequency * 90;
 
-	enum class ELoad : uint8 { Short, Endurance, NormalHealth };
+	enum class ELoad : uint8 { Short, Endurance, NormalHealth, Flood };
 
 	/** 复用兵种行为作为单阶段规则。所有军团都要实际走策略采样，避免测到未编组的旧战斗路径。 */
 	static FWSFTroopTableRow MakeTroop(bool bRanged)
@@ -88,7 +88,13 @@ namespace WSFCombatScaleTests
 
 		auto Ranged = MakeTroop(true);
 		auto Melee = MakeTroop(false);
-		if (Load == ELoad::Endurance)
+		if (Load == ELoad::Flood)
+		{
+			// 体型与武器分别取自表行，不向移动和通行算法传递兵种名称。
+			Ranged.CollisionRadius = 30;
+			Melee.CollisionRadius = 45;
+		}
+		if (Load == ELoad::Endurance || Load == ELoad::Flood)
 		{
 			// 长测只允许计划内的增减员。保留攻击与弹丸结算，隔离伤亡和侧背士气冲击引起的降载。
 			Melee.MaxHealth = Ranged.MaxHealth = 1000000.0f;
@@ -595,6 +601,240 @@ namespace WSFCombatScaleTests
 
 	constexpr auto EnduranceFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext
 		| EAutomationTestFlags::ProductFilter;
+	/** 真实军令与动态水体的混合负载。两列水柱只写入一次，之后完全由 5 Hz 求解器扩散。
+	 *  保留干燥缺口，分别统计军令失效、脱困、流场更新和耗时。计时排除输入和指纹读取。
+	 */
+	struct FFloodRun
+	{
+		FWSFBattleSimulation Sim;
+		TArray<double> Times;
+		bool bEngineering = false;
+		bool bIce = false, bShattered = false;
+		int32 IcePeak = 0, IceCount = 0;
+		double ImpactMs = 0;
+		double EditMs = 0;
+		int32 Slow = 0, Longest = 0, Streak = 0, PeakInvalid = 0, DeepSteps = 0;
+		int32 Attacks = 0, Shots = 0;
+		double Total = 0;
+
+		bool StartRun(FAutomationTestBase& Test, bool bSerial)
+		{
+			Sim.TestProbe.bForceSerialFlow = bSerial;
+			if (!Start(Test, Sim, false, false, ELoad::Flood)) { return false; }
+			for (int32 I = 0; I < 2 * Lanes; ++I)
+			{
+				FString Reason;
+				const FVector2f Goal(I < Lanes ? 1750.f : -1750.f, (I % Lanes - 3.5f) * 1600.f);
+				if (!Sim.RequestSquadMarch(FWSFSquadId(I + 1), Goal, &Reason))
+				{
+					Test.AddError(Reason);
+					return false;
+				}
+			}
+			Sim.TestProbe = {};
+			Sim.TestProbe.bForceSerialFlow = bSerial;
+			return true;
+		}
+
+		uint64 Tick(int32 Frame)
+		{
+			const auto& Field = Sim.GetBattleField();
+			auto& Env = Sim.GetEnvironmentSimulator();
+			if (bIce && (Frame == 48 || Frame == 72))
+			{
+				const auto& State = Sim.GetEnvironment();
+				Sim.SandboxSetWeatherAndWind(State.WeatherTag, State.WindDirection,
+					State.WindStrength, State.AmbientWetness, Frame == 48 ? 1.f : 0.f);
+			}
+			if (bIce && Frame == 60)
+			{
+				for (int32 Index = 0; Index < Field.GetNumCells(); ++Index)
+				{
+					if (Env.GetCellElement(Index).bFrozenSurface && Env.GetWaterDepth(Index) >= Env.HydrologyConfig.IceShatterMinWaterDepth)
+					{
+						const auto Center = Field.CellToWorldCenter(Index % Field.GridWidth, Index / Field.GridWidth);
+						const double StartImpact = FPlatformTime::Seconds();
+						bShattered = Sim.ShatterIceCircle(Center, Field.CellSize * 1.5f);
+						ImpactMs = (FPlatformTime::Seconds() - StartImpact) * 1000.0;
+						break;
+					}
+				}
+			}
+			if (bEngineering && Frame == 55)
+			{
+				TArray<FVector2f, TInlineAllocator<32>> Line;
+				for (int32 Y = 8; Y < 32; ++Y) { Line.Add(Field.CellToWorldCenter(31, Y)); }
+				const double StartEdit = FPlatformTime::Seconds();
+				Sim.DeformTerrainCircles(Line, Field.CellSize * .9f, Field.CellSize * 3);
+				EditMs = (FPlatformTime::Seconds() - StartEdit) * 1000.0;
+			}
+			if (Frame == 35)
+			{
+				for (int32 Y = 0; Y < Field.GridHeight; ++Y)
+				{
+					if (Y % 36 < 4 || Y % 36 >= 32) { continue; }
+					Env.SetWaterDepth(Field, 31, Y, 420);
+					Env.SetWaterDepth(Field, 32, Y, 420);
+				}
+			}
+			const double Begin = FPlatformTime::Seconds();
+			Sim.StepFixedTick(Dt);
+			const double Ms = (FPlatformTime::Seconds() - Begin) * 1000.0;
+			Times.Add(Ms);
+			Total += Ms;
+			const bool bSlow = Ms > 1000.0 / Frequency;
+			Slow += bSlow;
+			Streak = bSlow ? Streak + 1 : 0;
+			Longest = FMath::Max(Longest, Streak);
+			int32 Alive = 0, Invalid = 0;
+			FWSFChecksum Sum;
+			Sum.AddUInt64(Snapshot(Sim, Alive, Attacks, Shots));
+			for (float D : Env.GetWaterDepthCells()) { Sum.AddFloat(D); }
+			if (bEngineering)
+			{
+				for (const auto& C : Field.Cells) { Sum.AddFloat(C.BaseHeight); }
+				if (bIce)
+				{
+					IceCount = 0;
+					for (int32 I = 0; I < Field.GetNumCells(); ++I)
+					{
+						const bool bFrozen = Env.GetCellElement(I).bFrozenSurface;
+						IceCount += bFrozen;
+						Sum.AddBool(bFrozen);
+					}
+					IcePeak = FMath::Max(IcePeak, IceCount);
+					Sum.AddBool(bShattered);
+				}
+			}
+			for (const auto& Squad : Sim.GetSquads())
+			{
+				const auto* Order = Sim.GetSquadMarch(Squad.SquadId);
+				Sum.AddBool(Order != nullptr);
+				if (Order) { Order->GetFlow().AppendChecksum(Sum); }
+				FWSFNavTerrainCostProfile Costs;
+				const auto Body = Sim.GetSquadMovementBody(Squad.SquadId, Costs);
+				for (int32 I : Squad.MemberUnitIndices)
+				{
+					Invalid += !Sim.GetObstacleField().IsFree(Field, Sim.GetUnits().Pos2D[I], Body);
+				}
+			}
+			PeakInvalid = FMath::Max(PeakInvalid, Invalid);
+			DeepSteps += Env.IsCellDeepLiquidWater(Field.GetCellIndex(31, 18));
+			Sum.AddInt32(Invalid);
+			return Sum.Finalize();
+		}
+
+		void Report(FAutomationTestBase& Test, const TCHAR* Mode)
+		{
+			Times.Sort();
+			Test.AddInfo(FString::Printf(TEXT("涨水负载 | %s | 1600 人 %d 步 平均 %.3f P99 %.3f 峰值 %.3f 超时 %d 连续 %d 重算 %lld 流场 %lld 禁行峰值 %d 深水步 %d"),
+				Mode, Times.Num(), Total / Times.Num(), Times[(Times.Num() * 99 + 99) / 100 - 1], Times.Last(),
+				Slow, Longest, Sim.TestProbe.PathRebuilds, Sim.TestProbe.FlowPairs, PeakInvalid, DeepSteps));
+			if (bEngineering)
+			{
+				const auto& Field = Sim.GetBattleField();
+				Test.TestTrue(TEXT("整条堤身成立，端点外未抬升"), Field.GetCell(31, 8).BaseHeight == 3 * Field.CellSize
+					&& Field.GetCell(31, 31).BaseHeight == 3 * Field.CellSize && Field.GetCell(31, 32).BaseHeight == 0);
+				Test.AddInfo(FString::Printf(TEXT("河床 | %s 24 格整笔提交 %.3f ms"), Mode, EditMs));
+			}
+			if (bIce)
+			{
+				Test.TestTrue(TEXT("千人战有冰、破冰且最终全融"), IcePeak > 0 && bShattered && !IceCount);
+				Test.AddInfo(FString::Printf(TEXT("冰面 | %s 冻结峰值 %d 破冰 %.3f ms"), Mode, IcePeak, ImpactMs));
+			}
+			Test.TestTrue(TEXT("涨水确实封路并触发水下成员处理"), DeepSteps > 0 && PeakInvalid > 0 && Sim.TestProbe.PathRebuilds > 0);
+		}
+	};
+
+	class FFloodCommand final : public IAutomationLatentCommand
+	{
+	public:
+		explicit FFloodCommand(FAutomationTestBase& InTest, bool bEdit = false, bool bCold = false) : Test(InTest)
+		{
+			Parallel.bEngineering = Serial.bEngineering = bEdit;
+			Parallel.bIce = Serial.bIce = bCold;
+		}
+		bool Update() override
+		{
+			if (Frame == 0 && (!Parallel.StartRun(Test, false) || !Serial.StartRun(Test, true))) { return true; }
+			const int32 End = FMath::Min(180, Frame + 6);
+			for (; Frame < End; ++Frame)
+			{
+				const uint64 Hash = Parallel.Tick(Frame);
+				if (Hash != Serial.Tick(Frame))
+				{
+					Test.AddError(FString::Printf(TEXT("涨水负载第 %d 帧串并行分歧"), Frame));
+					return true;
+				}
+				Timeline.AddUInt64(Hash);
+			}
+			if (Frame < 180) { return false; }
+			Parallel.Report(Test, TEXT("并行"));
+			Serial.Report(Test, TEXT("串行"));
+			Test.AddInfo(FString::Printf(TEXT("涨水负载 | 逐步一致 %016llx"), Timeline.Finalize()));
+			return true;
+		}
+	private:
+		FAutomationTestBase& Test;
+		FFloodRun Parallel, Serial;
+		FWSFChecksum Timeline;
+		int32 Frame = 0;
+	};
+
+	/** 在同一水平面隔离相变与扩散。独立宿主也能复核冰面上下界和落水风险线。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFloodLimits, "WarSim.M2.Battle.Hydrology.Limits",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+	bool FFloodLimits::RunTest(const FString&)
+	{
+		TArray<float> Depths = {5, 5.1f, 39.9f, 40, 119.9f, 120, 139.9f, 140};
+		FWSFBattleField25D Field;
+		Field.Initialize(Depths.Num(), 1, 100, FVector2f::ZeroVector);
+		TArray<FWSFCellElementState> Cells;
+		Cells.SetNum(Depths.Num());
+		FWSFBattleEnvironmentState Weather;
+		FWSFHydrologyStepConfig Config;
+		Config.FloodSubSteps = 0;
+		Config.JacobiFlowRate = 0;
+		Weather.AmbientColdness = Config.FreezingColdThreshold;
+		FWSFHydrologySolver Solver;
+		bool bVisual = false, bTopology = false;
+		Solver.StepHydrology(Field, Depths, Cells, Weather, Config, bVisual, bTopology);
+		TestTrue(TEXT("冻结同时刷新表现与通行"), bVisual && bTopology);
+		TArray<FIntPoint> Risks;
+		for (int32 I = 0; I < Cells.Num(); ++I)
+		{
+			const bool bIce = Depths[I] > 5 && Depths[I] < 140;
+			TestEqual(TEXT("冻结上下界都不含端点"), !!Cells[I].bFrozenSurface, bIce);
+			const bool bChanged = Solver.ShatterFrozenIceCircle(Field, Depths, Cells, Field.CellToWorldCenter(I,0),
+				40, Config.IceShatterMinWaterDepth, Risks);
+			TestEqual(TEXT("局部破冰只作用于已有冰格"), bChanged, bIce);
+			TestEqual(TEXT("40 厘米起上报落水"), Risks.Num(), bIce && Depths[I] >= 40 ? 1 : 0);
+		}
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFloodScale, "WarSim.M2.Battle.Endurance.Flood", EnduranceFlags)
+	bool FFloodScale::RunTest(const FString&)
+	{
+		FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FFloodCommand>(*this));
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFloodEngineering, "WarSim.M2.Battle.Endurance.FloodEngineering", EnduranceFlags)
+	bool FFloodEngineering::RunTest(const FString&)
+	{
+		FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FFloodCommand>(*this, true));
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFloodIce, "WarSim.M2.Battle.Endurance.FloodIce", EnduranceFlags)
+	bool FFloodIce::RunTest(const FString&)
+	{
+		FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FFloodCommand>(*this, true, true));
+		return true;
+	}
+
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEnduranceMixed, "WarSim.M2.Battle.Endurance.Mixed", EnduranceFlags)
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEndurancePassages, "WarSim.M2.Battle.Endurance.Passages", EnduranceFlags)
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEnduranceLongRange, "WarSim.M2.Battle.Endurance.LongRange", EnduranceFlags)

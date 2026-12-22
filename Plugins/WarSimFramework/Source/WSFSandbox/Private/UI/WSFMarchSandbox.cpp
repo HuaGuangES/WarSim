@@ -1,6 +1,7 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "UI/WSFMarchSandbox.h"
+#include "Tags/WSFEnvironmentTags.h"
 
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
@@ -239,6 +240,8 @@ void AWSFMarchSandboxController::RefreshSelection()
 
 	if (Session != SelectionSession)
 	{
+		Tool.Reset();
+		LeveeStart.Reset();
 		Opponent = {};
 		OrderStart.Reset();
 		SmokePoint.Reset();
@@ -252,7 +255,8 @@ void AWSFMarchSandboxController::RefreshSelection()
 		SelectionSession = Session;
 		ApplySelection({});
 		DragStart.Reset();
-		bMultipleSquads = Friends.Num() > 1 || Scenario->GetActivePreset()->bCombatInspection;
+		bMultipleSquads = Friends.Num() > 1 || Scenario->GetActivePreset()->bCombatInspection
+			|| !Scenario->GetActivePreset()->WaterRegions.IsEmpty();
 	}
 	TArray<FWSFSquadId> Next = Selection;
 	Next.RemoveAll([&](FWSFSquadId Id) { return !Friends.Contains(Id); });
@@ -480,9 +484,10 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 		TEXT("选择兵种"), TEXT("开关门"), TEXT("减少人数"), TEXT("增加人数"), TEXT("恢复摆放人数"),
 		TEXT("开关队伍调试"), TEXT("观察队员"), TEXT("变阵"),
 		TEXT("卸任或任命领袖"), TEXT("轮换领袖"), TEXT("切换能力"), TEXT("切换跟拍"), TEXT("开战"),
-		TEXT("主兵种弹道"), TEXT("随机散布"), TEXT("交战位移"), TEXT("施放浓烟"), TEXT("战斗诊断")
+		TEXT("主兵种弹道"), TEXT("随机散布"), TEXT("交战位移"), TEXT("施放浓烟"), TEXT("战斗诊断"),
+		TEXT("抬升地表"), TEXT("筑堤"), TEXT("降温"), TEXT("回暖"), TEXT("重击冰面")
 	};
-	static_assert(UE_ARRAY_COUNT(Commands) == static_cast<int32>(EAction::Ballistics) + 1);
+	static_assert(UE_ARRAY_COUNT(Commands) == static_cast<int32>(EAction::Impact) + 1);
 	const int32 Code = static_cast<int32>(Action);
 	if (Code >= static_cast<int32>(UE_ARRAY_COUNT(Commands)))
 	{
@@ -528,6 +533,32 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 	}
 
 	auto* Battle = Entry->GetBattle();
+	if (Action >= EAction::RaiseBed)
+	{
+		if (Entry->GetActivePreset()->WaterRegions.IsEmpty()
+			|| Battle->GetSimulation().GetPhase() != EWSFBattlePhase::CombatActive)
+		{
+			LocalFeedback = TEXT("请在有水区的战斗中使用");
+			return;
+		}
+		LeveeStart.Reset();
+		if (Action == EAction::Freeze || Action == EAction::Thaw)
+		{
+			Tool.Reset();
+			auto& Sim = Battle->GetSimulation();
+			const auto& State = Sim.GetEnvironment();
+			const bool bCold = Action == EAction::Freeze;
+			Sim.SandboxSetWeatherAndWind(bCold ? WSFTags::Weather::FreezingSnow : WSFTags::Weather::Clear,
+				State.WindDirection, State.WindStrength, State.AmbientWetness, bCold ? 1.0f : 0.0f);
+			LocalFeedback = bCold ? TEXT("已降温，下一环境步结冰") : TEXT("已回暖，下一环境步化冰");
+			bAccepted = true;
+			return;
+		}
+		if (IsTool(Action)) { Tool.Reset(); }
+		else { Tool = Action; }
+		bAccepted = true;
+		return;
+	}
 	if (Action == EAction::Ballistics)
 	{
 		bBallistics = !bBallistics;
@@ -709,6 +740,11 @@ void AWSFMarchSandboxController::ExecuteAction(WSFMarchSandbox::EAction Action, 
 		Setup.MaxSlopeDegrees = Setup.MaxSlopeDegrees >= 0 ? -1 : Mode->ComparisonSlope;
 		break;
 	case EAction::Narrow:
+		if (Entry->GetActivePreset()->WaterRegions.ContainsByPredicate([](const auto& R) { return !R.DamGate.IsNone(); }))
+		{
+			LocalFeedback = TEXT("坝口宽度随场地格固定");
+			return;
+		}
 		if (Entry->GetGates().IsEmpty())
 		{
 			return;
@@ -766,11 +802,66 @@ bool AWSFMarchSandboxController::GetOrderDrag(FVector2D& Start, FVector2D& End) 
 	return FVector2D::Distance(Start, End) >= 12.0;
 }
 
+void AWSFMarchSandboxController::UseWaterTool(FIntPoint Cell)
+{
+	using WSFMarchSandbox::EAction;
+	auto& Battle = *Scenario->GetBattle();
+	auto& Sim = Battle.GetSimulation();
+	const auto& Field = Sim.GetBattleField();
+	if (Sim.GetPhase() != EWSFBattlePhase::CombatActive || Battle.GetSessionRevision() != SelectionSession)
+	{
+		Tool.Reset();
+		LeveeStart.Reset();
+		return;
+	}
+	if (IsTool(EAction::Impact))
+	{
+		Tool.Reset();
+		const int64 Frame = Battle.GetStepAccumulator().CurrentTickIndex;
+		const float Depth = Sim.GetEnvironmentSimulator().GetWaterDepth(Field.GetCellIndex(Cell));
+		const bool bBroken = Sim.ShatterIceCircle(Field.CellToWorldCenter(Cell), Field.CellSize * 0.85f);
+		// 严寒下下一环境步可能再次冻结。保留破口这一帧供检查，绝不暗改温度或冻结时长。
+		if (bBroken) { Battle.SetBattlePaused(true); }
+		LocalFeedback = bBroken ? FString::Printf(TEXT("破冰 %.1f cm · 已暂停"), Depth) : TEXT("该格无冰");
+		RecordInput(FString::Printf(TEXT("重击 (%d,%d)"), Cell.X, Cell.Y), Frame, bBroken);
+		return;
+	}
+	const bool bLevee = IsTool(EAction::Levee);
+	if (bLevee && !LeveeStart.IsSet())
+	{
+		LeveeStart = Cell;
+		LocalFeedback = TEXT("右键选择堤坝终点");
+		return;
+	}
+	const auto Start = LeveeStart.Get(Cell);
+	Tool.Reset();
+	LeveeStart.Reset();
+	const int64 Frame = Battle.GetStepAccumulator().CurrentTickIndex;
+	// 沿鼠标位移较大的轴对齐到格心，确保堤身四邻接且每格只抬升一次。
+	const FIntPoint Diff = Cell - Start;
+	if (FMath::Abs(Diff.X) >= FMath::Abs(Diff.Y)) { Cell.Y = Start.Y; }
+	else { Cell.X = Start.X; }
+	const int32 Length = FMath::Abs(Cell.X - Start.X) + FMath::Abs(Cell.Y - Start.Y);
+	const FIntPoint Dir(FMath::Sign(Cell.X - Start.X), FMath::Sign(Cell.Y - Start.Y));
+	TArray<FVector2f, TInlineAllocator<32>> Centers;
+	for (int32 I = 0; I <= Length; ++I) { Centers.Add(Field.CellToWorldCenter(Start + Dir * I)); }
+	const bool bOk = Sim.DeformTerrainCircles(Centers, Field.CellSize * (bLevee ? 0.9f : 2.5f),
+		Field.CellSize * (bLevee ? 3.0f : 1.5f));
+	LocalFeedback = !bOk ? TEXT("地表未改变") : bLevee ? TEXT("堤坝已筑成") : TEXT("河床已抬升");
+	RecordInput(FString::Printf(TEXT("%s (%d,%d) → (%d,%d)"), bLevee ? TEXT("筑堤") : TEXT("抬升"),
+		Start.X, Start.Y, Cell.X, Cell.Y), Frame, bOk);
+}
+
 void AWSFMarchSandboxController::PickDestination(FVector2D Screen, TOptional<FVector2D> DragEnd)
 {
 	FIntPoint Cell;
 	if (ResolveCell(Screen, Cell))
 	{
+		if (Tool.IsSet())
+		{
+			UseWaterTool(Cell);
+			return;
+		}
 		const auto& Field = Scenario->GetBattle()->GetSimulation().GetBattleField();
 		const FVector2D Goal(Field.CellToWorldCenter(Cell.X, Cell.Y));
 		const int64 Frame = Scenario->GetBattle()->GetStepAccumulator().CurrentTickIndex;
@@ -1253,13 +1344,17 @@ void AWSFMarchSandboxController::PlayerTick(float DeltaSeconds)
 		{ EKeys::G, EAction::Ground }, { EKeys::V, EAction::Speed },
 		{ EKeys::F4, EAction::Ballistics }, { EKeys::Z, EAction::Trajectory },
 		{ EKeys::I, EAction::Scatter }, { EKeys::M, EAction::Motion },
-		{ EKeys::O, EAction::Smoke },
+		{ EKeys::O, EAction::Smoke }, { EKeys::U, EAction::RaiseBed },
 		{ EKeys::Q, EAction::Inspect }, { EKeys::F, EAction::Formation },
 		{ EKeys::L, EAction::ToggleLeader }, { EKeys::K, EAction::NextLeader }, { EKeys::J, EAction::Capability },
 		{ EKeys::H, EAction::Focus }, { EKeys::Enter, EAction::Combat }
 	};
 	for (const auto& Pair : Bindings)
 	{
+		if (Pair.Value >= EAction::RaiseBed && (!Scenario->IsReady() || Scenario->GetActivePreset()->WaterRegions.IsEmpty()))
+		{
+			continue;
+		}
 		if (Pair.Value >= EAction::Trajectory && Pair.Value < EAction::Ballistics
 			&& (!Scenario->IsReady() || !Scenario->GetActivePreset()->bCombatInspection))
 		{

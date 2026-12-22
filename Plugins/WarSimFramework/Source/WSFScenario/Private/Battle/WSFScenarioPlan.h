@@ -47,6 +47,7 @@ struct FWSFScenarioPlan
 
 	/** 各军团原本的摆放人数，独立于本次启动选项。 */
 	TMap<int32, int32> SpawnCounts;
+	TArray<FWSFScenarioWaterRegion> WaterRegions;
 	TArray<FBarrier> Walls;
 	TArray<FWSFScenarioGateState> Gates;
 	TArray<FWSFObstacleId> GateHandles;

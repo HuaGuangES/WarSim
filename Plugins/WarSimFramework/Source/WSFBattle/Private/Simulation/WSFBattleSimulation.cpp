@@ -1801,22 +1801,34 @@ void FWSFBattleSimulation::ApplySurfaceElementCircle(
 
 void FWSFBattleSimulation::DeformTerrainCircle(FVector2f Center2D, float Radius, float HeightDelta)
 {
-	if (CurrentPhase == EWSFBattlePhase::Settlement)
-	{
-		return;
-	}
-	if (!EnvironmentSimulator.Toggles.bEnableTerrainDeform)
-	{
-		return;
-	}
+	DeformTerrainCircles(MakeArrayView(&Center2D, 1), Radius, HeightDelta);
+}
 
-	if (EnvironmentSimulator.TerrainDeformSolver.ApplyCraterOrMound(BattleField, Center2D, Radius, HeightDelta))
+bool FWSFBattleSimulation::DeformTerrainCircles(TConstArrayView<FVector2f> Centers, float Radius, float HeightDelta)
+{
+	if (CurrentPhase == EWSFBattlePhase::Settlement || !EnvironmentSimulator.Toggles.bEnableTerrainDeform
+		|| !FMath::IsFinite(Radius) || !FMath::IsFinite(HeightDelta) || Radius <= 0.0f)
+	{
+		return false;
+	}
+	for (const auto& Center : Centers)
+	{
+		if (Center.ContainsNaN()) { return false; }
+	}
+	// 按顺序累计重叠区域。即使前面的落点已生效，也要继续处理剩余落点。
+	bool bChanged = false;
+	for (const auto& Center : Centers)
+	{
+		bChanged |= EnvironmentSimulator.TerrainDeformSolver.ApplyCraterOrMound(BattleField, Center, Radius, HeightDelta);
+	}
+	if (bChanged)
 	{
 		// 高度改变会影响相邻格的坡度屏障，导航与表现必须使用同一份新地形。
 		ObstacleField.RebuildFromField(BattleField, /*MinSlopeBarrierHeightStep=*/0.0f);
 		++TerrainRenderRevision;
 		bFlowFieldsDirty = true;
 	}
+	return bChanged;
 }
 
 void FWSFBattleSimulation::BreachObstacleRect(FVector2f WorldMin, FVector2f WorldMax)

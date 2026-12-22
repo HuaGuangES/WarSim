@@ -19,7 +19,7 @@ namespace WSFMarchSandbox
 		March, Step, Reset, Troop, Radius, Slope, Narrow, Cost, Ground, Flow, Speed, ChooseTroop, ToggleGate,
 		FewerMembers, MoreMembers, DefaultMembers,
 		Inspect, Observe, Formation, ToggleLeader, NextLeader, Capability, Focus, Combat,
-		Trajectory, Scatter, Motion, Smoke, Ballistics
+		Trajectory, Scatter, Motion, Smoke, Ballistics, RaiseBed, Levee, Freeze, Thaw, Impact
 	};
 
 	/** 面板宽度连同两侧留白。全景镜头与 HUD 使用同一可用区域，调试时仍能点击远端目标。 */
@@ -94,6 +94,8 @@ public:
 	virtual void PlayerTick(float DeltaSeconds) override;
 	AWSFBattleScenario* GetScenario() const { return Scenario.Get(); }
 	bool ShowFlow() const { return bFlow; }
+	bool IsTool(WSFMarchSandbox::EAction Action) const { return Tool.IsSet() && Tool.GetValue() == Action; }
+	TOptional<FIntPoint> GetLeveeStart() const { return LeveeStart; }
 	bool ShowBallistics() const { return bBallistics; }
 	bool FixedDeployment() const { return bFixedDeployment; }
 	/** 布阵时即便选择定位交战也允许移动。仅开战后锁定双方的主动军令。 */
@@ -124,6 +126,10 @@ private:
 	void RefreshObservation();
 	bool RestartComparison(TFunctionRef<bool()> Restart);
 	FWSFScenarioOptions InitialOptions;
+	/** 水区工具只消费本次战局的右键，完成一次后自动回到发令模式。 */
+	TOptional<WSFMarchSandbox::EAction> Tool;
+	TOptional<FIntPoint> LeveeStart;
+	void UseWaterTool(FIntPoint Cell);
 	bool bBallistics = false;
 	bool bFixedDeployment = false;
 	TOptional<FVector2f> SmokePoint;

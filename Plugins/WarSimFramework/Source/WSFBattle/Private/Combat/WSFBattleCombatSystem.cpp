@@ -194,6 +194,68 @@ float FWSFBattleSimulation::EffectiveWeaponRange(int32 UnitIndex, int32 TargetIn
 		Environment.WindStrength, ActiveRuleConfig ? ActiveRuleConfig->DownwindArcRangeBonus : 0.15f);
 }
 
+bool FWSFBattleSimulation::ShatterIceCircle(FVector2f Center, float Radius)
+{
+	if (CurrentPhase != EWSFBattlePhase::CombatActive || bInFixedTick || bDispatchingSkill
+		|| !FMath::IsFinite(Radius) || Radius <= 0.0f || Center.ContainsNaN())
+	{
+		return false;
+	}
+	if (!ResolveIceImpact(Center, Radius, [this](int32 Unit, float Damage)
+	{
+		ApplyEnvironmentImpact(Unit, Damage, 0.0f);
+	}))
+	{
+		return false;
+	}
+	RefreshVisibility();
+	return true;
+}
+
+// 水文求解器返回达到落水风险线的破冰格。按格查询局部成员，位置归属格唯一，
+// 不会因大圆盘横跨多个破口重复扣血。伤害归属交给调用方，保留弹体攻击者和阵营。
+bool FWSFBattleSimulation::ResolveIceImpact(FVector2f ImpactXY, float ShatterRadius, TFunctionRef<void(int32, float)> OnFall)
+{
+	if (!BattleField.IsValidGrid() || !EnvironmentSimulator.Toggles.bEnableHydrology) { return false; }
+	const float MinShatterDepth = EnvironmentSimulator.HydrologyConfig.IceShatterMinWaterDepth;
+
+	EnvironmentSimulator.EnsureSized(BattleField.GetNumCells());
+	if (EnvironmentSimulator.HydrologySolver.ShatterFrozenIceCircle(
+		BattleField,
+		EnvironmentSimulator.GetWaterDepthCells(),
+		EnvironmentSimulator.GetElementCellsMutable(),
+		ImpactXY,
+		ShatterRadius,
+		MinShatterDepth,
+		ShatteredIceCellsScratch))
+	{
+		for (const FIntPoint& CellCoord : ShatteredIceCellsScratch)
+		{
+			const float ShatteredDepth = EnvironmentSimulator.GetWaterDepth(BattleField, CellCoord.X, CellCoord.Y);
+			const FVector2f ShatteredCenter = BattleField.CellToWorldCenter(CellCoord);
+
+			QueryNeighborScratch.Reset();
+			SpatialHash.QueryRadius(ShatteredCenter, BattleField.CellSize * 0.85f, Units.Pos2D, QueryNeighborScratch);
+			for (int32 PlungedUnit : QueryNeighborScratch)
+			{
+				if (Units.bAlive[PlungedUnit] && BattleField.WorldToCell(Units.Pos2D[PlungedUnit]) == CellCoord)
+				{
+					const float DrownDmg = (ShatteredDepth >= EnvironmentSimulator.DefaultDeepWaterThreshold)
+						? (Units.MaxHealth[PlungedUnit] * 2.0f)
+						: 95.0f;
+					OnFall(PlungedUnit, DrownDmg);
+				}
+			}
+		}
+
+		EnvironmentSimulator.RefreshHazardCosts(BattleField);
+		++TerrainRenderRevision;
+		bFlowFieldsDirty = true;
+		return true;
+	}
+	return false;
+}
+
 void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 {
 	const float HighGroundRangePerCliff = ActiveRuleConfig ? ActiveRuleConfig->HighGroundRangeBonusPerCliff : 0.15f;
@@ -908,8 +970,6 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 	const FVector2f FieldMin = BattleField.Origin2D - FVector2f(200.0f, 200.0f);
 	const FVector2f FieldMax = BattleField.Origin2D + FVector2f(WorldWidth + 200.0f, WorldHeight + 200.0f);
 
-	TArray<FIntPoint> ShatteredIceCellsScratch;
-	ShatteredIceCellsScratch.Reserve(32);
 
 	// 接触余量允许擦边命中，但不提供穿透力。仅在命中点处于余量带时，
 	// 检查从该点到真实圆盘最近边缘的短线段，避免薄墙背后的单位先于墙被判中。
@@ -1122,46 +1182,13 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 				: ((ValidAttacker != INDEX_NONE) ? Units.Pos2D[ValidAttacker] : FVector2f(Proj.PrevPos3D.X, Proj.PrevPos3D.Y));
 
 			// 1. 先结算破冰，避免后续元素覆盖提前清除冰面标记。
-			if ((Proj.bBreaksFrozenIce || Proj.ApplyElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire))
-				&& BattleField.IsValidGrid()
-				&& EnvironmentSimulator.Toggles.bEnableHydrology)
+			if (Proj.bBreaksFrozenIce || Proj.ApplyElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire))
 			{
-				const float ShatterRadius = FMath::Max(BattleField.CellSize * 0.85f, Proj.SplashRadius);
-				const float MinShatterDepth = EnvironmentSimulator.HydrologyConfig.IceShatterMinWaterDepth;
-
-				EnvironmentSimulator.EnsureSized(BattleField.GetNumCells());
-				if (EnvironmentSimulator.HydrologySolver.ShatterFrozenIceCircle(
-					BattleField,
-					EnvironmentSimulator.GetWaterDepthCells(),
-					EnvironmentSimulator.GetElementCellsMutable(),
-					ImpactXY,
-					ShatterRadius,
-					MinShatterDepth,
-					ShatteredIceCellsScratch))
+				const float Radius = FMath::Max(BattleField.CellSize * 0.85f, Proj.SplashRadius);
+				ResolveIceImpact(ImpactXY, Radius, [&](int32 Unit, float Damage)
 				{
-					for (const FIntPoint& CellCoord : ShatteredIceCellsScratch)
-					{
-						const float ShatteredDepth = EnvironmentSimulator.GetWaterDepth(BattleField, CellCoord.X, CellCoord.Y);
-						const FVector2f ShatteredCenter = BattleField.CellToWorldCenter(CellCoord);
-
-						QueryNeighborScratch.Reset();
-						SpatialHash.QueryRadius(ShatteredCenter, BattleField.CellSize * 0.85f, Units.Pos2D, QueryNeighborScratch);
-						for (int32 PlungedUnit : QueryNeighborScratch)
-						{
-							if (Units.bAlive[PlungedUnit] && BattleField.WorldToCell(Units.Pos2D[PlungedUnit]) == CellCoord)
-							{
-								const float DrownDmg = (ShatteredDepth >= EnvironmentSimulator.DefaultDeepWaterThreshold)
-									? (Units.MaxHealth[PlungedUnit] * 2.0f)
-									: 95.0f;
-								ApplyCombatDamageToUnit(ValidAttacker, Proj.SourceFactionId, ImpactXY, PlungedUnit, DrownDmg, true);
-							}
-						}
-					}
-
-					EnvironmentSimulator.RefreshHazardCosts(BattleField);
-					++TerrainRenderRevision;
-					bFlowFieldsDirty = true;
-				}
+					ApplyCombatDamageToUnit(ValidAttacker, Proj.SourceFactionId, ImpactXY, Unit, Damage, true);
+				});
 			}
 
 			// 2. 在落点注入地表元素。

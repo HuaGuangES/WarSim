@@ -509,10 +509,11 @@ def formation():
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
     from combat_layout import combat
+    from hydrology_layout import hydrology
 
     target = Path(sys.argv[1])
     target.mkdir(parents=True, exist_ok=True)
-    for build in (campaign, city, battle, elements, navigation, formation, combat):
+    for build in (campaign, city, battle, elements, navigation, formation, combat, hydrology):
         board = build()
         board.write(target)
         print(board.name, len(board.props), len(board.faces))

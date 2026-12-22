@@ -235,6 +235,17 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 			return false;
 		}
 	}
+	// 坝口依赖实际摆放对象，在预检阶段核对全部引用，不能等到玩家操作后才发现无门可开。
+	Plan.WaterRegions = Preset->WaterRegions;
+	for (const auto& Region : Plan.WaterRegions)
+	{
+		if (!Region.DamGate.IsNone() && !Plan.Gates.ContainsByPredicate([&](const auto& Gate)
+			{ return Gate.Key == Region.DamGate && Gate.bClosed; }))
+		{
+			Error = FString::Printf(TEXT("坝口 %s 需要同名且初始关闭的门"), *Region.DamGate.ToString());
+			return false;
+		}
+	}
 	if (Plan.Gates.IsEmpty() && Settings.GateWidth > 0)
 	{
 		Error = TEXT("没有可调整的门");
@@ -459,6 +470,25 @@ bool FWSFScenarioPlan::Deploy(FWSFBattleSimulation& Sim, FString& Error, int32* 
 	{
 		Error = TEXT("部分军团无法部署，请检查起点净空和军团编号");
 		return false;
+	}
+	// 在校验出生净空和发布第一条路线之前装配水柱。预检与正式开局使用同一份描述。
+	if (!WaterRegions.IsEmpty())
+	{
+		const auto& Grid = Sim.GetBattleField();
+		auto& Env = Sim.GetEnvironmentSimulator();
+		for (const auto& Region : WaterRegions)
+		{
+			for (int32 Y = Region.First.Y; Y <= Region.Last.Y; ++Y)
+			{
+				for (int32 X = Region.First.X; X <= Region.Last.X; ++X)
+				{
+					const int32 Index = Grid.GetCellIndex(X, Y);
+					if (Region.DamGate.IsNone()) { Env.SetWaterDepth(Index, Region.Depth); }
+					else { Env.GetCellElementMutable(Index).bWaterDamBarrier = true; }
+				}
+			}
+		}
+		Env.RefreshHazardCosts(Grid);
 	}
 	GateHandles.SetNum(Gates.Num());
 	const auto& Field = Sim.GetBattleField();

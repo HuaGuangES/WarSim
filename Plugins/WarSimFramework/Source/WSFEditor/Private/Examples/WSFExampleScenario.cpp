@@ -190,6 +190,35 @@ namespace WSFExamples
 			{
 				return false;
 			}
+			// 水区使用场地格号，保留可选的门标识。格号不可截断，范围、重叠和水深由剧本统一预检。
+			if (Data.HasField(TEXT("waterRegions")))
+			{
+				const FEntries* Regions = nullptr;
+				if (!Data.TryGetArrayField(TEXT("waterRegions"), Regions)) { return false; }
+				for (const auto& Value : *Regions)
+				{
+					const TSharedPtr<FJsonObject>* Row = nullptr;
+					auto& Region = Preset.WaterRegions.AddDefaulted_GetRef();
+					if (!Value->TryGetObject(Row)) { return false; }
+					auto Integer = [&](const TCHAR* Name, int32& Out)
+					{
+						double Number = 0;
+						if (!(*Row)->TryGetNumberField(Name, Number) || !FMath::IsFinite(Number)
+							|| Number < 0 || Number > MAX_int32) { return false; }
+						Out = int32(Number);
+						return Number == double(Out);
+					};
+					FString Gate;
+					if (!Integer(TEXT("x0"), Region.First.X) || !Integer(TEXT("y0"), Region.First.Y)
+						|| !Integer(TEXT("x1"), Region.Last.X) || !Integer(TEXT("y1"), Region.Last.Y)
+						|| !(*Row)->TryGetNumberField(TEXT("depth"), Region.Depth)
+						|| ((*Row)->HasField(TEXT("damGate")) && !(*Row)->TryGetStringField(TEXT("damGate"), Gate)))
+					{
+						return false;
+					}
+					Region.DamGate = FName(*Gate);
+				}
+			}
 			Data.TryGetBoolField(TEXT("unlimitedCombat"), Preset.bUnlimitedCombat);
 			Data.TryGetBoolField(TEXT("combatInspection"), Preset.bCombatInspection);
 			Data.TryGetNumberField(TEXT("costPalette"), Preset.CostPaletteIndex);

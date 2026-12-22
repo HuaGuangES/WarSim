@@ -72,6 +72,9 @@ private:
 	/** 只在允许就近集结且从射程外推进时启用。接敌后再次下令可强制通过火线。 */
 	bool bStopOnContact = false;
 	bool bReleaseToCombat = false;
+	/** 代价变化后的战中分批重规划。成员按有序名册轮转，绝不依赖线程完成时间。 */
+	int32 PendingSlices = 0;
+	int32 NextSlice = 0;
 	FWSFFlowField25D Directions;
 	FWSFTacticalPathfinder25D Pathfinder;
 	TArray<FWSFMarchMember> Members;

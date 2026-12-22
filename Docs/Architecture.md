@@ -15,6 +15,26 @@
 
 关卡负责组织操作和呈现反馈，正式模块负责规则及计算，调试能力复用 WSFSandbox。运行时不得依赖 WSFEditor，底层模块不得反向依赖范例。发现通用缺陷或能力不足时允许迭代所属模块，补充回归并在发现问题的关卡复验。0.2.0 是兼容性基线，涉及架构及公开契约的变更按原有约定单独评审。2026-12-17 经评审确定采用十一模块方案。已有功能的关卡搭建使用编辑器、配置资产和蓝图，禁止要求为单张地图新增 C++、Editor 分支或宿主逻辑。详见[场景接入整改计划](ScenarioRefactor.md)。
 
+#### 水文玩法与仿真边界（2026-12-22）
+
+[L-04](ExampleLevels.md#04-水文与地形形变)按通用环境仿真验证关卡封板。WSFSandbox 保留水文实验工具。普通野战通过地表、天气和战场事件体现水文影响，士兵按实际通行条件行动。自由改变河床、筑堤和调水不作为普通野战指令。
+
+后续由城市建设和攻城准备承载水利设施、施工与水攻决策。战略战术交接时再评审水文快照及按事件启动局部演算的方案。本次封板不新增战略、城建或存档数据契约。
+
+#### 剧本初始水区与坝口（2026-12-21，0.3.0 增量）
+
+- [场景资产](../Plugins/WarSimFramework/Source/WSFScenario/Public/Battle/WSFScenarioAssets.h)新增可选 `WaterRegions`。空数组沿用原行为。以场地格号指定闭区间矩形。每格只能属于一个区域。蓄水区给定有限正水深（厘米），坝口初始深度为零并绑定同名的初始关闭门。门控制的水文区域独立于模型投影，由作者对齐。旧剧本无需重存。
+- 在 WSFScenario 的[装配阶段](../Plugins/WarSimFramework/Source/WSFScenario/Private/Battle/WSFScenarioPlan.cpp)一次写入水柱和阻水格，先刷新环境代价，再核对单位净空和初始军令。预检和实际启动共用路径。战前布阵不演算水流，正式交战沿用环境 5 Hz 固定步。开口由[场景门](../Plugins/WarSimFramework/Source/WSFScenario/Private/Battle/WSFScenarioBarriers.cpp)协调，释放阻水格后切换物理门并更新军令，拒绝时回退。单次开坝不注水、不复建。普通门仍可反复开关。
+- A 阶段的新增数据位于 0.3.0 场景层，不改变既有求解器、存档和模块依赖。后续仿真接口增量单列如下。水区内的数值取自 WSFEnvironment，地表与水面由 WSFBattleView 动态网格生成。布局可通过 `groundBackdrop` 保留无碰撞的背景台座，需低于可能露出的最低河床。未开启时仍在动态模式隐藏静态场地。
+
+#### 动态通行与局部地表操作（2026-12-22，0.3.0 增量评审）
+
+- **归属与兼容性**。形变、破冰和伤亡属于 [WSFBattle](../Plugins/WarSimFramework/Source/WSFBattle/Public/Simulation/WSFBattleSimulation.h)。在 0.2.0 接口上追加两个非反射 C++ 入口。原有单圆形变、战斗弹体、地形配置、剧本字段和存档格式不变。仿真临时对象布局有变化，宿主与插件需一起重编。无新模块依赖。输入、提示、命中后暂停均在 WSFSandbox，正式表现层继续按地形版本同步。
+- **形变提交**。[`DeformTerrainCircles`](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleSimulation.cpp) 接收有序格心或世界坐标、统一半径和高差。先检查有限值，再按输入顺序叠加原笔刷，一次重建坡度屏障并使流场和渲染失效。保持原水深，下一环境步按新水面高程守恒扩散。沙盒直堤沿主轴布点，每格一次，不借用水坝标志。
+- **冰面交互**。[`ShatterIceCircle`](../Plugins/WarSimFramework/Source/WSFBattle/Private/Combat/WSFBattleCombatSystem.cpp) 在交战逻辑步之间受理无攻击者重击。与弹体共用水文求解器、风险格、空间哈希及伤害基数。实体按中心所属格只结算一次。主动重击走环境伤亡，弹丸沿用原攻击归属、怒气和友伤规则。冰面破碎即刷新液态水代价，是否再冻结由后续环境步决定。
+- **批量行军**。[行军系统](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFSquadMarch.cpp)按军令隔离缓冲，朝向串行提交，战中并发重建。仅危险代价变化且编制、几何、调色板不变时，32 人以上军令立即更新集结流场、检查剩余路径并停用被截断的路线。逐人加权寻路按名册分六批，最长再等 5 个逻辑步。新军令、布阵、几何和编制改变仍完整校验。实际移动始终用当前圆盘净空裁剪。[流场](../Plugins/WarSimFramework/Source/WSFSpatial/Private/Navigation/WSFFlowField25D.cpp)保留各格通行检查，同高相邻格省略坡差计算，没有对应障碍通道时省略形状查询。
+- **脱困**。[运动学](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFBattleKinematicsSystem.cpp)按单位索引把受困成员分到最多 16 批，批内复用缓冲。读同一帧高程和水深，每人只写自己的步进结果，推挤顺序不变。水文演进开启时，河床不低于浸水足迹最低点的格子允许相对足迹最大水深有小幅波动，上限取半径的 20% 与深水阈值的 10% 中较小值。此容差只在已受困时使用。大圆盘另探测格缝直达和两段转弯，仍受水工设施、坡度、障碍、速度与出口净空约束。完全封死时等待地形恢复，不搬移单位。
+
 #### 兵种、队伍策略与单兵行为（2026-12-20）
 
 - **攻击方式**。[兵种行](../Plugins/WarSimFramework/Source/WSFUnit/Public/Data/WSFTroopTypes.h)默认沿用原字段。启用 `bUseAttackModes` 后，空数组表示没有普通攻击，首项为军团主方式。个人使用[武器选择逻辑](../Plugins/WarSimFramework/Source/WSFBattle/Private/Combat/WSFWeaponSelection.cpp)从上一步的目标和同一份武器状态选择，统一切换。普通攻击冷却跨方式保留。准备要求连续满足条件且目标相同。临时授权、射程下限、受压、驻定与最终出手仍须分别通过检查。

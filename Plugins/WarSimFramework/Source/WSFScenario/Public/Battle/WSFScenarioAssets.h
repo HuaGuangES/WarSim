@@ -53,6 +53,28 @@ public:
 	bool ValidateField(FString& OutError) const;
 };
 
+/** 初始水柱或受门控制的坝格。边界为场地格号，包含两端，水深以厘米计。
+ *  普通水区只在装配时写入一次。绑定门的区域由关闭的门拦水，开口后由水文求解器接管。
+ */
+USTRUCT(BlueprintType)
+struct WSFSCENARIO_API FWSFScenarioWaterRegion
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Water")
+	FIntPoint First = FIntPoint::ZeroValue;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Water")
+	FIntPoint Last = FIntPoint::ZeroValue;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Water", meta = (ClampMin = "0", Units = "cm"))
+	float Depth = 0;
+
+	/** 可选的一次性坝口。与场景门共用标识，放水后只能通过重开恢复，避免在单位脚下复建坝体。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Water")
+	FName DamGate;
+};
+
 /** 场景只保存可复用的开局条件，运行时修改均作用于本局副本。 */
 UCLASS(BlueprintType)
 class WSFSCENARIO_API UWSFBattleScenarioAsset : public UDataAsset
@@ -95,6 +117,10 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
 	FWSFBattleEnvironmentState Environment;
+
+	/** 区域不能重叠。留空沿用无预置水量的开局。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Water")
+	TArray<FWSFScenarioWaterRegion> WaterRegions;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
 	int32 RandomSeed = 12345;

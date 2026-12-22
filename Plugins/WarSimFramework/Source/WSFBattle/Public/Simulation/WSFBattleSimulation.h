@@ -790,6 +790,12 @@ public:
 	/** 按圆形范围修改地表高度，半径与高差均以厘米计。 */
 	void DeformTerrainCircle(FVector2f Center2D, float Radius, float HeightDelta);
 
+	/** 连续施加同一形变笔刷，按输入顺序累加高度，整批只更新一次坡度屏障与表现版本。 */
+	bool DeformTerrainCircles(TConstArrayView<FVector2f> Centers, float Radius, float HeightDelta);
+
+	/** 在战斗逻辑步之间施加无攻击者的局部重击。共用弹丸破冰与落水判定，死亡归为环境伤亡。 */
+	bool ShatterIceCircle(FVector2f Center, float Radius);
+
 	/** 处理世界坐标矩形内可被移除的障碍。 */
 	void BreachObstacleRect(FVector2f WorldMin, FVector2f WorldMax);
 
@@ -1419,6 +1425,7 @@ private:
 
 	/** 使用移动后的空间索引结算普通攻击与在途投射物。 */
 	void StepUnitCombatAndProjectiles(float FixedDt);
+	bool ResolveIceImpact(FVector2f ImpactXY, float ShatterRadius, TFunctionRef<void(int32, float)> OnFall);
 
 	/** 在本步伤亡落定后判定胜负、追击与超时。 */
 	void EvaluatePhaseTransitions(float FixedDt);
@@ -1568,6 +1575,8 @@ private:
 
 	/** 近邻查询共用的临时索引数组，下一次查询会覆盖结果。 */
 	TArray<int32> QueryNeighborScratch;
+	/** 首次破冰后按战局复用，不为无破冰弹体的帧分配内存。 */
+	TArray<FIntPoint> ShatteredIceCellsScratch;
 
 	/** 本帧主动位移裁剪后的圆心，只有被推挤改变的单位才需要再次扫掠。 */
 	TArray<FVector2f> BeforePushPositions;
