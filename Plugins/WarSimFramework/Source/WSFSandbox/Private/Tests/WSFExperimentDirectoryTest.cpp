@@ -36,7 +36,8 @@ namespace WSFExperimentTest
 		TEXT("/WarSimFramework/Examples/Maps/L_03_Combat"),
 		TEXT("/WarSimFramework/Examples/Maps/L_04_Hydrology"),
 		TEXT("/WarSimFramework/Examples/Maps/L_05_Environment"),
-		TEXT("/WarSimFramework/Examples/Maps/L_06_Skills")
+		TEXT("/WarSimFramework/Examples/Maps/L_06_Skills"),
+		TEXT("/WarSimFramework/Examples/Maps/L_09_GrandBattle")
 	};
 
 	static bool BuildVisits(const FWSFExperimentList& List, TArray<FVisitCase>& Cases, FString& Error)
@@ -46,7 +47,17 @@ namespace WSFExperimentTest
 		// 固定最初的交错切换、重试和截图顺序。预期种子不从被测目录反读。
 		auto AddGolden = [&](int32 Number, int32 Preset)
 		{
-			Cases.Add(FVisitCase{GoldenMaps[Number - 1], Number, Preset, Number == 1 ? 901 : 100 + Number, Preset == 1});
+			// 关卡编号不连续，按预期包的编号查找，避免把目录顺序写成业务约束。
+			const FString Prefix = FString::Printf(TEXT("L_%02d_"), Number);
+			for (const TCHAR* Map : GoldenMaps)
+			{
+				if (FPackageName::GetShortName(FString(Map)).StartsWith(Prefix))
+				{
+					Cases.Add(FVisitCase{Map, Number, Preset, Number == 1 ? 901 : 100 + Number, Preset == 1});
+					return;
+				}
+			}
+			checkNoEntry();
 		};
 		AddGolden(1, 0);
 		AddGolden(1, 1);
@@ -55,6 +66,8 @@ namespace WSFExperimentTest
 		for (int32 I = 2; I <= 6; ++I) { AddGolden(I, 1); }
 		AddGolden(1, 2);
 		AddGolden(1, 3);
+		AddGolden(9, 0);
+		AddGolden(9, 1);
 		for (const auto& Golden : Cases)
 		{
 			const int32 Index = List.FindPackage(Golden.Package);
@@ -100,10 +113,10 @@ namespace WSFExperimentTest
 		List.Entries.Swap(1, 4);
 		TArray<FVisitCase> Cases;
 		FString Error;
-		TestTrue(TEXT("乱序与新增地图不改变黄金对照"), BuildVisits(List, Cases, Error) && Cases.Num() == 15
+		TestTrue(TEXT("乱序与新增地图不改变黄金对照"), BuildVisits(List, Cases, Error) && Cases.Num() == 17
 			&& Cases[0].Package == GoldenMaps[0] && Cases.Last().Package == Extra && List.FindPackage(GoldenMaps[0]) == 4);
 		List.Entries[4].Presets.AddDefaulted();
-		TestTrue(TEXT("原图增加一组预设自动纳入遍历"), BuildVisits(List, Cases, Error) && Cases.Num() == 16
+		TestTrue(TEXT("原图增加一组预设自动纳入遍历"), BuildVisits(List, Cases, Error) && Cases.Num() == 18
 			&& Cases.Last().Preset == 4 && Cases.Last().Seed == 901);
 		Append(Extra, 2);
 		TestTrue(TEXT("同一包的第二条入口必须拒绝"), !BuildVisits(List, Cases, Error) && Error.Contains(Extra));
@@ -193,7 +206,9 @@ namespace WSFExperimentTest
 					Test.TestTrue(TEXT("切换多次仍保留第一关草稿"), View->Select(List.FindPackage(GoldenMaps[0]))
 						&& View->Draft().Seed == TEXT("901") && View->Draft().Preset == View->Entry()->Presets.Num() - 1);
 					Report(TEXT("进场"), Entries, Cases.Num());
-					Report(TEXT("重试"), Retries, 6);
+					int32 ExpectedRetries = 0;
+					for (const auto& Item : Cases) { ExpectedRetries += Item.bRetry; }
+					Report(TEXT("重试"), Retries, ExpectedRetries);
 					Report(TEXT("返回"), Returns, Cases.Num());
 					View->ResetDraft();
 					Test.TestTrue(TEXT("还原本关默认值"), View->Draft().Seed == TEXT("101") && View->Draft().Preset == 0);
@@ -252,6 +267,10 @@ namespace WSFExperimentTest
 					break;
 				case 5:
 					Test.TestEqual(TEXT("昼夜判定随时辰切换"), Sim.GetEnvironment().IsNightBattle(), bSecond);
+					break;
+				case 9:
+					Test.TestTrue(TEXT("昼夜会战均保留双方完整编制与两位主将"), Sim.GetEnvironment().IsNightBattle() == bSecond
+						&& Sim.GetSquads().Num() == 16 && Sim.GetHeroes().Num() == 2 && Sim.GetUnits().NumUnits == 1602);
 					break;
 				case 6:
 					Test.TestTrue(TEXT("武将模板及装备随预设切换"), Sim.GetHeroes().Num() == 1

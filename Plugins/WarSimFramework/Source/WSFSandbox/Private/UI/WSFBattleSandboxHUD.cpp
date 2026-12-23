@@ -15,6 +15,7 @@
 #include "Skills/WSFSkillDataAsset.h"
 #include "UI/SWSFBattleTacticalOverlay.h"
 #include "UI/WSFSandboxPreview.h"
+#include "UI/WSFBattlePlateLayout.h"
 #include "Determinism/WSFFloatDeterminism.h"
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Tags/WSFEnvironmentTags.h"
@@ -127,7 +128,8 @@ void AWSFBattleSandboxHUD::DrawCanvasSlateText(
 	int32 FontSize,
 	const FLinearColor& TextColor,
 	bool bBold,
-	bool bCenterHorizontally)
+	bool bCenterHorizontally,
+	float MaxWidth)
 {
 	if (!Canvas || TextToDraw.IsEmpty())
 	{
@@ -140,7 +142,8 @@ void AWSFBattleSandboxHUD::DrawCanvasSlateText(
 	const FString Label = TextToDraw.ToString();
 	float Width = 0, Height = 0;
 	GetTextSize(Label, Width, Height, Font);
-	const float Scale = FontSize * 1.4f / FMath::Max(Height, 1.f);
+	float Scale = FontSize * 1.4f / FMath::Max(Height, 1.f);
+	if (MaxWidth > 0 && Width > 0) { Scale = FMath::Min(Scale, MaxWidth / Width); }
 	DrawText(Label, TextColor, ScreenPos.X - (bCenterHorizontally ? Width * Scale * .5f : 0.f),
 		ScreenPos.Y, Font, Scale);
 }
@@ -211,8 +214,7 @@ void AWSFBattleSandboxHUD::DrawHUD()
 	FWSFBattleVisualDebugger::DrawActiveLayers(Canvas, BattlePC, Sim, InterpAlpha);
 	DrawPreBattleAndSelectionRings(Sim, BattlePC);
 	DrawSkillAimingGroundReticle(Sim, BattlePC);
-	DrawFloatingSquadPlates(Sim, BattlePC);
-	DrawHeroCommanderPlates(Sim, InterpAlpha);
+	DrawBattlePlates(Sim, BattlePC, InterpAlpha);
 	DrawTopRightWindCompass(Sim);
 	DrawCenterDramaticBanner(Sim);
 }
@@ -558,45 +560,68 @@ void AWSFBattleSandboxHUD::DrawSkillAimingGroundReticle(
 	}
 }
 
-void AWSFBattleSandboxHUD::DrawFloatingSquadPlates(
-	const FWSFBattleSimulation& Simulation,
-	const AWSFBattlePlayerController* BattlePC)
+void AWSFBattleSandboxHUD::DrawBattlePlates(const FWSFBattleSimulation& Simulation,
+	const AWSFBattlePlayerController* BattlePC, float InterpAlpha)
 {
-	const FWSFBattleField25D& Field = Simulation.GetBattleField();
-	const FWSFBattleEnvironmentState& Env = Simulation.GetEnvironment();
-	const FWSFUnitSoA& Units = Simulation.GetUnits();
-	const FWSFFactionId LeftFaction = Simulation.GetLeftFactionId();
-	const FWSFSquadId SelectedSquadId = BattlePC ? BattlePC->GetSelectedSquadId() : FWSFSquadId::Invalid();
-	const bool bIsNight = Env.IsNightBattle();
+	using namespace WSFBattlePlates;
+	if (Simulation.GetPhase() == EWSFBattlePhase::Settlement) { return; }
+	const auto& Field = Simulation.GetBattleField();
+	const auto& Units = Simulation.GetUnits();
+	const auto LeftFaction = Simulation.GetLeftFactionId();
+	const auto SelectedSquadId = BattlePC ? BattlePC->GetSelectedSquadId() : FWSFSquadId::Invalid();
+	const bool bLimited = Simulation.GetEnvironment().IsNightBattle() || Simulation.IsDayVisionLimited();
 
-	for (const FWSFSquadRuntime& Squad : Simulation.GetSquads())
+	FColumn Left, Right;
+	auto Collect = [&](FVector2f Position, int32 Index, bool bLeft, bool bHero, bool bSelected)
 	{
-		if (Squad.AliveCount <= 0)
+		const float Ground = Field.IsValidGrid() ? Field.SampleGroundHeight(Position) : 0.0f;
+		FVector2D Anchor;
+		if (ProjectWorldToHud(FVector(Position.X, Position.Y, Ground + (bHero ? 430.f : 445.f)), Anchor)
+			&& Anchor.X >= 0 && Anchor.X < Canvas->SizeX && Anchor.Y >= 0 && Anchor.Y < Canvas->SizeY)
 		{
-			continue;
+			(bLeft ? Left : Right).Add(FPlate{Anchor, Index, bHero, bSelected});
 		}
-
-		const bool bIsLeft = (Squad.FactionId == LeftFaction);
-
-		// 名牌与模型共用观察方可见性，避免白昼浓雾中只隐藏单位却泄露方阵位置。
-		if ((bIsNight || Simulation.IsDayVisionLimited()) && !bIsLeft && !Squad.bVisibleToEnemy)
+	};
+	const auto& Squads = Simulation.GetSquads();
+	for (int32 I = 0; I < Squads.Num(); ++I)
+	{
+		const auto& Squad = Squads[I];
+		const bool bLeft = Squad.FactionId == LeftFaction;
+		if (Squad.AliveCount > 0 && (!bLimited || bLeft || Squad.bVisibleToEnemy))
 		{
-			continue;
+			Collect(Squad.AnchorPos2D, I, bLeft, false, Squad.SquadId == SelectedSquadId);
 		}
-
-		const float GroundZ = Field.IsValidGrid() ? Field.SampleGroundHeight(Squad.AnchorPos2D) : 0.0f;
-		FVector2D ScreenAnchor;
-		if (!ProjectWorldToHud(FVector(Squad.AnchorPos2D.X, Squad.AnchorPos2D.Y, GroundZ + 445.0f), ScreenAnchor))
+	}
+	const auto& Heroes = Simulation.GetHeroes();
+	for (int32 I = 0; I < Heroes.Num(); ++I)
+	{
+		const auto& Hero = Heroes[I];
+		if (WSFSandboxPreview::CanShowHeroPlate(Simulation, Hero))
 		{
-			continue;
+			Collect(Units.GetInterpolatedPos2D(Hero.UnitSoAIndex, InterpAlpha), I, Hero.FactionId == LeftFaction, true, false);
 		}
+	}
 
-		if (ScreenAnchor.X < -120.0f || ScreenAnchor.X > Canvas->SizeX + 120.0f
-			|| ScreenAnchor.Y < 45.0f || ScreenAnchor.Y > Canvas->SizeY - 80.0f)
+	if (Arrange(Left, Right, Canvas->SizeX, Canvas->SizeY, IsSandboxDrawerOpen()))
+	{
+		// 引线在名牌底层统一绘制，不穿过文字。被选中的军团单独高亮。
+		for (auto* Column : { &Left, &Right })
 		{
-			continue;
+			const bool bLeft = Column == &Left;
+			const FLinearColor Accent = bLeft ? FLinearColor(.2f, .68f, 1.f, .8f) : FLinearColor(1.f, .4f, .2f, .8f);
+			for (const auto& Plate : *Column)
+			{
+				const auto Tint = Plate.bSelected ? FLinearColor(1.f, .85f, .3f) : Accent;
+				DrawLine(Plate.Corner.X + (bLeft ? Plate.Width() : 0), Plate.Corner.Y + Plate.Height() * .5,
+					Plate.Anchor.X, Plate.Anchor.Y, Tint, Plate.bSelected || Plate.bHero ? 2.f : 1.f);
+				DrawRect(Tint, Plate.Anchor.X - 2, Plate.Anchor.Y - 2, 4, 4);
+			}
 		}
+	}
 
+	auto DrawSquad = [&](const FPlate& Plate, bool bIsLeft)
+	{
+		const auto& Squad = Squads[Plate.Index];
 		// 按军团成员汇总当前生命值与上限。
 		float CurrentHpSum = 0.0f;
 		float MaxHpSum = 0.0f;
@@ -616,10 +641,8 @@ void AWSFBattleSandboxHUD::DrawFloatingSquadPlates(
 			: FMath::Clamp(static_cast<float>(Squad.AliveCount) / static_cast<float>(FMath::Max(1, Squad.InitialCount)), 0.0f, 1.0f);
 		const float MoraleRatio = FMath::Clamp(Squad.CurrentMorale / FMath::Max(1.0f, Squad.MaxMorale), 0.0f, 1.0f);
 
-		constexpr float PlateW = 114.0f;
-		constexpr float PlateH = 34.0f;
-		const float LeftX = ScreenAnchor.X - PlateW * 0.5f;
-		const float TopY = ScreenAnchor.Y - PlateH * 0.5f;
+		const float PlateW = Plate.Width(), PlateH = Plate.Height();
+		const float LeftX = Plate.Corner.X, TopY = Plate.Corner.Y;
 
 		const bool bIsSelected = (Squad.SquadId == SelectedSquadId);
 		const FLinearColor FactionAccent = bIsLeft
@@ -644,11 +667,12 @@ void AWSFBattleSandboxHUD::DrawFloatingSquadPlates(
 			StatusSuffix = TEXT(" [驻定]");
 		}
 
-		const FText TitleLine = FText::FromString(FString::Printf(TEXT("%s %d%s"), *BaseName, Squad.AliveCount, *StatusSuffix));
+		const FText TitleLine = FText::FromString(FString::Printf(TEXT("#%d %s %d%s"),
+			Squad.SquadId.GetIndex(), *BaseName, Squad.AliveCount, *StatusSuffix));
 		const FLinearColor TitleColor = Squad.bIsRouting
 			? FLinearColor(1.0f, 0.42f, 0.38f, 1.0f)
 			: (Squad.bIsBracing ? FLinearColor(0.55f, 0.95f, 1.0f, 1.0f) : FLinearColor(0.96f, 0.94f, 0.88f, 1.0f));
-		DrawCanvasSlateText(TitleLine, FVector2D(LeftX + 7.0f, TopY + 2.0f), 9, TitleColor, true, false);
+		DrawCanvasSlateText(TitleLine, FVector2D(LeftX + 7.0f, TopY + 2.0f), 9, TitleColor, true, false, PlateW - 11);
 
 		// 生命条。
 		const float BarW = PlateW - 12.0f;
@@ -662,32 +686,10 @@ void AWSFBattleSandboxHUD::DrawFloatingSquadPlates(
 		DrawRect(
 			Squad.bIsRouting ? FLinearColor(0.55f, 0.55f, 0.58f, 0.9f) : FLinearColor(0.96f, 0.78f, 0.24f, 0.95f),
 			LeftX + 7.0f, TopY + 26.0f, BarW * MoraleRatio, 4.0f);
-	}
-}
-
-void AWSFBattleSandboxHUD::DrawHeroCommanderPlates(const FWSFBattleSimulation& Simulation, float InterpAlpha)
-{
-	const FWSFBattleField25D& Field = Simulation.GetBattleField();
-	const FWSFUnitSoA& Units = Simulation.GetUnits();
-	const FWSFFactionId LeftFaction = Simulation.GetLeftFactionId();
-
-	for (const FWSFHeroBattleRuntime& Hero : Simulation.GetHeroes())
+	};
+	auto DrawHero = [&](const FPlate& Plate, bool bIsLeft)
 	{
-		if (!WSFSandboxPreview::CanShowHeroPlate(Simulation, Hero))
-		{
-			continue;
-		}
-
-		const FVector2f HeroPos2D = Units.GetInterpolatedPos2D(Hero.UnitSoAIndex, InterpAlpha);
-		const bool bIsLeft = (Hero.FactionId == LeftFaction);
-
-		const float GroundZ = Field.IsValidGrid() ? Field.SampleGroundHeight(HeroPos2D) : 0.0f;
-		FVector2D ScreenPos;
-		if (!ProjectWorldToHud(FVector(HeroPos2D.X, HeroPos2D.Y, GroundZ + 430.0f), ScreenPos))
-		{
-			continue;
-		}
-
+		const auto& Hero = Heroes[Plate.Index];
 		const float HpRatio = FMath::Clamp(
 			Units.Health[Hero.UnitSoAIndex] / FMath::Max(1.0f, Units.MaxHealth[Hero.UnitSoAIndex]),
 			0.0f, 1.0f);
@@ -696,11 +698,8 @@ void AWSFBattleSandboxHUD::DrawHeroCommanderPlates(const FWSFBattleSimulation& S
 		const bool bIsSurrounded = (Hero.SurroundingEnemyCount >= Hero.SurroundPenaltyThreshold)
 			|| (Hero.CurrentSurroundSpeedRatio < 0.82f);
 
-		constexpr float PlateW = 136.0f;
-		constexpr float PlateH = 50.0f;
-		const float LeftX = ScreenPos.X - PlateW * 0.5f;
-		// 武将与随行军团靠近时，将武将信息放在军团牌上方，留出一行状态文字的空间。
-		const float TopY = ScreenPos.Y - PlateH - 30.0f;
+		const float PlateW = Plate.Width(), PlateH = Plate.Height();
+		const float LeftX = Plate.Corner.X, TopY = Plate.Corner.Y;
 
 		const FLinearColor GoldTrim = bIsLeft
 			? FLinearColor(0.95f, 0.78f, 0.25f, 0.98f)
@@ -716,7 +715,7 @@ void AWSFBattleSandboxHUD::DrawHeroCommanderPlates(const FWSFBattleSimulation& S
 		const FLinearColor HeaderColor = bIsSurrounded
 			? FLinearColor(1.0f, 0.28f + 0.35f * FMath::Abs(FMath::Sin(HudAnimTimeSeconds * 8.0f)), 0.18f, 1.0f)
 			: FLinearColor(1.0f, 0.90f, 0.52f, 1.0f);
-		DrawCanvasSlateText(FText::FromString(HeaderStr), FVector2D(LeftX + 6.0f, TopY + 3.0f), 10, HeaderColor, true, false);
+		DrawCanvasSlateText(FText::FromString(HeaderStr), FVector2D(LeftX + 6.0f, TopY + 3.0f), 10, HeaderColor, true, false, PlateW - 11);
 
 		const float BarX = LeftX + 30.0f;
 		const float BarW = PlateW - 36.0f;
@@ -737,6 +736,14 @@ void AWSFBattleSandboxHUD::DrawHeroCommanderPlates(const FWSFBattleSimulation& S
 		DrawCanvasSlateText(FText::FromString(TEXT("战意")), FVector2D(LeftX + 5.0f, TopY + 39.0f), 7, FLinearColor(1.0f, 0.74f, 0.24f, 1.0f), false, false);
 		DrawRect(FLinearColor(0.16f, 0.12f, 0.08f, 0.95f), BarX, TopY + 41.0f, BarW, 5.5f);
 		DrawRect(FLinearColor(1.0f, 0.62f, 0.12f, 1.0f), BarX, TopY + 41.0f, BarW * RageRatio, 5.5f);
+	};
+	for (auto* Column : { &Left, &Right })
+	{
+		for (const auto& Plate : *Column)
+		{
+			if (Plate.bHero) { DrawHero(Plate, Column == &Left); }
+			else { DrawSquad(Plate, Column == &Left); }
+		}
 	}
 }
 

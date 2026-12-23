@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Simulation/WSFBattleSimulation.h"
+#include "AI/WSFBattleAIDirector.h"
 
 #include "Determinism/WSFChecksum.h"
 #include "Determinism/WSFFloatDeterminism.h"
@@ -22,6 +23,117 @@ namespace WSFCombatScaleTests
 	constexpr int32 FullSteps = Frequency * 90;
 
 	enum class ELoad : uint8 { Short, Endurance, NormalHealth, Flood };
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCombatSlotCenter, "WarSim.M2.Battle.Tactics.SurvivingSlots",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+	bool FCombatSlotCenter::RunTest(const FString&)
+	{
+		FWSFBattleField25D Field;
+		Field.Initialize(80, 40, 100.f, FVector2f(-4000, -2000));
+		FWSFBattleInitContext Context;
+		Context.LeftSideFactionId = FWSFFactionId(1);
+		Context.RightSideFactionId = FWSFFactionId(2);
+		Context.ParticipatingSquads.Add({ FWSFSquadId(1), Context.LeftSideFactionId, TEXT("Line"), 2, FVector2f(-1800, 0), 0.f });
+		Context.ParticipatingSquads.Add({ FWSFSquadId(2), Context.RightSideFactionId, TEXT("Line"), 1, FVector2f(1800, 0), 180.f });
+		FWSFBattleSimulation Sim;
+		if (!TestTrue(TEXT("建立残阵"), Sim.InitializeBattle(Context, Field, {{ TEXT("Line"), FWSFTroopTableRow{} }}, {})
+			&& Sim.StartCombat())) { return false; }
+		Sim.SetOpponentAIDirector(nullptr);
+		Sim.IssueMacroCommand(Context.RightSideFactionId, EWSFMacroCommandType::HoldAndBrace);
+		// 模拟纵深长阵只剩后排，士兵已在阵心，但原槽位在前导点之后。
+		auto& Units = const_cast<FWSFUnitSoA&>(Sim.GetUnits());
+		auto& Squad = const_cast<FWSFSquadRuntime&>(Sim.GetSquads()[0]);
+		Units.bAlive[1] = 0;
+		Units.Pos2D[0] = Squad.AnchorPos2D;
+		Squad.LocalSlotOffsets[Units.SlotIndexInSquad[0]] = FVector2f(-550, 0);
+		const float Before = Units.Pos2D[0].X;
+		for (int32 Tick = 0; Tick < 60; ++Tick) { Sim.StepFixedTick(Dt); }
+		return TestTrue(TEXT("幸存者服从推进且不向旧后排漂移"), Units.Pos2D[0].X > Before + 100);
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCombatRally, "WarSim.M2.Battle.Tactics.RallyStrength",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+	bool FCombatRally::RunTest(const FString&)
+	{
+		// 两团都超过原有最低人数门槛，预置等比例伤亡，隔离自然回升与主将鼓舞。
+		for (const int32 Size : { 16, 32 })
+		{
+			FWSFBattleField25D Field;
+			Field.Initialize(64, 64, 100.f, FVector2f(-3200, -3200));
+			FWSFBattleInitContext Context;
+			Context.LeftSideFactionId = FWSFFactionId(1);
+			Context.RightSideFactionId = FWSFFactionId(2);
+			for (int32 I = 0; I < 3; ++I)
+			{
+				Context.ParticipatingSquads.Add({ FWSFSquadId(I + 1), Context.LeftSideFactionId,
+					TEXT("Line"), Size, FVector2f(-1800, (I - 1) * 1800.f), 0.f });
+			}
+			Context.ParticipatingSquads.Add({ FWSFSquadId(4), Context.RightSideFactionId, TEXT("Line"), 1, FVector2f(2500, 0), 180.f });
+			FWSFBattleSimulation Sim;
+			FWSFTroopTableRow Row;
+			Row.FormationSlotSpacing = 120;
+			if (!TestTrue(TEXT("建立重整对照"), Sim.InitializeBattle(Context, Field, {{ TEXT("Line"), Row }}, {})
+				&& Sim.StartCombat())) { return false; }
+			Sim.SetOpponentAIDirector(nullptr);
+			Sim.IssueMacroCommand(Context.LeftSideFactionId, EWSFMacroCommandType::HoldAndBrace);
+			Sim.IssueMacroCommand(Context.RightSideFactionId, EWSFMacroCommandType::HoldAndBrace);
+			auto& Squads = const_cast<TArray<FWSFSquadRuntime>&>(Sim.GetSquads());
+			auto& Units = const_cast<FWSFUnitSoA&>(Sim.GetUnits());
+			for (int32 I = 0; I < 2; ++I)
+			{
+				Squads[I].CurrentMorale = 14;
+				for (int32 J = Size / (I ? 2 : 4); J < Size; ++J)
+				{
+					Units.bAlive[Squads[I].MemberUnitIndices[J]] = 0;
+				}
+			}
+			for (int32 Step = 0; Step < 660; ++Step) { Sim.StepFixedTick(Dt); }
+			TestTrue(TEXT("四分之一编制无法仅靠等待回战，半编可以重整"),
+				Squads[0].bIsRouting && FMath::IsNearlyEqual(Squads[0].CurrentMorale, .25f * Row.BaseMorale)
+				&& !Squads[1].bIsRouting && Squads[1].CurrentMorale >= 37);
+		}
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCombatFront, "WarSim.M2.Battle.Tactics.RoutingFront",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+	bool FCombatFront::RunTest(const FString&)
+	{
+		// 近侧溃兵已越过我方阵线，远侧仍有主力。换边复测，避免把世界坐标的固定方向当作推进。
+		for (const float Sign : { -1.f, 1.f })
+		{
+			FWSFBattleField25D Field;
+			Field.Initialize(64, 32, 100.f, FVector2f(-3200, -1600));
+			FWSFBattleInitContext Context;
+			Context.LeftSideFactionId = FWSFFactionId(1);
+			Context.RightSideFactionId = FWSFFactionId(2);
+			const FWSFFactionId Own(Sign > 0 ? 1 : 2), Enemy(Sign > 0 ? 2 : 1);
+			Context.ParticipatingSquads.Add({ FWSFSquadId(1), Own, TEXT("Line"), 1, FVector2f::ZeroVector, 0.f });
+			Context.ParticipatingSquads.Add({ FWSFSquadId(2), Enemy, TEXT("Broken"), 1, FVector2f(-Sign * 650, 0), 0.f });
+			Context.ParticipatingSquads.Add({ FWSFSquadId(3), Enemy, TEXT("Line"), 1, FVector2f(Sign * 2400, 0), 0.f });
+			FWSFBattleSimulation Sim;
+			FWSFTroopTableRow Broken;
+			Broken.BaseMorale = 1;
+			if (!TestTrue(TEXT("相向部署"), Sim.InitializeBattle(Context, Field,
+				{{ TEXT("Line"), FWSFTroopTableRow{} }, { TEXT("Broken"), Broken }}, {}) && Sim.StartCombat())) { return false; }
+			Sim.SetOpponentAIDirector(nullptr);
+			for (int32 Frame = 0; Frame < 24; ++Frame) { Sim.StepFixedTick(Dt); }
+			const auto& Squads = Sim.GetSquads();
+			const auto& Flow = Sign > 0 ? Sim.GetLeftToRightFlowField() : Sim.GetRightToLeftFlowField();
+			TestTrue(TEXT("近敌溃退，军团目标与导航仍指向远处战团"), Squads[1].bIsRouting
+				&& Squads[0].TargetEnemySquadIndex == 2
+				&& Sign * Flow.SampleFlowVector(Field, FVector2f::ZeroVector).X > 0);
+			Sim.IssueMacroCommand(Own, EWSFMacroCommandType::FlankManeuver, true);
+			FWSFDefaultBattleAIDirector Director;
+			Director.EvaluateAndIssueOrders(Sim, Own, Dt);
+			TestTrue(TEXT("单团退出迂回，近侧溃兵不再计入敌军战力"),
+				Sim.GetFactionMacroCommand(Own) == EWSFMacroCommandType::AdvanceAndEngage);
+		}
+		return true;
+	}
 
 	/** 复用兵种行为作为单阶段规则。所有军团都要实际走策略采样，避免测到未编组的旧战斗路径。 */
 	static FWSFTroopTableRow MakeTroop(bool bRanged)
@@ -219,6 +331,7 @@ namespace WSFCombatScaleTests
 	{
 		FWSFChecksum Sum;
 		Sum.AddUInt8(static_cast<uint8>(Sim.GetPhase()));
+		Sum.AddUInt8(Sim.GetIssuedCommandMask());
 		Sum.AddFloat(Sim.GetElapsedCombatSeconds());
 		Sum.AddUInt8(static_cast<uint8>(Sim.GetSettlementResult().EndReason));
 		Sum.AddInt32(Sim.GetTerrainRenderRevision());

@@ -2,7 +2,7 @@
 
 ## 00 交互入口
 
-在 UE 5.9 的内容浏览器中启用「显示插件内容」，打开 [L_00_Showcase](../Plugins/WarSimFramework/Content/Examples/Maps/L_00_Showcase.umap) 并点击 PIE。目录可进入 01～06，底部列出的 07～10 尚未开放。原来的六张地图仍可独立打开。
+在 UE 5.9 的内容浏览器中启用「显示插件内容」，打开 [L_00_Showcase](../Plugins/WarSimFramework/Content/Examples/Maps/L_00_Showcase.umap) 并点击 PIE。目录可进入 01～06 和 09，共 16 组起点。七张地图均可独立打开。07、08、10 尚未开放。
 
 1. 选择「单军团行动与阵型」，把种子改为 `901`，使用「步兵 / 中门开启」，点「进入演武场」。左侧显示实际采用的开局条件。观察部队穿过中门。
 2. 点「返回目录」，保留种子。点击预设切换到「步兵 / 中门关闭」，再次进入，观察相同军团绕北门。再切两次可对照骑兵的开关门路线。
@@ -18,6 +18,7 @@
 | 04 | 步兵或骑兵过渡口 | 水坝开局保持关闭，进场后可开坝 |
 | 05 | 正午或子夜 | 初始时辰和夜战视野 |
 | 06 | 统领或工师 | 采用对应模板的 4 或 5 个技能 |
+| 09 | 正午或子夜 | 各八个百人军团、一名主将，检查发现时机与接敌位置 |
 
 缺图或没有可用预设时留在目录。载入后若兵种、关口或武将等条件无效，界面显示原因，点「返回目录」更换条件。
 
@@ -375,6 +376,19 @@
 
 [剧本](../Plugins/WarSimFramework/Content/Examples/Data/DA_Scenario_06_Skills.uasset)引用[武将表](../Plugins/WarSimFramework/Content/Examples/Data/DT_SkillHeroes.uasset)。日常 PIE 无需脚本。重建时在独立空输出目录准备基础资产，按[生成脚本](../Tools/Art/rebuild.py)先执行 `Data` 和 `SkillLibrary`，再按[布局](../Tools/Art/skills_layout.py)执行 `-Stage=Scenario -Layout=06_Skills`。
 
+## 09 千人会战
+
+在 [00 交互入口](#00-交互入口)选择「千人会战」，预设切换正午或子夜。也可直接打开 [L_09_GrandBattle](../Plugins/WarSimFramework/Content/Examples/Maps/L_09_GrandBattle.umap) 后 PIE。默认正午。种子 109，双方各有 800 名士兵和一名主将，各自包含两个卫队、两个步兵、两个弓手和两个骑兵军团。中央浅滩宽 6 米、初始水深 20 厘米，两翼有林地与缓坡。滚轮缩放，空格暂停。
+
+1. 保持默认布阵，暂停后点「擂鼓开战」，选择「全军推进」，解除暂停。倒计时到 82 秒时查看中央渡口、两翼和双方剩余人数，再点一次「全军推进」。不放技能，等待战报。
+2. 重开同一场景，保持编制与阵型。第二局开场改为「驻定死守」，倒计时 82 秒时改为「全军推进」。比较两局的接战位置和战报。自动化在开战前统一重开并暂停，在第 240 步后发出第二道指令，手动操作可能有少量帧差。
+3. 从目录改选子夜，比较敌军首次出现的时间。要比较风火，正午开局先不施放军师技，开战后立即用「引燃」瞄准左岸林地。原条件重试，布阵时先用「起风」，再在相同位置引燃。观察火势重心和覆盖范围，浅滩可能截断传播。
+4. 密集时看左右两列的状态条，引线指向阵心。空间不足时优先显示选中军团和主将。结算页按军团显示存留、阵亡、被俘、士气及溃散状态。溃散者已计入对应去向，不重复扣人。交战时间不含追击。
+
+[第八秒接战](Examples/GrandBattlePlates.png) · [结算战报](Examples/GrandBattleReport.png) · [分阶段验证](Examples/GrandBattleStages.txt) · [A 阶段基线](Examples/GrandBattleA.txt) · [剧本](../Plugins/WarSimFramework/Content/Examples/Data/DA_Scenario_09_GrandBattle.uasset) · [布局](../Tools/Art/grand_battle_layout.py) · [交互测试](../Plugins/WarSimFramework/Source/WSFSandbox/Private/Tests/WSFGrandBattlePlayTest.cpp) · [决策与实速测试](../Plugins/WarSimFramework/Source/WSFSandbox/Private/Tests/WSFGrandBattleDecisionTest.cpp)
+
+复验使用 `WarSim.Interactive.GrandBattle`。在开发版中附加 `-WSFMeasureUnit` 采集视口线程与 GPU 时间，单独一轮用 `-WSFGrandCapture` 保存截图。独立预览可用 `python Tools/Art/preview.py --map GrandBattle`。生产使用现有基础资产和 `-Stage=Scenario -Layout=09_GrandBattle`。
+
 ## 用现有能力搭建战术场景
 
 最快的做法是在插件内复制 01 的地图、[剧本](../Plugins/WarSimFramework/Content/Examples/Data/DA_Scenario_01_Navigation.uasset)和[场地](../Plugins/WarSimFramework/Content/Examples/Data/DA_Field_01_Navigation.uasset)。将新剧本的 Field Asset 改为新场地，再将地图里场景入口的 Preset 改为新剧本。仅复制地图会继续共享原配置。若只想换目标、改门或增减军团，直接编辑摆放对象即可。
@@ -434,7 +448,7 @@
 
 ## 从仓库启动
 
-检出 `codex/review-fixes-20261215` 后，先看[插件内容](../Plugins/WarSimFramework/Content)。插件已包含交互入口、六张验证地图和四张陈列地图。只看效果不需要 Blender、MCP 或重新导入 FBX。
+检出 `codex/review-fixes-20261215` 后，先看[插件内容](../Plugins/WarSimFramework/Content)。插件已包含交互入口、七张验证地图和四张陈列地图。只看效果不需要 Blender、MCP 或重新导入 FBX。
 
 在 Windows 工程根目录运行下列命令。脚本使用 Python 3.10 及以上版本的标准库，编译需要 UE 5.9 Win64、Visual Studio C++ 工具链与 Windows SDK。若脚本无法定位引擎，追加 `--engine "本机的 UE 5.9 Engine 目录"`，或设置 `UE_ENGINE_DIR`。
 

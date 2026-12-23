@@ -37,7 +37,9 @@ def showcase():
             entry("06_Skills", "武将与技能", "更换武将和技能。暂停并单步推进，核对动作、命中和状态到期。", [
                 {"label": "统领", "heroNumber": 1, "heroRow": "Commander"},
                 {"label": "工师", "heroNumber": 1, "heroRow": "Engineer"}]),
+            entry("09_GrandBattle", "千人会战", "双方各八百人。比较直接推进与先守八秒再推进，查看渡口、侧翼和各团损失。", [
+                {"label": "正午", "hour": 12}, {"label": "子夜", "hour": 0}]),
         ],
-        "upcoming": "尚未开放    07 战略行军    /    08 城建    /    09 千人会战    /    10 战略战术往返",
+        "upcoming": "尚未开放    07 战略行军    /    08 城建    /    10 战略战术往返",
     }
     return board

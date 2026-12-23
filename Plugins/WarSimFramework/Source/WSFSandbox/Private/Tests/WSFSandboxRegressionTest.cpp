@@ -16,6 +16,7 @@
 #include "UI/SWSFBattleTacticalOverlay.h"
 #include "UI/WSFBattleSandboxHUD.h"
 #include "UI/WSFSandboxPreview.h"
+#include "UI/WSFBattlePlateLayout.h"
 #include "WSFBattleWorldSubsystem.h"
 
 /**
@@ -141,6 +142,9 @@ struct FWSFSandboxTestScene
 		{
 			return;
 		}
+		Test.TestTrue(TEXT("按军团显示人数、士气和溃败节点"), Panel->LeftReport.ToString().Contains(TEXT("#11 "))
+			&& Panel->RightReport.ToString().Contains(TEXT("#22 ")) && Panel->RightReport.ToString().Contains(TEXT("俘1  士气"))
+			&& Panel->EventReport.ToString().Contains(TEXT("首团溃退")));
 		Test.TestTrue(TEXT("被俘单列"), Panel->GetSettlementDetailsText().ToString().Contains(TEXT("被俘 1 人")));
 		Test.TestEqual(TEXT("战报与顶部人数一致"), Panel->GetRightTroopCountText().ToString(), FString(TEXT("0 敌军")));
 		Test.TestEqual(TEXT("结算兵力条剔除俘虏"), Panel->GetLeftTroopBalanceRatio().GetValue(), 1.0f);
@@ -152,6 +156,8 @@ struct FWSFSandboxTestScene
 		Rows.FindChecked(TEXT("Right")).BaseMorale = 100.0f;
 		Context.RuleConfigOverride->PursuitPhaseDurationSeconds = 10.0f;
 		Test.TestTrue(TEXT("败方显示撤离"), Fight() && Panel->GetPhaseTitleText().ToString().Contains(TEXT("败退")));
+		Test.TestTrue(TEXT("重开追击时不残留上局战报"), Panel->LeftReport.IsEmpty() && Panel->RightReport.IsEmpty()
+			&& Panel->EventReport.IsEmpty() && Panel->Milestones.Contains(TEXT("开始追击")));
 		Test.TestTrue(TEXT("追击阶段不显示常规军令"), Panel->GetCombatDeckVisibility() == EVisibility::Collapsed);
 		Rows.FindChecked(TEXT("Left")).BaseMorale = 100.0f;
 		Rows.FindChecked(TEXT("Right")).BaseMorale = 1.0f;
@@ -531,6 +537,47 @@ bool FWSFSandboxRulesTest::RunTest(const FString& Parameters)
 	}
 	Scene.CheckRules(*this);
 	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFSandboxPlatesTest,
+	"WarSim.M2.Sandbox.Plates", FWSFSandboxTestScene::Flags)
+
+bool FWSFSandboxPlatesTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFBattlePlates;
+	FColumn Left, Right;
+	for (int32 I = 0; I < 9; ++I)
+	{
+		Left.Add(FPlate{ FVector2D(620, 570), I, I == 8, I == 7 });
+		Right.Add(FPlate{ FVector2D(622, 571), I, I == 8, false });
+	}
+	TestTrue(TEXT("两军军团与主将重叠时分列"), Arrange(Left, Right, 1280, 684, true));
+	TestEqual(TEXT("常规视口展示全部名牌"), Left.Num() + Right.Num(), 18);
+	TArray<FBox2D> Boxes;
+	for (const auto* Column : { &Left, &Right })
+	{
+		for (const auto& Plate : *Column)
+		{
+			const FBox2D Box(Plate.Corner, Plate.Corner + FVector2D(Plate.Width(), Plate.Height()));
+			TestTrue(TEXT("留出顶部、底部与抽屉空间"), Box.Min.X >= 0 && Box.Min.Y >= 46
+				&& Box.Max.X <= 976 && Box.Max.Y <= 598);
+			TestFalse(TEXT("名牌互不覆盖"), Boxes.ContainsByPredicate([&](const FBox2D& Other)
+			{
+				return Box.Intersect(Other);
+			}));
+			Boxes.Add(Box);
+		}
+	}
+	Arrange(Left, Right, 960, 390, false);
+	TestTrue(TEXT("空间不足保留主将和选中军团"), Left.Num() < 9
+		&& Left.ContainsByPredicate([](const FPlate& Plate) { return Plate.bHero; })
+		&& Left.ContainsByPredicate([](const FPlate& Plate) { return Plate.bSelected; }));
+	Left.Reset();
+	Right.Reset();
+	Left.Add(FPlate{ FVector2D(250, 246), 0, false, true });
+	TestTrue(TEXT("单个名牌仍紧贴军团"), !Arrange(Left, Right, 1280, 684, true)
+		&& Left.Num() == 1 && Left[0].Corner.Equals(FVector2D(193, 229)));
+	return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFSandboxOutcomeTest,

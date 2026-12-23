@@ -18,10 +18,12 @@ namespace WSFBattleAIInternal
 		FWSFFactionId ControlledFaction,
 		FWSFFactionId OpposingFaction,
 		int32& OutControlledActiveSquads,
+		int32& OutControlledFighters,
 		int32& OutVisibleEnemies,
 		float& OutMinFrontlineDistSq)
 	{
 		OutControlledActiveSquads = 0;
+		OutControlledFighters = 0;
 		OutVisibleEnemies = 0;
 		OutMinFrontlineDistSq = MAX_FLT;
 
@@ -29,7 +31,7 @@ namespace WSFBattleAIInternal
 		// 先独立汇总，避免同一敌队被多个己方观察者重复计数。
 		for (const FWSFSquadRuntime& Enemy : AllSquads)
 		{
-			if (Enemy.FactionId == OpposingFaction && Enemy.bVisibleToEnemy)
+			if (Enemy.FactionId == OpposingFaction && Enemy.bVisibleToEnemy && !Enemy.bIsRouting)
 			{
 				OutVisibleEnemies += Enemy.AliveCount;
 			}
@@ -46,9 +48,11 @@ namespace WSFBattleAIInternal
 			}
 
 			++OutControlledActiveSquads;
+			OutControlledFighters += OwnSquad.AliveCount;
 			for (const FWSFSquadRuntime& EnemySquad : AllSquads)
 			{
-				if (EnemySquad.FactionId == OpposingFaction && EnemySquad.AliveCount > 0 && EnemySquad.bVisibleToEnemy)
+				if (EnemySquad.FactionId == OpposingFaction && EnemySquad.AliveCount > 0
+					&& EnemySquad.bVisibleToEnemy && !EnemySquad.bIsRouting)
 				{
 					const float DistSq = FVector2f::DistSquared(OwnSquad.AnchorPos2D, EnemySquad.AnchorPos2D);
 					OutMinFrontlineDistSq = FMath::Min(OutMinFrontlineDistSq, DistSq);
@@ -85,6 +89,12 @@ namespace WSFBattleAIInternal
 			&& ElapsedCombatSeconds > 8.0f)
 		{
 			return EWSFMacroCommandType::FlankManeuver;
+		}
+
+		// 迂回要求有中军和两翼。战线拉开或一翼崩溃后，旧指令不能继续把残部带向场边。
+		if (CurrentCommand == EWSFMacroCommandType::FlankManeuver)
+		{
+			return EWSFMacroCommandType::AdvanceAndEngage;
 		}
 
 		if (FrontlineDist >= 550.0f
@@ -215,6 +225,7 @@ void FWSFDefaultBattleAIDirector::EvaluateAndIssueOrders(
 			: Simulation.GetRightFactionId();
 
 		int32 OwnActiveSquads = 0;
+		int32 OwnAlive = 0;
 		int32 VisibleEnemies = 0;
 		float MinFrontlineDistSq = MAX_FLT;
 		WSFBattleAIInternal::GatherFrontlineMetrics(
@@ -222,12 +233,12 @@ void FWSFDefaultBattleAIDirector::EvaluateAndIssueOrders(
 			ControlledFaction,
 			OpposingFaction,
 			OwnActiveSquads,
+			OwnAlive,
 			VisibleEnemies,
 			MinFrontlineDistSq);
 
 		if (OwnActiveSquads > 0 && MinFrontlineDistSq < MAX_FLT)
 		{
-			const int32 OwnAlive = Simulation.GetTotalAliveSoldiers(ControlledFaction);
 			const float FrontlineDist = FMath::Sqrt(MinFrontlineDistSq);
 			const EWSFMacroCommandType CurrentCmd = Simulation.GetFactionMacroCommand(ControlledFaction);
 

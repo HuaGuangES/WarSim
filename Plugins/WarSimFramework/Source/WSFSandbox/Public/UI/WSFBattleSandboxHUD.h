@@ -59,11 +59,8 @@ private:
 	/** 按照当前瞄准技能的首个有效判定绘制范围。 */
 	void DrawSkillAimingGroundReticle(const FWSFBattleSimulation& Simulation, const AWSFBattlePlayerController* BattlePC);
 
-	/** 绘制军团的生命与士气状态。 */
-	void DrawFloatingSquadPlates(const FWSFBattleSimulation& Simulation, const AWSFBattlePlayerController* BattlePC);
-
-	/** 按玩家视野筛选并绘制武将名牌。 */
-	void DrawHeroCommanderPlates(const FWSFBattleSimulation& Simulation, float InterpAlpha);
+	/** 对军团和主将共享一次可见性筛选与布局，避免不同绘制层彼此覆盖。 */
+	void DrawBattlePlates(const FWSFBattleSimulation& Simulation, const AWSFBattlePlayerController* BattlePC, float InterpAlpha);
 
 	/** 将世界风向转换到镜头坐标。 */
 	void DrawTopRightWindCompass(const FWSFBattleSimulation& Simulation);
@@ -88,7 +85,8 @@ private:
 		int32 FontSize,
 		const FLinearColor& TextColor,
 		bool bBold = true,
-		bool bCenterHorizontally = false);
+		bool bCenterHorizontally = false,
+		float MaxWidth = 0.0f);
 
 private:
 	/** 由 HUD 持有的操作面板。 */

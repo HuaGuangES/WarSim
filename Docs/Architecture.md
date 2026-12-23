@@ -26,6 +26,13 @@
 
 关卡负责组织操作和呈现反馈，正式模块负责规则及计算，调试能力复用 WSFSandbox。运行时不得依赖 WSFEditor，底层模块不得反向依赖范例。发现通用缺陷或能力不足时允许迭代所属模块，补充回归并在发现问题的关卡复验。0.2.0 是兼容性基线，涉及架构及公开契约的变更按原有约定单独评审。2026-12-17 经评审确定采用十一模块方案。已有功能的关卡搭建使用编辑器、配置资产和蓝图，禁止要求为单张地图新增 C++、Editor 分支或宿主逻辑。详见[场景接入整改计划](ScenarioRefactor.md)。
 
+#### 会战中的军令、前线与重整（2026-12-24）
+
+- [军令](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleSimulation.cpp)按阵营记录是否成功受理过显式指令。冷却归零不撤销命令，重开清除。初始的默认推进枚举仍允许编组执行原有待命策略。显式推进或猛进时，[战术仲裁](../Plugins/WarSimFramework/Source/WSFBattle/Private/Organization/WSFTacticalOrders.cpp)允许具备移动能力且有移动纪律的队伍在接敌前行进。领队使用阵心到前导点的方向，不把阵心的目标位置当成个人槽位。守点、贴身威胁、回避、强制行军和接战后的重整仍分别裁决。
+- [前线与导航](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFBattleKinematicsSystem.cpp)以可见战团为先。正战有未溃战团可见时，溃军不再吸引全军流场。追击阶段重新纳入溃军。个人近战仍可处理贴身敌人。[默认指挥](../Plugins/WarSimFramework/Source/WSFBattle/Private/AI/WSFBattleAIDirector.cpp)排除已溃双方的兵力，失去迂回条件时改令。未发现有效战线则不据隐藏信息改令。
+- 独立军团减员后，阵心与槽位均以幸存者为基准。原槽位减去存活成员的平均槽位，保持相对位置，避免只剩后排时产生反向漂移。仅对减员且未溃的独立军团做线性求和，不新增邻域搜索。编组继续使用自己的领袖、战斗锚点和归槽规则。
+- 溃退军团的自然恢复上限为满士气乘以幸存编制比例。已有士气不因上限下调而扣减，重整仍须达到原有士气与人数门槛。此调整作用于所有战场，未改变原有结算顺序与超时平局规则。旧版军令复演须按当前行为重新核对结果和指纹。
+
 #### 交互入口与跨图配置（2026-12-23）
 
 [实验目录](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/WSFExperimentDirectory.h)是可摆放的沙盒对象。每项只软引用一张地图，配置说明、默认种子与可用的开局组合。[布局](../Tools/Art/showcase_layout.py)经[地图生成器](../Plugins/WarSimFramework/Source/WSFEditor/Private/Examples/WSFExampleMaps.cpp)导入，编辑器私有依赖 UE 的 `JsonUtilities`。导入器通过 `settingsActor` 和可编辑的 `Settings` 结构装配配置，无需链接沙盒或按关卡名分支。

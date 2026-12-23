@@ -1372,6 +1372,92 @@ namespace WSFCombatCapabilityMatrix
 	}
 
 
+	/** 以原地待命为唯一规则。距敌三十米时先驻守再推进，跨越未发现、观察、接近、交战四段。
+	 *  领袖和随员均要走出原纪律圈。对照组关闭移动纪律，仍应守住原地。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMacroMarch, "WarSim.M2.Battle.Tactics.MacroMarch", Flags)
+
+	bool FMacroMarch::RunTest(const FString&)
+	{
+		for (const int32 Seed : {109, 239})
+		for (const bool bLed : {false, true})
+		for (const bool bMobile : {false, true})
+		{
+			FTrial Trial;
+			Trial.Context.RandomSeed = Seed;
+			FWSFAttackMode Strike;
+			Strike.Range = 100;
+			Strike.ArcDegrees = 360;
+			auto Row = MakeRow({Strike}, true);
+			Row.FormationSlotSpacing = 210;
+			auto* Profile = CastChecked<UWSFBehaviorProfile>(Row.BehaviorProfile.Get());
+			Profile->DetectionDistance = 950;
+			Profile->EngagementDistance = 650;
+			// 通用武器测试的守点规则还要求面向目标。此处须在没有目标时也命中守位规则，
+			// 否则规则会被跳过，空意图回退到默认移动，无法证明军令覆盖了待命。
+			Profile->Tactics[0]->Stages[0].Rules[0].bFaceTarget = false;
+			if (bMobile)
+			{
+				Profile->Discipline.FreeRadius = 150;
+				Profile->Discipline.ReleaseRadius = 70;
+				Profile->Discipline.Limit = 300;
+			}
+			Trial.Add(Trial.Shooter, TEXT("Line"), Row, {-1500, 0}, 3);
+			Trial.Add(Trial.Target, TEXT("Post"), MakeRow({}), {1500, 0});
+			auto& Sim = Trial.Sim;
+			const auto Side = Trial.Context.LeftSideFactionId;
+			if (!Trial.Start(*this)) { return false; }
+			const auto& Units = Sim.GetUnits();
+			for (int32 I = 0; I < 30; ++I) { Sim.StepFixedTick(Dt); }
+			// 按规则意图检查默认待命。归槽、推挤及减速惯性并非主动推进。
+			for (int32 I = 0; I < 3; ++I)
+			{
+				FWSFTacticalStatus Status;
+				if (!TestTrue(TEXT("尚未发令时遵守待命规则"), !Sim.GetIssuedCommandMask()
+					&& Sim.GetTacticalStatus(Trial.Shooter, I, Status) && Status.Move == EWSFBehaviorMove::Hold
+					&& Units.Pos2D[I].X < -1200)) { return false; }
+			}
+			if (!TestTrue(TEXT("远距离布防"), Sim.IssueMacroCommand(Side, EWSFMacroCommandType::HoldAndBrace)
+				&& (!bLed || Sim.SetGroupLeader(Trial.Shooter, 1)))) { return false; }
+			for (int32 I = 0; I < 30; ++I) { Sim.StepFixedTick(Dt); }
+			const auto Start = Units.Pos2D;
+			FWSFTacticStatus State;
+			FWSFTacticalStatus Center;
+			if (!TestTrue(TEXT("未发现敌人时遵从驻守"), Sim.GetSquadTactic(Trial.Shooter, State)
+				&& State.bStationary && State.Facts.bLeaderActive == bLed && State.Facts.Situation.ObservedUnit == INDEX_NONE
+				&& Sim.GetTacticalStatus(Trial.Shooter, 1, Center) && Center.ExecutedMove == EWSFBehaviorMove::Hold
+				&& Sim.IssueMacroCommand(Side, EWSFMacroCommandType::AdvanceAndEngage, true)))
+			{
+				return false;
+			}
+			const float Health = Units.Health[3];
+			int32 Advanced = 0;
+			bool bWatch = false, bClose = false, bHit = false;
+			for (int32 Tick = 0; Tick < 360; ++Tick)
+			{
+				Sim.StepFixedTick(Dt);
+				if (!Sim.GetSquadTactic(Trial.Shooter, State)) { AddError(TEXT("未取得军团状态")); return false; }
+				const auto& Sight = State.Facts.Situation;
+				if (Sight.Action == EWSFSquadAction::March && Sight.ObservedUnit == INDEX_NONE)
+				{
+					for (int32 Member = 0; Member < 3; ++Member)
+					{
+						if (Units.Pos2D[Member].X - Start[Member].X > 600) { Advanced |= 1 << Member; }
+					}
+				}
+				bWatch |= Sight.Action == EWSFSquadAction::Watch && !State.Facts.Targets;
+				bClose |= Sight.Action == EWSFSquadAction::Close;
+				bHit |= Units.Health[3] < Health;
+			}
+			const FString Result = FString::Printf(TEXT("远距离编组 | 种子 %d 领队 %d 移动纪律 %d 推进掩码 %d 观察 %d 接近 %d 命中 %d"),
+				Seed, int32(bLed), int32(bMobile), Advanced, int32(bWatch), int32(bClose), int32(bHit));
+			AddInfo(Result);
+			TestTrue(Result, bMobile ? Advanced == 7 && bWatch && bClose && bHit : Start == Units.Pos2D && !bHit);
+			TestTrue(TEXT("军令冷却结束后仅左军受令，重开清空"), Sim.GetIssuedCommandMask() == 1
+				&& Sim.InitializeBattle(Trial.Context, Trial.Field, Trial.Table, {}) && !Sim.GetIssuedCommandMask());
+		}
+		return true;
+	}
+
 	/** 队首距靶九米，离阵上限三米。个人规则只有守点，既不追敌也不跟随。
 	 *  同一条宏观军令应使领袖带动阵心、两名随员跟随新槽位；另一组保持驻守。
 	 *  混合武器组起步就在投射下限以内，交换两种手段的配置顺序，最终均须使用近战。 */

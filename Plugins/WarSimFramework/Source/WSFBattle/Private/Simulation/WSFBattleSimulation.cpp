@@ -343,6 +343,7 @@ bool FWSFBattleSimulation::InitializeBattle(
 
 	LeftMacroCommand = EWSFMacroCommandType::AdvanceAndEngage;
 	RightMacroCommand = EWSFMacroCommandType::AdvanceAndEngage;
+	bLeftCommandIssued = bRightCommandIssued = false;
 	bOpponentOrdersEnabled = true;
 	LeftCommandCooldown = 0.0f;
 	RightCommandCooldown = 0.0f;
@@ -1305,6 +1306,8 @@ bool FWSFBattleSimulation::IssueMacroCommand(FWSFFactionId FactionId, EWSFMacroC
 
 	EWSFMacroCommandType& CmdRef = bIsLeft ? LeftMacroCommand : RightMacroCommand;
 	CmdRef = Command;
+	// 冷却结束、零冷却或布阵期受理军令都不能让它变回默认待命。
+	(bIsLeft ? bLeftCommandIssued : bRightCommandIssued) = true;
 
 	if (!bIgnoreCooldown && CurrentPhase == EWSFBattlePhase::CombatActive)
 	{
@@ -2025,7 +2028,7 @@ void FWSFBattleSimulation::EvaluatePhaseTransitions(float FixedDt)
 		{
 			BuildSettlementResult(FWSFFactionId::Invalid(), EWSFBattleEndReason::MutualDefeat);
 			CurrentPhase = EWSFBattlePhase::Settlement;
-			AnnounceBanner(NSLOCTEXT("WSFBattle", "MutualExhaustionBanner", "Mutual Exhaustion — Draw!"), 3.0f);
+			AnnounceBanner(NSLOCTEXT("WSFBattle", "MutualExhaustionBanner", "两军俱败，平局"), 3.0f);
 			return;
 		}
 
@@ -2050,14 +2053,14 @@ void FWSFBattleSimulation::EvaluatePhaseTransitions(float FixedDt)
 			{
 				CurrentPhase = EWSFBattlePhase::Pursuit;
 				PursuitElapsedSeconds = 0.0f;
-				AnnounceBanner(NSLOCTEXT("WSFBattle", "PursuitPhaseBanner", "Enemy Army Shattered — Pursuit!"), 2.8f);
+				AnnounceBanner(NSLOCTEXT("WSFBattle", "PursuitPhaseBanner", "一方溃败，进入追击"), 2.8f);
 			}
 			else
 			{
 				const bool bEliminated = LoserRemainingUnits == 0 && !(bLeftDefeated ? bLeftWithdrew : bRightWithdrew);
 				BuildSettlementResult(Winner, bEliminated ? EWSFBattleEndReason::Elimination : EWSFBattleEndReason::Rout);
 				CurrentPhase = EWSFBattlePhase::Settlement;
-				AnnounceBanner(NSLOCTEXT("WSFBattle", "DecisiveVictoryBanner", "Decisive Victory!"), 3.0f);
+				AnnounceBanner(NSLOCTEXT("WSFBattle", "DecisiveVictoryBanner", "胜负已分"), 3.0f);
 			}
 			return;
 		}
@@ -2068,7 +2071,7 @@ void FWSFBattleSimulation::EvaluatePhaseTransitions(float FixedDt)
 		{
 			BuildSettlementResult(FWSFFactionId::Invalid(), EWSFBattleEndReason::Timeout);
 			CurrentPhase = EWSFBattlePhase::Settlement;
-			AnnounceBanner(NSLOCTEXT("WSFBattle", "BattleTimeoutBanner", "Horns Sound — Stalemate at Dusk!"), 3.0f);
+			AnnounceBanner(NSLOCTEXT("WSFBattle", "BattleTimeoutBanner", "时限已至，平局"), 3.0f);
 		}
 	}
 	else if (CurrentPhase == EWSFBattlePhase::Pursuit)
@@ -2081,7 +2084,7 @@ void FWSFBattleSimulation::EvaluatePhaseTransitions(float FixedDt)
 		{
 			BuildSettlementResult(Winner, EWSFBattleEndReason::PursuitEnded);
 			CurrentPhase = EWSFBattlePhase::Settlement;
-			AnnounceBanner(NSLOCTEXT("WSFBattle", "BattleSettledBanner", "Battle Concluded!"), 3.0f);
+			AnnounceBanner(NSLOCTEXT("WSFBattle", "BattleSettledBanner", "追击结束，鸣金收兵"), 3.0f);
 		}
 	}
 }

@@ -666,6 +666,8 @@ public:
 		int64 CoverAssignments = 0;
 	};
 	mutable FTestProbe TestProbe;
+	/** 供逐步指纹区分初始默认态与显式下达的同名军令。 */
+	uint8 GetIssuedCommandMask() const { return uint8(bLeftCommandIssued) | (uint8(bRightCommandIssued) << 1); }
 	/** 读取纪律裁决时主动速度是否归零。事后推挤产生的位移不能代表个人仍能前进。 */
 	bool WasStoppedByDiscipline(int32 Unit) const
 	{
@@ -1636,6 +1638,10 @@ private:
 
 	/** 右侧当前生效的军令。 */
 	EWSFMacroCommandType RightMacroCommand = EWSFMacroCommandType::AdvanceAndEngage;
+
+	/** 初始推进仅为默认行军方向。收到显式军令后，移动纪律才可覆盖战术阶段的待命规则。 */
+	bool bLeftCommandIssued = false;
+	bool bRightCommandIssued = false;
 
 	/** 左侧军令剩余冷却时间（秒）。 */
 	float LeftCommandCooldown = 0.0f;

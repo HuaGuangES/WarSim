@@ -331,10 +331,24 @@ void FWSFBattleSimulation::RebuildSideFlowFields()
 	TArray<FIntPoint, TInlineAllocator<128>> RightSideGoals;
 	TArray<FIntPoint, TInlineAllocator<128>> LeftSideGoals;
 
+	// 正战中溃军的退路不能把全军流场牵向反方向。仅在同侧还有可见战团时过滤，
+	// 避免从隐藏部队推断敌情。追击阶段和仅剩溃兵可见时恢复全部目标。
+	bool bLeftLine = false, bRightLine = false;
+	if (CurrentPhase == EWSFBattlePhase::CombatActive)
+	{
+		for (const auto& Squad : Squads)
+		{
+			if (Squad.AliveCount > 0 && Squad.bVisibleToEnemy && !Squad.bIsRouting)
+			{
+				(Squad.FactionId == RightFactionId ? bRightLine : bLeftLine) = true;
+			}
+		}
+	}
 	// 军团锚点和前线成员共同作为反向搜索的目标种子，各通行组再按自身净空筛选。
 	for (const FWSFSquadRuntime& Squad : Squads)
 	{
-		if (Squad.AliveCount <= 0 || !Squad.bVisibleToEnemy)
+		if (Squad.AliveCount <= 0 || !Squad.bVisibleToEnemy
+			|| (Squad.bIsRouting && (Squad.FactionId == RightFactionId ? bRightLine : bLeftLine)))
 		{
 			continue;
 		}
@@ -520,7 +534,11 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 		else if (Squad.bIsRouting && CurrentPhase == EWSFBattlePhase::CombatActive)
 		{
 			// 溃逃与重整使用不同阈值。士气回升后还要检查剩余人数，避免在临界值附近反复切换。
-			Squad.CurrentMorale = FMath::Min(Squad.MaxMorale, Squad.CurrentMorale + 1.2f * FixedDt);
+			// 自行重整只能恢复幸存编制所能支撑的士气。否则少量残兵到达己方边缘后，
+			// 靠等待就能反复恢复到满编战力阈值，牵引整支敌军来回折返。
+			// 只限制自然恢复，不扣除已有士气，也不封锁外部鼓舞和增援。
+			const float RallyLimit = Squad.MaxMorale * FMath::Min(1.f, float(LiveMembers) / FMath::Max(1, Squad.InitialCount));
+			Squad.CurrentMorale = FMath::Max(Squad.CurrentMorale, FMath::Min(RallyLimit, Squad.CurrentMorale + 1.2f * FixedDt));
 			if (Squad.CurrentMorale >= (RoutingThreshold + 22.0f) && LiveMembers >= FMath::Max(3, Squad.InitialCount / 5))
 			{
 				Squad.bIsRouting = false;
@@ -628,7 +646,7 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 				continue;
 			}
 			const bool bWasRouting = BestEnemySquadIdx != INDEX_NONE && Squads[BestEnemySquadIdx].bIsRouting;
-			if (bFront && BestEnemySquadIdx != INDEX_NONE && bWasRouting != Other.bIsRouting
+			if (CurrentPhase == EWSFBattlePhase::CombatActive && BestEnemySquadIdx != INDEX_NONE && bWasRouting != Other.bIsRouting
 				? bWasRouting : DistSq < BestDistSq)
 			{
 				BestDistSq = DistSq;
@@ -862,6 +880,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 	const bool bDeployment = CurrentPhase == EWSFBattlePhase::PreBattleDeployment;
 
 	TArray<FVector2f, TInlineAllocator<64>> SquadCosSin;
+	TArray<FVector2f, TInlineAllocator<64>> SlotCenters;
 	if (!bDeployment)
 	{
 		// 1. 交战时计算武将被围的减速。
@@ -883,12 +902,32 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 
 		// 每个军团只计算一次朝向的正弦与余弦，同阵型成员复用旋转参数。
 		SquadCosSin.SetNumUninitialized(Squads.Num());
+		SlotCenters.SetNumZeroed(Squads.Num());
 		for (int32 SqIdx = 0; SqIdx < Squads.Num(); ++SqIdx)
 		{
 			float SinVal = 0.0f;
 			float CosVal = 1.0f;
 			WSFFloatMath::SinCosRad(Squads[SqIdx].FacingRad, SinVal, CosVal);
 			SquadCosSin[SqIdx] = FVector2f(CosVal, SinVal);
+			// 独立军团的锚点跟随幸存者重心，阵型也必须使用同一原点。只剩后排时，
+			// 旧槽位均值可能超过整个前导距离，令全军越推进越后退。保持成员间距和次序，
+			// 每个减员军团只计算一次平移量。战术编组另有领袖和战斗锚点。
+			const auto& Squad = Squads[SqIdx];
+			if (Squad.TacticalGroup == INDEX_NONE && !Squad.bIsRouting && !Squad.LocalSlotOffsets.IsEmpty()
+				&& Squad.AliveCount > 0 && Squad.AliveCount < Squad.MemberUnitIndices.Num())
+			{
+				FVector2f Sum = FVector2f::ZeroVector;
+				int32 Count = 0;
+				for (const int32 Member : Squad.MemberUnitIndices)
+				{
+					if (Units.bAlive[Member])
+					{
+						Sum += Squad.LocalSlotOffsets[FMath::Clamp(Units.SlotIndexInSquad[Member], 0, Squad.LocalSlotOffsets.Num() - 1)];
+						++Count;
+					}
+				}
+				if (Count) { SlotCenters[SqIdx] = Sum / float(Count); }
+			}
 		}
 	}
 
@@ -1108,7 +1147,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 				const int32 SlotIdx = FMath::Clamp(Units.SlotIndexInSquad[UnitIdx], 0, Squad.LocalSlotOffsets.Num() - 1);
 				const FVector2f CosSin = SquadCosSin[SqIdx];
 				const FVector2f WorldSlotPos = Squad.TargetAnchorPos2D
-					+ WSFBattleSimInternal::RotateVector2D(Squad.LocalSlotOffsets[SlotIdx], CosSin.X, CosSin.Y);
+					+ WSFBattleSimInternal::RotateVector2D(Squad.LocalSlotOffsets[SlotIdx] - SlotCenters[SqIdx], CosSin.X, CosSin.Y);
 
 				const FVector2f ToSlot = WorldSlotPos - CurPos;
 				const float DistToSlotSq = ToSlot.SizeSquared();

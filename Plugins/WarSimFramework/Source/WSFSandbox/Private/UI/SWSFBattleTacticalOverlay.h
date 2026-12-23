@@ -18,6 +18,7 @@
 
 class AWSFBattleSandboxHUD;
 class SHorizontalBox;
+class SScrollBox;
 class SVerticalBox;
 class UWSFBattleScenarioAsset;
 class AWSFBattleCrowdRendererActor;
@@ -99,6 +100,16 @@ private:
 
 	/** 按双方统计士兵去向与溃散军团数。 */
 	FText GetSettlementDetailsText() const;
+
+	/** 每个逻辑步仅检查军团统计。结算时一次性整理双方明细，不在绘制时反复拼接文本。 */
+	void ObserveBattleStep();
+	uint64 ReportSession = 0;
+	bool bRecordedLoss = false;
+	bool bRecordedRout = false;
+	bool bRecordedPursuit = false;
+	FString Milestones;
+	FText LeftReport, RightReport, EventReport;
+	TSharedPtr<SScrollBox> ReportScroll;
 
 	// 调节器显示当前战局实例的规则值。
 	FText GetFireBoostRuleValueText() const;

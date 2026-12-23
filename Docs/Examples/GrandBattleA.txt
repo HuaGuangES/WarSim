@@ -1,0 +1,56 @@
+L-09 A  白昼河谷会战  UE 5.9 Win64 Development  2026-12-24
+基线 c8f89be。两份独立工程串行编译，D3D12 离屏 PIE，打开插件内地图。仅做 A 阶段定向回归。
+种子 109，左右各八个百人军团、一名主将。战报按士兵分别核对 16 个军团，主将不计入 1600。
+开战前从零步重开并暂停。0 为开场推进，1 为先驻守。240 步后记录左军八个军团的阵心 X 均值，再统一下令推进。
+每引擎帧至多提交一个逻辑步。逻辑步包含世界步进与回调，帧间隔采用相邻两次步进前的实时时差。
+游戏线程和 GPU 使用 stat unit 原始毫秒值，存在回读延迟。各段分布不可相加。超时指超过 33.33 ms。
+会战截图另跑一轮，截图读回成本不纳入计时。固定步回放与玩家正常流速、加速战斗的帧负载不同。
+
+【探索记录】
+原始基础行为与指定领队出现反向偏移。换用军团战术表后，指定领队与不指定领队的防守编组都未能接战。
+下列对照均用空白工程、固定布阵第零步、同一军团战术表。依次为首员领队、取消指定领队、独立军团直接服从军令。
+GrandTactics-TP_Blank.log
+会战阵线 | 0 | 240 步左侧平均阵心 X -2700.3 cm
+会战结果 | 0 | 2700 步 正战 90.00 秒 EWSFBattleEndReason::Timeout 胜方 -1 左右幸存 800/800 阵亡 0 被俘 0
+会战阵线 | 1 | 240 步左侧平均阵心 X -2600.0 cm
+会战结果 | 1 | 2700 步 正战 90.00 秒 EWSFBattleEndReason::Timeout 胜方 -1 左右幸存 800/800 阵亡 0 被俘 0
+GrandCenter-TP_Blank.log
+会战阵线 | 0 | 240 步左侧平均阵心 X -2552.4 cm
+会战结果 | 0 | 2700 步 正战 90.00 秒 EWSFBattleEndReason::Timeout 胜方 -1 左右幸存 800/800 阵亡 0 被俘 0
+会战阵线 | 1 | 240 步左侧平均阵心 X -2600.0 cm
+会战结果 | 1 | 2700 步 正战 90.00 秒 EWSFBattleEndReason::Timeout 胜方 -1 左右幸存 800/800 阵亡 0 被俘 0
+GrandMacro-TP_Blank.log
+会战阵线 | 0 | 240 步左侧平均阵心 X -490.1 cm
+会战结果 | 0 | 2700 步 正战 90.00 秒 EWSFBattleEndReason::Timeout 胜方 -1 左右幸存 213/108 阵亡 1279 被俘 0
+会战阵线 | 1 | 240 步左侧平均阵心 X -2600.0 cm
+会战结果 | 1 | 2700 步 正战 90.00 秒 EWSFBattleEndReason::Timeout 胜方 -1 左右幸存 180/105 阵亡 1315 被俘 0
+
+【WarSim  38/38】
+Found 38 automation tests based on 'WarSim.Interactive.GrandBattle+WarSim.M1.PluginPurityAndDeterminismAudit+WarSim.M2.Scenario+WarSim.M3.Examples+WarSim.M2.Sandbox.DirectoryMaps+WarSim.Interactive.ExperimentDirectory+WarSim.Interactive.Skills'
+会战阵线 | 0 | 240 步左侧平均阵心 X -490.1 cm
+会战结果 | 0 | 2700 步 正战 90.00 秒 EWSFBattleEndReason::Timeout 胜方 -1 左右幸存 213/108 阵亡 1279 被俘 0
+会战计时 | 0 | 逻辑步 2700 样本 P95 5.020 P99 6.440 峰值 7.981 ms 超时 0
+会战计时 | 0 | 帧间隔 2699 样本 P95 13.099 P99 15.080 峰值 17.945 ms 超时 0
+会战计时 | 0 | 游戏线程 2699 样本 P95 11.678 P99 13.078 峰值 17.999 ms 超时 0
+会战计时 | 0 | GPU 2699 样本 P95 5.213 P99 5.758 峰值 9.063 ms 超时 0
+会战阵线 | 1 | 240 步左侧平均阵心 X -2600.0 cm
+会战结果 | 1 | 2700 步 正战 90.00 秒 EWSFBattleEndReason::Timeout 胜方 -1 左右幸存 180/105 阵亡 1315 被俘 0
+会战计时 | 1 | 逻辑步 2700 样本 P95 5.066 P99 6.609 峰值 7.771 ms 超时 0
+会战计时 | 1 | 帧间隔 2699 样本 P95 13.207 P99 15.673 峰值 17.179 ms 超时 0
+会战计时 | 1 | 游戏线程 2699 样本 P95 11.835 P99 13.594 峰值 16.177 ms 超时 0
+会战计时 | 1 | GPU 2699 样本 P95 5.147 P99 5.453 峰值 6.863 ms 超时 0
+
+【TP_Blank  35/35】
+Found 35 automation tests based on 'WarSim.Interactive.GrandBattle+WarSim.M1.PluginPurityAndDeterminismAudit+WarSim.M2.Scenario+WarSim.M3.Examples+WarSim.M2.Sandbox.DirectoryMaps+WarSim.Interactive.ExperimentDirectory+WarSim.Interactive.Skills'
+会战阵线 | 0 | 240 步左侧平均阵心 X -490.1 cm
+会战结果 | 0 | 2700 步 正战 90.00 秒 EWSFBattleEndReason::Timeout 胜方 -1 左右幸存 213/108 阵亡 1279 被俘 0
+会战计时 | 0 | 逻辑步 2700 样本 P95 5.041 P99 6.445 峰值 8.134 ms 超时 0
+会战计时 | 0 | 帧间隔 2699 样本 P95 12.735 P99 15.350 峰值 17.617 ms 超时 0
+会战计时 | 0 | 游戏线程 2699 样本 P95 11.461 P99 13.403 峰值 17.404 ms 超时 0
+会战计时 | 0 | GPU 2699 样本 P95 5.080 P99 5.533 峰值 10.199 ms 超时 0
+会战阵线 | 1 | 240 步左侧平均阵心 X -2600.0 cm
+会战结果 | 1 | 2700 步 正战 90.00 秒 EWSFBattleEndReason::Timeout 胜方 -1 左右幸存 180/105 阵亡 1315 被俘 0
+会战计时 | 1 | 逻辑步 2700 样本 P95 5.120 P99 6.501 峰值 8.257 ms 超时 0
+会战计时 | 1 | 帧间隔 2699 样本 P95 13.151 P99 15.895 峰值 18.054 ms 超时 0
+会战计时 | 1 | 游戏线程 2699 样本 P95 11.577 P99 13.683 峰值 16.214 ms 超时 0
+会战计时 | 1 | GPU 2699 样本 P95 5.236 P99 5.701 峰值 6.271 ms 超时 0

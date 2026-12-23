@@ -310,15 +310,35 @@ void FWSFBattleSimulation::EvaluateTactics(int32 Index, const FTacticalSquad& Me
 				Intent.Move = bAdvanceLine ? EWSFBehaviorMove::Default : EWSFBehaviorMove::Hold;
 			}
 		}
-		if (bMove && !Member.Tactic.Facts.Avoiding && Sight.Action == EWSFSquadAction::Regroup && !Intent.bPreferThreat && Intent.Move != EWSFBehaviorMove::Withdraw)
+		const auto& Facts = Member.Tactic.Facts;
+		const bool bFollow = Group.Leader != INDEX_NONE && Units.bAlive[Group.Leader] && Group.Leader != Index;
+		const bool bMayAdvance = bMove && !Facts.Avoiding && !Intent.bPreferThreat && Intent.Move != EWSFBehaviorMove::Withdraw;
+		// 战术阶段的兜底守位不能盖过正在执行的推进令。前哨刚发现敌人、尚不足以改变全队方向时，
+		// 仍沿原军令行进，不按少数人的目标转向。接战后失去观察则必须先重整，不能借此重置追击距离。
+		const bool bScouting = Sight.Action == EWSFSquadAction::Close && Sight.Observers * 2 < Facts.Alive
+			&& !Sight.Coverage;
+		const bool bExplicit = Squad.FactionId == LeftFactionId ? bLeftCommandIssued : bRightCommandIssued;
+		if (bExplicit && bMayAdvance && !Member.bEngaged && !Facts.Contacts && !Facts.Incoming
+			&& (Sight.Action == EWSFSquadAction::March || Sight.Action == EWSFSquadAction::Watch || bScouting))
+		{
+			Intent.Move = bFollow ? (Capabilities.CanUseAll(EWSFCapability::Follow)
+				? EWSFBehaviorMove::Slot : EWSFBehaviorMove::Hold) : EWSFBehaviorMove::Default;
+			if (Context.bLeaderSelf)
+			{
+				// 宏观目标是全队重心的前导点。纵深队形的领袖可能早就在该点前方，
+				// 直接把它当领袖的个人槽位会让领袖后退、随员追随、重心再后退。
+				// 只借用军令给出的行军方向，阵型仍随领袖的实际位置移动。
+				Agent.LineDirection = (Squad.TargetAnchorPos2D - Squad.AnchorPos2D).GetSafeNormal();
+				Intent.Move = Agent.LineDirection.IsNearlyZero() ? EWSFBehaviorMove::Hold : EWSFBehaviorMove::Approach;
+			}
+		}
+		else if (bMayAdvance && Sight.Action == EWSFSquadAction::Regroup)
 		{
 			// 仅重整移动通道，受到贴身威胁、已获支援任务和执行强制行军者在上层仲裁。
 			Intent.Move = Capabilities.CanUseAll(EWSFCapability::Follow) ? EWSFBehaviorMove::Slot : EWSFBehaviorMove::Hold;
 		}
-		else if (bKnown && !Intent.bPreferThreat && bMove && !Member.Tactic.Facts.Avoiding && Intent.Move != EWSFBehaviorMove::Charge
-			&& Intent.Move != EWSFBehaviorMove::Withdraw)
+		else if (bKnown && bMayAdvance && Intent.Move != EWSFBehaviorMove::Charge)
 		{
-			const bool bFollow = Group.Leader != INDEX_NONE && Units.bAlive[Group.Leader] && Group.Leader != Index;
 			const bool bOut = Sight.Action == EWSFSquadAction::Close || Sight.Action == EWSFSquadAction::Deploy;
 			const bool bStand = Sight.Action == EWSFSquadAction::Engage && Sight.bFireLine && Context.bRanged;
 			if (bStand && Intent.Move != EWSFBehaviorMove::Slot)

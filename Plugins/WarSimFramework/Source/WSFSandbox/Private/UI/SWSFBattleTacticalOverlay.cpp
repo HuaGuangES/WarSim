@@ -51,6 +51,11 @@ void SWSFBattleTacticalOverlay::Construct(const FArguments& InArgs)
 {
 	OwningHUD = InArgs._OwningHUD;
 	SetCanTick(true);
+	if (auto* Sub = GetBattleSubsystem())
+	{
+		// 弱绑定不延长控件寿命。固定步通知覆盖暂停单步和加速时同一渲染帧内的多次变化。
+		Sub->OnBattleStep.AddSP(this, &SWSFBattleTacticalOverlay::ObserveBattleStep);
+	}
 
 	ChildSlot
 	[
@@ -450,6 +455,14 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildSettlementPanel()
 {
 	const FSlateBrush* WhiteBrush = FCoreStyle::Get().GetBrush("WhiteBrush");
 
+	auto MakeColumn = [this](bool bLeft)
+	{
+		return SNew(STextBlock)
+			.Text_Lambda([this, bLeft]() { return bLeft ? LeftReport : RightReport; })
+			.Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+			.ColorAndOpacity(WSFSandboxUIColors::TextParchment)
+			.AutoWrapText(true);
+	};
 	return SNew(SBorder)
 		.Visibility(this, &SWSFBattleTacticalOverlay::GetSettlementVisibility)
 		.BorderImage(WhiteBrush)
@@ -481,6 +494,32 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildSettlementPanel()
 				.Justification(ETextJustify::Center)
 			]
 
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.HAlign(HAlign_Center)
+			[
+				SNew(STextBlock)
+				.Text_Lambda([this]() { return EventReport; })
+				.Font(FCoreStyle::GetDefaultFontStyle("Bold", 11))
+				.ColorAndOpacity(WSFSandboxUIColors::TextGold)
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0, 12)
+			[
+				SNew(SBox)
+				.WidthOverride(670.f)
+				.MaxDesiredHeight(215.f)
+				[
+					SAssignNew(ReportScroll, SScrollBox)
+					+ SScrollBox::Slot()
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot().Padding(6, 0)[ MakeColumn(true) ]
+						+ SHorizontalBox::Slot().Padding(6, 0)[ MakeColumn(false) ]
+					]
+				]
+			]
 			+ SVerticalBox::Slot()
 			.AutoHeight()
 			.HAlign(HAlign_Center)
@@ -1027,7 +1066,7 @@ namespace WSFSandboxOutcome
 		FSide Left;
 		FSide Right;
 
-		explicit FSummary(const FWSFBattleSimulation& Sim)
+		explicit FSummary(const FWSFBattleSimulation& Sim, FString* LeftRows = nullptr, FString* RightRows = nullptr)
 		{
 			// 仿真按军团顺序生成战报。常规刷新只需一次线性扫描，不在 Slate 属性求值时重建哈希表。
 			const auto& Squads = Sim.GetSquads();
@@ -1050,6 +1089,13 @@ namespace WSFSandboxOutcome
 				Side.Killed += Outcome.KilledCount;
 				Side.Captured += Outcome.CapturedCount;
 				Side.RoutedSquads += Outcome.bRouted ? 1 : 0;
+				if (auto* Rows = Squad->FactionId == Sim.GetLeftFactionId() ? LeftRows : RightRows)
+				{
+					const FString Name = Squad->DisplayName.IsEmpty() ? Squad->TroopRowName.ToString() : Squad->DisplayName.ToString();
+					Rows->Appendf(TEXT("\n#%d %s　存%d  亡%d  俘%d  士气%.0f%s"),
+						Outcome.SquadId.GetIndex(), *Name, Outcome.SurvivingCount, Outcome.KilledCount,
+						Outcome.CapturedCount, Squad->CurrentMorale, Outcome.bRouted ? TEXT(" · 溃") : TEXT(""));
+				}
 			}
 		}
 	};
@@ -1374,6 +1420,62 @@ FSlateColor SWSFBattleTacticalOverlay::GetSettlementHeadlineColor() const
 		}
 	}
 	return FSlateColor(WSFSandboxUIColors::TextParchment);
+}
+
+void SWSFBattleTacticalOverlay::ObserveBattleStep()
+{
+	const auto* Sub = GetBattleSubsystem();
+	if (!Sub || !Sub->IsBattleActive()) { return; }
+	const auto& Sim = Sub->GetSimulation();
+	if (ReportSession != Sub->GetSessionRevision())
+	{
+		ReportSession = Sub->GetSessionRevision();
+		bRecordedLoss = bRecordedRout = bRecordedPursuit = false;
+		Milestones.Reset();
+		LeftReport = RightReport = EventReport = FText::GetEmpty();
+	}
+	const auto Phase = Sim.GetPhase();
+	if (Phase == EWSFBattlePhase::PreBattleDeployment) { return; }
+
+	// 撤离同样会减少在场人数，故只记录“减员”，人数去向以最终战报为准。
+	auto Record = [&](const TCHAR* Event)
+	{
+		if (!Milestones.IsEmpty()) { Milestones += TEXT("　·　"); }
+		Milestones.Appendf(TEXT("%.1f 秒 %s"), Sim.GetElapsedCombatSeconds(), Event);
+	};
+	if (!bRecordedLoss || !bRecordedRout)
+	{
+		bool bLoss = false, bRout = false;
+		for (const auto& Squad : Sim.GetSquads())
+		{
+			bLoss |= Squad.AliveCount < Squad.InitialCount;
+			bRout |= Squad.bIsRouting;
+		}
+		if (bLoss && !bRecordedLoss) { Record(TEXT("首次减员")); bRecordedLoss = true; }
+		if (bRout && !bRecordedRout) { Record(TEXT("首团溃退")); bRecordedRout = true; }
+	}
+	if (Phase == EWSFBattlePhase::Pursuit && !bRecordedPursuit)
+	{
+		Record(TEXT("开始追击"));
+		bRecordedPursuit = true;
+	}
+	if (Phase != EWSFBattlePhase::Settlement) { return; }
+	FString Left, Right;
+	const WSFSandboxOutcome::FSummary Summary(Sim, &Left, &Right);
+	LeftReport = FText::FromString(FString::Printf(TEXT("我军　损失 %d 人"), Summary.Left.Killed + Summary.Left.Captured) + Left);
+	RightReport = FText::FromString(FString::Printf(TEXT("敌军　损失 %d 人"), Summary.Right.Killed + Summary.Right.Captured) + Right);
+	const TCHAR* Reason = TEXT("战斗结束");
+	switch (Sim.GetSettlementResult().EndReason)
+	{
+	case EWSFBattleEndReason::Rout: Reason = TEXT("溃败"); break;
+	case EWSFBattleEndReason::Elimination: Reason = TEXT("全灭"); break;
+	case EWSFBattleEndReason::PursuitEnded: Reason = TEXT("追击结束"); break;
+	case EWSFBattleEndReason::Timeout: Reason = TEXT("时限已至"); break;
+	case EWSFBattleEndReason::MutualDefeat: Reason = TEXT("双方失去战力"); break;
+	default: break;
+	}
+	EventReport = FText::FromString(Milestones.IsEmpty() ? FString(Reason) : Milestones + TEXT("　·　") + Reason);
+	if (ReportScroll) { ReportScroll->ScrollToStart(); }
 }
 
 FText SWSFBattleTacticalOverlay::GetSettlementDetailsText() const
