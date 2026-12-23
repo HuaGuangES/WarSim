@@ -431,7 +431,7 @@ bool FWSFBattleSimulation::TryDeploySquad(FWSFSquadRuntime& Squad, FVector2f Anc
 			++Slot;
 		}
 	}
-	SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
+	SpatialHash.RebuildWithActiveRadii(Units.Pos2D, Units.Radius, Units.bAlive);
 	// 暂停时没有下一逻辑步，提交位置的同时刷新光源和双方视野。
 	RefreshVisibility();
 	bFlowFieldsDirty = true;

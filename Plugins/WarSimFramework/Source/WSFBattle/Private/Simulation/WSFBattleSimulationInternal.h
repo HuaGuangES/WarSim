@@ -141,118 +141,59 @@ namespace WSFBattleSimInternal
 		}
 	}
 
-	/** 为宿主自定义标签提供关键词兼容匹配。 */
-	FORCEINLINE bool CustomTagContainsKeywordFallback(const FGameplayTag& Tag, const TCHAR* Keyword)
+	/** 装配时分别解析移动介质和兵种分类。物理特征与冲锋、架枪等战术授权互相独立。 */
+	enum class ETroopPhysicsTag : uint8 { Neutral, Mounted, Siege, Unmapped };
+
+	inline ETroopPhysicsTag ClassifyTroopPhysics(const FGameplayTag& Tag, bool bMovement)
 	{
-		if (!Tag.IsValid() || Keyword == nullptr)
+		if (!Tag.IsValid())
 		{
-			return false;
+			return ETroopPhysicsTag::Neutral;
 		}
-		return Tag.GetTagName().ToString().Contains(Keyword, ESearchCase::IgnoreCase);
+
+		// 原生层级优先。命中普通兵种后即使后代的叶名与旧别名重合，也不能切换物理类型。
+		if (bMovement)
+		{
+			if (Tag.MatchesTag(WSFTags::MoveType::Cavalry)) { return ETroopPhysicsTag::Mounted; }
+			if (Tag.MatchesTag(WSFTags::MoveType::Siege)) { return ETroopPhysicsTag::Siege; }
+			if (Tag.MatchesTag(WSFTags::MoveType::Infantry) || Tag.MatchesTag(WSFTags::MoveType::Aquatic))
+			{
+				return ETroopPhysicsTag::Neutral;
+			}
+		}
+		else
+		{
+			if (Tag.MatchesTag(WSFTags::Troop::Cavalry)) { return ETroopPhysicsTag::Mounted; }
+			if (Tag.MatchesTag(WSFTags::Troop::Siege)) { return ETroopPhysicsTag::Siege; }
+			if (Tag.MatchesTag(WSFTags::Troop::Infantry) || Tag.MatchesTag(WSFTags::Troop::Spear)
+				|| Tag.MatchesTag(WSFTags::Troop::Ranged))
+			{
+				return ETroopPhysicsTag::Neutral;
+			}
+		}
+
+		// 仅兼容旧表精确叶名。自定义命名空间和行名都不参与判定。
+		const FName Leaf = Tag.GetTagLeafName();
+		if (Leaf == TEXT("Cavalry") || Leaf == TEXT("Mounted"))
+		{
+			return ETroopPhysicsTag::Mounted;
+		}
+		if (!bMovement && (Leaf == TEXT("Siege") || Leaf == TEXT("Catapult") || Leaf == TEXT("Trebuchet")))
+		{
+			return ETroopPhysicsTag::Siege;
+		}
+		return ETroopPhysicsTag::Unmapped;
 	}
 
-	/** 根据兵种能力与标签判断是否采用骑兵规则。 */
-	inline bool IsMountedCavalryArchetype(
-		bool bExplicitMountedFlag,
-		const FGameplayTag& MoveTypeTag,
-		const FGameplayTag& TroopCategoryTag)
-	{
-		if (bExplicitMountedFlag)
-		{
-			return true;
-		}
-
-		if (MoveTypeTag.IsValid())
-		{
-			if (MoveTypeTag.MatchesTag(WSFTags::MoveType::Cavalry))
-			{
-				return true;
-			}
-			const bool bKnownNonCavalryMove = MoveTypeTag.MatchesTag(WSFTags::MoveType::Infantry)
-				|| MoveTypeTag.MatchesTag(WSFTags::MoveType::Aquatic)
-				|| MoveTypeTag.MatchesTag(WSFTags::MoveType::Siege);
-			if (!bKnownNonCavalryMove
-				&& (CustomTagContainsKeywordFallback(MoveTypeTag, TEXT("Cavalry"))
-					|| CustomTagContainsKeywordFallback(MoveTypeTag, TEXT("Mounted"))))
-			{
-				return true;
-			}
-		}
-
-		if (TroopCategoryTag.IsValid())
-		{
-			if (TroopCategoryTag.MatchesTag(WSFTags::Troop::Cavalry))
-			{
-				return true;
-			}
-			const bool bKnownNonCavalryTroop = TroopCategoryTag.MatchesTag(WSFTags::Troop::Infantry)
-				|| TroopCategoryTag.MatchesTag(WSFTags::Troop::Spear)
-				|| TroopCategoryTag.MatchesTag(WSFTags::Troop::Ranged)
-				|| TroopCategoryTag.MatchesTag(WSFTags::Troop::Siege);
-			if (!bKnownNonCavalryTroop
-				&& (CustomTagContainsKeywordFallback(TroopCategoryTag, TEXT("Cavalry"))
-					|| CustomTagContainsKeywordFallback(TroopCategoryTag, TEXT("Mounted"))))
-			{
-				return true;
-			}
-		}
-
-		return false;
-	}
-
-	/** 读取军团的骑兵能力，兼容仅声明标签的旧数据。 */
+	/** 首次入场与增援均已写入完整物理特征，阴性结果同样有效，逐兵移动和推挤不得再次解析标签。 */
 	FORCEINLINE bool IsCavalrySquad(const FWSFSquadRuntime& Squad)
 	{
-		return Squad.bIsMountedCavalry
-			|| IsMountedCavalryArchetype(Squad.bIsMountedCavalry, Squad.MovementTypeTag, Squad.TroopCategoryTag);
+		return Squad.bIsMountedCavalry;
 	}
 
-	/** 结合显式能力与兵种标签识别重型攻城单位。 */
-	inline bool IsHeavySiegeArchetype(
-		bool bExplicitSiegeFlag,
-		const FGameplayTag& MoveTypeTag,
-		const FGameplayTag& TroopCategoryTag)
-	{
-		if (bExplicitSiegeFlag)
-		{
-			return true;
-		}
-
-		if (TroopCategoryTag.IsValid())
-		{
-			if (TroopCategoryTag.MatchesTag(WSFTags::Troop::Siege))
-			{
-				return true;
-			}
-			const bool bKnownNonSiegeTroop = TroopCategoryTag.MatchesTag(WSFTags::Troop::Infantry)
-				|| TroopCategoryTag.MatchesTag(WSFTags::Troop::Spear)
-				|| TroopCategoryTag.MatchesTag(WSFTags::Troop::Cavalry)
-				|| TroopCategoryTag.MatchesTag(WSFTags::Troop::Ranged);
-			if (!bKnownNonSiegeTroop
-				&& (CustomTagContainsKeywordFallback(TroopCategoryTag, TEXT("Siege"))
-					|| CustomTagContainsKeywordFallback(TroopCategoryTag, TEXT("Catapult"))
-					|| CustomTagContainsKeywordFallback(TroopCategoryTag, TEXT("Trebuchet"))))
-			{
-				return true;
-			}
-		}
-
-		if (MoveTypeTag.IsValid())
-		{
-			if (MoveTypeTag.MatchesTag(WSFTags::MoveType::Siege))
-			{
-				return true;
-			}
-		}
-
-		return false;
-	}
-
-	/** 读取军团的重型攻城能力。 */
 	FORCEINLINE bool IsSiegeSquad(const FWSFSquadRuntime& Squad)
 	{
-		return Squad.bIsHeavySiege
-			|| IsHeavySiegeArchetype(Squad.bIsHeavySiege, Squad.MovementTypeTag, Squad.TroopCategoryTag);
+		return Squad.bIsHeavySiege;
 	}
 
 	/**
@@ -309,44 +250,45 @@ namespace WSFBattleSimInternal
 			return EWSFHeroAttributeSemantic::Intellect;
 		}
 
-		// 未命中原生层级时再兼容宿主自定义的属性命名。
-		if (CustomTagContainsKeywordFallback(AttrTag, TEXT("Health"))
-			|| CustomTagContainsKeywordFallback(AttrTag, TEXT("HP")))
+		// 旧表可使用任意命名空间。攻速、生命恢复等扩展属性保留在账本，不覆盖移动速度、最大生命。
+		const FName Leaf = AttrTag.GetTagLeafName();
+		if (Leaf == TEXT("MaxHealth") || Leaf == TEXT("Health") || Leaf == TEXT("MaxHP")
+			|| Leaf == TEXT("HP"))
 		{
 			return EWSFHeroAttributeSemantic::MaxHealth;
 		}
-		if (CustomTagContainsKeywordFallback(AttrTag, TEXT("AttackDamage")))
+		if (Leaf == TEXT("AttackDamage"))
 		{
 			return EWSFHeroAttributeSemantic::AttackDamage;
 		}
-		if (CustomTagContainsKeywordFallback(AttrTag, TEXT("Armor"))
-			|| CustomTagContainsKeywordFallback(AttrTag, TEXT("Defense")))
+		if (Leaf == TEXT("Armor")
+			|| Leaf == TEXT("Defense"))
 		{
 			return EWSFHeroAttributeSemantic::Armor;
 		}
-		if (CustomTagContainsKeywordFallback(AttrTag, TEXT("MoveSpeed"))
-			|| CustomTagContainsKeywordFallback(AttrTag, TEXT("Speed")))
+		if (Leaf == TEXT("MoveSpeed")
+			|| Leaf == TEXT("Speed"))
 		{
 			return EWSFHeroAttributeSemantic::MoveSpeed;
 		}
-		if (CustomTagContainsKeywordFallback(AttrTag, TEXT("AttackRange")))
+		if (Leaf == TEXT("AttackRange"))
 		{
 			return EWSFHeroAttributeSemantic::AttackRange;
 		}
-		if (CustomTagContainsKeywordFallback(AttrTag, TEXT("Martial"))
-			|| CustomTagContainsKeywordFallback(AttrTag, TEXT("Might"))
-			|| CustomTagContainsKeywordFallback(AttrTag, TEXT("Strength"))
-			|| CustomTagContainsKeywordFallback(AttrTag, TEXT("Valor")))
+		if (Leaf == TEXT("Martial")
+			|| Leaf == TEXT("Might")
+			|| Leaf == TEXT("Strength")
+			|| Leaf == TEXT("Valor"))
 		{
 			return EWSFHeroAttributeSemantic::Martial;
 		}
-		if (CustomTagContainsKeywordFallback(AttrTag, TEXT("Command"))
-			|| CustomTagContainsKeywordFallback(AttrTag, TEXT("Leadership")))
+		if (Leaf == TEXT("Command")
+			|| Leaf == TEXT("Leadership"))
 		{
 			return EWSFHeroAttributeSemantic::Command;
 		}
-		if (CustomTagContainsKeywordFallback(AttrTag, TEXT("Intellect"))
-			|| CustomTagContainsKeywordFallback(AttrTag, TEXT("Strategy")))
+		if (Leaf == TEXT("Intellect")
+			|| Leaf == TEXT("Strategy"))
 		{
 			return EWSFHeroAttributeSemantic::Intellect;
 		}
@@ -369,9 +311,10 @@ namespace WSFBattleSimInternal
 		{
 			return false;
 		}
-		return CustomTagContainsKeywordFallback(CategoryTag, TEXT("Stratagem"))
-			|| CustomTagContainsKeywordFallback(CategoryTag, TEXT("Advisor"))
-			|| CustomTagContainsKeywordFallback(CategoryTag, TEXT("PreBattle"));
+		const FName Leaf = CategoryTag.GetTagLeafName();
+		return Leaf == TEXT("AdvisorStratagem") || Leaf == TEXT("Stratagem")
+			|| Leaf == TEXT("Advisor")
+			|| Leaf == TEXT("PreBattle");
 	}
 
 	/** 判断技能是否属于战中武将主动技类别。 */
@@ -389,8 +332,9 @@ namespace WSFBattleSimInternal
 		{
 			return false;
 		}
-		return CustomTagContainsKeywordFallback(CategoryTag, TEXT("HeroActive"))
-			|| CustomTagContainsKeywordFallback(CategoryTag, TEXT("Combat"));
+		const FName Leaf = CategoryTag.GetTagLeafName();
+		return Leaf == TEXT("HeroActive")
+			|| Leaf == TEXT("Combat");
 	}
 
 	/** 识别触发结冰语义的元素标签。 */
@@ -413,9 +357,10 @@ namespace WSFBattleSimInternal
 		{
 			return false;
 		}
-		return CustomTagContainsKeywordFallback(Tag, TEXT("Ice"))
-			|| CustomTagContainsKeywordFallback(Tag, TEXT("Freeze"))
-			|| CustomTagContainsKeywordFallback(Tag, TEXT("Frost"));
+		const FName Leaf = Tag.GetTagLeafName();
+		return Leaf == TEXT("FreezeIce") || Leaf == TEXT("Ice")
+			|| Leaf == TEXT("Freeze")
+			|| Leaf == TEXT("Frost");
 	}
 
 	/** 识别可以提供照明的语义标签。 */
@@ -425,10 +370,11 @@ namespace WSFBattleSimInternal
 		{
 			return false;
 		}
-		return Tag.MatchesTag(WSFTags::Element::Fire)
-			|| CustomTagContainsKeywordFallback(Tag, TEXT("Light"))
-			|| CustomTagContainsKeywordFallback(Tag, TEXT("Torch"))
-			|| CustomTagContainsKeywordFallback(Tag, TEXT("Brazier"));
+		if (Tag.MatchesTag(WSFTags::Element::Fire)) { return true; }
+		const FName Leaf = Tag.GetTagLeafName();
+		return Leaf == TEXT("Light")
+			|| Leaf == TEXT("Torch")
+			|| Leaf == TEXT("Brazier");
 	}
 
 	/** 识别与水坝相关的环境标签。 */
@@ -439,6 +385,6 @@ namespace WSFBattleSimInternal
 			return false;
 		}
 		return Tag.MatchesTag(WSFTags::Element::WaterFlood)
-			|| CustomTagContainsKeywordFallback(Tag, TEXT("Dam"));
+			|| Tag.GetTagLeafName() == TEXT("Dam");
 	}
 }

@@ -26,7 +26,6 @@ void UWSFBattleWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	bManualSlowMo = false;
 	SyncAccumulatorTimeScale();
 	bHasActiveSession = false;
-	bBroadcastedFinish = false;
 }
 
 void UWSFBattleWorldSubsystem::Deinitialize()
@@ -36,6 +35,7 @@ void UWSFBattleWorldSubsystem::Deinitialize()
 	OnBattleStep.Clear();
 	OnBattlePhaseChanged.Clear();
 	OnBattleFinished.Clear();
+	PendingSettlement.Reset();
 	EndBattleSession();
 	FallbackRuleConfig = nullptr;
 
@@ -108,7 +108,6 @@ bool UWSFBattleWorldSubsystem::StartNewBattleSession(
 
 	++SessionRevision;
 	bHasActiveSession = true;
-	bBroadcastedFinish = false;
 	bHoldCurrentSnapshot = false;
 
 	SyncAccumulatorTimeScale();
@@ -118,7 +117,7 @@ bool UWSFBattleWorldSubsystem::StartNewBattleSession(
 
 bool UWSFBattleWorldSubsystem::CanReplaceSession() const
 {
-	return !bPreparingDeployment && !Simulation.bInFixedTick && !Simulation.bDispatchingSkill;
+	return !bPreparingDeployment && !Simulation.bInFixedTick && !Simulation.bDispatchingSkill && !PendingSettlement.IsSet();
 }
 
 void UWSFBattleWorldSubsystem::EndBattleSession()
@@ -152,7 +151,6 @@ void UWSFBattleWorldSubsystem::FlushPendingEnd()
 
 	++SessionRevision;
 	bHasActiveSession = false;
-	bBroadcastedFinish = false;
 	bHoldCurrentSnapshot = false;
 	bIsAimingSlowMo = false;
 	bManualSlowMo = false;
@@ -275,6 +273,12 @@ bool UWSFBattleWorldSubsystem::AdvanceOneStep()
 	const EWSFBattlePhase After = Simulation.GetPhase();
 	if (After != Before)
 	{
+		// 固定步内主动请求的退出已在上方处理。仅自然进入结算的那一步冻结战报，
+		// 两个末步通知都在原会话内完成，监听者可以请求结束但不能抢先切换会话。
+		if (After == EWSFBattlePhase::Settlement)
+		{
+			PendingSettlement.Emplace(Simulation.GetSettlementResult());
+		}
 		OnBattlePhaseChanged.Broadcast(After);
 	}
 	if (Revision == SessionRevision)
@@ -344,12 +348,14 @@ void UWSFBattleWorldSubsystem::Tick(float DeltaTime)
 
 void UWSFBattleWorldSubsystem::BroadcastSettlement()
 {
-	if (Simulation.GetPhase() == EWSFBattlePhase::Settlement && !bBroadcastedFinish)
+	if (PendingSettlement.IsSet())
 	{
-		bBroadcastedFinish = true;
-		// 监听者可以在回调中直接重开，后续监听者仍应看到结算当时的完整战报。
-		const FWSFBattleResult Result = Simulation.GetSettlementResult();
+		// 广播前取走唯一副本并解除换局保护。完成监听者可同步重开，后续监听者仍读原战报。
+		const FWSFBattleResult Result = MoveTemp(PendingSettlement.GetValue());
+		PendingSettlement.Reset();
 		OnBattleFinished.Broadcast(Result);
+		// 若回调已切换战局，会话号检查会丢弃旧局的延迟结束请求。
+		FlushPendingEnd();
 	}
 }
 

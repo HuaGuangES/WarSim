@@ -124,7 +124,13 @@ namespace WSFSkillTests
 				// 入场镜头仍可能在平滑收束。提交前用当前镜头重投影同一世界点。
 				FVector2D Pixel;
 				if (!Test.TestTrue(TEXT("提交前近靶仍可投影"), PC->ProjectWorldLocationToScreen(FVector(300, 0, 0), Pixel))) { return true; }
+				// 窗口帧率与切图后的首帧耗时不固定。等近靶连续四次绘制的投影稳定后再点，
+				// 仍由控制器处理真实鼠标输入，提交后沿用原来的世界坐标误差判定。
+				StableFrames = Pixel.Equals(PreviousPixel, .5) ? StableFrames + 1 : 0;
+				PreviousPixel = Pixel;
+				if (++AimWait > 180) { Test.AddError(TEXT("近靶屏幕投影持续移动")); return true; }
 				PC->SetMouseLocation(FMath::RoundToInt(Pixel.X), FMath::RoundToInt(Pixel.Y));
+				if (StableFrames < 4) { --Frame; }
 				break;
 			}
 			case 26:
@@ -200,6 +206,8 @@ namespace WSFSkillTests
 		FAutomationTestBase& Test;
 		FDelegateHandle DrawHandle;
 		bool bDrawn = false;
+		FVector2D PreviousPixel = FVector2D::ZeroVector;
+		int32 StableFrames = 0, AimWait = 0;
 		int32 Wait = 0;
 		int32 Frame = 0;
 	};

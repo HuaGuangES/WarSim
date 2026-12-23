@@ -154,6 +154,7 @@ public:
 		const FWSFNavTerrainCostProfile* AfterTerrainCosts = nullptr);
 
 private:
+	friend class FWSFTacticalRouteBatch25D;
 	struct FClearanceCacheKey
 	{
 		int32 GridWidth = 0;
@@ -243,4 +244,23 @@ private:
 		TConstArrayView<FWSFOccupiedDisc2D> OccupiedDiscs,
 		FWSFEscapePlan25D& OutEscapePlan,
 		const FWSFNavTerrainCostProfile* AfterTerrainCosts = nullptr);
+};
+
+/**
+ * 在线批量寻路。后一个目标依赖前一人的接敌占位时，无法预先提交整个请求数组。
+ * 每次 Begin 固定地形、障碍和通行参数，只借用到本批最后一次 Plan。期间调用方不得修改
+ * 这些输入及代价视图。独占工作区，不能被单次查询或其他批次覆盖；不同批次仅复用容量和几何缓存。
+ */
+class WSFSPATIAL_API FWSFTacticalRouteBatch25D
+{
+public:
+	void Begin(const FWSFBattleField25D& InField, const FWSFObstacleField25D& InObstacles, const FWSFTacticalPathParams& InParams);
+	bool Plan(FVector2f Start, FVector2f Goal, FWSFTacticalRoute25D& OutRoute);
+
+private:
+	FWSFTacticalPathfinder25D Solver;
+	const FWSFBattleField25D* Field = nullptr;
+	const FWSFObstacleField25D* Obstacles = nullptr;
+	FWSFTacticalPathParams Params;
+	float Minimum = 0;
 };

@@ -10,7 +10,7 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFBuildExamplesCommandlet)
 
-bool WSFExamples::Save(UObject* Asset)
+bool WSFExamples::Save(UObject* Asset, TArray<FString>* NewFiles)
 {
 	if (!Asset)
 	{
@@ -39,6 +39,7 @@ bool WSFExamples::Save(UObject* Asset)
 		UE_LOG(LogWSFEditor, Error, TEXT("范例包保存失败：%s"), *Filename);
 		return false;
 	}
+	if (NewFiles) { NewFiles->Add(Filename); }
 	UE_LOG(LogWSFEditor, Display, TEXT("已生成 %s"), *Package->GetName());
 	return true;
 }

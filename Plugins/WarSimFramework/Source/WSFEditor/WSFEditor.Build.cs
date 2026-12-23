@@ -17,6 +17,7 @@ public class WSFEditor : ModuleRules
 			"GameplayTags",
 			"AssetRegistry",
 			"Json",
+			"JsonUtilities",
 			"MeshDescription",
 			"StaticMeshDescription",
 			"MaterialEditor",

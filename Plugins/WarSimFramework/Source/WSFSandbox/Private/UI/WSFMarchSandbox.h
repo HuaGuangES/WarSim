@@ -72,6 +72,7 @@ namespace WSFMarchSandbox
 	bool RequestApproach(AWSFBattleScenario& Scene, FWSFSquadId Defender, FString& Feedback);
 
 	struct FReadout;
+	struct FMarchDisplay;
 }
 
 /** 只承担本地输入和镜头。场景重开、行军、门状态和渲染完全交给场景入口。 */
@@ -111,6 +112,7 @@ public:
 	/** 选择只改变本地观察和军令接收者。多选时第一个军团负责展示详情，只有移动命令同时作用于所有选中军团。 */
 	FWSFSquadId GetFocusSquad() const;
 	const TArray<FWSFSquadId>& GetSelection() const { return Selection; }
+	FWSFFactionId GetCommandFaction() const;
 	void GetFriendlySquads(TArray<FWSFSquadId>& Out) const;
 	void SelectSquad(FWSFSquadId Id, bool bToggle);
 
@@ -203,7 +205,25 @@ public:
 	virtual void DrawHUD() override;
 	virtual void NotifyHitBoxClick(FName BoxName) override;
 
+#if WITH_DEV_AUTOMATION_TESTS
+	/** 真实视口按绘制序号采样。计时只包括行军 HUD 的游戏线程工作。 */
+	struct FDrawSample
+	{
+		bool bEnabled = false;
+		uint64 Serial = 0;
+		double Milliseconds = 0;
+		int32 StatusQueries = 0;
+		int32 Members = 0;
+		int32 Leader = INDEX_NONE;
+		int32 MemberCapacity = 0;
+		int32 BadgeProjections = 0;
+		int32 Badges = 0;
+		bool bHit = false;
+	} DrawSample;
+#endif
+
 private:
+	TSharedPtr<WSFMarchSandbox::FMarchDisplay> Display;
 	void DrawField(const WSFMarchSandbox::FReadout& Readout, bool bFlow);
 	void DrawTactics(const WSFMarchSandbox::FReadout& Readout);
 	void DrawSquadSelection(const WSFMarchSandbox::FReadout& Readout);

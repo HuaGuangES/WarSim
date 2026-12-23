@@ -56,6 +56,10 @@ public:
 	void PlayCharacterSection(FWSFHeroId Id, const FWSFSkillAnimTrackKey& Key);
 	void SyncBuiltinISMFrame(const FWSFBattleSimulation& Simulation, float InterpAlpha, float DeltaSeconds);
 	void ClearAllISMs();
+#if WITH_DEV_AUTOMATION_TESTS
+	double GetLastSyncMs() const { return LastSyncMs; }
+	int32 GetLastVisibilityQueries() const { return LastVisibilityQueries; }
+#endif
 
 public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|CrowdRenderer")
@@ -179,6 +183,18 @@ private:
 	};
 
 	TArray<FSquadStyle> SquadStyles;
+
+	/** 可见性使用逻辑位置，和渲染插值无关。同一逻辑快照内分别缓存成员与军旗，
+	 *  不能因为前排露出就显示尚在迷雾内的阵心。0 未计算，1 隐藏，2 可见。 */
+	TArray<uint8> UnitVisibility;
+	TArray<uint8> BannerVisibility;
+	uint64 LastVisibilityRevision = 0;
+	float LastDayRadius = 0;
+	bool VisibleInFrame(const FWSFBattleSimulation& Simulation, TArray<uint8>& Cache, int32 Index, FVector2f Position);
+#if WITH_DEV_AUTOMATION_TESTS
+	double LastSyncMs = 0;
+	int32 LastVisibilityQueries = 0;
+#endif
 
 	/** 各实例批次串行追加时共用的尾部缓冲，保留历史容量。 */
 	TArray<FTransform> ScratchAppended;

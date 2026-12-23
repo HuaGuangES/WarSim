@@ -70,62 +70,152 @@ namespace WSFMarchSandbox
 		return MakeArrayView(Choices);
 	}
 
+	/** 持久化的部分只有值。场景、队伍、行为配置和地表的引用均由读数对象在本帧重新取得。 */
+	struct FTacticalSnapshot
+	{
+		using FMembers = TArray<FWSFTacticalStatus, TInlineAllocator<8>>;
+		FMembers Members;
+		int32 Leader = INDEX_NONE;
+		int32 Observer = INDEX_NONE;
+		int32 Close = 0;
+		float Distance = 0;
+		bool bStaggered = false;
+
+		uint64 Session = MAX_uint64;
+		int64 Tick = INDEX_NONE;
+		EWSFBattlePhase Phase = {};
+		int32 Revision = INDEX_NONE;
+		FWSFSquadId Id;
+		int32 Requested = INDEX_NONE;
+		int32 Alive = 0;
+		int32 Slots = 0;
+		bool bExpanded = false;
+		bool bRecovery = false;
+	};
+
 	/**
-	 * 从主军团收集在场成员与其本次命中规则。成员号始终使用编制下标，不能把伤亡后紧凑的显示序号传给战局。
-	 * 主面板优先观察普通士兵，便于换帅时对照跟随、独立行动及索敌。全队只有领袖时仍能观察本人。
+	 * 观察编号始终是编制下标。普通操作读取独立完整快照，只有 HUD 提供跨渲染帧的存储。
+	 * 折叠时保留领袖与观察成员。战中多军团需要的归槽统计仍覆盖全队，每个逻辑步只计算一次。
 	 */
 	struct FTacticalView
 	{
+	private:
+		FTacticalSnapshot Local;
+
+	public:
 		const FWSFSquadRuntime* Squad = nullptr;
 		FWSFTacticStatus Tactic;
 		const UWSFBehaviorProfile* Profile = nullptr;
-		TArray<FWSFTacticalStatus, TInlineAllocator<8>> Members;
-		int32 Leader = INDEX_NONE;
-		int32 Observer = INDEX_NONE;
+		const FTacticalSnapshot& Sample;
+		const FTacticalSnapshot::FMembers& Members;
+		const int32& Leader;
+		const int32& Observer;
+#if WITH_DEV_AUTOMATION_TESTS
+		int32 StatusQueries = 0;
+		bool bCacheHit = false;
+#endif
+		FTacticalView(const FTacticalView&) = delete;
+		FTacticalView& operator=(const FTacticalView&) = delete;
 
-		explicit FTacticalView(const AWSFBattleScenario& Scene, int32 ObservedMember = INDEX_NONE, FWSFSquadId Selected = {})
+		explicit FTacticalView(const AWSFBattleScenario& Scene, int32 ObservedMember = INDEX_NONE, FWSFSquadId Selected = {},
+			FTacticalSnapshot* Cache = nullptr, bool bExpanded = true, bool bMultiple = false)
+			: Sample(Cache ? *Cache : Local), Members(Sample.Members), Leader(Sample.Leader), Observer(Sample.Observer)
 		{
+			auto& Out = Cache ? *Cache : Local;
 			const auto Id = Selected.IsValid() ? Selected : Scene.GetPrimarySquad();
-			Profile = Scene.GetBehaviorProfile(Id);
-			if (!Profile)
-			{
-				return;
-			}
-			const auto& Sim = Scene.GetBattle()->GetSimulation();
+			const auto& Battle = *Scene.GetBattle();
+			const auto& Sim = Battle.GetSimulation();
 			Squad = Sim.GetSquads().FindByPredicate([Id](const auto& Item) { return Item.SquadId == Id; });
-			if (!Squad)
+			Profile = Scene.GetBehaviorProfile(Id);
+			if (!Squad || !Profile)
 			{
+				Out = {};
 				return;
 			}
 			Scene.GetSquadTactic(Id, Tactic);
+			const int64 Tick = Battle.GetStepAccumulator().CurrentTickIndex;
+			const bool bRecovery = bMultiple && Sim.GetPhase() != EWSFBattlePhase::PreBattleDeployment;
+			// 暂停换帅、增减员、改令等不一定推进逻辑钟。另按会话和场景修订号失效。
+			if (Cache && Out.Session == Battle.GetSessionRevision() && Out.Tick == Tick && Out.Phase == Sim.GetPhase()
+				&& Out.Revision == Scene.Revision && Out.Id == Id && Out.Requested == ObservedMember
+				&& Out.Alive == Squad->AliveCount && Out.Slots == Squad->MemberUnitIndices.Num()
+				&& Out.bExpanded == bExpanded && Out.bRecovery == bRecovery)
+			{
+#if WITH_DEV_AUTOMATION_TESTS
+				bCacheHit = true;
+#endif
+				return;
+			}
+			Out.Session = Battle.GetSessionRevision();
+			Out.Tick = Tick;
+			Out.Phase = Sim.GetPhase();
+			Out.Revision = Scene.Revision;
+			Out.Id = Id;
+			Out.Requested = ObservedMember;
+			Out.Alive = Squad->AliveCount;
+			Out.Slots = Squad->MemberUnitIndices.Num();
+			Out.bExpanded = bExpanded;
+			Out.bRecovery = bRecovery;
+			Out.Leader = Out.Observer = INDEX_NONE;
+			Out.Close = 0;
+			Out.Distance = 0;
+			Out.bStaggered = false;
+			Out.Members.Reset();
+			if (bExpanded)
+			{
+				Out.Members.Reserve(Out.Alive);
+			}
 			const auto& Units = Sim.GetUnits();
-			Members.Reserve(Squad->AliveCount);
 			int32 Requested = INDEX_NONE;
-			for (int32 I = 0; I < Squad->MemberUnitIndices.Num(); ++I)
+			for (int32 I = 0; I < Out.Slots; ++I)
 			{
 				const int32 Unit = Squad->MemberUnitIndices[I];
-				FWSFTacticalStatus Status;
-				if (!Units.bAlive[Unit] || !Scene.GetTacticalStatus(Id, I, Status))
+				if (!Units.bAlive[Unit])
 				{
 					continue;
 				}
-				const int32 At = Members.Add(Status);
+				// 已有首位普通成员后，只查指定成员和可能的领袖。位置只做初筛，重叠时仍以 bLeaderSelf 为准。
+				if (!bExpanded && !bRecovery && I != ObservedMember && Focus() && !Focus()->bLeaderSelf
+					&& (Leader != INDEX_NONE || FVector2D(Units.Pos2D[Unit]) != Focus()->LeaderPosition))
+				{
+					continue;
+				}
+				FWSFTacticalStatus Status;
+#if WITH_DEV_AUTOMATION_TESTS
+				++StatusQueries;
+#endif
+				if (!Sim.GetTacticalStatus(Id, I, Status))
+				{
+					continue;
+				}
+				if (bRecovery)
+				{
+					Out.Close += Status.SlotDistance <= 100.0f;
+					Out.Distance = FMath::Max(Out.Distance, Status.SlotDistance);
+					Out.bStaggered |= Status.bStaggered;
+				}
+				const bool bDefault = Observer == INDEX_NONE || (!Status.bLeaderSelf && Members[Observer].bLeaderSelf);
+				if (!bExpanded && !bDefault && !Status.bLeaderSelf && I != ObservedMember)
+				{
+					continue;
+				}
+				const int32 At = Out.Members.Add(Status);
 				if (I == ObservedMember)
 				{
 					Requested = At;
 				}
 				if (Status.bLeaderSelf)
 				{
-					Leader = At;
+					Out.Leader = At;
 				}
-				if (Observer == INDEX_NONE || (!Status.bLeaderSelf && Members[Observer].bLeaderSelf))
+				if (bDefault)
 				{
-					Observer = At;
+					Out.Observer = At;
 				}
 			}
 			if (Requested != INDEX_NONE)
 			{
-				Observer = Requested;
+				Out.Observer = Requested;
 			}
 		}
 
@@ -176,12 +266,13 @@ namespace WSFMarchSandbox
 		WSFSandboxNavigation::FFlowView Navigation;
 		FTacticalView Tactics;
 
-		explicit FReadout(const AWSFBattleScenario& InScenario, int32 ObservedMember = INDEX_NONE, FWSFSquadId Selected = {})
+		explicit FReadout(const AWSFBattleScenario& InScenario, int32 ObservedMember = INDEX_NONE, FWSFSquadId Selected = {},
+			FTacticalSnapshot* Cache = nullptr, bool bExpanded = true, bool bMultiple = false)
 			: Scenario(InScenario)
 			, Battle(*InScenario.GetBattle())
 			, Field(Battle.GetSimulation().GetBattleField())
 			, Navigation(Battle.GetSimulation(), Selected.IsValid() ? Selected : InScenario.GetPrimarySquad())
-			, Tactics(InScenario, ObservedMember, Selected)
+			, Tactics(InScenario, ObservedMember, Selected, Cache, bExpanded, bMultiple)
 		{
 		}
 

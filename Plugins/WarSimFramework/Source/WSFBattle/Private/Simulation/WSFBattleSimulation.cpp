@@ -159,6 +159,8 @@ void FWSFBattleSimulation::ReleaseSession()
 	ObservationFrame = 0;
 	bDisableScatter = false;
 	Units.Reset(0);
+	UnitCountdowns.Reset();
+	SkillCountdowns.Reset();
 	NavigationGroups.Reset();
 	NavigationGroups.AddDefaulted();
 	PaletteClimbScales.Reset();
@@ -329,6 +331,10 @@ bool FWSFBattleSimulation::InitializeBattle(
 
 	const int32 ExpectedTotalUnits = static_cast<int32>(RequiredCapacity);
 	Units.Reset(ExpectedTotalUnits);
+	UnitCountdowns.Reset(ExpectedTotalUnits);
+	SkillCountdowns.Reset(InContext.ParticipatingHeroes.Num());
+	LeftCommandClock = {};
+	RightCommandClock = {};
 	Squads.Reset(InContext.ParticipatingSquads.Num() + 8);
 	Heroes.Reset(InContext.ParticipatingHeroes.Num() + 4);
 	Projectiles.Reset(512);
@@ -346,6 +352,7 @@ bool FWSFBattleSimulation::InitializeBattle(
 	EnvironmentStepAccumulator = 0.0f;
 	FlowFieldRefreshAccumulator = 0.0f;
 	bFlowFieldsDirty = true;
+	bReviewFlowGoals = false;
 	bUnlimitedCombat = InContext.bUnlimitedCombat;
 	bDisableScatter = InContext.bDisableScatter;
 	TerrainRenderRevision = 1;
@@ -361,7 +368,7 @@ bool FWSFBattleSimulation::InitializeBattle(
 	const int32 HashRows = FMath::Max(1, FMath::CeilToInt(WorldHeight / HashCellSize));
 
 	SpatialHash.Initialize(BattleField.Origin2D, HashCellSize, HashCols, HashRows);
-	SpatialHash.ReserveAgents(FMath::Max(2048, ExpectedTotalUnits + 256));
+	SpatialHash.ReserveAgents(FMath::Max(2048, ExpectedTotalUnits + 256), FMath::Max(2048, ExpectedTotalUnits + 256));
 
 	// 第零组保留给默认调试图。重开时必须清除旧场景的流场与代价。
 	NavigationGroups.Reset();
@@ -473,6 +480,10 @@ bool FWSFBattleSimulation::InitializeBattle(
 
 			switch (WSFBattleSimInternal::ClassifyHeroAttributeTag(AttrTag))
 			{
+			case WSFBattleSimInternal::EWSFHeroAttributeSemantic::Unmapped:
+				UE_LOG(LogWSFBattle, Verbose, TEXT("武将 %s 的扩展属性 %s 已保留在账本，不替换战斗字段"),
+					*HeroInst.HeroRowName.ToString(), *AttrTag.ToString());
+				break;
 			case WSFBattleSimInternal::EWSFHeroAttributeSemantic::MaxHealth:
 				ExplicitHealth = FMath::Max(ExplicitHealth, FMath::Max(0.0f, Val));
 				break;
@@ -522,6 +533,7 @@ bool FWSFBattleSimulation::InitializeBattle(
 			}
 		}
 		HeroRuntime.SkillCooldownRemaining.Init(0.0f, HeroRuntime.Skills.Num());
+		SkillCountdowns.AddDefaulted_GetRef().SetNum(HeroRuntime.Skills.Num());
 		HeroRuntime.SkillUsesCount.Init(0, HeroRuntime.Skills.Num());
 
 		// 根据友军部署位置确定武将的初始锚点。
@@ -592,6 +604,7 @@ bool FWSFBattleSimulation::InitializeBattle(
 
 		const float LevelScale = 1.0f + static_cast<float>((FMath::Max(1, HeroInst.Level) - 1)) * 0.06f;
 		const int32 HeroUnitIdx = Units.AllocateUnit();
+		UnitCountdowns.AddDefaulted();
 		HeroRuntime.UnitSoAIndex = HeroUnitIdx;
 
 		Units.PrevPos2D[HeroUnitIdx] = HeroSpawnPos;
@@ -633,7 +646,7 @@ bool FWSFBattleSimulation::InitializeBattle(
 		Units.bCarriesTorch[HeroUnitIdx] = 0;
 	}
 
-	SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
+	SpatialHash.RebuildWithActiveRadii(Units.Pos2D, Units.Radius, Units.bAlive);
 	// 初始快照可能来自旧存档。保留宿主指定的坐标，用已有空间哈希逐对诊断，包含武将。
 	InitialOverlapCount = 0;
 	for (int32 Index = 0; Index < Units.NumUnits; ++Index)
@@ -758,6 +771,7 @@ bool FWSFBattleSimulation::IsPositionVisibleToFaction(FVector2f Position, FWSFFa
 
 void FWSFBattleSimulation::RefreshVisibility(bool bForce)
 {
+	++VisibilityRevision;
 	const bool bNight = Environment.IsNightBattle();
 	bool bRebuild = bForce || bNight != bLightGridAtNight || CellLight.Num() != BattleField.GetNumCells()
 		|| (bNight && (LightTerrainRevision != TerrainRenderRevision
@@ -817,14 +831,14 @@ void FWSFBattleSimulation::RefreshVisibility(bool bForce)
 				}
 			}
 		}
-		bFlowFieldsDirty |= bWasVisible != Squad.bVisibleToEnemy;
+		bReviewFlowGoals |= bWasVisible != Squad.bVisibleToEnemy;
 	}
 	for (FWSFHeroBattleRuntime& Hero : Heroes)
 	{
 		const FWSFFactionId Observer = Hero.FactionId == LeftFactionId ? RightFactionId : LeftFactionId;
 		const bool bVisible = Units.bAlive[Hero.UnitSoAIndex]
 			&& IsPositionVisibleToFaction(Units.Pos2D[Hero.UnitSoAIndex], Observer);
-		bFlowFieldsDirty |= Hero.bVisibleToEnemy != bVisible;
+		bReviewFlowGoals |= Hero.bVisibleToEnemy != bVisible;
 		Hero.bVisibleToEnemy = bVisible;
 	}
 }
@@ -878,10 +892,40 @@ bool FWSFBattleSimulation::StartCombat()
 	return true;
 }
 
+void FWSFBattleSimulation::FCombatCountdown::Advance(float& Seconds, float Dt)
+{
+	if (Seconds <= 0.0f)
+	{
+		ElapsedSteps = 0;
+		return;
+	}
+
+	// 独立实例兼容变步长。若下一步切回标准频率，从新的剩余量重新起算。
+	if (Dt != 1.0f / 30.0f)
+	{
+		Seconds = FMath::Max(0.0f, Seconds - Dt);
+		ElapsedSteps = 0;
+		return;
+	}
+
+	// 只在持续时间被写入、延长或重新施放时重置。换武器只修改下一次攻击间隔，
+	// 不改变尚未结束的本次冷却。极长的计时分段换算，避免整数帧超出单精度的精确表示范围。
+	if (ElapsedSteps == 0 || Seconds != LastSeconds || ElapsedSteps >= (1 << 23))
+	{
+		StartSeconds = Seconds;
+		ElapsedSteps = 0;
+	}
+	// 使用第一个达到配置时长的整数步。直接除以频率，使 0.2 秒在第 6 步、0.5 秒在第 15 步归零。
+	const float Elapsed = static_cast<float>(++ElapsedSteps) / 30.0f;
+	LastSeconds = FMath::Max(0.0f, StartSeconds - Elapsed);
+	Seconds = LastSeconds;
+}
+
 void FWSFBattleSimulation::StepFixedTick(float FixedDt)
 {
 	// 托管关系贯穿整个会话。即使尚未收到军令或已进入交战，也只能由世界时钟提交逻辑帧。
-	if (!bManagedByWorld)
+	// 大步会在本帧内循环追赶 5 Hz 环境步。拒绝异常输入时不能改写计数、随机流或插值快照。
+	if (!bManagedByWorld && FixedDt <= 60.0f)
 	{
 		AdvanceFixedTick(FixedDt);
 	}
@@ -957,23 +1001,24 @@ void FWSFBattleSimulation::AdvanceFixedTick(float FixedDt)
 		PursuitElapsedSeconds += FixedDt;
 	}
 
-	LeftCommandCooldown = FMath::Max(0.0f, LeftCommandCooldown - FixedDt);
-	RightCommandCooldown = FMath::Max(0.0f, RightCommandCooldown - FixedDt);
+	LeftCommandClock.Advance(LeftCommandCooldown, FixedDt);
+	RightCommandClock.Advance(RightCommandCooldown, FixedDt);
 
-	for (FWSFHeroBattleRuntime& Hero : Heroes)
+	for (int32 I = 0; I < Heroes.Num(); ++I)
 	{
+		auto& Hero = Heroes[I];
 		if (Units.bAlive.IsValidIndex(Hero.UnitSoAIndex) && Units.bAlive[Hero.UnitSoAIndex])
 		{
 			Hero.CurrentMana = FMath::Min(Hero.MaxMana, Hero.CurrentMana + 1.4f * FixedDt);
-			for (float& Cooldown : Hero.SkillCooldownRemaining)
+			for (int32 Slot = 0; Slot < Hero.SkillCooldownRemaining.Num(); ++Slot)
 			{
-				Cooldown = FMath::Max(0.0f, Cooldown - FixedDt);
+				SkillCountdowns[I][Slot].Advance(Hero.SkillCooldownRemaining[Slot], FixedDt);
 			}
 		}
 	}
 
 	// 环境作用与近邻查询使用移动前的位置，索引范围包含单位半径。
-	SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
+	SpatialHash.RebuildWithActiveRadii(Units.Pos2D, Units.Radius, Units.bAlive);
 
 	// 环境以 5 Hz 固定步长推进，保留不足一步的余量，较大的逻辑步可跨过多个环境步。
 	EnvironmentStepAccumulator += FixedDt;
@@ -996,11 +1041,12 @@ void FWSFBattleSimulation::AdvanceFixedTick(float FixedDt)
 
 	// 流场按固定间隔刷新，地形或障碍变化时提前重建。
 	FlowFieldRefreshAccumulator += FixedDt;
-	if (bFlowFieldsDirty || FlowFieldRefreshAccumulator >= WSFBattleSimInternal::FlowFieldRefreshIntervalSeconds)
+	if (AreFlowFieldsDirty() || FlowFieldRefreshAccumulator >= WSFBattleSimInternal::FlowFieldRefreshIntervalSeconds)
 	{
 		RebuildSideFlowFields();
 		FlowFieldRefreshAccumulator = 0.0f;
 		bFlowFieldsDirty = false;
+		bReviewFlowGoals = false;
 	}
 
 	// 到达结果保留一个完整逻辑步供场景读取。下一步恢复自主索敌，避免军团反复被旧目标拉回。
@@ -1029,7 +1075,7 @@ void FWSFBattleSimulation::AdvanceFixedTick(float FixedDt)
 			UpdateTacticalOrders(FixedDt, true);
 		}
 		StepUnitMovementAndSC2Collision(FixedDt);
-		SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
+		SpatialHash.RebuildWithActiveRadii(Units.Pos2D, Units.Radius, Units.bAlive);
 	}
 
 	// 先按移动后的坐标索敌，战斗结算后立即剔除死亡持炬者，使表现和下一帧 AI 看到相同的光照。
@@ -1252,7 +1298,7 @@ bool FWSFBattleSimulation::IssueMacroCommand(FWSFFactionId FactionId, EWSFMacroC
 
 	// 只有正式交战阶段读写军令冷却。忽略冷却的请求也不会重置原有计时。
 	float& CooldownRef = bIsLeft ? LeftCommandCooldown : RightCommandCooldown;
-	if (!bIgnoreCooldown && CurrentPhase == EWSFBattlePhase::CombatActive && CooldownRef > KINDA_SMALL_NUMBER)
+	if (!bIgnoreCooldown && CurrentPhase == EWSFBattlePhase::CombatActive && CooldownRef > 0.0f)
 	{
 		return false;
 	}
@@ -1403,14 +1449,21 @@ FWSFSquadId FWSFBattleSimulation::SpawnPreparedSquad(const FWSFSquadSpawnSnapsho
 	Candidate.Formation = Snapshot.InitialFormation;
 	Candidate.TrajectoryType = TroopRow.TrajectoryType;
 	Candidate.ProjectileSpeed = TroopRow.ProjectileSpeed;
-	Candidate.bIsMountedCavalry = WSFBattleSimInternal::IsMountedCavalryArchetype(
-		TroopRow.bIsMountedCavalry,
-		TroopRow.MovementTypeTag,
-		TroopRow.TroopCategoryTag);
-	Candidate.bIsHeavySiege = WSFBattleSimInternal::IsHeavySiegeArchetype(
-		TroopRow.bIsHeavySiege,
-		TroopRow.MovementTypeTag,
-		TroopRow.TroopCategoryTag);
+	// 同时保留移动介质和兵种标签，供代价查询与克制匹配。通行组和成员不再自行猜测物理类型。
+	using EPhysics = WSFBattleSimInternal::ETroopPhysicsTag;
+	const auto MovePhysics = WSFBattleSimInternal::ClassifyTroopPhysics(TroopRow.MovementTypeTag, true);
+	const auto CategoryPhysics = WSFBattleSimInternal::ClassifyTroopPhysics(TroopRow.TroopCategoryTag, false);
+	Candidate.bIsMountedCavalry = TroopRow.bIsMountedCavalry
+		|| MovePhysics == EPhysics::Mounted || CategoryPhysics == EPhysics::Mounted;
+	Candidate.bIsHeavySiege = TroopRow.bIsHeavySiege
+		|| MovePhysics == EPhysics::Siege || CategoryPhysics == EPhysics::Siege;
+	if (MovePhysics == EPhysics::Unmapped || CategoryPhysics == EPhysics::Unmapped)
+	{
+		// 自定义标签允许只表达地表代价或克制关系。用详细日志排查旧项目，避免正常局反复告警。
+		UE_LOG(LogWSFBattle, Verbose, TEXT("兵种 %s 含未映射的物理标签，移动 %s，类别 %s。最终骑乘 %d，重型攻城 %d，特殊类型请显式配表"),
+			*Candidate.TroopRowName.ToString(), *TroopRow.MovementTypeTag.ToString(), *TroopRow.TroopCategoryTag.ToString(),
+			Candidate.bIsMountedCavalry, Candidate.bIsHeavySiege);
+	}
 	Candidate.AnchorPos2D = Snapshot.DeployOffset2D;
 	Candidate.TargetAnchorPos2D = Snapshot.DeployOffset2D;
 	Candidate.FacingRad = FMath::DegreesToRadians(Snapshot.InitialFacingYaw);
@@ -1557,8 +1610,8 @@ FWSFSquadId FWSFBattleSimulation::SpawnPreparedSquad(const FWSFSquadSpawnSnapsho
 
 	if (!bInitial && SpatialHash.IsInitialized())
 	{
-		SpatialHash.ReserveAgents(Units.NumUnits + 128);
-		SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
+		SpatialHash.ReserveAgents(Units.NumUnits + 128, Units.NumUnits + 128);
+		SpatialHash.RebuildWithActiveRadii(Units.Pos2D, Units.Radius, Units.bAlive);
 	}
 	bFlowFieldsDirty = true;
 
@@ -1574,6 +1627,7 @@ void FWSFBattleSimulation::SpawnSoldier(int32 SquadIndex, int32 Slot, FVector2f 
 	auto& Squad = Squads[SquadIndex];
 	const auto& Defaults = Squad.SoldierDefaults;
 	const int32 Unit = Units.AllocateUnit();
+	UnitCountdowns.AddDefaulted();
 	Squad.MemberUnitIndices.Add(Unit);
 	Units.PrevPos2D[Unit] = Position;
 	Units.Pos2D[Unit] = Position;
@@ -1723,8 +1777,8 @@ bool FWSFBattleSimulation::ChangeSquadStrength(FWSFSquadId Id, int32 Delta, FStr
 		{
 			TacticalUnits.SetNum(Units.NumUnits);
 		}
-		SpatialHash.ReserveAgents(Units.NumUnits + 128);
-		SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
+		SpatialHash.ReserveAgents(Units.NumUnits + 128, Units.NumUnits + 128);
+		SpatialHash.RebuildWithActiveRadii(Units.Pos2D, Units.Radius, Units.bAlive);
 	}
 	else
 	{

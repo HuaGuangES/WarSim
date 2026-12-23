@@ -3,6 +3,11 @@
 #include "UI/SWSFBattleTacticalOverlay.h"
 
 #include "BattleField/WSFBattleField25D.h"
+#include "Battle/WSFBattleScenario.h"
+#include "Engine/DataTable.h"
+#include "EngineUtils.h"
+#include "Rendering/WSFBattleCrowdRendererActor.h"
+#include "UI/WSFExperimentReservePoint.h"
 #include "Camera/WSFBattlePlayerController.h"
 #include "Data/WSFTroopTypes.h"
 #include "Elements/WSFElementReactionMatrix.h"
@@ -11,7 +16,6 @@
 #include "Styling/CoreStyle.h"
 #include "Tags/WSFBattleTags.h"
 #include "Tags/WSFEnvironmentTags.h"
-#include "Tags/WSFUnitTags.h"
 #include "UI/WSFBattleSandboxHUD.h"
 #include "UI/WSFBattleSandboxMode.h"
 #include "WSFBattleWorldSubsystem.h"
@@ -94,6 +98,7 @@ void SWSFBattleTacticalOverlay::Tick(const FGeometry& AllottedGeometry, const do
 {
 	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
 	RefreshDynamicSkillButtonsIfNeeded();
+	RefreshReinforcementsIfNeeded();
 }
 
 TSharedRef<SWidget> SWSFBattleTacticalOverlay::MakeStyledActionButton(
@@ -591,7 +596,7 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildRightSandboxDrawer()
 				.BorderBackgroundColor(WSFSandboxUIColors::PanelBgDark)
 				.Padding(FMargin(10.0f, 8.0f))
 				[
-					SNew(SScrollBox)
+					SNew(SScrollBox).Tag(TEXT("WSF.DrawerScroll"))
 
 					+ SScrollBox::Slot().Padding(0, 0, 0, 5)
 					[
@@ -718,21 +723,7 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildRightSandboxDrawer()
 					]
 					+ SScrollBox::Slot().Padding(0.0f, 0.0f, 0.0f, 8.0f)
 					[
-						SNew(SHorizontalBox)
-						+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.5f)
-						[
-							MakeStyledActionButton(
-								FText::FromString(TEXT("+援军长枪")),
-								FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickSandboxSpawnReinforcement, false),
-								FSlateColor(WSFSandboxUIColors::BtnIdleSlate), FVector2D(120.0f, 28.0f), 10)
-						]
-						+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.5f)
-						[
-							MakeStyledActionButton(
-								FText::FromString(TEXT("+援军重骑")),
-								FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickSandboxSpawnReinforcement, true),
-								FSlateColor(WSFSandboxUIColors::BtnIdleSlate), FVector2D(120.0f, 28.0f), 10)
-						]
+						SAssignNew(Reinforcements, SVerticalBox)
 					]
 
 					// 独立调整本局规则。
@@ -1819,86 +1810,113 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxCenterFire()
 	return FReply::Handled();
 }
 
-FReply SWSFBattleTacticalOverlay::OnClickSandboxSpawnReinforcement(bool bHeavyCavalry)
+void SWSFBattleTacticalOverlay::RefreshReinforcementsIfNeeded()
 {
-	UWSFBattleWorldSubsystem* Sub = GetEditableSubsystem();
-	if (!Sub)
+	const auto* Sub = GetEditableSubsystem();
+	if (!Sub || !Reinforcements || ReinforcementSession == Sub->GetSessionRevision()) { return; }
+	ReinforcementSession = Sub->GetSessionRevision();
+	Reinforcements->ClearChildren();
+	const auto* Scene = AWSFBattleScenario::Find(Sub->GetWorld());
+	const auto* Preset = Scene && Scene->IsReady() ? Scene->GetActivePreset() : nullptr;
+	if (!Preset || !Preset->TroopTable) { return; }
+
+	const auto& Sim = Sub->GetSimulation();
+	const auto AddButton = [&](const FWSFSquadSpawnSnapshot& Snapshot)
 	{
-		return FReply::Handled();
+		const auto Name = Snapshot.TroopRowName;
+		const auto* Row = Preset->TroopTable->FindRow<FWSFTroopTableRow>(Name, TEXT("SandboxReserve"), false);
+		const auto Label = Row && !Row->DisplayName.IsEmpty() ? Row->DisplayName.ToString() : Name.ToString();
+		const auto Side = Snapshot.FactionId == Sim.GetRightFactionId() ? TEXT("右") : TEXT("左");
+		auto Button = MakeStyledActionButton(
+			FText::FromString(FString::Printf(TEXT("+ %s侧援军  %s ×%d"), Side, *Label, Snapshot.InitialSoldierCount)),
+			FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickSandboxSpawnReinforcement, Snapshot, ReinforcementSession),
+			FSlateColor(WSFSandboxUIColors::BtnIdleSlate), FVector2D(120.0f, 28.0f), 10);
+		Button->SetTag(FName(*FString::Printf(TEXT("WSF.Reserve.%s"), *Name.ToString())));
+		Button->SetToolTipText(FText::FromString(FString::Printf(TEXT("%s  (%.0f, %.0f)"), *Name.ToString(),
+			Snapshot.DeployOffset2D.X, Snapshot.DeployOffset2D.Y)));
+		Reinforcements->AddSlot().AutoHeight().Padding(1.5f)[Button];
+	};
+
+	TArray<AWSFExperimentReservePoint*> Points;
+	for (TActorIterator<AWSFExperimentReservePoint> It(Sub->GetWorld()); It; ++It) { Points.Add(*It); }
+	if (!Points.IsEmpty())
+	{
+		Points.Sort([](const auto& A, const auto& B) { return A.GetPathName() < B.GetPathName(); });
+		for (const auto* Point : Points) { AddButton(Point->Describe(Sim)); }
+		return;
 	}
 
-	FWSFBattleSimulation& Sim = Sub->GetSimulation();
-	const FWSFBattleField25D& Field = Sim.GetBattleField();
-	const FVector2f FieldMin = Field.IsValidGrid() ? Field.Origin2D : FVector2f(-4000.0f, -2500.0f);
-	const FVector2f FieldSpan = Field.IsValidGrid()
-		? FVector2f(Field.GridWidth * Field.CellSize, Field.GridHeight * Field.CellSize)
-		: FVector2f(8000.0f, 5000.0f);
-
-	FWSFTroopTableRow ArchetypeRow;
-	FWSFSquadSpawnSnapshot SpawnSnapshot;
-	SpawnSnapshot.FactionId = Sim.GetLeftFactionId();
-	SpawnSnapshot.InitialFacingYaw = 0.0f;
-
-	if (bHeavyCavalry)
+	// 旧地图没有单独的增援起点。每个候选兵种沿用主队编制、阵型与朝向，落在主队起点与己方边界之间。
+	// 不搜索空位，不绕过碰撞或边界。场地过窄时由内容作者摆放独立起点。
+	const auto* Primary = Sim.GetSquads().FindByPredicate([Scene](const auto& Squad) { return Squad.SquadId == Scene->GetPrimarySquad(); });
+	if (!Primary) { return; }
+	for (TActorIterator<AWSFSquadSpawner> It(Sub->GetWorld()); It; ++It)
 	{
-		ArchetypeRow.DisplayName = FText::FromString(TEXT("玄甲突骑援军"));
-		ArchetypeRow.TroopCategoryTag = WSFTags::Troop::Cavalry;
-		ArchetypeRow.MovementTypeTag = WSFTags::MoveType::Cavalry;
-		ArchetypeRow.MaxHealth = 175.0f;
-		ArchetypeRow.AttackDamage = 26.0f;
-		ArchetypeRow.Armor = 9.0f;
-		ArchetypeRow.AttackInterval = 1.15f;
-		ArchetypeRow.MoveSpeed = 575.0f;
-		ArchetypeRow.CollisionRadius = 52.0f;
-		ArchetypeRow.UnitMass = 215.0f;
-		ArchetypeRow.BracingMassMultiplier = 1.4f;
-		ArchetypeRow.ChargeBonusMultiplier = 2.15f;
-		ArchetypeRow.AttackRange = 145.0f;
-		ArchetypeRow.DefaultSquadSize = 32;
-		ArchetypeRow.FormationSlotSpacing = 140.0f;
-		ArchetypeRow.BaseMorale = 115.0f;
-		ArchetypeRow.bCarriesTorchAtNight = true;
-
-		SpawnSnapshot.TroopRowName = FName(TEXT("SandboxHeavyCavalry"));
-		SpawnSnapshot.InitialSoldierCount = 32;
-		SpawnSnapshot.DeployOffset2D = FVector2f(FieldMin.X + 750.0f, FieldMin.Y + FieldSpan.Y * 0.28f);
+		if (It->SquadNumber != Primary->SquadId.GetIndex()) { continue; }
+		const auto& Field = Sim.GetBattleField();
+		const auto Start = It->GetActorLocation();
+		const float Edge = Field.Origin2D.X + (It->bRightSide ? Field.GridWidth * Field.CellSize : 0.0f);
+		const FVector2f Position((Edge + float(Start.X)) * 0.5f, float(Start.Y));
+		for (FName Name : Scene->GetTroopNames())
+		{
+			AddButton({FWSFSquadId(), Primary->FactionId, Name, Primary->InitialCount,
+				Position, float(It->GetActorRotation().Yaw), It->Formation});
+		}
+		break;
 	}
-	else
+}
+
+FReply SWSFBattleTacticalOverlay::OnClickSandboxSpawnReinforcement(FWSFSquadSpawnSnapshot Snapshot, uint64 Session)
+{
+	auto* Sub = GetEditableSubsystem();
+	if (!Sub || Sub->GetSessionRevision() != Session) { return FReply::Handled(); }
+	auto* Scene = AWSFBattleScenario::Find(Sub->GetWorld());
+	if (Scene && Scene->IsReady() && Scene->GetActivePreset())
 	{
-		ArchetypeRow.DisplayName = FText::FromString(TEXT("重甲长枪援军"));
-		ArchetypeRow.TroopCategoryTag = WSFTags::Troop::Spear;
-		ArchetypeRow.MovementTypeTag = WSFTags::MoveType::Infantry;
-		ArchetypeRow.MaxHealth = 135.0f;
-		ArchetypeRow.AttackDamage = 18.0f;
-		ArchetypeRow.Armor = 8.0f;
-		ArchetypeRow.AttackInterval = 1.10f;
-		ArchetypeRow.MoveSpeed = 330.0f;
-		ArchetypeRow.CollisionRadius = 40.0f;
-		ArchetypeRow.UnitMass = 95.0f;
-		ArchetypeRow.BracingMassMultiplier = 3.80f;
-		ArchetypeRow.ChargeBonusMultiplier = 1.15f;
-		ArchetypeRow.AttackRange = 155.0f;
-		ArchetypeRow.DefaultSquadSize = 56;
-		ArchetypeRow.FormationSlotSpacing = 104.0f;
-		ArchetypeRow.BaseMorale = 110.0f;
-		ArchetypeRow.bCarriesTorchAtNight = true;
-
-		SpawnSnapshot.TroopRowName = FName(TEXT("SandboxHeavySpear"));
-		SpawnSnapshot.InitialSoldierCount = 56;
-		SpawnSnapshot.DeployOffset2D = FVector2f(FieldMin.X + 750.0f, FieldMin.Y + FieldSpan.Y * 0.72f);
+		DeployReserve(Snapshot, Session, *Scene->GetActivePreset(), Scene->GetCrowd());
 	}
-
-	if (!Sim.SpawnSquad(SpawnSnapshot, ArchetypeRow).IsValid())
-	{
-		Sim.AnnounceBanner(FText::FromString(TEXT("当前阶段或部署位置不允许增援")), 2.2f);
-		return FReply::Handled();
-	}
-	Sim.AnnounceBanner(
-		bHeavyCavalry
-			? FText::FromString(TEXT("铁骑援军抵达侧翼！"))
-			: FText::FromString(TEXT("重甲长枪援军入阵！")),
-		2.2f);
 	return FReply::Handled();
+}
+
+bool SWSFBattleTacticalOverlay::DeployReserve(const FWSFSquadSpawnSnapshot& Snapshot, uint64 Session,
+	const UWSFBattleScenarioAsset& Preset, AWSFBattleCrowdRendererActor* Crowd)
+{
+	auto* Sub = GetEditableSubsystem();
+	if (!Sub || Sub->GetSessionRevision() != Session) { return false; }
+	auto& Sim = Sub->GetSimulation();
+	const FName Name = Snapshot.TroopRowName;
+	const auto* Row = Preset.TroopTable ? Preset.TroopTable->FindRow<FWSFTroopTableRow>(Name, TEXT("SandboxReserve"), false) : nullptr;
+	if (!Row)
+	{
+		Sim.AnnounceBanner(FText::FromString(FString::Printf(TEXT("剧本缺少增援兵种 %s"), *Name.ToString())), 2.2f);
+		return false;
+	}
+	// 同行共享表现批次。只有首次引入新行才加载并绑定表现，避免清空已经显示的同种军团。
+	if (!Sim.GetSquads().ContainsByPredicate([Name](const auto& Squad) { return Squad.TroopRowName == Name; }))
+	{
+		if (!Row->VisualAsset.IsNull())
+		{
+			const auto* Visual = Row->VisualAsset.LoadSynchronous();
+			if (!Crowd || !Visual || !Crowd->BindTroopVisual(Name, *Visual))
+			{
+				Sim.AnnounceBanner(FText::FromString(TEXT("增援兵种表现资源加载失败")), 2.2f);
+				return false;
+			}
+		}
+		else if (!Preset.bAllowFallbackVisuals)
+		{
+			Sim.AnnounceBanner(FText::FromString(TEXT("增援兵种缺少表现资源")), 2.2f);
+			return false;
+		}
+	}
+
+	if (!Sim.SpawnSquad(Snapshot, *Row).IsValid())
+	{
+		Sim.AnnounceBanner(FText::FromString(TEXT("当前阶段、兵种配置或部署位置不允许增援")), 2.2f);
+		return false;
+	}
+	Sim.AnnounceBanner(FText::FromString(Sim.GetSquads().Last().DisplayName.ToString() + TEXT(" 援军抵达")), 2.2f);
+	return true;
 }
 
 // 每个调节器只改对应读数，不代发军令，也不隐式联动其他规则。

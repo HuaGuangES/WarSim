@@ -7,6 +7,7 @@
 #include "Determinism/WSFFloatDeterminism.h"
 #include "Misc/AutomationTest.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include <limits>
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
@@ -116,6 +117,107 @@ namespace WSFCombatDynamicsTests
 
 		float Damage() const { return Sim.GetUnits().MaxHealth[1] - Sim.GetUnits().Health[1]; }
 	};
+
+	/** 以真实出手记录校验间隔，排除首发随机相位和弹丸飞行时间。不改写仿真内部状态。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCombatCountdownTest, "WarSim.M2.Battle.Combat.Countdown", Flags)
+
+	bool FCombatCountdownTest::RunTest(const FString&)
+	{
+		struct FInterval
+		{
+			float Seconds;
+			int32 Steps;
+		};
+		const FInterval Intervals[] = {{0.2f, 6}, {0.5f, 15}, {0.50005f, 16}, {0.85f, 26}, {1.2f, 36}, {1.5f, 45}, {2.f, 60}};
+		for (const auto Path : {EPath::None, EPath::DirectFlat})
+		{
+			const bool bMelee = Path == EPath::None;
+			for (const auto& Interval : Intervals)
+			{
+				FTrial Trial;
+				if (!Trial.Start(*this, Path, {bMelee ? -440.f : 300.f, 0}, bMelee ? 200.f : 1200.f, Interval.Seconds))
+				{
+					return false;
+				}
+				int64 Previous = -1;
+				int32 Released = 0;
+				for (int32 I = 0; I < 3 * Interval.Steps + 12 && Released < 3; ++I)
+				{
+					Trial.Step();
+					const int64 Frame = Trial.Sim.GetCombatTrace().Launch;
+					if (Frame <= Previous) { continue; }
+					if (Previous >= 0 && Frame - Previous != Interval.Steps)
+					{
+						AddError(FString::Printf(TEXT("%s %.5f 秒间隔应为 %d 步，实际在 %lld、%lld 步出手"),
+							bMelee ? TEXT("近战") : TEXT("远射"), Interval.Seconds, Interval.Steps, Previous, Frame));
+						return false;
+					}
+					Previous = Frame;
+					++Released;
+				}
+				if (!TestEqual(TEXT("同一目标实际连续出手三次"), Released, 3)) { return false; }
+			}
+		}
+		AddInfo(TEXT("冷却边界 | 近战与远射 0.2/0.5/0.50005/0.85/1.2/1.5/2 秒 | 6/15/16/26/36/45/60 步"));
+		return true;
+	}
+
+	/** 验证布阵不扣时，跨过多个环境步的独立变步长仍按秒推进，非法时间不得写入当前战局。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCombatTimeBoundaryTest, "WarSim.M2.Battle.Combat.TimeBoundary", Flags)
+
+	bool FCombatTimeBoundaryTest::RunTest(const FString&)
+	{
+		FWSFBattleField25D Field;
+		Field.Initialize(51, 33, 100, FVector2f(-2550, -1650));
+		FWSFBattleInitContext Context;
+		Context.LeftSideFactionId = FWSFFactionId(1);
+		Context.RightSideFactionId = FWSFFactionId(2);
+		Context.ParticipatingSquads.Add({FWSFSquadId(1), Context.LeftSideFactionId, TEXT("A"), 1, {-900, 0}, 0});
+		Context.ParticipatingSquads.Add({FWSFSquadId(2), Context.RightSideFactionId, TEXT("A"), 1, {900, 0}, 180});
+		auto& Hero = Context.ParticipatingHeroes.AddDefaulted_GetRef();
+		Hero.HeroId = FWSFHeroId(1);
+		Hero.FactionId = Context.LeftSideFactionId;
+		Hero.HeroRowName = TEXT("Officer");
+		auto* Skill = NewObject<UWSFSkillDataAsset>();
+		Skill->ManaCost = 0;
+		Skill->CooldownSeconds = 0.5f;
+		Skill->bInfiniteCastRange = true;
+		FWSFHeroTableRow Officer;
+		Officer.InitialSkills.Emplace(Skill);
+		Officer.InitialSkills.Emplace(Skill);
+		FWSFBattleSimulation Sim;
+		FWSFTroopTableRow Troop;
+		if (!TestTrue(TEXT("建立计时对照"), Sim.InitializeBattle(Context, Field, {{TEXT("A"), Troop}},
+			{{Hero.HeroRowName, Officer}}) && Sim.TryCastHeroSkill(Hero.HeroId, 0, FVector2f::ZeroVector))) { return false; }
+		Sim.SetOpponentAIDirector(nullptr);
+		const auto& Slots = Sim.GetHeroes()[0].SkillCooldownRemaining;
+		const auto Initial = Sim.GetUnits().AttackCooldown;
+		for (int32 Step = 0; Step < 20; ++Step) { Sim.StepFixedTick(Dt); }
+		TestTrue(TEXT("布阵不消耗首发相位和技能冷却"), Sim.GetUnits().AttackCooldown == Initial
+			&& Slots.Num() == 2 && Slots[0] == 0.5f && Slots[1] == 0.5f);
+		if (!TestTrue(TEXT("开始交战"), Sim.StartCombat())) { return false; }
+		Sim.GetRuleConfigMutable()->MacroCommandGlobalCooldown = 0.50005f;
+		auto Order = [&]() { return Sim.IssueMacroCommand(Hero.FactionId, EWSFMacroCommandType::HoldAndBrace); };
+		TestTrue(TEXT("首次命令可提交"), Order());
+		for (float Bad : {0.f, -1.f, 8388608.f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
+		{
+			Sim.StepFixedTick(Bad);
+		}
+		TestTrue(TEXT("异常时间不推进战斗或改变初值"), Sim.GetElapsedCombatSeconds() == 0 && Slots[0] == 0.5f
+			&& Sim.GetUnits().AttackCooldown == Initial && Sim.GetFactionCommandCooldown(Hero.FactionId) == 0.50005f);
+		for (int32 Step = 0; Step < 14; ++Step) { Sim.StepFixedTick(Dt); }
+		TestFalse(TEXT("第十四步仍在冷却"), Sim.CanCastHeroSkill(Hero.HeroId, 1));
+		Sim.StepFixedTick(Dt);
+		TestTrue(TEXT("两槽同时到期，非整步军令仍需等待"), Slots[0] == 0 && Slots[1] == 0 && !Order()
+			&& Sim.TryCastHeroSkill(Hero.HeroId, 1, FVector2f::ZeroVector));
+		Sim.StepFixedTick(Dt);
+		TestTrue(TEXT("第十六步接受军令"), Order());
+		Sim.StepFixedTick(0.45f);
+		TestTrue(TEXT("跨环境步仍按实际秒数扣除"), FMath::IsNearlyEqual(Slots[1], 0.5f - Dt - 0.45f, 0.00001f));
+		Sim.StepFixedTick(Dt);
+		TestTrue(TEXT("恢复固定步后按新余量到期"), Slots[0] == 0 && Slots[1] == 0);
+		return true;
+	}
 
 	/** 先在射程外待命，再进、出、再进射程。出射程后允许之前的弹丸继续运动，禁止新出手与旧锁定。 */
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRangeCrossing, "WarSim.M2.Battle.Combat.RangeCrossing", Flags)

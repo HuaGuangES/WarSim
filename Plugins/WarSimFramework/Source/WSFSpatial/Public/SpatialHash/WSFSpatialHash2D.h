@@ -50,6 +50,17 @@ public:
 		float LargeRadiusThreshold = 0.0f);
 
 	/**
+	 * 仅为掩码非零的圆盘入桶，返回的下标仍对应原始数组。三个视图只读取共同前缀，
+	 * 因此空掩码会清空索引。常规层与巨型层的相对访问顺序等同于全量查询后过滤掩码。
+	 * 预留时 MaxAgents 应覆盖原数组长度，ExpectedLargeAgents 应覆盖在场巨型单位峰值。
+	 */
+	void RebuildWithActiveRadii(
+		TConstArrayView<FVector2f> AgentPositions,
+		TConstArrayView<float> AgentRadii,
+		TConstArrayView<uint8> Active,
+		float LargeRadiusThreshold = 0.0f);
+
+	/**
 	 * 圆心距离查询：将圆心距离 Center 不超过 Radius 的所有单位下标追加至 OutNeighbors（不会清空 OutNeighbors 原有内容）。
 	 * 多线程只读安全（无任何内部可变状态修改）。
 	 */
@@ -91,7 +102,8 @@ public:
 			return;
 		}
 
-		const int32 MaxSafeCount = FMath::Min3(IndexedAgentCount, AgentPositions.Num(), AgentRadii.Num());
+		// 在场数量可能远小于最后一个在场对象的原始下标。
+		const int32 MaxSafeCount = FMath::Min3(NextAgentInCell.Num(), AgentPositions.Num(), AgentRadii.Num());
 		if (MaxSafeCount <= 0)
 		{
 			return;
@@ -100,7 +112,7 @@ public:
 		const FVector2f* RESTRICT PosData = AgentPositions.GetData();
 		const float* RESTRICT RadiiData = AgentRadii.GetData();
 
-		// 1. 扫描常规层窄网格包络（按逆序还原为 AgentIdx 升序或保持确定性链表遍历顺序）
+		// 1. 常规层按行扫描，桶内保持原始下标从大到小的头插顺序。
 		const float GridReach = QueryRadius + MaxSmallTierRadius;
 		const int32 MinCellX = WorldToClampedCellX(QueryCenter.X - GridReach);
 		const int32 MaxCellX = WorldToClampedCellX(QueryCenter.X + GridReach);
@@ -158,6 +170,7 @@ public:
 	FORCEINLINE float GetCellSize() const { return CellSize; }
 	FORCEINLINE int32 GetGridWidth() const { return GridWidth; }
 	FORCEINLINE int32 GetGridHeight() const { return GridHeight; }
+	/** 实际入桶的对象数。稀疏掩码下的下标上界由 GetNextAgentInCell().Num() 给出。 */
 	FORCEINLINE int32 GetIndexedAgentCount() const { return IndexedAgentCount; }
 	FORCEINLINE int32 GetLargeTierAgentCount() const { return LargeAgentIndices.Num(); }
 	FORCEINLINE float GetMaxSmallTierRadius() const { return MaxSmallTierRadius; }
@@ -170,6 +183,10 @@ public:
 	void AppendChecksum(FWSFChecksum& Checksum) const;
 
 private:
+	/** 两种体积重建共用分层与入桶规则。Active 为空指针表示全量重建。 */
+	void RebuildDiscIndex(TConstArrayView<FVector2f> Positions, TConstArrayView<float> Radii,
+		const uint8* Active, int32 Count, float LargeRadiusThreshold);
+
 	FORCEINLINE int32 WorldToClampedCellX(float WorldX) const
 	{
 		const int32 RawX = FMath::FloorToInt((WorldX - Origin2D.X) * InvCellSize);
@@ -194,7 +211,7 @@ private:
 	/** 每个扁平网格单元的侵入式链表头下标（空桶为 INDEX_NONE）。 */
 	TArray<int32> CellHeads;
 
-	/** 同一网格桶内的单向后继单位下标（链表尾或归属巨型层的单位为 INDEX_NONE）。 */
+	/** 同一网格桶内的单向后继单位下标（未入桶、链表尾或巨型层均为 INDEX_NONE）。 */
 	TArray<int32> NextAgentInCell;
 
 	/** 半径超过阈值的巨型单位下标紧凑表（与网格链表层严格互斥不相交）。 */

@@ -7,6 +7,34 @@
 #include "UI/WSFMarchReadout.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
+#include "SceneView.h"
+
+namespace WSFMarchSandbox
+{
+	/** 每个 HUD 独享值快照，不保存仿真指针、视口或对象引用。热区、选中高亮和军令线仍按帧更新。 */
+	struct FMarchDisplay
+	{
+		struct FBadge
+		{
+			FWSFSquadId Id;
+			FString Title;
+			int32 Alive = 0;
+			double Left = 0;
+			FVector Point = FVector::ZeroVector;
+		};
+
+		FTacticalSnapshot Tactics;
+		TArray<FBadge> Badges;
+		uint64 Session = MAX_uint64;
+		int64 Tick = INDEX_NONE;
+		int32 Revision = INDEX_NONE;
+		uint32 Terrain = 0;
+		int32 Units = 0;
+		FWSFFactionId Faction;
+		FMatrix Projection = FMatrix::Identity;
+		FVector2D Clip = FVector2D::ZeroVector;
+	};
+}
 
 /**
  * @file WSFMarchSandboxHUD.cpp
@@ -324,6 +352,11 @@ void AWSFMarchSandboxHUD::DrawTactics(const WSFMarchSandbox::FReadout& Lab)
 	TArray<FVector2D, TInlineAllocator<7>> Feet;
 	for (const auto& Member : Team.Members)
 	{
+		// 折叠时即使还保留了用于自动回退的普通成员，也只标出观察者的槽位。
+		if (!Team.Sample.bExpanded && Member.Member != Focus->Member)
+		{
+			continue;
+		}
 		const FVector2D From = UnitPoint(Team.Squad->MemberUnitIndices[Member.Member]);
 		if (Member.Member / MembersPerPage == MemberPage || Member.Member == Focus->Member)
 		{
@@ -887,40 +920,81 @@ void AWSFMarchSandboxHUD::DrawSquadSelection(const WSFMarchSandbox::FReadout& La
 		return;
 	}
 	const auto& Units = Sim.GetUnits();
-	TArray<FWSFSquadId> Friends;
-	Player->GetFriendlySquads(Friends);
-	const float Width = FMath::Min(192.0f * U, (Available - 36 * U) / FMath::Max(1, Friends.Num()));
-	for (int32 I = 0; I < Friends.Num(); ++I)
+	auto& D = *Display;
+	const auto Faction = Player->GetCommandFaction();
+	const int64 Tick = Lab.Battle.GetStepAccumulator().CurrentTickIndex;
+	const FVector2D Clip(Canvas->ClipX, Canvas->ClipY);
+	const auto Matrix = Canvas->SceneView ? Canvas->SceneView->ViewMatrices.GetWorldToClip() : FMatrix::Identity;
+	const bool bNew = D.Session != Lab.Battle.GetSessionRevision();
+	// 徽标依赖队员的实时位置和地表。仅当同一逻辑帧连镜头也未变时，才能复用屏幕左缘与重心。
+	if (bNew || D.Tick != Tick || D.Revision != Lab.Scenario.Revision || D.Terrain != Sim.GetTerrainRenderRevision()
+		|| D.Units != Units.NumUnits || D.Faction != Faction || D.Clip != Clip || D.Projection != Matrix)
 	{
-		const auto Id = Friends[I];
+		D.Session = Lab.Battle.GetSessionRevision();
+		D.Tick = Tick;
+		D.Revision = Lab.Scenario.Revision;
+		D.Terrain = Sim.GetTerrainRenderRevision();
+		D.Units = Units.NumUnits;
+		D.Faction = Faction;
+		D.Clip = Clip;
+		D.Projection = Matrix;
+		int32 Count = 0;
+		for (const auto& Squad : Sim.GetSquads())
+		{
+			if (Squad.FactionId != Faction || Squad.AliveCount <= 0)
+			{
+				continue;
+			}
+			if (Count == D.Badges.Num())
+			{
+				D.Badges.AddDefaulted();
+			}
+			auto& Badge = D.Badges[Count++];
+			if (bNew || Badge.Id != Squad.SquadId || Badge.Alive != Squad.AliveCount)
+			{
+				Badge.Id = Squad.SquadId;
+				Badge.Alive = Squad.AliveCount;
+				Badge.Title = FString::Printf(TEXT("%d   %s   %d 人"), Badge.Id.GetIndex(),
+					*Squad.DisplayName.ToString(), Badge.Alive);
+			}
+			FVector2f Center = FVector2f::ZeroVector;
+			Badge.Left = MAX_dbl;
+			for (int32 Unit : Squad.MemberUnitIndices)
+			{
+				if (Units.bAlive[Unit])
+				{
+					const auto P = Units.Pos2D[Unit];
+					Center += P;
+					Badge.Left = FMath::Min(Badge.Left, Project(FVector(P.X, P.Y, Lab.Field.SampleGroundHeight(P) + 80.0f)).X);
+				}
+			}
+			Center /= Squad.AliveCount;
+			Badge.Point = Project(FVector(Center.X, Center.Y, Lab.Field.SampleGroundHeight(Center) + 225.0f));
+#if WITH_DEV_AUTOMATION_TESTS
+			DrawSample.BadgeProjections += Squad.AliveCount + 1;
+#endif
+		}
+		D.Badges.SetNum(Count, EAllowShrinking::No);
+	}
+	const auto Focus = Player->GetFocusSquad();
+	const float Width = FMath::Min(192.0f * U, (Available - 36 * U) / FMath::Max(1, D.Badges.Num()));
+	for (int32 I = 0; I < D.Badges.Num(); ++I)
+	{
+		const auto& Badge = D.Badges[I];
+		const auto Id = Badge.Id;
 		const bool bSelected = Player->GetSelection().Contains(Id);
-		const auto Tint = Id == Player->GetFocusSquad() ? Gold : bSelected ? Jade : Paper;
-		const auto* Squad = Sim.GetSquads().FindByPredicate([Id](const auto& Row) { return Row.SquadId == Id; });
+		const auto Tint = Id == Focus ? Gold : bSelected ? Jade : Paper;
 		const float X = 18 * U + Width * I;
-		const FString Title = FString::Printf(TEXT("%d   %s   %d 人"), Id.GetIndex(),
-			*Lab.TroopLabel(Lab.Scenario.GetSquadTroop(Id)), Squad->AliveCount);
+		const auto& Title = Badge.Title;
 		DrawRect(Ink, X, 88 * U, Width - 4 * U, 31 * U);
 		DrawRect(Tint, X, 117 * U, Width - 4 * U, (bSelected ? 3 : 1) * U);
 		Label(Title, X + Width * 0.5f, 103 * U, 17 * U, Tint, true, Width - 12 * U);
 		AddHitBox(FVector2D(X, 88 * U), FVector2D(Width - 4 * U, 32 * U),
 			FName(*FString::Printf(TEXT("Squad%d"), Id.GetIndex())), true, 12);
 
-		// 用实际在场成员的重心标记各队，受令后的合流点仅用于显示，不参与场地拾取。
-		FVector2f Center = FVector2f::ZeroVector;
-		double Left = Available;
-		for (int32 Unit : Squad->MemberUnitIndices)
-		{
-			if (Units.bAlive[Unit])
-			{
-				const auto P = Units.Pos2D[Unit];
-				Center += P;
-				Left = FMath::Min(Left, Project(FVector(P.X, P.Y, Lab.Field.SampleGroundHeight(P) + 80.0f)).X);
-			}
-		}
-		Center /= Squad->AliveCount;
-		const auto Point = Project(FVector(Center.X, Center.Y, Lab.Field.SampleGroundHeight(Center) + 225.0f));
 		// 编号贴在队伍左侧，避免遮住密集队形中的领袖和调试连线。
-		const double BadgeX = Left - 25 * U;
+		const auto& Point = Badge.Point;
+		const double BadgeX = FMath::Min(static_cast<double>(Available), Badge.Left) - 25 * U;
 		if (Point.Y > 134 * U && Point.Y < Canvas->SizeY - 158 * U && BadgeX > 13 * U && Point.X < Available)
 		{
 			DrawRect(Ink, BadgeX - 13 * U, Point.Y - 13 * U, 26 * U, 26 * U);
@@ -979,7 +1053,7 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 
 	// 人数按钮只改变本局在场人数，点中间的数字可通过同一增援或阵亡流程恢复摆放人数。
 	using WSFMarchSandbox::EAction;
-	const int32 Roster = WSFMarchSandbox::ActiveMemberCount(Scene, Primary);
+	const int32 Roster = Team.Squad ? Team.Squad->AliveCount : 0;
 	auto SizeButton = [&](EAction Action, float X, float Width, const FString& Title, FLinearColor Tint)
 	{
 		const FName Id(*FString::FromInt(1 + static_cast<int32>(Action)));
@@ -999,7 +1073,7 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 		: Progress.Status == EWSFMarchStatus::Marching ? TEXT("交战中移动") : TEXT("自主交战");
 	const FString Summary = bTactics
 		? FString::Printf(TEXT("%s    帧 %04lld    %s    在场 %d / %d"), PhaseText, Frame, *Team.LeaderLabel(),
-			Team.Members.Num(), Team.Squad ? Team.Squad->InitialCount : 0)
+			Roster, Team.Squad ? Team.Squad->InitialCount : 0)
 		: FString::Printf(TEXT("帧 %04lld     路线 %02d     到达 %d / %d     受阻 %d     推挤 %d 帧"),
 			Frame, Scene.Revision, Progress.Arrived, Progress.Total, Progress.Stranded, Scene.PushFrames);
 	Label(Summary, W * 0.5f, 25 * U, 17 * U, Progress.Stranded ? Gold : Paper, true, 580 * U);
@@ -1007,11 +1081,12 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 
 	// 每页四个兵种。翻页不触发部署，键盘轮换或外部改令时跟随当前选项。
 	const auto Names = Scene.GetTroopNames();
-	const int32 Selected = Names.IndexOfByKey(Scene.GetSquadTroop(Primary));
+	const FName Troop = Team.Squad ? Team.Squad->TroopRowName : NAME_None;
+	const int32 Selected = Names.IndexOfByKey(Troop);
 	PageCount = FMath::Max(1, FMath::DivideAndRoundUp(Names.Num(), 4));
-	if (LastSelectedTroop != Scene.GetSquadTroop(Primary) || TroopPage >= PageCount)
+	if (LastSelectedTroop != Troop || TroopPage >= PageCount)
 	{
-		LastSelectedTroop = Scene.GetSquadTroop(Primary);
+		LastSelectedTroop = Troop;
 		TroopPage = FMath::Max(Selected, 0) / 4;
 	}
 	const bool bPaged = PageCount > 1;
@@ -1070,20 +1145,13 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 				RecoverySquad = Primary;
 				Recovery = {};
 			}
-			int32 Close = 0;
-			bool bStaggered = false;
-			float Distance = 0.0f;
-			for (const auto& Member : Team.Members)
-			{
-				Close += Member.SlotDistance <= 100.0f;
-				Distance = FMath::Max(Distance, Member.SlotDistance);
-				bStaggered |= Member.bStaggered;
-			}
-			Recovery.Sample(Frame, bStaggered, Close, Team.Members.Num(), Distance);
+			const int32 Close = Team.Sample.Close;
+			const float Distance = Team.Sample.Distance;
 			if (!bDeployment)
 			{
+				Recovery.Sample(Frame, Team.Sample.bStaggered, Close, Roster, Distance);
 				Detail = FString::Printf(TEXT("士气 %.0f   归槽 %d/%d   最大偏离 %.1f m"),
-					Team.Squad->CurrentMorale, Close, Team.Members.Num(), Distance * 0.01f);
+					Team.Squad->CurrentMorale, Close, Roster, Distance * 0.01f);
 				if (Recovery.Hit != INDEX_NONE)
 				{
 					const bool bDone = Recovery.Recovered != INDEX_NONE;
@@ -1319,7 +1387,7 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 	if (bHydrology)
 	{
 		const bool bLive = Phase == EWSFBattlePhase::CombatActive;
-		Button(EAction::Troop, 1, FString::Printf(TEXT("T  换兵种 · %s"), *Lab.TroopLabel(Scene.GetSquadTroop(Primary))), Jade);
+		Button(EAction::Troop, 1, FString::Printf(TEXT("T  换兵种 · %s"), *Lab.TroopLabel(Troop)), Jade);
 		Button(EAction::RaiseBed, 1, Player->IsTool(EAction::RaiseBed) ? TEXT("U  取消抬升") : TEXT("U  抬升河床"), Jade, INDEX_NONE, bLive);
 		Button(EAction::Levee, 1, Player->IsTool(EAction::Levee) ? TEXT("取消筑堤") : TEXT("筑堤导流"), Paper, INDEX_NONE, bLive);
 		const bool bCold = Lab.Battle.GetSimulation().GetEnvironment().AmbientColdness
@@ -1376,7 +1444,7 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 		Button(EAction::Formation, 1, TEXT("F  ") + LayoutName, Jade,
 			INDEX_NONE, bActive && !Preset.FormationChoices.IsEmpty());
 		Button(EAction::ToggleLeader, 1, bLeader ? TEXT("L  卸任领袖") : TEXT("L  任命领袖"), Gold, INDEX_NONE, bActive);
-		Button(EAction::NextLeader, 1, TEXT("K  轮换领袖"), Paper, INDEX_NONE, bActive && (!bLeader || Team.Members.Num() > 1));
+		Button(EAction::NextLeader, 1, TEXT("K  轮换领袖"), Paper, INDEX_NONE, bActive && (!bLeader || Roster > 1));
 		const bool bSwitch = Capabilities.IsValidIndex(FirstCapability);
 		const bool bRestore = bSwitch && Player->IsSuppressed(Capabilities[FirstCapability].Tag);
 		const FString Toggle = bSwitch ? FString::Printf(TEXT("J  %s%s"), bRestore ? TEXT("恢复") : TEXT("禁用"),
@@ -1385,7 +1453,7 @@ void AWSFMarchSandboxHUD::DrawPanel(const WSFMarchSandbox::FReadout& Lab, bool b
 	}
 	else
 	{
-		Button(EAction::Troop, 1, FString::Printf(TEXT("T  切换兵种  ·  %s"), *Lab.TroopLabel(Scene.GetSquadTroop(Primary))), Jade);
+		Button(EAction::Troop, 1, FString::Printf(TEXT("T  切换兵种  ·  %s"), *Lab.TroopLabel(Troop)), Jade);
 	}
 	if (bCommand)
 	{
@@ -1432,7 +1500,16 @@ void AWSFMarchSandboxHUD::DrawHUD()
 			Coral, true, Canvas->SizeX * 0.95f);
 		return;
 	}
-	const WSFMarchSandbox::FReadout Readout(*Scene, Player->GetObservedMember(), Player->GetFocusSquad());
+#if WITH_DEV_AUTOMATION_TESTS
+	const double Start = DrawSample.bEnabled ? FPlatformTime::Seconds() : 0;
+	DrawSample.BadgeProjections = 0;
+#endif
+	if (!Display)
+	{
+		Display = MakeShared<WSFMarchSandbox::FMarchDisplay>();
+	}
+	const WSFMarchSandbox::FReadout Readout(*Scene, Player->GetObservedMember(), Player->GetFocusSquad(),
+		&Display->Tactics, Player->ShowInspector(), Player->HasMultipleSquads());
 	DrawField(Readout, Player->ShowFlow());
 	const auto& Sim = Readout.Battle.GetSimulation();
 	if (Player->ShowIllumination())
@@ -1460,6 +1537,20 @@ void AWSFMarchSandboxHUD::DrawHUD()
 		DrawInspector(Readout);
 	}
 	DrawPanel(Readout, Player->ShowFlow());
+#if WITH_DEV_AUTOMATION_TESTS
+	if (DrawSample.bEnabled)
+	{
+		DrawSample.Milliseconds = 1000 * (FPlatformTime::Seconds() - Start);
+		++DrawSample.Serial;
+		const auto& Team = Readout.Tactics;
+		DrawSample.StatusQueries = Team.StatusQueries;
+		DrawSample.bHit = Team.bCacheHit;
+		DrawSample.Members = Team.Members.Num();
+		DrawSample.Leader = Team.Leader == INDEX_NONE ? INDEX_NONE : Team.Members[Team.Leader].Member;
+		DrawSample.MemberCapacity = Team.Members.Max();
+		DrawSample.Badges = Display->Badges.Num();
+	}
+#endif
 }
 
 void AWSFMarchSandboxHUD::NotifyHitBoxClick(FName BoxName)

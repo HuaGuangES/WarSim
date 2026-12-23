@@ -4,6 +4,17 @@
 
 ## 0.3.0 范例与生产管线
 
+### R0～R5 运行契约与兼容性
+
+沿用现有 11 个模块。以下变更列入 0.3.0 评审，保留旧调用入口。分段验收和跨宿主记录见[重构验收](Examples/RefactorStages.txt)。
+
+- **R0 同图重开**　已有战局时，[场景](../Plugins/WarSimFramework/Source/WSFScenario/Private/Battle/WSFBattleScenario.cpp)先在临时仿真中验证整套部署。重叠、越界等预检失败保留原会话、暂停与表现。只有编制调整才允许在原位置附近尝试平移。该保护范围止于部署预检，未承诺接管后表现资源创建失败可自动复原。
+- **R1 结算通知**　[世界子系统](../Plugins/WarSimFramework/Source/WSFBattle/Private/WSFBattleWorldSubsystem.cpp)进入自然结算时冻结战报。阶段与末步回调不能同步换局，结束请求按原会话延后。完成事件交付一次，监听器可在此时开新局。主动提前取消仍无战报。战略遭遇到战术会话的映射及跨世界回写留在 [S7](ScenarioRefactor.md)。
+- **R2 能力与物理**　[标签解析](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleSimulationInternal.h)区分原生层级和兼容用的精确叶名。旧表若靠名称片段获得效果，须改用受支持的标签或显式字段。初次装配和增援时解析军团物理特征，运行中改表需重新装配。骑乘属性与冲锋授权分别判断。
+- **R3 冷却**　[计时实现](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleSimulation.cpp)保留秒数接口和步内执行顺序。标准 30 Hz 下，普攻、技能、硬直和军令按起始时长减去已过整数步数除以 30，首个达到时长的逻辑步归零。非标准步长按实际秒数推进。独立步进拒绝非正数、非有限数和超过 60 秒的单次输入。冷却余量参与校验，跨版本复演应重新记录指纹。
+- **R4 导航与索引**　[空间索引](../Plugins/WarSimFramework/Source/WSFSpatial/Public/SpatialHash/WSFSpatialHash2D.h)新增活动掩码入口，保留原单位下标和遍历顺序。[在线批量寻路](../Plugins/WarSimFramework/Source/WSFSpatial/Public/Navigation/WSFTacticalPathfinder25D.h)按原顺序接收依赖前次结果的请求。同一批只借用只读地形、障碍和代价视图，阶段、通行组或半径变化时开始新批。仅可见性变化时复核目标，实际地形与通行代价变化仍触发失效。
+- **R5 表现与调试**　仿真提供只读可见性修订号，刷新视野时推进。内置群体渲染按受管仿真快照分别缓存成员与军旗可见性。沙盒使用会话、逻辑步、场景修订和观察目标区分读数，徽标还依赖地形与视口投影。采样字段仅在开发自动化构建中启用，计时不参与战斗决策。
+
 **2026-12-21 · 军团战术。** [军团感知与接战](SquadEngagement.md)沿用 WSFBattle 内的编组、战术阶段、武器和运动系统。军令限定移动权限，军团根据成员报告选择主敌、接战距离和阵心，阶段规定动作许可，成员在许可内完成避障、自卫、分援和具体出手。指挥编组可共享领袖、行军和掩护请求，军团分别保存主敌、阵位及分工。阵营情报用于行军引导，目视、弹道和局部可交互性独立复核。
 
 - 战术采样复用成员邻域查询。普通步每三帧更新一次，换令、授权变化和伤亡可提前刷新。只按本轮收到报告的军团和独立武将归并，禁止用远方阵心替代射手的视线。暂停刷新不累计行程和阶段时长。
@@ -14,6 +25,14 @@
 所有验证展示关卡均在 `Plugins/WarSimFramework` 内实现。详见[逐关策划与验收](ExampleLevels.md)。每关应能在只安装该插件的空白 UE 5.9 工程中直接 PIE，允许使用者主动改变条件、检查结果和复现问题。目录入口、场景调度、GameMode、输入、镜头、UI、剧本、资源和对应验证用例均归插件管理。不得依赖宿主代码、内容、项目设置或外部启动工具。
 
 关卡负责组织操作和呈现反馈，正式模块负责规则及计算，调试能力复用 WSFSandbox。运行时不得依赖 WSFEditor，底层模块不得反向依赖范例。发现通用缺陷或能力不足时允许迭代所属模块，补充回归并在发现问题的关卡复验。0.2.0 是兼容性基线，涉及架构及公开契约的变更按原有约定单独评审。2026-12-17 经评审确定采用十一模块方案。已有功能的关卡搭建使用编辑器、配置资产和蓝图，禁止要求为单张地图新增 C++、Editor 分支或宿主逻辑。详见[场景接入整改计划](ScenarioRefactor.md)。
+
+#### 交互入口与跨图配置（2026-12-23）
+
+[实验目录](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/WSFExperimentDirectory.h)是可摆放的沙盒对象。每项只软引用一张地图，配置说明、默认种子与可用的开局组合。[布局](../Tools/Art/showcase_layout.py)经[地图生成器](../Plugins/WarSimFramework/Source/WSFEditor/Private/Examples/WSFExampleMaps.cpp)导入，编辑器私有依赖 UE 的 `JsonUtilities`。导入器通过 `settingsActor` 和可编辑的 `Settings` 结构装配配置，无需链接沙盒或按关卡名分支。
+
+- [会话与切图](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/WSFExperimentDirectory.cpp)限定在本地单机。游戏实例只保存目录包名、各目标地图的配置草稿及一次性请求。路径移除 PIE 前缀后按完整包名核对。切换世界即消费请求，直接启动不注入条件。
+- 世界子系统在场景启动前复制临时剧本，按需覆盖种子、主队兵种、人数、弹道、时辰、指定编号的武将模板和当前世界指定关口的开闭。未指定的条件沿用地图。换将时清除原装备覆盖，按新模板装配。蓄水区坝口必须关闭开局。正式场景仍负责装配和校验。启动后从战局读取开局信息，原条件重试使用缓存的请求重载地图。
+- [视口面板](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/WSFExperimentPanel.cpp)只在目录和装配失败时接管输入，正常开局保留关卡自身的操作。切图前检查地图包并拦截重复请求，旅行失败时清空待处理请求并解锁。世界结束时解除监听、移除面板和文本框引用，返回目录不保存战局。无需宿主注册输入或配置默认地图，没有目录逻辑步回调。跨图耗时采集、主动 GC 和引用追踪仅用于自动化验收。
 
 #### 实战沙盒与武将装配（2026-12-23）
 

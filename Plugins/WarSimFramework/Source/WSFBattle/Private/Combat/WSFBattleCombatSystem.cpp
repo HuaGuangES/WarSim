@@ -1,5 +1,8 @@
 // Copyright WarSim Team. All Rights Reserved.
 
+#if WITH_DEV_AUTOMATION_TESTS
+#include "ProfilingDebugging/ScopedTimers.h"
+#endif
 #include "Simulation/WSFBattleSimulation.h"
 
 #include "Determinism/WSFFloatDeterminism.h"
@@ -258,6 +261,9 @@ bool FWSFBattleSimulation::ResolveIceImpact(FVector2f ImpactXY, float ShatterRad
 
 void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 {
+#if WITH_DEV_AUTOMATION_TESTS
+	FScopedDurationTimer MeasureCombat(TestProbe.CombatSeconds);
+#endif
 	const float HighGroundRangePerCliff = ActiveRuleConfig ? ActiveRuleConfig->HighGroundRangeBonusPerCliff : 0.15f;
 	const float HighGroundDmgPerCliff = ActiveRuleConfig ? ActiveRuleConfig->HighGroundDamageBonusPerCliff : 0.12f;
 	const float LowToHighAccPenalty = ActiveRuleConfig ? ActiveRuleConfig->LowToHighAccuracyPenalty : 0.25f;

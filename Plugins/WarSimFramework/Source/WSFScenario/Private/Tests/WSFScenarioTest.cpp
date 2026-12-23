@@ -496,11 +496,23 @@ namespace WSFScenarioTests
 		const auto& Units = Entry.GetBattle()->GetSimulation().GetUnits();
 		TestTrue(TEXT("两名士兵保持疏阵间距"), Units.NumUnits == 2
 			&& FMath::IsNearlyEqual((Units.Pos2D[0] - Units.Pos2D[1]).Size(), 101.5f, 0.01f));
+		const auto Session = Entry.GetBattle()->GetSessionRevision();
+		const auto Primary = Entry.GetPrimarySquad();
+		const auto* Crowd = Entry.GetCrowd();
+		const auto Positions = Units.Pos2D;
+		const auto Preserved = [&]()
+		{
+			return Entry.IsReady() && Entry.GetBattle()->GetSessionRevision() == Session
+				&& Entry.GetBattle()->IsBattlePaused() && Entry.GetPrimarySquad() == Primary
+				&& Entry.GetCrowd() == Crowd && Units.Pos2D == Positions;
+		};
 		Spawn.Formation = EWSFFormationType::CloseLine;
 		TestTrue(TEXT("相同基础槽距的密阵发生重叠"), !Entry.ValidateScenario(Error) && !Entry.RestartScenario({}));
+		TestTrue(TEXT("重叠拒绝后旧战局仍可用"), Preserved());
 		Spawn.Count = 1;
 		Spawn.SetActorLocation(FVector(-1990, 0, 0));
 		TestTrue(TEXT("半径越过场地时预检和运行时均拒绝"), !Entry.ValidateScenario(Error) && !Entry.RestartScenario({}));
+		TestTrue(TEXT("越界拒绝后保留旧局表现与暂停"), Preserved());
 		Spawn.SetActorLocation(FVector(-1900, 0, 0));
 		TestTrue(TEXT("移回场内后不再修正落点"), Entry.ValidateScenario(Error) && Entry.RestartScenario({})
 			&& Units.Pos2D[0] == FVector2f(-1900, 0));

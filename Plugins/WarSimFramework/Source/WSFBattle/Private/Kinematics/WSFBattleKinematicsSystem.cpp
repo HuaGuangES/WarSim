@@ -1,5 +1,8 @@
 // Copyright WarSim Team. All Rights Reserved.
 
+#if WITH_DEV_AUTOMATION_TESTS
+#include "ProfilingDebugging/ScopedTimers.h"
+#endif
 #include "Algo/Compare.h"
 #include "Async/ParallelFor.h"
 #include "Simulation/WSFBattleSimulation.h"
@@ -249,6 +252,14 @@ FWSFNavTerrainCostProfile FWSFBattleSimulation::GetNavigationCosts(int32 GroupIn
 	return Costs;
 }
 
+int32 FWSFBattleSimulation::MovementGroup(int32 UnitIdx) const
+{
+	const int32 SquadIdx = Units.SquadIndex[UnitIdx];
+	const int32 HeroIdx = Units.HeroRuntimeIndex[UnitIdx];
+	return Squads.IsValidIndex(SquadIdx) ? Squads[SquadIdx].NavigationGroup
+		: (Heroes.IsValidIndex(HeroIdx) ? Heroes[HeroIdx].NavigationGroup : 0);
+}
+
 FWSFMovementBodySpec FWSFBattleSimulation::GetMovementBody(int32 UnitIdx, FWSFNavTerrainCostProfile& Costs) const
 {
 	if (!Units.SquadIndex.IsValidIndex(UnitIdx))
@@ -256,10 +267,7 @@ FWSFMovementBodySpec FWSFBattleSimulation::GetMovementBody(int32 UnitIdx, FWSFNa
 		Costs = FWSFNavTerrainCostProfile();
 		return FWSFMovementBodySpec();
 	}
-	const int32 SquadIdx = Units.SquadIndex[UnitIdx];
-	const int32 HeroIdx = Units.HeroRuntimeIndex[UnitIdx];
-	const int32 GroupIdx = Squads.IsValidIndex(SquadIdx) ? Squads[SquadIdx].NavigationGroup
-		: (Heroes.IsValidIndex(HeroIdx) ? Heroes[HeroIdx].NavigationGroup : 0);
+	const int32 GroupIdx = MovementGroup(UnitIdx);
 	Costs = GetNavigationCosts(GroupIdx);
 	FWSFMovementBodySpec Body;
 	Body.Radius = Units.Radius[UnitIdx];
@@ -309,6 +317,9 @@ const FWSFFlowField25D& FWSFBattleSimulation::GetSquadFlowField(FWSFSquadId Id) 
 
 void FWSFBattleSimulation::RebuildSideFlowFields()
 {
+#if WITH_DEV_AUTOMATION_TESTS
+	FScopedDurationTimer MeasureFlow(TestProbe.FlowSeconds);
+#endif
 	if (!BattleField.IsValidGrid())
 	{
 		return;
@@ -399,6 +410,7 @@ void FWSFBattleSimulation::RebuildSideFlowFields()
 		}
 #if WITH_DEV_AUTOMATION_TESTS
 		TestProbe.FlowPairs += bRight && bLeft;
+		TestProbe.FlowDirections += int32(bRight) + int32(bLeft);
 #endif
 	}
 
@@ -835,6 +847,7 @@ int32 FWSFBattleSimulation::CountSurroundingEnemies(int32 HeroUnitIndex)
 
 void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConstArrayView<FVector2f> MarchOffsets)
 {
+	FollowGroup = INDEX_NONE;
 	if (Units.NumUnits <= 0)
 	{
 		return;
@@ -894,9 +907,9 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 			continue;
 		}
 
-		if (!bDeployment)
+		if (!bDeployment && Units.AttackCooldown[UnitIdx] > 0.0f)
 		{
-			Units.AttackCooldown[UnitIdx] = FMath::Max(0.0f, Units.AttackCooldown[UnitIdx] - FixedDt);
+			UnitCountdowns[UnitIdx].Attack.Advance(Units.AttackCooldown[UnitIdx], FixedDt);
 		}
 
 		Units.TurnDeltaRad[UnitIdx] = 0.0f;
@@ -923,7 +936,8 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 				Execution.bStaggered = true;
 				Execution.Move = EWSFBehaviorMove::Hold;
 			}
-			Units.StaggerTimer[UnitIdx] = FMath::Max(0.0f, Units.StaggerTimer[UnitIdx] - FixedDt);
+			// 先执行这一帧受击制动，再结算硬直时间。避免提前恢复移动或扣除布阵期间的时长。
+			UnitCountdowns[UnitIdx].Stagger.Advance(Units.StaggerTimer[UnitIdx], FixedDt);
 			Units.Vel2D[UnitIdx] *= WSFFloatMath::ExpDecayFactor(3.0f, FixedDt);
 			Units.AnimState[UnitIdx] = EWSFUnitAnimState::Stagger;
 			Units.AngularVelocity[UnitIdx] = 0.0f;
@@ -1466,9 +1480,16 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 			BeforePushPositions[UnitIdx] = Units.Pos2D[UnitIdx];
 		}
 	};
+	#if WITH_DEV_AUTOMATION_TESTS
+	FDurationTimer EscapeTimer(TestProbe.EscapeSeconds);
+#endif
 	if (Batches == 1) { Escape(0); }
 	else if (Batches > 1) { ParallelFor(Batches, Escape); }
-	SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
+#if WITH_DEV_AUTOMATION_TESTS
+	EscapeTimer.Stop();
+	FScopedDurationTimer MeasurePush(TestProbe.PushSeconds);
+#endif
+	SpatialHash.RebuildWithActiveRadii(Units.Pos2D, Units.Radius, Units.bAlive);
 
 	// 4. 逐对处理圆盘推挤，按质量、冲锋动量和架盾状态分配冲量。
 	const float HeroFallenShock = ActiveRuleConfig ? ActiveRuleConfig->HeroFallenArmyMoraleShock : 24.0f;
@@ -1598,7 +1619,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 	{
 		if (Iter > 0)
 		{
-			SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
+			SpatialHash.RebuildWithActiveRadii(Units.Pos2D, Units.Radius, Units.bAlive);
 		}
 
 		for (int32 UnitI = 0; UnitI < Units.NumUnits; ++UnitI)

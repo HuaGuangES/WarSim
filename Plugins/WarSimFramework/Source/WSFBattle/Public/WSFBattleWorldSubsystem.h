@@ -45,11 +45,11 @@ public:
 		const UWSFElementReactionMatrix* InReactionMatrix = nullptr,
 		TFunction<bool(FWSFBattleSimulation&)> PrepareDeployment = nullptr);
 
-	/** 显式结束当前会话，不生成战报。用于退出场景和准备新的实验。 */
+	/** 提前退出不生成战报。若已进入自然结算通知，则先交付既有战报再执行结束请求。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle")
 	void EndBattleSession();
 
-	/** 仅接受指定会话的结束请求。时间轴派发和固定步内延迟到本次操作退出，完成以阶段通知为准。 */
+	/** 仅接受指定会话的结束请求。时间轴、固定步和结算末步通知内延后执行，完成以阶段通知为准。 */
 	bool RequestEndBattleSession(uint64 ExpectedSession);
 
 	/** 返回当前是否允许同步更换会话，避免回调重开时先拆掉正在运行的战局。 */
@@ -131,7 +131,7 @@ public:
 	/** 每个逻辑步完成后广播一次，监听者可在此暂停本帧尚未提交的其余步骤。 */
 	FOnWSFBattleStep OnBattleStep;
 
-	/** 结算完成后广播本局结果。 */
+	/** 自然结算时按阶段、末步、完成的顺序各广播一次。进入完成回调后允许同步重开。 */
 	FOnWSFBattleFinished OnBattleFinished;
 
 private:
@@ -171,10 +171,10 @@ private:
 	bool bPreparingDeployment = false;
 	uint64 PendingEndSession = 0;
 
-	/** 防止后续世界帧重复派发同一局的结算通知。 */
-	bool bBroadcastedFinish = false;
+	/** 仅在自然结算的阶段、末步通知期间持有。交付前禁止更换会话，避免旧战报被回调清空。 */
+	TOptional<FWSFBattleResult> PendingSettlement;
 
-	/** 回调中可以暂停或替换战局，禁止递归推进。 */
+	/** 回调可暂停，末步通知完成后可重开，禁止递归推进。 */
 	bool bAdvancing = false;
 	bool bHoldCurrentSnapshot = false;
 	uint64 SessionRevision = 0;

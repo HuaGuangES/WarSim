@@ -326,6 +326,9 @@ namespace WSFCombatScaleTests
 		FWSFBattleSimulation Sim;
 		TArray<double> Steps;
 		double Total = 0;
+		double Peak = 0, PeakInput = 0;
+		int32 PeakFrame = 0, InputFrame = 0;
+		FString PeakDetails;
 		int32 Overruns = 0;
 		int32 OverWithPairs = 0;
 		int32 OverWithPaths = 0;
@@ -385,16 +388,33 @@ namespace WSFCombatScaleTests
 		bool Tick(FAutomationTestBase& Test, int32 Frame, uint64& Checksum)
 		{
 			FString Error;
+			const double InputBegin = FPlatformTime::Seconds();
 			if (Sim.GetPhase() != EWSFBattlePhase::CombatActive || !ApplyInput(Frame, Error))
 			{
 				Test.AddError(FString::Printf(TEXT("长测第 %d 帧，阶段 %d，输入失败 %s"), Frame, int32(Sim.GetPhase()), *Error));
 				return false;
 			}
+			const double InputTime = (FPlatformTime::Seconds() - InputBegin) * 1000;
+			if (InputTime > PeakInput) { PeakInput = InputTime; InputFrame = Frame; }
+			const auto Before = Sim.TestProbe;
 			const auto Pairs = Sim.TestProbe.FlowPairs;
 			const auto Plans = Sim.TestProbe.PathRebuilds;
 			const double Begin = FPlatformTime::Seconds();
 			Sim.StepFixedTick(Dt);
 			const double Time = (FPlatformTime::Seconds() - Begin) * 1000.0;
+			if (Time > Peak)
+			{
+				Peak = Time;
+				PeakFrame = Frame;
+				const auto& Now = Sim.TestProbe;
+				PeakDetails = FString::Printf(TEXT("几何 %llu 危险代价 %llu 方向 %lld 路径 %lld 跟随 %.3f 流场 %.3f 行军重算 %.3f 脱困 %.3f 推挤 %.3f 战斗 %.3f ms"),
+					Sim.GetObstacleField().GetGeometryRevision(), Sim.GetEnvironmentSimulator().GetHazardCostRevision(),
+					Now.FlowDirections - Before.FlowDirections, Now.PathRebuilds - Before.PathRebuilds,
+					1000 * (Now.FollowSeconds - Before.FollowSeconds),
+					1000 * (Now.FlowSeconds - Before.FlowSeconds), 1000 * (Now.MarchSeconds - Before.MarchSeconds),
+					1000 * (Now.EscapeSeconds - Before.EscapeSeconds), 1000 * (Now.PushSeconds - Before.PushSeconds),
+					1000 * (Now.CombatSeconds - Before.CombatSeconds));
+			}
 			Steps.Add(Time);
 			Total += Time;
 			const bool bOver = Time > 1000.0 / Frequency;
@@ -424,6 +444,8 @@ namespace WSFCombatScaleTests
 			Steps.Sort();
 			const auto Percentile = [&](int32 P) { return Steps[(Steps.Num() * P + 99) / 100 - 1]; };
 			const auto& Probe = Sim.TestProbe;
+			Test.AddInfo(FString::Printf(TEXT("峰值分段 %s %s | 命令帧 %d %.3f ms | 步帧 %d %.3f ms | %s"),
+				Scene, Probe.bForceSerialFlow ? TEXT("串行") : TEXT("并行"), InputFrame, PeakInput, PeakFrame, Peak, *PeakDetails));
 			Test.AddInfo(FString::Printf(TEXT("1600 人长测 %s %s | %d 步 | 均值 %.3f ms，P95 %.3f ms，P99 %.3f ms，峰值 %.3f ms | 超时 %d，最长连续 %d | 近战 %d，远射 %d | 采样邻域访问 %lld，路径重算 %lld，临时缓冲扩容 %lld，双向流场 %lld"),
 				Scene, Probe.bForceSerialFlow ? TEXT("串行") : TEXT("并行"), Steps.Num(),
 				Total / Steps.Num(), Percentile(95), Percentile(99), Steps.Last(), Overruns, Longest,

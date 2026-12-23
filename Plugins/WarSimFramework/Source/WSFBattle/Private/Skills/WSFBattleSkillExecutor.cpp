@@ -131,7 +131,7 @@ bool FWSFBattleSimulation::CanCastHeroSkill(FWSFHeroId HeroId, int32 SkillSlotIn
 	const float RemainingCD = FoundHero->SkillCooldownRemaining.IsValidIndex(SkillSlotIndex)
 		? FoundHero->SkillCooldownRemaining[SkillSlotIndex]
 		: 0.0f;
-	if (RemainingCD > KINDA_SMALL_NUMBER)
+	if (RemainingCD > 0.0f)
 	{
 		return SetReason(TEXT("技能冷却中。"));
 	}
@@ -196,6 +196,7 @@ bool FWSFBattleSimulation::TryCastHeroSkill(
 	if (Hero.SkillCooldownRemaining.Num() < Hero.Skills.Num())
 	{
 		Hero.SkillCooldownRemaining.SetNumZeroed(Hero.Skills.Num());
+		SkillCountdowns[HeroRuntimeIdx].SetNum(Hero.Skills.Num());
 	}
 	if (Hero.SkillUsesCount.Num() < Hero.Skills.Num())
 	{
@@ -634,7 +635,7 @@ bool FWSFBattleSimulation::TryPlaceObstacle(const FWSFObstacleShape25D& Candidat
 	}
 	if (!Affected.IsEmpty())
 	{
-		SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
+		SpatialHash.RebuildWithActiveRadii(Units.Pos2D, Units.Radius, Units.bAlive);
 	}
 	++TerrainRenderRevision;
 	bFlowFieldsDirty = true;

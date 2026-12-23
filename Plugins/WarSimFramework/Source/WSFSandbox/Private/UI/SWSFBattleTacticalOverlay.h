@@ -18,6 +18,9 @@
 
 class AWSFBattleSandboxHUD;
 class SHorizontalBox;
+class SVerticalBox;
+class UWSFBattleScenarioAsset;
+class AWSFBattleCrowdRendererActor;
 class UWSFBattleWorldSubsystem;
 
 /**
@@ -119,7 +122,10 @@ private:
 	FReply OnClickSandboxWeatherPreset(int32 PresetIndex);
 	FReply OnClickSandboxBreachDamFlood();
 	FReply OnClickSandboxCenterFire();
-	FReply OnClickSandboxSpawnReinforcement(bool bHeavyCavalry);
+	void RefreshReinforcementsIfNeeded();
+	FReply OnClickSandboxSpawnReinforcement(FWSFSquadSpawnSnapshot Snapshot, uint64 Session);
+	bool DeployReserve(const FWSFSquadSpawnSnapshot& Snapshot, uint64 Session,
+		const UWSFBattleScenarioAsset& Preset, AWSFBattleCrowdRendererActor* Crowd);
 	FReply OnClickAdjustFireSpreadBoost(float Delta);
 	FReply OnClickAdjustHighGroundBonus(float Delta, bool bRange);
 	FReply OnClickAdjustBraceResistance(float Delta);
@@ -142,6 +148,10 @@ private:
 
 	/** 正式交战时可用的技能按钮容器。 */
 	TSharedPtr<SHorizontalBox> CombatSkillsContainer;
+
+	/** 仅战局切换时收集剧本和摆放，按钮只捕获值快照，旧局的点击由会话版本拒绝。 */
+	TSharedPtr<SVerticalBox> Reinforcements;
+	uint64 ReinforcementSession = 0;
 
 	/** 抽屉展开状态独立于调试层开关。 */
 	bool bSandboxDrawerExpanded = true;

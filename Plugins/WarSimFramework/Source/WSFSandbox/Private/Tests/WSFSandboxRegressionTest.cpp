@@ -4,7 +4,10 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Battle/WSFScenarioAssets.h"
 #include "Debug/WSFSandboxNavigation.h"
+#include "Engine/DataTable.h"
+#include "UI/WSFExperimentReservePoint.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerInput.h"
 #include "Widgets/SBoxPanel.h"
@@ -266,11 +269,46 @@ struct FWSFSandboxTestScene
 		Test.TestTrue(TEXT("自身技能沿朝向偏移"), WSFSandboxPreview::BuildReticle(
 			*Skill, FVector2f::ZeroVector, 0.0f, FVector2f(0.0f, 500.0f), 100.0f, Result)
 			&& Result.Center.Equals(FVector2f(10.0f, 20.0f), 0.01f));
-		Panel->OnClickSandboxSpawnReinforcement(true);
-		Panel->OnClickSandboxSpawnReinforcement(false);
+
+		// 人数与临时兵种只属于测试剧本。用新行名、右侧自定义起点验证不依赖宿主兵种或默认阵营。
+		auto* Preset = NewObject<UWSFBattleScenarioAsset>();
+		Preset->TroopTable = NewObject<UDataTable>(Preset);
+		Preset->TroopTable->RowStruct = FWSFTroopTableRow::StaticStruct();
+		const FName First(TEXT("RenamedReserve"));
+		const FName Second(TEXT("AnotherReserve"));
+		FWSFTroopTableRow Row;
+		Row.DisplayName = FText::FromString(TEXT("校验增援"));
+		Row.FormationSlotSpacing = 120.0f;
+		Preset->TroopTable->AddRow(First, Row);
+		Row.FormationSlotSpacing = 110.0f;
+		Preset->TroopTable->AddRow(Second, Row);
+		auto* Point = World->SpawnActor<AWSFExperimentReservePoint>();
+		if (!Test.TestNotNull(TEXT("放置增援起点"), Point)) { return; }
+		Point->TroopRow = First;
+		Point->Count = 32;
+		Point->bRightSide = true;
+		Point->SetActorLocationAndRotation(FVector(4500, -1400, 0), FRotator(0, 180, 0));
+		const auto Session = Sub->GetSessionRevision();
+		const auto Right = Point->Describe(Sub->GetSimulation());
+		Test.TestFalse(TEXT("未允许简化表现时拒绝缺失资产"), Panel->DeployReserve(Right, Session, *Preset, nullptr));
+		Preset->bAllowFallbackVisuals = true;
+		if (!Test.TestTrue(TEXT("右侧增援成功"), Panel->DeployReserve(Right, Session, *Preset, nullptr))) { return; }
+		const auto& Squad = Sub->GetSimulation().GetSquads().Last();
+		Test.TestTrue(TEXT("按剧本行、起点、阵营与人数入场"), Squad.TroopRowName == First
+			&& Squad.FactionId == Context.RightSideFactionId && Squad.InitialCount == 32
+			&& Squad.AnchorPos2D.Equals(FVector2f(4500, -1400), 0.01f) && Squad.BaseSlotSpacing == 120.0f
+			&& Squad.DisplayName.EqualTo(Row.DisplayName));
+		Point->TroopRow = Second;
+		Point->Count = 56;
+		Point->bRightSide = false;
+		Point->SetActorLocationAndRotation(FVector(-4500, 1400, 0), FRotator::ZeroRotator);
+		const auto Left = Point->Describe(Sub->GetSimulation());
+		Test.TestTrue(TEXT("左侧增援成功"), Panel->DeployReserve(Left, Session, *Preset, nullptr));
 		Test.TestEqual(TEXT("两类增援各入场一次"), Sub->GetSimulation().GetUnits().NumUnits, 90);
-		Panel->OnClickSandboxSpawnReinforcement(false);
+		Test.TestFalse(TEXT("重复占位拒绝增援"), Panel->DeployReserve(Left, Session, *Preset, nullptr));
 		Test.TestEqual(TEXT("重复占位不生成半支军团"), Sub->GetSimulation().GetUnits().NumUnits, 90);
+		Test.TestTrue(TEXT("重开后旧按钮不能操作新战局"), Reset() && !Panel->DeployReserve(Left, Session, *Preset, nullptr)
+			&& Sub->GetSimulation().GetUnits().NumUnits == 2);
 	}
 
 	/** 为瞄准与文本热改提供同一份真实技能资产，重开时保持句柄、槽位和资产地址不变。 */

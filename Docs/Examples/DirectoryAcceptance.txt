@@ -1,0 +1,43 @@
+L-00 A   2026-12-23   UE 5.9 Win64 Development   D3D12 离屏 PIE
+在同一游戏实例内从目录连续进入七次，六张地图均实际装配。测试调用按钮共用命令，截图另行核对。
+目录首轮检查非法种子、重复请求、逐关保留和恢复默认。选路读取首名士兵首次越过 X=0 的实际位置，单位厘米。
+千人技能和夜战短测沿用既有独立用例，未把切图加载或渲染计入逻辑步。
+
+WarSim 65 / 65   Interactive 20
+'WarSim.Interactive+WarSim.M1.PluginPurityAndDeterminismAudit+WarSim.M2.Scenario+WarSim.M2.Sandbox+WarSim.M3.Examples'
+Test Completed. Result={Success} Name={ExperimentDirectory} Path={WarSim.Interactive.ExperimentDirectory}
+目录往返 | /WarSimFramework/Examples/Maps/L_01_Navigation | 开局  ·  种子 901  ·  步兵  ·  中门开启
+目录选路 | 种子 901 中门关闭 0 步数 477 首员 X 0.7 Y -154.5
+目录往返 | /WarSimFramework/Examples/Maps/L_01_Navigation | 开局  ·  种子 901  ·  步兵  ·  中门关闭
+目录选路 | 种子 901 中门关闭 1 步数 438 首员 X 3.0 Y -1494.4
+目录往返 | /WarSimFramework/Examples/Maps/L_06_Skills | 开局  ·  种子 106
+目录往返 | /WarSimFramework/Examples/Maps/L_02_Formation | 开局  ·  种子 102
+目录往返 | /WarSimFramework/Examples/Maps/L_03_Combat | 开局  ·  种子 103
+目录往返 | /WarSimFramework/Examples/Maps/L_04_Hydrology | 开局  ·  种子 104
+目录往返 | /WarSimFramework/Examples/Maps/L_05_Environment | 开局  ·  种子 105
+光照负载 | 持炬 仿真 均值 9.131 P95 19.982 P99 20.610 峰值 20.756 ms 超时 0 最长连续 0
+光照负载 | 持炬加火 仿真 均值 9.964 P95 25.488 P99 27.568 峰值 27.692 ms 超时 0 最长连续 0
+光照负载 | 持炬火烟 仿真 均值 9.777 P95 24.509 P99 24.928 峰值 26.852 ms 超时 0 最长连续 0
+Test Completed. Result={Success} Name={PluginPurityAndDeterminismAudit} Path={WarSim.M1.PluginPurityAndDeterminismAudit}
+技能负载 | 1600 兵 16 将 15 步预热 120 步实测 | 施放 64 动作 64 历史 64 烟峰值 451 | 逐帧一致 7d46c8a025294395
+技能负载 | 记录关 含施法 均值 9.117 P95 24.940 P99 26.657 峰值 27.617 ms 超时 0 最长连续 0 | 二次命中步峰值 20.111 落烟步峰值 26.657 ms
+技能负载 | 记录开 含施法 均值 9.112 P95 24.696 P99 26.733 峰值 27.615 ms 超时 0 最长连续 0 | 二次命中步峰值 20.666 落烟步峰值 25.613 ms
+
+TP_Blank 62 / 62   Interactive 20
+'WarSim.Interactive+WarSim.M1.PluginPurityAndDeterminismAudit+WarSim.M2.Scenario+WarSim.M2.Sandbox+WarSim.M3.Examples'
+Test Completed. Result={Success} Name={ExperimentDirectory} Path={WarSim.Interactive.ExperimentDirectory}
+目录往返 | /WarSimFramework/Examples/Maps/L_01_Navigation | 开局  ·  种子 901  ·  步兵  ·  中门开启
+目录选路 | 种子 901 中门关闭 0 步数 477 首员 X 0.7 Y -154.5
+目录往返 | /WarSimFramework/Examples/Maps/L_01_Navigation | 开局  ·  种子 901  ·  步兵  ·  中门关闭
+目录选路 | 种子 901 中门关闭 1 步数 438 首员 X 3.0 Y -1494.4
+目录往返 | /WarSimFramework/Examples/Maps/L_06_Skills | 开局  ·  种子 106
+目录往返 | /WarSimFramework/Examples/Maps/L_02_Formation | 开局  ·  种子 102
+目录往返 | /WarSimFramework/Examples/Maps/L_03_Combat | 开局  ·  种子 103
+目录往返 | /WarSimFramework/Examples/Maps/L_04_Hydrology | 开局  ·  种子 104
+目录往返 | /WarSimFramework/Examples/Maps/L_05_Environment | 开局  ·  种子 105
+光照负载 | 持炬 仿真 均值 9.331 P95 20.964 P99 21.746 峰值 22.769 ms 超时 0 最长连续 0
+光照负载 | 持炬加火 仿真 均值 10.382 P95 26.365 P99 30.676 峰值 31.484 ms 超时 0 最长连续 0
+光照负载 | 持炬火烟 仿真 均值 10.430 P95 26.844 P99 30.082 峰值 32.419 ms 超时 0 最长连续 0
+技能负载 | 1600 兵 16 将 15 步预热 120 步实测 | 施放 64 动作 64 历史 64 烟峰值 451 | 逐帧一致 7d46c8a025294395
+技能负载 | 记录关 含施法 均值 9.964 P95 26.821 P99 29.130 峰值 29.542 ms 超时 0 最长连续 0 | 二次命中步峰值 21.915 落烟步峰值 29.130 ms
+技能负载 | 记录开 含施法 均值 9.970 P95 25.919 P99 29.314 峰值 30.318 ms 超时 0 最长连续 0 | 二次命中步峰值 21.405 落烟步峰值 29.078 ms

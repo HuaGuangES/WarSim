@@ -1,5 +1,8 @@
 // Copyright WarSim Team. All Rights Reserved.
 
+#if WITH_DEV_AUTOMATION_TESTS
+#include "ProfilingDebugging/ScopedTimers.h"
+#endif
 #include "Simulation/WSFSquadMarch.h"
 #include "Async/ParallelFor.h"
 
@@ -589,6 +592,9 @@ bool FWSFBattleSimulation::IsSquadMarchDirty(FWSFSquadId Id) const
 
 void FWSFBattleSimulation::UpdateMarchRoutes(TArrayView<FWSFSquadMarch> Marches)
 {
+#if WITH_DEV_AUTOMATION_TESTS
+	FScopedDurationTimer MeasureMarch(TestProbe.MarchSeconds);
+#endif
 	PrepareMarchNavigation();
 	TArray<FWSFSquadMarch*, TInlineAllocator<32>> Pending;
 	for (auto& March : Marches)
@@ -1339,7 +1345,7 @@ void FWSFBattleSimulation::AdvanceMarches(TArrayView<FWSFSquadMarch> Marches, fl
 		UpdateTacticalOrders(FixedDt, bCombat, Marches);
 	}
 	StepUnitMovementAndSC2Collision(FixedDt, MarchScratch);
-	SpatialHash.RebuildWithRadii(Units.Pos2D, Units.Radius);
+	SpatialHash.RebuildWithActiveRadii(Units.Pos2D, Units.Radius, Units.bAlive);
 
 	for (auto& March : Marches)
 	{

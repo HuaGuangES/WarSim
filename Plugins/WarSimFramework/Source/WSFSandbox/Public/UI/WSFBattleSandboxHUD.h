@@ -35,6 +35,9 @@ public:
 
 	/** 查询抽屉是否展开，供其他画布元素避让。 */
 	bool IsSandboxDrawerOpen() const;
+#if WITH_DEV_AUTOMATION_TESTS
+	TWeakPtr<SWidget> GetOverlayForTest() const { return ViewportWeakContainer; }
+#endif
 
 public:
 	/** 玩家在结算界面请求重开时转交宿主处理。 */
@@ -93,6 +96,9 @@ private:
 
 	/** 用于从视口准确移除当前面板的弱引用容器。 */
 	TSharedPtr<SWidget> ViewportWeakContainer;
+
+	/** 只在原世界实际挂载的视口拆除，避免多 PIE 和切图期间访问其他视口。 */
+	TWeakObjectPtr<class UGameViewportClient> OverlayViewport;
 
 	/** 当前转发重开请求的控制器。 */
 	TWeakObjectPtr<AWSFBattlePlayerController> BoundBattlePC;

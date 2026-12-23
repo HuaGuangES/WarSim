@@ -346,13 +346,13 @@ bool AWSFBattleScenario::RestartScenario(FWSFScenarioOptions NewOptions)
 
 	FWSFScenarioPlan Plan;
 	FString Error;
-	// 编组或调整人数时要重新核对部署净空、领袖编号和编队目标。预检失败保留原局供继续操作。
+	// 所有活动局先完成部署预检，再释放旧会话。编制变化只决定能否在原摆放附近尝试平移。
 	const bool bCheckRoster = NewOptions.PrimarySquadSize > 0 || Options.PrimarySquadSize > 0
 		|| !NewOptions.SquadSizes.IsEmpty() || !Options.SquadSizes.IsEmpty()
 		|| !NewOptions.SquadTroops.IsEmpty() || !Options.SquadTroops.IsEmpty()
 		|| !NewOptions.TroopRow.IsNone() || !Options.TroopRow.IsNone();
 	if (!Assemble(NewOptions, Plan, Error)
-		|| (IsReady() && (bCheckRoster || !Plan.Groups.IsEmpty() || !Plan.WaterRegions.IsEmpty()) && !Plan.Preview(*Preset, Error, bCheckRoster)))
+		|| (IsReady() && !Plan.Preview(*Preset, Error, bCheckRoster)))
 	{
 		return Reject(MoveTemp(Error));
 	}

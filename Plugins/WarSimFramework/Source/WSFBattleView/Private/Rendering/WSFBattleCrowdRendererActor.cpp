@@ -263,12 +263,43 @@ void AWSFBattleCrowdRendererActor::InitializeBuiltinISMBackend()
 	InitializeDynamicMaterials();
 }
 
+bool AWSFBattleCrowdRendererActor::VisibleInFrame(const FWSFBattleSimulation& Simulation, TArray<uint8>& Cache,
+	int32 Index, FVector2f Position)
+{
+	uint8& Value = Cache[Index];
+	if (Value == 0)
+	{
+#if WITH_DEV_AUTOMATION_TESTS
+		++LastVisibilityQueries;
+#endif
+		Value = Simulation.IsPositionVisibleToFaction(Position, Simulation.GetLeftFactionId()) ? 2 : 1;
+	}
+	return Value == 2;
+}
+
 void AWSFBattleCrowdRendererActor::SyncBuiltinISMFrame(
 	const FWSFBattleSimulation& Simulation,
 	float InterpAlpha,
 	float DeltaSeconds)
 {
 	DecorationSeconds += DeltaSeconds;
+	// 只缓存本世界受管的仿真。外部调用允许传入任意独立实例，不能跨实例复用同号快照。
+	if (Simulation.GetEnvironment().IsNightBattle() || Simulation.IsDayVisionLimited())
+	{
+		const auto* WorldBattle = GetWorld() ? GetWorld()->GetSubsystem<UWSFBattleWorldSubsystem>() : nullptr;
+		const uint64 Revision = WorldBattle && &WorldBattle->GetSimulation() == &Simulation ? Simulation.GetVisibilityRevision() : 0;
+		const float Radius = Simulation.IsDayVisionLimited() ? Simulation.GetDayVisionRadius() : 0;
+		if (!Revision || LastVisibilityRevision != Revision || LastDayRadius != Radius
+			|| UnitVisibility.Num() != Simulation.GetUnits().NumUnits || BannerVisibility.Num() != Simulation.GetSquads().Num())
+		{
+			UnitVisibility.Reset();
+			BannerVisibility.Reset();
+			UnitVisibility.AddZeroed(Simulation.GetUnits().NumUnits);
+			BannerVisibility.AddZeroed(Simulation.GetSquads().Num());
+			LastVisibilityRevision = Revision;
+			LastDayRadius = Radius;
+		}
+	}
 	RenderUnitsAndHeroes(Simulation, InterpAlpha);
 	RenderProjectiles(Simulation, InterpAlpha);
 	RenderSquadBanners(Simulation);
@@ -402,6 +433,7 @@ void AWSFBattleCrowdRendererActor::ClearAllISMs()
 	ResetMixedVisuals();
 	SkillPoses.Reset();
 	SquadStyles.Reset();
+	LastVisibilityRevision = 0;
 	const TArray<FTransform> Empty;
 	SyncISMTransforms(LeftInfantryISM, Empty);
 	SyncISMTransforms(RightInfantryISM, Empty);
@@ -444,7 +476,14 @@ void AWSFBattleCrowdRendererActor::Tick(float DeltaTime)
 
 	if (ActiveRenderBackend.IsValid())
 	{
+#if WITH_DEV_AUTOMATION_TESTS
+		LastVisibilityQueries = 0;
+		const double BeginSync = FPlatformTime::Seconds();
+#endif
 		ActiveRenderBackend->SyncBattleFrame(Sim, InterpAlpha, DeltaTime);
+#if WITH_DEV_AUTOMATION_TESTS
+		LastSyncMs = (FPlatformTime::Seconds() - BeginSync) * 1000;
+#endif
 	}
 }
 
@@ -507,7 +546,7 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 		const int32 SquadIdx = Units.SquadIndex[UnitIdx];
 
 		// 以当前逻辑位置查询夜间视野，插值只用于渲染，防止目标经过光照边缘时闪烁。
-		if ((bIsNight || Simulation.IsDayVisionLimited()) && !bIsLeftSide && !Simulation.IsPositionVisibleToFaction(Units.Pos2D[UnitIdx], LeftFaction))
+		if ((bIsNight || Simulation.IsDayVisionLimited()) && !bIsLeftSide && !VisibleInFrame(Simulation, UnitVisibility, UnitIdx, Units.Pos2D[UnitIdx]))
 		{
 			continue;
 		}
@@ -862,7 +901,7 @@ void AWSFBattleCrowdRendererActor::RenderSquadBanners(const FWSFBattleSimulation
 
 		const bool bIsLeftSide = (Squad.FactionId == LeftFaction);
 		if ((bIsNight || Simulation.IsDayVisionLimited()) && !bIsLeftSide
-			&& !Simulation.IsPositionVisibleToFaction(Squad.AnchorPos2D, LeftFaction))
+			&& !VisibleInFrame(Simulation, BannerVisibility, SquadIdx, Squad.AnchorPos2D))
 		{
 			continue;
 		}

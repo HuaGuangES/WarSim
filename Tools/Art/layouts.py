@@ -42,8 +42,9 @@ class Board:
         self.tri((a, b, c), color)
         self.tri((a, c, d), color)
 
-    def add(self, mesh, x, y, angle=-90, size=1.0, z=0.0, side=0, action=0):
-        self.props.append([mesh, x, y, z, angle, size, side, action])
+    def add(self, mesh, x, y, angle=-90, size=1.0, z=0.0, side=0, action=0, *, company=False):
+        # 第九列指定是否按军阵实例化。旧版八列布局由导入器读取模型的动作材质来兼容。
+        self.props.append([mesh, x, y, z, angle, size, side, action, company])
 
     def box(self, x, y, z, w, d, h, color, angle=0):
         c, s = math.cos(angle), math.sin(angle)
@@ -163,6 +164,8 @@ class Board:
     def write(self, directory):
         data = {"name": self.name, "vertices": self.vertices, "faces": self.faces,
                 "props": self.props, "camera": self.camera}
+        if hasattr(self, "settings_actor"):
+            data["settingsActor"], data["settings"] = self.settings_actor, self.settings
         if hasattr(self, "field"):
             data["field"] = self.field
             data["scenario"] = self.scenario
@@ -193,7 +196,7 @@ def campaign():
                     (-3,-24,5,4),(9,-12,5,3),(13,7,6,3),(-19,-8,5,3)):
         b.grove(x,y,n,d,1.12)
     for i in range(5):
-        b.add("Cavalry", -23+i*1.65, 4-i*.84, -25, .82)
+        b.add("Cavalry", -23+i*1.65, 4-i*.84, -25, .82, company=True)
     for i in range(8):
         b.add("Rocks", b.rng.choice((-1,1))*4+5,-25+i*6, i*51,.44)
     for x,y in ((10,-22),(-2,-10),(0,5),(12,10),(7,23),(-1,-13)):
@@ -230,7 +233,7 @@ def city():
     b.add("Mount",-14,-5,28,.92)
     b.add("Mount",9,-5,-162,.85)
     for i in range(3):
-        b.add("Guard", -6+i*2,-7,-90,.9)
+        b.add("Guard", -6+i*2,-7,-90,.9, company=True)
     for x,y in ((18,9),(19,-3),(25,-2),(19,-13)):
         b.meadow_bank(x,y,.9)
     b.meadow(210, lambda x,y: abs(x-22)<4 or abs(y+5)<2 or abs(x+4)<2)
@@ -255,10 +258,10 @@ def battle():
                 kind = "Guard" if x<5 else "Infantry" if x<11 else "Archer"
                 if line == 0 and x < 5:
                     continue
-                b.add(kind,sign*(x+.11*abs(line)),y,theta,1.0,.03,side,1)
+                b.add(kind,sign*(x+.11*abs(line)),y,theta,1.0,.03,side,1,company=True)
         for x in (9,12.6,16.2):
             for y in (-9.3,-7.6,7.6,9.3):
-                b.add("Cavalry", sign*x,y,theta,1,.02,side,2)
+                b.add("Cavalry", sign*x,y,theta,1,.02,side,2,company=True)
         b.add("Hero",sign*2.62,0,theta,1.35,.05,side)
         b.add("Banner",sign*17,-4,-108,1.15)
         b.add("Banner",sign*17,4,-78,1.15)
@@ -512,10 +515,11 @@ if __name__ == "__main__":
     from hydrology_layout import hydrology
     from environment_layout import environment
     from skills_layout import skills
+    from showcase_layout import showcase
 
     target = Path(sys.argv[1])
     target.mkdir(parents=True, exist_ok=True)
-    for build in (campaign, city, battle, elements, navigation, formation, combat, hydrology, environment, skills):
+    for build in (campaign, city, battle, elements, navigation, formation, combat, hydrology, environment, skills, showcase):
         board = build()
         board.write(target)
         print(board.name, len(board.props), len(board.faces))

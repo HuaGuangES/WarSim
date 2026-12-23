@@ -102,22 +102,41 @@ void FWSFSpatialHash2D::RebuildWithRadii(
 	TConstArrayView<float> AgentRadii,
 	float LargeRadiusThreshold)
 {
-	if (!IsInitialized())
-	{
-		return;
-	}
-
 	if (AgentRadii.IsEmpty())
 	{
 		Rebuild(AgentPositions);
 		return;
 	}
+	RebuildDiscIndex(AgentPositions, AgentRadii, nullptr,
+		FMath::Min(AgentPositions.Num(), AgentRadii.Num()), LargeRadiusThreshold);
+}
+
+void FWSFSpatialHash2D::RebuildWithActiveRadii(
+	TConstArrayView<FVector2f> AgentPositions,
+	TConstArrayView<float> AgentRadii,
+	TConstArrayView<uint8> Active,
+	float LargeRadiusThreshold)
+{
+	RebuildDiscIndex(AgentPositions, AgentRadii, Active.GetData(),
+		FMath::Min3(AgentPositions.Num(), AgentRadii.Num(), Active.Num()), LargeRadiusThreshold);
+}
+
+void FWSFSpatialHash2D::RebuildDiscIndex(
+	TConstArrayView<FVector2f> AgentPositions,
+	TConstArrayView<float> AgentRadii,
+	const uint8* Active,
+	int32 NumAgents,
+	float LargeRadiusThreshold)
+{
+	if (!IsInitialized())
+	{
+		return;
+	}
 
 	const int32 TotalCells = CellHeads.Num();
-	static_assert(INDEX_NONE == -1, "Memset 0xFF assumes INDEX_NONE == -1");
+	static_assert(INDEX_NONE == -1, "批量清空要求无效下标为全一位模式");
 	FMemory::Memset(CellHeads.GetData(), 0xFF, sizeof(int32) * static_cast<SIZE_T>(TotalCells));
 
-	const int32 NumAgents = FMath::Min(AgentPositions.Num(), AgentRadii.Num());
 	IndexedAgentCount = NumAgents;
 	MaxSmallTierRadius = 0.0f;
 	LargeAgentIndices.Reset();
@@ -140,6 +159,13 @@ void FWSFSpatialHash2D::RebuildWithRadii(
 
 	for (int32 AgentIdx = 0; AgentIdx < NumAgents; ++AgentIdx)
 	{
+		// 保留原始链表槽位供外部追溯，但不读取离场位置和半径，避免扩大搜索范围或挤入巨型层。
+		if (Active && !Active[AgentIdx])
+		{
+			NextData[AgentIdx] = INDEX_NONE;
+			--IndexedAgentCount;
+			continue;
+		}
 		const float AgentR = FMath::Max(0.0f, RadiiData[AgentIdx]);
 		if (AgentR > EffectiveThreshold)
 		{
@@ -180,7 +206,7 @@ void FWSFSpatialHash2D::QueryRadius(
 	const int32 MaxCellY = WorldToClampedCellY(Center.Y + Radius);
 
 	const float RadiusSq = Radius * Radius;
-	const int32 MaxSafeAgentCount = FMath::Min(AgentPositions.Num(), IndexedAgentCount);
+	const int32 MaxSafeAgentCount = FMath::Min(AgentPositions.Num(), NextAgentInCell.Num());
 
 	const int32* RESTRICT HeadsData = CellHeads.GetData();
 	const int32* RESTRICT NextData = NextAgentInCell.GetData();

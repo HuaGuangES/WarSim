@@ -10,6 +10,7 @@
 #include "WSFEditorModule.h"
 
 class FJsonObject;
+class UStaticMesh;
 
 /**
  * @file WSFExampleBuilder.h
@@ -45,7 +46,8 @@ namespace WSFExamples
 		return NewObject<T>(Package, *FPackageName::GetShortName(Name), RF_Public | RF_Standalone | RF_Transactional);
 	}
 
-	bool Save(UObject* Asset);
+	/** 成功后才登记实际新建的包文件。批量生成中断时仅撤销这份清单内的输出。 */
+	bool Save(UObject* Asset, TArray<FString>* NewFiles = nullptr);
 	UTexture2D* MakeMotionTexture(const FString& Path, int32 Width, const TArray<FFloat16Color>& Samples, int32 Height = 48);
 	bool BuildMaterials();
 	bool BuildMeshes(const FString& Input);
@@ -55,7 +57,7 @@ namespace WSFExamples
 	bool BuildTactics();
 	bool BuildElements(const FString& Input);
 	bool BuildElementMaterial();
-	bool BuildGround(const FString& Input, const FString& Name);
+	UStaticMesh* BuildGround(const FString& Input, const FString& Name);
 	bool BuildMaps(const FString& Input, const FString& Layout);
-	bool AddScenario(UWorld& World, const FString& Name, const FJsonObject& Layout);
+	bool AddScenario(UWorld& World, const FString& Name, const FJsonObject& Layout, TArray<UObject*>& Assets);
 }

@@ -3,6 +3,9 @@
 #include "Simulation/WSFBattleSimulation.h"
 
 #include "Determinism/WSFFloatDeterminism.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "ProfilingDebugging/ScopedTimers.h"
+#endif
 #include "Simulation/WSFBattleSimulationInternal.h"
 
 /**
@@ -486,11 +489,19 @@ FVector2f FWSFBattleSimulation::FollowWaypoint(int32 Unit, FVector2f Goal, FVect
 	{
 		Agent.NextPlan = TacticalFrame + 12 + Unit % 5;
 		Agent.Approach.Reset();
-		FollowPlanner.ReserveForGrid(BattleField.GridWidth, BattleField.GridHeight);
+		// 同一只读阶段内，通行组决定代价表和爬坡能力，成员半径决定净空。按原顺序即时消费结果。
 #if WITH_DEV_AUTOMATION_TESTS
+		FScopedDurationTimer Timer(TestProbe.FollowSeconds);
 		++TestProbe.PathRebuilds;
 #endif
-		if (FollowPlanner.PlanRoute(BattleField, ObstacleField, From, Goal, Params, FollowRoute)
+		const int32 Group = MovementGroup(Unit);
+		if (Group != FollowGroup || FollowRadius != Params.BodySpec.Radius)
+		{
+			FollowPlanner.Begin(BattleField, ObstacleField, Params);
+			FollowGroup = Group;
+			FollowRadius = Params.BodySpec.Radius;
+		}
+		if (FollowPlanner.Plan(From, Goal, FollowRoute)
 			&& !FollowRoute.Waypoints.IsEmpty())
 		{
 			Agent.Approach = FollowRoute.Waypoints[0];
@@ -787,6 +798,7 @@ void FWSFBattleSimulation::ResolveBlockedSlots(const FWSFSquadRuntime& Squad, co
 
 void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TArrayView<FWSFSquadMarch> Marches)
 {
+	FollowGroup = INDEX_NONE;
 	// 暂停下的配置变化也需要立即提供可读快照，但不能偷走一个逻辑帧或推进路径游标。
 	const bool bAdvance = FixedDt > 0.0f;
 	TacticalFrame += bAdvance ? 1 : 0;

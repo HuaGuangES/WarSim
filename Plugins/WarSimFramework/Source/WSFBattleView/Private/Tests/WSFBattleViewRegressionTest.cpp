@@ -509,6 +509,17 @@ bool FWSFViewBannerVisibilityTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("不泄露阵心"), Crowd->RightBannerFlagISM->GetInstanceCount(), 0);
 	TestEqual(TEXT("只保留己方旗杆"), Crowd->BannerPoleISM->GetInstanceCount(), 1);
 
+	TestTrue(TEXT("第一次渲染读取夜战视野"), Crowd->GetLastVisibilityQueries() > 0);
+	Crowd->Tick(0.01f);
+	TestEqual(TEXT("同一快照不重复扫描阵营"), Crowd->GetLastVisibilityQueries(), 0);
+	TestEqual(TEXT("复用后不泄露军旗"), Crowd->RightBannerFlagISM->GetInstanceCount(), 0);
+	Scene.Sub->GetSimulation().SandboxSetTimeOfDayNormalized(0.5f);
+	Crowd->Tick(0.01f);
+	TestEqual(TEXT("暂停切换白天立即显示"), Crowd->RightBannerFlagISM->GetInstanceCount(), 1);
+	Scene.Sub->GetSimulation().SandboxSetTimeOfDayNormalized(0.f);
+	Crowd->Tick(0.01f);
+	TestTrue(TEXT("暂停切回夜间重算个人和军旗"), Crowd->GetLastVisibilityQueries() > 0
+		&& Crowd->RightBannerFlagISM->GetInstanceCount() == 0);
 	TestTrue(TEXT("敌军阵心进入视野"), Scene.Deploy({}, {}, 36, 250.0f));
 	Crowd->Tick(0.01f);
 	TestEqual(TEXT("阵心可见时恢复军旗"), Crowd->RightBannerFlagISM->GetInstanceCount(), 1);

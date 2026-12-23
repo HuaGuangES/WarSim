@@ -1,0 +1,43 @@
+# Copyright WarSim Team. All Rights Reserved.
+"""可摆放的实验目录。地图路径、显示顺序和可选起点都只在内容侧声明。"""
+
+from layouts import campaign
+
+
+def showcase():
+    board = campaign()
+    board.name = "00_Showcase"
+    board.settings_actor = "/Script/WSFSandbox.WSFExperimentDirectory"
+
+    def entry(name, title, hint, presets=None):
+        number = int(name[:2])
+        package = "L_" + name
+        return {"title": title, "hint": hint, "seed": 100 + number,
+                "map": f"/WarSimFramework/Examples/Maps/{package}.{package}",
+                "presets": presets or [{"label": "地图默认"}]}
+
+    gates = [{"label": troop_name + "   /   中门" + ("关闭" if closed else "开启"),
+              "troop": troop, "gate": "MainGate", "bClosed": closed}
+             for troop, troop_name in (("Infantry", "步兵"), ("Cavalry", "骑兵"))
+             for closed in (False, True)]
+    board.settings = {
+        "title": "战术演武场",
+        "entries": [
+            entry("01_Navigation", "单军团行动与阵型", "保持兵种和种子相同，切换中门开关。观察军团直行或绕经北门。", gates),
+            entry("02_Formation", "多军团协同与阵型", "让多支军团同时穿过隘口，观察队形收缩、分流与重新集结。", [
+                {"label": f"主队 {n} 人", "count": n} for n in (18, 9)]),
+            entry("03_Combat", "战斗与弹道", "比较平射与抛射。检查障碍对视野、通行和弹道各有什么影响。", [
+                {"label": "平射", "trajectory": "DirectFlat"},
+                {"label": "抛射", "trajectory": "ParabolicArc"}]),
+            entry("04_Hydrology", "水文与地形形变", "改变坝口和河床高度，比较渡口的水深与通行条件。水坝初始关闭。", [
+                {"label": "步兵渡口", "troop": "Infantry"},
+                {"label": "骑兵渡口", "troop": "Cavalry"}]),
+            entry("05_Environment", "天气、元素与视野", "切换昼夜、风向和火源，观察烟雾对发现敌军和出手时机的影响。", [
+                {"label": "正午", "hour": 12}, {"label": "子夜", "hour": 0}]),
+            entry("06_Skills", "武将与技能", "更换武将和技能。暂停并单步推进，核对动作、命中和状态到期。", [
+                {"label": "统领", "heroNumber": 1, "heroRow": "Commander"},
+                {"label": "工师", "heroNumber": 1, "heroRow": "Engineer"}]),
+        ],
+        "upcoming": "尚未开放    07 战略行军    /    08 城建    /    09 千人会战    /    10 战略战术往返",
+    }
+    return board

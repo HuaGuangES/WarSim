@@ -1,5 +1,34 @@
 # WarSimFramework 0.3.0 范例使用指南
 
+## 00 交互入口
+
+在 UE 5.9 的内容浏览器中启用「显示插件内容」，打开 [L_00_Showcase](../Plugins/WarSimFramework/Content/Examples/Maps/L_00_Showcase.umap) 并点击 PIE。目录可进入 01～06，底部列出的 07～10 尚未开放。原来的六张地图仍可独立打开。
+
+1. 选择「单军团行动与阵型」，把种子改为 `901`，使用「步兵 / 中门开启」，点「进入演武场」。左侧显示实际采用的开局条件。观察部队穿过中门。
+2. 点「返回目录」，保留种子。点击预设切换到「步兵 / 中门关闭」，再次进入，观察相同军团绕北门。再切两次可对照骑兵的开关门路线。
+3. 返回后改选「武将与技能」，初始种子为 `106`。切回 01 可继续上次的配置。「恢复默认」只重置所选关卡。种子允许 0 到 2147483647 的十进制整数，错误会在目录内提示。
+
+同一次 PIE 内，每张地图分别记住种子和预设。战场左侧的「原条件重试」会重新载入本关，沿用从目录进入时的条件。战中临时开关门、换将、调参和战局进度都会清除。战中和结算后都可以点「返回目录」。各关原有的局内重开仍遵循本关规则。
+
+| 关卡 | 点击「预设」切换 | 进场后核对 |
+| --- | --- | --- |
+| 01 | 步兵、骑兵各有中门开和关两种组合 | 主队兵种与中门状态 |
+| 02 | 主队 18 人或 9 人 | 只变更主队人数，其余三队沿用原编组 |
+| 03 | 平射或抛射 | 主队弹道与越障表现 |
+| 04 | 步兵或骑兵过渡口 | 水坝开局保持关闭，进场后可开坝 |
+| 05 | 正午或子夜 | 初始时辰和夜战视野 |
+| 06 | 统领或工师 | 采用对应模板的 4 或 5 个技能 |
+
+缺图或没有可用预设时留在目录。载入后若兵种、关口或武将等条件无效，界面显示原因，点「返回目录」更换条件。
+
+**扩展目录与增援。** 目录以地图包路径区分条目。调整顺序不会交换各图的设置，同一张地图的不同条件放进该条目的预设列表。重复地图会提示合并。06 装配失败时战术抽屉随 HUD 一起隐藏。增援从当前剧本读取候选兵种和表现。需要精确摆放时，在场景中放置 [WSFExperimentReservePoint](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/WSFExperimentReservePoint.h)，指定兵种行、阵营、人数和阵型，位置与朝向取自该对象。有起点时只列出已摆放项，无起点时沿用主队编制，在主队与己方边界中间尝试部署。
+
+**批量生产。** [布局脚本](../Tools/Art/layouts.py)的摆放数据第九列指定军阵批次，旧八列布局保留材质识别。使用 `-Stage=Maps` 时按布局文件名排序，可用 `-Layout=布局名` 单独生成。地图、地面和关联剧本先在内存装配，验证通过后再保存。批次失败按逆序清理本次已成功保存的新包，已有文件不覆盖。修正输入后重新启动命令行工具重试。
+
+**复验**。在有渲染的 UE 编辑器中运行 `WarSim.Interactive.ExperimentDirectory` 与 `WarSim.Interactive.ExperimentDirectoryInput`。前者验证连续切图、重试和回收，后者通过 Slate 命中测试和键盘事件验证操作。启动参数加 `-WSFDirectoryCapture` 可在工程的 `Saved` 下保留截图。
+
+[入口截图](Examples/Directory.png) · [关门绕行](Examples/DirectoryGate.png) · [错误提示](Examples/DirectoryError.png) · [阶段验收](Examples/DirectoryStages.txt)
+
 ## 01 单军团行动与阵型
 
 > 2026-12-18 正式封板。参见[验收记录](Roadmap_Status.md#l-01-封板验收)。
@@ -405,12 +434,14 @@
 
 ## 从仓库启动
 
-检出 `codex/review-fixes-20261215` 后，先看[插件内容](../Plugins/WarSimFramework/Content)。插件已包含六张交互验证地图和四张陈列地图。只看效果不需要 Blender、MCP 或重新导入 FBX。
+检出 `codex/review-fixes-20261215` 后，先看[插件内容](../Plugins/WarSimFramework/Content)。插件已包含交互入口、六张验证地图和四张陈列地图。只看效果不需要 Blender、MCP 或重新导入 FBX。
 
 在 Windows 工程根目录运行下列命令。脚本使用 Python 3.10 及以上版本的标准库，编译需要 UE 5.9 Win64、Visual Studio C++ 工具链与 Windows SDK。若脚本无法定位引擎，追加 `--engine "本机的 UE 5.9 Engine 目录"`，或设置 `UE_ENGINE_DIR`。
 
 ```powershell
 python Tools/Art/preview.py
+# 独立打开实验目录
+python Tools/Art/preview.py --map Showcase
 # 独立预览战斗靶场时改用下一条
 python Tools/Art/preview.py --map Combat
 # 独立预览水文渡口
@@ -478,7 +509,7 @@ python Tools/Art/preview.py --map Skills
 python Tools/Art/rebuild.py
 ```
 
-可用 `--blender` 和 `--engine` 分别指定可执行文件与引擎目录。也可设置 `BLENDER_EXE` 和 `UE_ENGINE_DIR`。只生成源数据可加 `--inputs-only`。使用 `--reuse-inputs "上次的 Inputs 目录"` 将跳过 Blender 和布局生成，仍会创建新的 UE 副本。若旧输入缺少 01～06 中任一布局、`field` 高度场或 `scenario` 剧本描述，请先运行 `python Tools/Art/layouts.py "上次的 Inputs 目录/Layouts"` 重新生成十张布局，手改过的布局请提前备份。
+可用 `--blender` 和 `--engine` 分别指定可执行文件与引擎目录。也可设置 `BLENDER_EXE` 和 `UE_ENGINE_DIR`。只生成源数据可加 `--inputs-only`。使用 `--reuse-inputs "上次的 Inputs 目录"` 将跳过 Blender 和布局生成，仍会创建新的 UE 副本。若旧输入缺少目录布局、01～06 中任一布局或战术场地的 `field`、`scenario` 描述，请先运行 `python Tools/Art/layouts.py "上次的 Inputs 目录/Layouts"` 重新生成十一张布局，手改过的布局请提前备份。
 
 1. [重建脚本](../Tools/Art/rebuild.py)在 `Saved/Art03/Rebuild-*/Inputs` 下独立生成角色、场景、元素与布局。Blender 使用后台进程，不依赖桌面已打开的文件。
 2. 复制白名单内的工程文件，跳过已有插件内容和构建目录。按模块编译后将本次生成的 DLL 登记到副本内的模块清单。

@@ -95,21 +95,27 @@ FWSFSquadId AWSFMarchSandboxController::GetFocusSquad() const
 		? Selection[0] : Scenario->GetPrimarySquad();
 }
 
-void AWSFMarchSandboxController::GetFriendlySquads(TArray<FWSFSquadId>& Out) const
+FWSFFactionId AWSFMarchSandboxController::GetCommandFaction() const
 {
-	Out.Reset();
 	if (!Scenario.IsValid() || !Scenario->IsReady())
 	{
-		return;
+		return {};
 	}
 	const auto& Squads = Scenario->GetBattle()->GetSimulation().GetSquads();
 	const auto Primary = Opponent.IsValid() ? Opponent : Scenario->GetPrimarySquad();
 	const auto* OwnerSquad = Squads.FindByPredicate([Primary](const auto& Item) { return Item.SquadId == Primary; });
-	if (OwnerSquad)
+	return OwnerSquad ? OwnerSquad->FactionId : FWSFFactionId{};
+}
+
+void AWSFMarchSandboxController::GetFriendlySquads(TArray<FWSFSquadId>& Out) const
+{
+	Out.Reset();
+	const auto Faction = GetCommandFaction();
+	if (Faction.IsValid())
 	{
-		for (const auto& Squad : Squads)
+		for (const auto& Squad : Scenario->GetBattle()->GetSimulation().GetSquads())
 		{
-			if (Squad.FactionId == OwnerSquad->FactionId && Squad.AliveCount > 0)
+			if (Squad.FactionId == Faction && Squad.AliveCount > 0)
 			{
 				Out.Add(Squad.SquadId);
 			}

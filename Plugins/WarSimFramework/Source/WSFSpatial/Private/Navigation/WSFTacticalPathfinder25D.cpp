@@ -218,6 +218,32 @@ bool FWSFTacticalPathfinder25D::PlanRoute(
 	return PlanRouteInternal(Field, ObstacleField, Start2D, Goal2D, Params, OutRoute, Minimum, false);
 }
 
+void FWSFTacticalRouteBatch25D::Begin(const FWSFBattleField25D& InField, const FWSFObstacleField25D& InObstacles,
+	const FWSFTacticalPathParams& InParams)
+{
+	Field = &InField;
+	Obstacles = &InObstacles;
+	Params = InParams;
+	// 来自调用方的 Body 可能指向栈上临时代价结构。内部搜索始终绑定自己的 TerrainCosts。
+	Params.BodySpec.TerrainCostProfile = nullptr;
+	Minimum = 0;
+	if (Field->IsValidGrid())
+	{
+		Solver.ReserveForGrid(Field->GridWidth, Field->GridHeight);
+		Solver.CorridorMasks.Init(0, Field->GetNumCells());
+	}
+}
+
+bool FWSFTacticalRouteBatch25D::Plan(FVector2f Start, FVector2f Goal, FWSFTacticalRoute25D& OutRoute)
+{
+	if (!Field)
+	{
+		OutRoute.Reset();
+		return false;
+	}
+	return Solver.PlanRouteInternal(*Field, *Obstacles, Start, Goal, Params, OutRoute, Minimum, true);
+}
+
 void FWSFTacticalPathfinder25D::PlanRoutes(const FWSFBattleField25D& Field, const FWSFObstacleField25D& Obstacles,
 	const FWSFTacticalPathParams& Params, TConstArrayView<FRouteRequest> Requests)
 {
@@ -333,13 +359,8 @@ bool FWSFTacticalPathfinder25D::PlanRouteInternal(const FWSFBattleField25D& Fiel
 	OpenHeapCells.Reset();
 	OpenHeapCells.Reserve(NumCells);
 
-	for (int32 Idx = 0; Idx < NumCells; ++Idx)
-	{
-		GScoreBuffer[Idx] = WSFTacticalPathInternal::UnreachableCost;
-		FScoreBuffer[Idx] = WSFTacticalPathInternal::UnreachableCost;
-		HScoreBuffer[Idx] = WSFTacticalPathInternal::UnreachableCost;
-		ParentCellBuffer[Idx] = INDEX_NONE;
-	}
+	// 堆位置是本次查询有效性的唯一标记。起点和邻居均在首次入堆前写完 G、H、F 和父格，
+	// 未访问格按不可达计分，避免每个成员都清空另外四张全图缓冲。
 	static_assert(HeapPosNotVisited == -1, "Memset 0xFF requires HeapPosNotVisited == -1");
 	FMemory::Memset(CellHeapPosBuffer.GetData(), 0xFF, sizeof(int32) * static_cast<SIZE_T>(NumCells));
 
@@ -504,7 +525,9 @@ bool FWSFTacticalPathfinder25D::PlanRouteInternal(const FWSFBattleField25D& Fiel
 			const float StepCost = StepWorldDist * (0.5f * (CurrMult + NextMult) + SlopePenalty);
 			const float CandidateG = CurrG + StepCost;
 
-			if (CandidateG < GScoreBuffer[NextIdx])
+			const float PreviousG = CellHeapPosBuffer[NextIdx] == HeapPosNotVisited
+				? WSFTacticalPathInternal::UnreachableCost : GScoreBuffer[NextIdx];
+			if (CandidateG < PreviousG)
 			{
 				// 只有更短的候选路径才需要扫掠。反向经过同一格边时仍按原方向独立判断。
 				const FVector2f NextPos = Field.CellToWorldCenter(NX, NY);

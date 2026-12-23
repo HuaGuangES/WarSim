@@ -123,7 +123,8 @@ namespace WSFExamples
 	}
 
 	/** 每个角点独立存储颜色和法线，保持面间硬边，同时允许多个面共用同一个姿态采样列。 */
-	static bool BuildOne(const FString& Input, const FString& Folder, const FString& Name, bool bMotion)
+	static bool BuildOne(const FString& Input, const FString& Folder, const FString& Name, bool bMotion,
+		UStaticMesh** DeferredMesh = nullptr)
 	{
 		FString Source;
 		TSharedPtr<FJsonObject> Root;
@@ -233,12 +234,19 @@ namespace WSFExamples
 		Mesh->SetPositiveBoundsExtension(FVector(Bounds.Max - StaticBounds.Max));
 		Mesh->SetNegativeBoundsExtension(FVector(StaticBounds.Min - Bounds.Min));
 		Mesh->Build(false);
+		// 地面与剧本、地图必须同时通过校验。其他独立网格仍沿用原有的即时保存流程。
+		if (DeferredMesh)
+		{
+			*DeferredMesh = Mesh;
+			return true;
+		}
 		return Save(Mesh);
 	}
 
-	bool BuildGround(const FString& Input, const FString& Name)
+	UStaticMesh* BuildGround(const FString& Input, const FString& Name)
 	{
-		return BuildOne(Input / TEXT("Layouts"), TEXT("Examples/Ground"), Name, false);
+		UStaticMesh* Ground = nullptr;
+		return BuildOne(Input / TEXT("Layouts"), TEXT("Examples/Ground"), Name, false, &Ground) ? Ground : nullptr;
 	}
 
 	bool BuildElements(const FString& Input)

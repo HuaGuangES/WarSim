@@ -402,7 +402,7 @@ namespace WSFExamples
 		}
 	}
 
-	bool AddScenario(UWorld& World, const FString& Name, const FJsonObject& Layout)
+	bool AddScenario(UWorld& World, const FString& Name, const FJsonObject& Layout, TArray<UObject*>& Assets)
 	{
 		const TSharedPtr<FJsonObject>* Samples = nullptr;
 		const TSharedPtr<FJsonObject>* Settings = nullptr;
@@ -464,18 +464,11 @@ namespace WSFExamples
 			UE_LOG(LogWSFEditor, Error, TEXT("布局 %s 的场景校验失败 %s"), *Name, *Error);
 			return false;
 		}
-		// 实际部署检查通过后才落盘。先保存阵型，再保存引用它的编组和剧本。
-		const auto SaveList = [](const auto& Entries)
-		{
-			for (const auto& Item : Entries)
-			{
-				if (!Save(Item.Get()))
-				{
-					return false;
-				}
-			}
-			return true;
-		};
-		return SaveList(Preset->FormationChoices) && SaveList(Preset->Groups) && Save(Field) && Save(Preset);
+		// 先登记被引用的阵型和场地，整张图校验完成之后由同一批次负责保存与失败回滚。
+		for (const auto& Formation : Preset->FormationChoices) { Assets.Add(Formation.Get()); }
+		for (const auto& Group : Preset->Groups) { Assets.Add(Group.Get()); }
+		Assets.Add(Field);
+		Assets.Add(Preset);
+		return true;
 	}
 }

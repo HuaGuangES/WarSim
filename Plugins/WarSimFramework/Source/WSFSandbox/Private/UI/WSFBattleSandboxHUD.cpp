@@ -35,13 +35,19 @@ void AWSFBattleSandboxHUD::BeginPlay()
 
 	EnsureRestartDelegateForwarding(Cast<AWSFBattlePlayerController>(GetOwningPlayerController()));
 
-	if (GEngine && GEngine->GameViewport && !TacticalOverlayWidget.IsValid())
+	if (auto* Viewport = GetWorld()->GetGameViewport(); Viewport && !TacticalOverlayWidget.IsValid())
 	{
 		TacticalOverlayWidget = SNew(SWSFBattleTacticalOverlay)
 			.OwningHUD(this);
 		ViewportWeakContainer = SNew(SWeakWidget)
+			// Canvas 和 Slate 共同遵循 HUD 显隐，错误页折叠整棵树以取消点击命中。
+			.Visibility_Lambda([Weak = TWeakObjectPtr<AWSFBattleSandboxHUD>(this)]()
+			{
+				return Weak.IsValid() && Weak->bShowHUD ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+			})
 			.PossiblyNullContent(TacticalOverlayWidget);
-		GEngine->GameViewport->AddViewportWidgetContent(ViewportWeakContainer.ToSharedRef(), 10);
+		OverlayViewport = Viewport;
+		Viewport->AddViewportWidgetContent(ViewportWeakContainer.ToSharedRef(), 10);
 	}
 }
 
@@ -51,11 +57,12 @@ void AWSFBattleSandboxHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 	if (ViewportWeakContainer.IsValid())
 	{
-		if (GEngine && GEngine->GameViewport)
+		if (auto* Viewport = OverlayViewport.Get())
 		{
-			GEngine->GameViewport->RemoveViewportWidgetContent(ViewportWeakContainer.ToSharedRef());
+			Viewport->RemoveViewportWidgetContent(ViewportWeakContainer.ToSharedRef());
 		}
 		ViewportWeakContainer.Reset();
+		OverlayViewport.Reset();
 	}
 	TacticalOverlayWidget.Reset();
 

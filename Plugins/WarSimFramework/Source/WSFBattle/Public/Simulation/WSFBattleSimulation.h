@@ -658,6 +658,9 @@ public:
 		int64 PathRebuilds = 0;
 		int64 ScratchGrowth = 0;
 		int64 FlowPairs = 0;
+		int64 FlowDirections = 0;
+		// 仅测试侧累计游戏线程的墙钟时间，绝不作为仿真输入。
+		double FollowSeconds = 0, FlowSeconds = 0, MarchSeconds = 0, EscapeSeconds = 0, PushSeconds = 0, CombatSeconds = 0;
 		int64 ReformSteps = 0;
 		int64 SupportAssignments = 0;
 		int64 CoverAssignments = 0;
@@ -697,7 +700,7 @@ public:
 	/** 请求从布阵切换到交战阶段，返回是否成功切换。 */
 	bool StartCombat();
 
-	/** 独立仿真推进一个固定步，单位为秒。受管实例只接受世界时钟或 StepPausedBattle 的步进。 */
+	/** 独立仿真推进一个逻辑步，接受有限正秒数，单次至多 60 秒。受管实例只接受世界时钟或暂停单步。 */
 	void StepFixedTick(float FixedDt);
 
 	/** 按未缩放的真实时间衰减顿帧、公告与受击闪烁。 */
@@ -876,6 +879,9 @@ public:
 	/** 返回地形表现修订号，供宿主判断是否需要更新网格。 */
 	uint32 GetTerrainRenderRevision() const { return TerrainRenderRevision; }
 
+	/** 表现缓存用的可见性快照序号。暂停中修改照明也会递增，不参与战斗规则或复演校验。 */
+	uint64 GetVisibilityRevision() const { return VisibilityRevision; }
+
 	/** 读取本局昼夜、风场及能见度快照。 */
 	const FWSFBattleEnvironmentState& GetEnvironment() const { return Environment; }
 
@@ -1000,7 +1006,7 @@ public:
 	const TArray<FWSFActiveSkillExecution>& GetActiveSkills() const { return ActiveSkills; }
 
 	/** 地形、障碍或可见目标变化后，旧流场在下次重建前不能作为当前路径依据。 */
-	bool AreFlowFieldsDirty() const { return bFlowFieldsDirty; }
+	bool AreFlowFieldsDirty() const { return bFlowFieldsDirty || bReviewFlowGoals; }
 
 	/** 调试层按所选军团读取实际通行组，未选中时展示左侧默认流场。 */
 	const FWSFFlowField25D& GetSquadFlowField(FWSFSquadId Id) const;
@@ -1285,7 +1291,10 @@ private:
 	bool BuildGroupSlots(const FTacticalGroup& Candidate, TArray<TArray<FVector2f>>& Pending, FString& OutError,
 		int32 ReinforcedSquad = INDEX_NONE, int32 ExtraCount = 0, bool bRefit = false) const;
 	/** 不为每名士兵常驻一张寻路网格。直达受阻时共享一次搜索的工作区，仅保留下一路点。 */
-	FWSFTacticalPathfinder25D FollowPlanner;
+	FWSFTacticalRouteBatch25D FollowPlanner;
+	int32 FollowGroup = INDEX_NONE;
+	float FollowRadius = 0;
+	int32 MovementGroup(int32 UnitIdx) const;
 	FWSFTacticalRoute25D FollowRoute;
 	void RebuildTacticalSlots(FWSFSquadRuntime& Squad);
 	/** 正式槽号始终由阵型维护。这里只为受阻成员生成本步的局部归队目标。 */
@@ -1335,6 +1344,25 @@ private:
 	bool CanCharge(int32 Index) const;
 	bool CanUnitAttack(int32 Index, FWSFCombatTrace::ECheck* Reason = nullptr) const;
 
+	/** 固定步按整数帧推进，从起始秒数重算读数，避免累减浮点误差让整帧冷却多等一帧。
+	 *  计时器只拥有用于换算的内部状态。技能、军令和单位状态仍通过现有秒数字段重置或延长冷却。 */
+	struct FCombatCountdown
+	{
+		float StartSeconds = 0;
+		float LastSeconds = 0;
+		int32 ElapsedSteps = 0;
+		void Advance(float& Seconds, float Dt);
+	};
+	struct FUnitCountdowns
+	{
+		FCombatCountdown Attack;
+		FCombatCountdown Stagger;
+	};
+	TArray<FUnitCountdowns> UnitCountdowns;
+	TArray<TArray<FCombatCountdown>> SkillCountdowns;
+	FCombatCountdown LeftCommandClock;
+	FCombatCountdown RightCommandClock;
+
 	/** 世界统一调度战局时，不允许其他调用者单独推进正在执行的军令。 */
 	void AdvanceFixedTick(float FixedDt);
 
@@ -1377,6 +1405,7 @@ private:
 	void ResolveUnitDeath(int32 UnitIdx, float MoraleShockMult);
 	void ApplyEnvironmentImpact(int32 UnitIdx, float Damage, float MoraleLoss);
 
+	uint64 VisibilityRevision = 0;
 	/** 复用未变化的光照缓存，更新双方对军团和武将的可见性。 */
 	void RefreshVisibility(bool bForce = false);
 
@@ -1631,6 +1660,8 @@ private:
 
 	/** 地形或障碍变化后提前触发流场重建。 */
 	bool bFlowFieldsDirty = true;
+	/** 视野变化只要求立即重查双方目标。几何、地表代价等变更仍按全部通行组失效处理。 */
+	bool bReviewFlowGoals = false;
 
 	/** 供表现层识别地形与障碍变更的修订号。 */
 	uint32 TerrainRenderRevision = 1;
