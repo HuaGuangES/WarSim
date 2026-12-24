@@ -17,7 +17,7 @@ public class WSFScenario : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
-			"WSFBattleView", "WSFCampaign", "WSFCampaignView"
+			"WSFBattleView", "WSFCampaign", "WSFCampaignView", "InputCore"
 		});
 	}
 }

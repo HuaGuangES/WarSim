@@ -18,7 +18,7 @@ def main():
     parser.add_argument("--engine", type=Path, help="UE 5.9 的 Engine 目录")
     parser.add_argument("--project", type=Path, help="复用已编译的工程目录，省略则自动创建和编译独立副本")
     parser.add_argument("--map", choices=("Showcase", "Navigation", "Formation", "Combat", "Hydrology", "Environment",
-                                          "Skills", "GrandBattle", "Live", "Battle", "Campaign", "City", "Elements"), default="Live")
+                                          "Skills", "CampaignMarch", "GrandBattle", "Live", "Battle", "Campaign", "City", "Elements"), default="Live")
     parser.add_argument("--auto", action="store_true", help="跳过战前选择，立即开战")
     parser.add_argument("--capture", action="store_true", help="以固定帧率离屏运行并保存四帧，结束后自动退出")
     args = parser.parse_args()
@@ -38,7 +38,8 @@ def main():
 
     name = {"Live": "Battle", "Showcase": "00_Showcase", "Navigation": "01_Navigation", "Formation": "02_Formation",
             "Combat": "03_Combat", "Hydrology": "04_Hydrology",
-            "Environment": "05_Environment", "Skills": "06_Skills", "GrandBattle": "09_GrandBattle"}.get(args.map, args.map)
+            "Environment": "05_Environment", "Skills": "06_Skills", "CampaignMarch": "07_Campaign",
+            "GrandBattle": "09_GrandBattle"}.get(args.map, args.map)
     package = f"Examples/Maps/L_{name}"
     rebuild.require_file(project / rebuild.PLUGIN / "Content" / f"{package}.umap")
     url = f"/WarSimFramework/{package}"

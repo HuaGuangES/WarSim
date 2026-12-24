@@ -2,7 +2,7 @@
 
 ## 00 交互入口
 
-在 UE 5.9 的内容浏览器中启用「显示插件内容」，打开 [L_00_Showcase](../Plugins/WarSimFramework/Content/Examples/Maps/L_00_Showcase.umap) 并点击 PIE。目录可进入 01～06 和 09，共 16 组起点。七张地图均可独立打开。07、08、10 尚未开放。
+在 UE 5.9 的内容浏览器中启用「显示插件内容」，打开 [L_00_Showcase](../Plugins/WarSimFramework/Content/Examples/Maps/L_00_Showcase.umap) 并点击 PIE。目录可进入 01～06 和 09，共 16 组起点。七张地图均可独立打开。[07 战略行军与补给](#07-战略行军与补给)目前从独立地图进入，08、10 尚未开放。
 
 1. 选择「单军团行动与阵型」，把种子改为 `901`，使用「步兵 / 中门开启」，点「进入演武场」。左侧显示实际采用的开局条件。观察部队穿过中门。
 2. 点「返回目录」，保留种子。点击预设切换到「步兵 / 中门关闭」，再次进入，观察相同军团绕北门。再切两次可对照骑兵的开关门路线。
@@ -376,6 +376,17 @@
 
 [剧本](../Plugins/WarSimFramework/Content/Examples/Data/DA_Scenario_06_Skills.uasset)引用[武将表](../Plugins/WarSimFramework/Content/Examples/Data/DT_SkillHeroes.uasset)。日常 PIE 无需脚本。重建时在独立空输出目录准备基础资产，按[生成脚本](../Tools/Art/rebuild.py)先执行 `Data` 和 `SkillLibrary`，再按[布局](../Tools/Art/skills_layout.py)执行 `-Stage=Scenario -Layout=06_Skills`。
 
+## 07 战略行军与补给
+
+打开 [L_07_Campaign](../Plugins/WarSimFramework/Content/Examples/Maps/L_07_Campaign.umap) 后点击 PIE，或运行 `python Tools/Art/preview.py --map CampaignMarch`。原有的 `Campaign` 仍打开静态陈列地图。
+
+1. 开局暂停。左键点击西仓上方的蓝色驻军，右键点击东关的红色方块。顶部应显示目标「东关」。红方已奉命从东仓出发前往西关。两军各 500 人。
+2. 按空格推进，每个时段 1.5 秒。无标注的主路基础倍率为 1，北岭山路为 1.5，南渡为 1.2。观察两军选择主路。途中只能查看军团，驻扎时可重新下令。WASD 平移，滚轮缩放，再次按空格暂停。误入本方据点时按 Backspace 返回。
+3. [推进 5 段](Examples/CampaignMarch.png)后，西仓从 120 降至 104。军团最初携粮 8，每段先补至 12 再消耗 3，故余粮为 9。西关库存为 0，越过西关后仍能从西仓获得补给。顶部百分比对应最新结算结果，军团标记会沿道路插值到该位置。
+4. [推进 7 段](Examples/CampaignContact.png)后，两军在西关与东关之间的路段各走到 50%，接敌冻结。西仓余粮 98，军团余粮 9。按 Home 重新开始。A 阶段到接敌为止，尚未切入战术战场。
+
+[布局](../Tools/Art/campaign_march_layout.py) · [可摆放入口](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignScenario.h) · [自动化](../Plugins/WarSimFramework/Source/WSFScenario/Private/Tests/WSFCampaignMarchPlayTest.cpp)　使用 `WarSim.Interactive.CampaignMarch` 复验，附加 `-WSFCampaignCapture` 留图。生成新地图使用 `-Stage=Maps -Layout=07_Campaign`。
+
 ## 09 千人会战
 
 在 [00 交互入口](#00-交互入口)选择「千人会战」，预设切换正午或子夜。也可直接打开 [L_09_GrandBattle](../Plugins/WarSimFramework/Content/Examples/Maps/L_09_GrandBattle.umap) 后 PIE。默认正午。种子 109，双方各有 800 名士兵和一名主将，各自包含两个卫队、两个步兵、两个弓手和两个骑兵军团。中央浅滩宽 6 米、初始水深 20 厘米，两翼有林地与缓坡。滚轮缩放，空格暂停。
@@ -448,7 +459,7 @@
 
 ## 从仓库启动
 
-检出 `codex/review-fixes-20261215` 后，先看[插件内容](../Plugins/WarSimFramework/Content)。插件已包含交互入口、七张验证地图和四张陈列地图。只看效果不需要 Blender、MCP 或重新导入 FBX。
+检出 `codex/review-fixes-20261215` 后，先看[插件内容](../Plugins/WarSimFramework/Content)。插件已包含交互入口、八张验证地图和四张陈列地图。只看效果不需要 Blender、MCP 或重新导入 FBX。
 
 在 Windows 工程根目录运行下列命令。脚本使用 Python 3.10 及以上版本的标准库，编译需要 UE 5.9 Win64、Visual Studio C++ 工具链与 Windows SDK。若脚本无法定位引擎，追加 `--engine "本机的 UE 5.9 Engine 目录"`，或设置 `UE_ENGINE_DIR`。
 

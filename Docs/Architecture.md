@@ -155,7 +155,9 @@
 
 ## 2. 11 模块拓扑与依赖关系（`WarSimFramework.uplugin`）
 
-箭头从调用方向依赖模块。图中省略部分对底层模块的重复连线。以各模块的构建声明为准。[WSFScenario 的构建声明](../Plugins/WarSimFramework/Source/WSFScenario/WSFScenario.Build.cs)公开依赖 Core、Spatial、Environment、Unit 和 Battle，私有依赖两个 View 与 Campaign。战略会话交接逻辑保留到 S7。
+箭头从调用方向依赖模块。图中省略部分对底层模块的重复连线。以各模块的构建声明为准。[WSFScenario 的构建声明](../Plugins/WarSimFramework/Source/WSFScenario/WSFScenario.Build.cs)公开依赖 Core、Spatial、Environment、Unit 和 Battle，私有依赖两个 View、Campaign 和 InputCore。
+
+**战略场景入口（L-07 A）**　[可摆放的战略场景](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignScenario.h)直接组合空间节点、道路、开局库存和军团，复用战略 Pawn 的输入与唯一仿真。重开时重新装配并通过正式初始化校验，失败保留原会话。新增的 InputCore 私有依赖用于本地重开键，无新增插件间依赖，不改变战略存档或既有宿主入口。地图标注读取运行中的归属和库存。道路代价、粮源选择、接敌序列仍由空间与战略模块决定。跨世界会话、切入战斗及战报回写留给 [S7](ScenarioRefactor.md)。
 
 ```mermaid
 flowchart TD
