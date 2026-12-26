@@ -22,6 +22,13 @@ struct FWSFScenarioSettlement
 	UPROPERTY(EditAnywhere, Category = "WSF|Campaign", meta = (ClampMin = "0"))
 	int32 Grain = 0;
 
+	/** 开局建材及不能建设的格坐标。原点在左上，越界配置拒绝装配。 */
+	UPROPERTY(EditAnywhere, Category = "WSF|Campaign", meta = (ClampMin = "0"))
+	int32 Materials = 0;
+
+	UPROPERTY(EditAnywhere, Category = "WSF|Campaign")
+	TArray<FIntPoint> BlockedCells;
+
 	UPROPERTY(EditAnywhere, Category = "WSF|Campaign")
 	FIntPoint GridSize = FIntPoint(6, 4);
 };
@@ -56,6 +63,14 @@ struct FWSFCampaignScenarioSettings
 
 	UPROPERTY(EditAnywhere, Category = "WSF|Campaign")
 	TArray<FWSFCampaignArmy> Armies;
+
+	/** 留空时从战略地图起步，填入本方据点句柄则直接打开内政。 */
+	UPROPERTY(EditAnywhere, Category = "WSF|Campaign")
+	FWSFSettlementId StartingCity;
+
+	/** 当前剧本的建筑目录。留空时沿用战略视图原有的模板。 */
+	UPROPERTY(EditAnywhere, Category = "WSF|Campaign", meta = (TitleProperty = "Type"))
+	TArray<FWSFConstructionSpec> Plans;
 };
 
 /** 单机战略场景入口。装配静态初态，运行中的唯一仿真和交互仍由战略视图管理。 */
@@ -92,6 +107,7 @@ private:
 	bool LoadOpening();
 	void RestartOpening();
 	void DrawStatus(class AHUD* HUD, class UCanvas* Canvas);
+	void DrawCityStatus(class AHUD* HUD, class UCanvas* Canvas, const FWSFCampaignCity& City);
 	FString SettlementName(FWSFSettlementId Id) const;
 	void SingleStep();
 	void ToggleRoad();
@@ -101,6 +117,7 @@ private:
 	/** 单一场景实例私有的试验槽。Home 可回到开局进行对照，离开世界后自动释放。 */
 	TArray<uint8> Checkpoint;
 	FWSFArmyId SavedSelection;
+	FWSFSettlementId SavedCity;
 	void Notify(const FString& Message);
 	FString RouteText(const FWSFCampaignArmy& Army);
 

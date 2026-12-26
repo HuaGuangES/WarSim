@@ -80,9 +80,21 @@ bool FWSFCityGrid2D::CanPlaceBuilding(
 	uint8 ForbiddenTerrainMask,
 	int32 IgnoreBuildingInstanceId) const
 {
+	return CheckPlacement(AnchorCell, BaseFootprintSize, RotationQuarterTurns,
+		RequiredTerrainMask, ForbiddenTerrainMask, IgnoreBuildingInstanceId) == EWSFGridPlacement::Allowed;
+}
+
+EWSFGridPlacement FWSFCityGrid2D::CheckPlacement(
+	FIntPoint AnchorCell,
+	FIntPoint BaseFootprintSize,
+	int32 RotationQuarterTurns,
+	uint8 RequiredTerrainMask,
+	uint8 ForbiddenTerrainMask,
+	int32 IgnoreBuildingInstanceId) const
+{
 	if (!IsValidGrid() || BaseFootprintSize.X <= 0 || BaseFootprintSize.Y <= 0)
 	{
-		return false;
+		return EWSFGridPlacement::Invalid;
 	}
 
 	const FIntPoint RotSize = GetRotatedFootprintSize(BaseFootprintSize, RotationQuarterTurns);
@@ -91,7 +103,7 @@ bool FWSFCityGrid2D::CanPlaceBuilding(
 
 	if (AnchorCell.X < 0 || AnchorCell.Y < 0 || EndX > GridWidth || EndY > GridHeight)
 	{
-		return false;
+		return EWSFGridPlacement::Bounds;
 	}
 
 	for (int32 Y = AnchorCell.Y; Y < EndY; ++Y)
@@ -103,22 +115,22 @@ bool FWSFCityGrid2D::CanPlaceBuilding(
 
 			if (Cell.BuildingInstanceId != INDEX_NONE && Cell.BuildingInstanceId != IgnoreBuildingInstanceId)
 			{
-				return false;
+				return EWSFGridPlacement::Occupied;
 			}
 
 			if ((Cell.TerrainMask & RequiredTerrainMask) != RequiredTerrainMask)
 			{
-				return false;
+				return EWSFGridPlacement::Terrain;
 			}
 
 			if ((Cell.TerrainMask & ForbiddenTerrainMask) != 0)
 			{
-				return false;
+				return EWSFGridPlacement::Terrain;
 			}
 		}
 	}
 
-	return true;
+	return EWSFGridPlacement::Allowed;
 }
 
 bool FWSFCityGrid2D::PlaceBuilding(

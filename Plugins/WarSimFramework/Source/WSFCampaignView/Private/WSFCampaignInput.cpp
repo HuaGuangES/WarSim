@@ -215,8 +215,15 @@ bool AWSFCampaignPawn::OrderMarch(FWSFSettlementId City)
 
 bool AWSFCampaignPawn::StepCampaign()
 {
-	if (!bReady || OpenCity.IsValid() || !Simulation.StepPhase()) { return false; }
+	if (!bReady || !Simulation.StepPhase()) { return false; }
 	VisualPhase = 1;
+	// 与实时推进一致，接敌或据点易主后立即关闭内政，不能继续向失去的城池下令。
+	if (OpenCity.IsValid() && (Simulation.HasEncounter() ||
+		Simulation.GetState().Graph.FindNode(OpenCity.ToGraphNodeId())->OwnerGroupId != PlayerFaction.Value))
+	{
+		LeaveCity();
+		return true;
+	}
 	RefreshScene();
 	return true;
 }
@@ -248,6 +255,7 @@ bool AWSFCampaignPawn::EnterCity(FWSFSettlementId Id)
 		MapZoom = Zoom;
 	}
 	OpenCity = Id;
+	Simulation.ObserveCity(Id);
 	Selection.Invalidate();
 	Hover = FIntPoint(-1, -1);
 	Rotation = BlueprintIndex = 0;
@@ -263,6 +271,7 @@ void AWSFCampaignPawn::LeaveCity()
 	if (OpenCity.IsValid())
 	{
 		OpenCity.Invalidate();
+		Simulation.ObserveCity({});
 		Focus = MapFocus;
 		Zoom = MapZoom;
 		UpdateCamera();

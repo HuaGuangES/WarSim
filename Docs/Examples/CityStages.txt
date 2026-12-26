@@ -1,0 +1,176 @@
+L-08 城建与内政 · 分阶段验收（UE 5.9 Development，D3D12 离屏，1600×900，串行）
+B、C 定向覆盖城建交互、行军、战略、空间、视图、示例与确定性审计。WarSim 另跑 GrandBattle 系列。基线为 A 完成后的会战。
+D 双宿主全量 WarSim.M1+WarSim.M2+WarSim.M3+WarSim.Interactive。
+会战实速 0、1、2、3、4 分别为常速、二倍、暂停、慢速、四倍。各窗口 240 帧，实速和逻辑步采样分别报告。
+D-TP_Blank 首轮切图时崩溃，构建记录缺少 WSFCampaignView 重编。D2 同步后核对变更文件哈希，刷新隔离副本时间戳并重编。D2-TP_Blank 为重跑全量，D2-WarSim 为调整目录高度后的定向复核。Final-WarSim 为会战单独复验。
+
+【Baseline-WarSim.log】 3/3
+通过 WarSim.Interactive.GrandBattle
+通过 WarSim.Interactive.GrandBattleDecision
+通过 WarSim.Interactive.GrandBattleVariants
+会战计时 | 0 | 逻辑步 1753 样本 P95 10.714 P99 14.832 峰值 21.985 ms 超时 0
+会战计时 | 0 | 帧间隔 1752 样本 P95 24.649 P99 29.680 峰值 55.283 ms 超时 5
+会战计时 | 1 | 逻辑步 1881 样本 P95 11.651 P99 15.300 峰值 21.429 ms 超时 0
+会战计时 | 1 | 帧间隔 1880 样本 P95 25.983 P99 30.493 峰值 47.386 ms 超时 5
+会战实速 | 0 | 240 帧 3.820 秒 115 步 P99 帧间隔 29.954 游戏线程 24.240 GPU 20.425 群体同步 0.437 ms 每帧步数 1
+会战实速 | 1 | 240 帧 4.600 秒 275 步 P99 帧间隔 34.545 游戏线程 29.591 GPU 14.612 群体同步 0.484 ms 每帧步数 2
+会战实速 | 2 | 240 帧 3.424 秒 0 步 P99 帧间隔 22.392 游戏线程 18.185 GPU 20.147 群体同步 0.382 ms 每帧步数 0
+会战实速 | 3 | 240 帧 3.753 秒 12 步 P99 帧间隔 37.676 游戏线程 19.186 GPU 48.226 群体同步 0.463 ms 每帧步数 1
+会战实速 | 4 | 240 帧 6.411 秒 770 步 P99 帧间隔 54.322 游戏线程 47.942 GPU 13.915 群体同步 0.515 ms 每帧步数 6
+会战变体 | 0 | 种子 109 编制 1600 步 900 减员 263/260
+会战变体 | 1 | 种子 109 编制 1600 步 900 减员 186/193
+会战变体 | 2 | 种子 239 编制 256 步 1621 减员 105/128
+
+【B-WarSim.log】 31/31
+通过 WarSim.Interactive.CampaignMarch
+通过 WarSim.Interactive.CityBuild
+通过 WarSim.Interactive.GrandBattle
+通过 WarSim.Interactive.GrandBattleDecision
+通过 WarSim.Interactive.GrandBattleVariants
+通过 WarSim.M1.Campaign.Construction
+通过 WarSim.M1.PluginPurityAndDeterminismAudit
+城建对照 | 相邻 | 第 5 段 粮 20 建材 24
+城建对照 | 分散 | 第 5 段 粮 16 建材 24
+会战计时 | 0 | 逻辑步 1753 样本 P95 13.736 P99 17.820 峰值 22.818 ms 超时 0
+会战计时 | 0 | 帧间隔 1752 样本 P95 29.264 P99 34.461 峰值 45.700 ms 超时 29
+会战计时 | 1 | 逻辑步 1881 样本 P95 10.773 P99 16.945 峰值 21.210 ms 超时 0
+会战计时 | 1 | 帧间隔 1880 样本 P95 28.053 P99 33.310 峰值 94.407 ms 超时 18
+会战实速 | 0 | 240 帧 4.258 秒 128 步 P99 帧间隔 56.651 游戏线程 23.968 GPU 51.417 群体同步 0.553 ms 每帧步数 2
+会战实速 | 1 | 240 帧 5.096 秒 305 步 P99 帧间隔 35.233 游戏线程 29.353 GPU 13.684 群体同步 0.554 ms 每帧步数 2
+会战实速 | 2 | 240 帧 3.642 秒 0 步 P99 帧间隔 20.777 游戏线程 19.294 GPU 16.625 群体同步 0.432 ms 每帧步数 0
+会战实速 | 3 | 240 帧 3.660 秒 11 步 P99 帧间隔 21.410 游戏线程 22.071 GPU 16.190 群体同步 0.489 ms 每帧步数 1
+会战实速 | 4 | 240 帧 7.300 秒 832 步 P99 帧间隔 164.514 游戏线程 50.610 GPU 16.941 群体同步 0.537 ms 每帧步数 8
+会战变体 | 0 | 种子 109 编制 1600 步 900 减员 263/260
+会战变体 | 1 | 种子 109 编制 1600 步 900 减员 186/193
+会战变体 | 2 | 种子 239 编制 256 步 1621 减员 105/128
+战略负载 | 128 城 232 路 64 团 32000 人 | 16 时段中位 0.744 ms 最大 1.195 ms
+
+【B-TP_Blank.log】 23/23
+通过 WarSim.Interactive.CampaignMarch
+通过 WarSim.Interactive.CityBuild
+通过 WarSim.M1.Campaign.Construction
+城建对照 | 相邻 | 第 5 段 粮 20 建材 24
+城建对照 | 分散 | 第 5 段 粮 16 建材 24
+战略负载 | 128 城 232 路 64 团 32000 人 | 16 时段中位 0.679 ms 最大 1.222 ms
+
+【C-WarSim.log】 32/32
+通过 WarSim.Interactive.CampaignMarch
+通过 WarSim.Interactive.CityBuild
+通过 WarSim.Interactive.GrandBattle
+通过 WarSim.Interactive.GrandBattleDecision
+通过 WarSim.Interactive.GrandBattleVariants
+通过 WarSim.M1.Campaign.CityReceipt
+通过 WarSim.M1.Campaign.Construction
+通过 WarSim.M1.PluginPurityAndDeterminismAudit
+城建对照 | 相邻 | 第 5 段 粮 20 建材 24
+城建对照 | 分散 | 第 5 段 粮 16 建材 24
+会战计时 | 0 | 逻辑步 1753 样本 P95 13.573 P99 17.907 峰值 23.059 ms 超时 0
+会战计时 | 0 | 帧间隔 1752 样本 P95 29.087 P99 33.619 峰值 46.025 ms 超时 19
+会战计时 | 1 | 逻辑步 1881 样本 P95 13.351 P99 18.031 峰值 22.944 ms 超时 0
+会战计时 | 1 | 帧间隔 1880 样本 P95 28.738 P99 33.630 峰值 66.174 ms 超时 21
+会战实速 | 0 | 240 帧 5.549 秒 167 步 P99 帧间隔 39.376 游戏线程 23.009 GPU 22.217 群体同步 0.584 ms 每帧步数 1
+会战实速 | 1 | 240 帧 5.489 秒 329 步 P99 帧间隔 37.535 游戏线程 28.091 GPU 22.069 群体同步 0.626 ms 每帧步数 2
+会战实速 | 2 | 240 帧 5.543 秒 0 步 P99 帧间隔 34.599 游戏线程 17.911 GPU 21.957 群体同步 0.646 ms 每帧步数 0
+会战实速 | 3 | 240 帧 5.388 秒 16 步 P99 帧间隔 33.101 游戏线程 19.528 GPU 21.167 群体同步 0.609 ms 每帧步数 1
+会战实速 | 4 | 240 帧 6.715 秒 807 步 P99 帧间隔 51.628 游戏线程 49.835 GPU 19.454 群体同步 0.483 ms 每帧步数 6
+会战变体 | 0 | 种子 109 编制 1600 步 900 减员 263/260
+会战变体 | 1 | 种子 109 编制 1600 步 900 减员 186/193
+会战变体 | 2 | 种子 239 编制 256 步 1621 减员 105/128
+战略负载 | 128 城 232 路 64 团 32000 人 | 16 时段中位 0.798 ms 最大 1.167 ms
+
+【D-WarSim.log】 397/397
+通过 WarSim.Interactive.CampaignMarch
+通过 WarSim.Interactive.CityBuild
+通过 WarSim.Interactive.ExperimentDirectory
+通过 WarSim.Interactive.ExperimentDirectoryInput
+通过 WarSim.Interactive.GrandBattle
+通过 WarSim.Interactive.GrandBattleDecision
+通过 WarSim.Interactive.GrandBattleVariants
+通过 WarSim.M1.Campaign.CityReceipt
+通过 WarSim.M1.Campaign.CityScale
+通过 WarSim.M1.Campaign.Construction
+通过 WarSim.M1.PluginPurityAndDeterminismAudit
+城建对照 | 相邻 | 第 5 段 粮 20 建材 24
+城建对照 | 分散 | 第 5 段 粮 16 建材 24
+目录往返 | /WarSimFramework/Examples/Maps/L_08_City | 城建与内政 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_08_City | 城建与内政 | 重试 1
+会战计时 | 0 | 逻辑步 1753 样本 P95 13.378 P99 17.426 峰值 19.607 ms 超时 0
+会战计时 | 0 | 帧间隔 1752 样本 P95 29.673 P99 34.071 峰值 41.368 ms 超时 27
+会战计时 | 1 | 逻辑步 1881 样本 P95 12.709 P99 17.117 峰值 23.097 ms 超时 0
+会战计时 | 1 | 帧间隔 1880 样本 P95 29.581 P99 34.051 峰值 58.626 ms 超时 25
+会战实速 | 0 | 240 帧 5.516 秒 165 步 P99 帧间隔 38.220 游戏线程 26.329 GPU 22.174 群体同步 0.596 ms 每帧步数 1
+会战实速 | 1 | 240 帧 5.642 秒 339 步 P99 帧间隔 37.365 游戏线程 30.590 GPU 21.580 群体同步 0.570 ms 每帧步数 2
+会战实速 | 2 | 240 帧 5.451 秒 0 步 P99 帧间隔 34.766 游戏线程 21.934 GPU 22.340 群体同步 0.648 ms 每帧步数 0
+会战实速 | 3 | 240 帧 5.428 秒 16 步 P99 帧间隔 33.395 游戏线程 22.531 GPU 21.062 群体同步 0.564 ms 每帧步数 1
+会战实速 | 4 | 240 帧 7.157 秒 861 步 P99 帧间隔 54.750 游戏线程 52.318 GPU 19.609 群体同步 0.473 ms 每帧步数 6
+会战变体 | 0 | 种子 109 编制 1600 步 900 减员 263/260
+会战变体 | 1 | 种子 109 编制 1600 步 900 减员 186/193
+会战变体 | 2 | 种子 239 编制 256 步 1621 减员 105/128
+城建负载 | 3 城 1152 栋 32 段 观察 0 单段中位 0.134 ms 最大 0.150 ms
+城建负载 | 3 城 1152 栋 32 段 观察 1 单段中位 0.132 ms 最大 0.238 ms
+战略负载 | 128 城 232 路 64 团 32000 人 | 16 时段中位 0.708 ms 最大 1.372 ms
+
+【D2-TP_Blank.log】 294/294
+通过 WarSim.Interactive.CampaignMarch
+通过 WarSim.Interactive.CityBuild
+通过 WarSim.Interactive.ExperimentDirectory
+通过 WarSim.Interactive.ExperimentDirectoryInput
+通过 WarSim.Interactive.GrandBattle
+通过 WarSim.Interactive.GrandBattleDecision
+通过 WarSim.Interactive.GrandBattleVariants
+通过 WarSim.M1.Campaign.CityReceipt
+通过 WarSim.M1.Campaign.CityScale
+通过 WarSim.M1.Campaign.Construction
+城建对照 | 相邻 | 第 5 段 粮 20 建材 24
+城建对照 | 分散 | 第 5 段 粮 16 建材 24
+目录往返 | /WarSimFramework/Examples/Maps/L_08_City | 城建与内政 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_08_City | 城建与内政 | 重试 1
+会战计时 | 0 | 逻辑步 1753 样本 P95 11.364 P99 14.681 峰值 17.808 ms 超时 0
+会战计时 | 0 | 帧间隔 1752 样本 P95 25.904 P99 29.959 峰值 37.078 ms 超时 4
+会战计时 | 1 | 逻辑步 1881 样本 P95 11.038 P99 14.736 峰值 20.133 ms 超时 0
+会战计时 | 1 | 帧间隔 1880 样本 P95 26.024 P99 31.118 峰值 49.853 ms 超时 10
+会战实速 | 0 | 240 帧 4.247 秒 127 步 P99 帧间隔 29.004 游戏线程 25.594 GPU 15.233 群体同步 0.569 ms 每帧步数 1
+会战实速 | 1 | 240 帧 5.440 秒 326 步 P99 帧间隔 35.962 游戏线程 30.087 GPU 15.009 群体同步 0.542 ms 每帧步数 2
+会战实速 | 2 | 240 帧 3.778 秒 0 步 P99 帧间隔 20.897 游戏线程 21.535 GPU 16.256 群体同步 0.500 ms 每帧步数 0
+会战实速 | 3 | 240 帧 4.123 秒 12 步 P99 帧间隔 28.981 游戏线程 21.794 GPU 24.478 群体同步 0.594 ms 每帧步数 1
+会战实速 | 4 | 240 帧 7.052 秒 848 步 P99 帧间隔 52.245 游戏线程 51.316 GPU 14.523 群体同步 0.503 ms 每帧步数 6
+会战变体 | 0 | 种子 109 编制 1600 步 900 减员 263/260
+会战变体 | 1 | 种子 109 编制 1600 步 900 减员 186/193
+会战变体 | 2 | 种子 239 编制 256 步 1621 减员 105/128
+城建负载 | 3 城 1152 栋 32 段 观察 0 单段中位 0.132 ms 最大 0.352 ms
+城建负载 | 3 城 1152 栋 32 段 观察 1 单段中位 0.132 ms 最大 0.212 ms
+战略负载 | 128 城 232 路 64 团 32000 人 | 16 时段中位 0.689 ms 最大 1.216 ms
+
+【D2-WarSim.log】 19/19
+通过 WarSim.Interactive.CampaignMarch
+通过 WarSim.Interactive.CityBuild
+通过 WarSim.Interactive.ExperimentDirectory
+通过 WarSim.Interactive.ExperimentDirectoryInput
+通过 WarSim.M1.Campaign.CityReceipt
+通过 WarSim.M1.Campaign.CityScale
+通过 WarSim.M1.Campaign.Construction
+通过 WarSim.M1.PluginPurityAndDeterminismAudit
+城建对照 | 相邻 | 第 5 段 粮 20 建材 24
+城建对照 | 分散 | 第 5 段 粮 16 建材 24
+目录往返 | /WarSimFramework/Examples/Maps/L_08_City | 城建与内政 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_08_City | 城建与内政 | 重试 1
+城建负载 | 3 城 1152 栋 32 段 观察 0 单段中位 0.133 ms 最大 0.465 ms
+城建负载 | 3 城 1152 栋 32 段 观察 1 单段中位 0.134 ms 最大 0.206 ms
+战略负载 | 128 城 232 路 64 团 32000 人 | 16 时段中位 0.747 ms 最大 1.190 ms
+
+【Final-WarSim.log】 3/3
+通过 WarSim.Interactive.GrandBattle
+通过 WarSim.Interactive.GrandBattleDecision
+通过 WarSim.Interactive.GrandBattleVariants
+会战计时 | 0 | 逻辑步 1753 样本 P95 13.540 P99 17.433 峰值 20.762 ms 超时 0
+会战计时 | 0 | 帧间隔 1752 样本 P95 29.057 P99 32.868 峰值 40.963 ms 超时 14
+会战计时 | 1 | 逻辑步 1881 样本 P95 13.142 P99 17.519 峰值 23.106 ms 超时 0
+会战计时 | 1 | 帧间隔 1880 样本 P95 29.035 P99 33.008 峰值 62.406 ms 超时 13
+会战实速 | 0 | 240 帧 5.747 秒 172 步 P99 帧间隔 39.232 游戏线程 25.024 GPU 23.374 群体同步 0.555 ms 每帧步数 1
+会战实速 | 1 | 240 帧 5.648 秒 339 步 P99 帧间隔 41.530 游戏线程 29.016 GPU 23.121 群体同步 0.602 ms 每帧步数 2
+会战实速 | 2 | 240 帧 5.758 秒 0 步 P99 帧间隔 31.883 游戏线程 19.504 GPU 24.176 群体同步 0.483 ms 每帧步数 0
+会战实速 | 3 | 240 帧 5.665 秒 17 步 P99 帧间隔 33.614 游戏线程 20.336 GPU 23.957 群体同步 0.744 ms 每帧步数 1
+会战实速 | 4 | 240 帧 6.732 秒 809 步 P99 帧间隔 48.249 游戏线程 46.212 GPU 21.934 群体同步 0.539 ms 每帧步数 6
+会战变体 | 0 | 种子 109 编制 1600 步 900 减员 263/260
+会战变体 | 1 | 种子 109 编制 1600 步 900 减员 186/193
+会战变体 | 2 | 种子 239 编制 256 步 1621 减员 105/128

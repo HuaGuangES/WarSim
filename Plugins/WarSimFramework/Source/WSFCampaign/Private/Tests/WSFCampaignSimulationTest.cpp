@@ -102,6 +102,107 @@ bool FWSFCampaignConstructionTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFCityReceiptTest, "WarSim.M1.Campaign.CityReceipt",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFCityReceiptTest::RunTest(const FString& Parameters)
+{
+	// 满仓时按实际到账记账，军团取粮只计入来源城。读档及切换观察对象不能沿用旧明细。
+	auto State = WSFCampaignTests::MakeState();
+	const auto Id = State.Cities[0].Id;
+	State.Cities[0].Grain = MAX_int32 - 2;
+	State.Cities[0].Materials = MAX_int32 - 1;
+	State.Armies[0].Destination = State.Cities[1].Id;
+	FWSFCampaignSimulation Sim;
+	if (!TestTrue(TEXT("初始化库存边界"), Sim.Initialize(State))) { return false; }
+	Sim.ObserveCity(Id);
+	FWSFConstructionSpec Spec;
+	Spec.Type = TEXT("Storage");
+	Spec.Grain = 8;
+	Spec.Materials = 4;
+	Spec.NeighborBonus = 7;
+	TestTrue(TEXT("建造与推进"), Sim.Build(Id, Spec, {0, 0}, 0) != INDEX_NONE && Sim.Advance(1) == 1);
+	const auto& Bill = Sim.GetCityReceipt();
+	TestTrue(TEXT("产出封顶后再调粮"), Bill.BaseGrain == 2 && Bill.Materials == 1 && Bill.Supplied == 80
+		&& Sim.FindCity(Id)->Grain == MAX_int32 - 80);
+	TArray<uint8> Data;
+	if (!TestTrue(TEXT("读档清除回执"), Sim.Save(Data) && Sim.Load(Data) && Bill.Phase == INDEX_NONE)) { return false; }
+	Sim.ObserveCity(Id);
+	TestTrue(TEXT("未到时段不补发产出"), Sim.Advance(.25f) == 0 && Bill.Phase == INDEX_NONE);
+	TestTrue(TEXT("余下时长只结算一次"), Sim.Advance(.75f) == 1 && Bill.Phase == 2 && Bill.BaseGrain == 8 && Bill.Materials == 0);
+	Sim.ObserveCity(State.Cities.Last().Id);
+	TestEqual(TEXT("换城立即清空"), Bill.Phase, int64(INDEX_NONE));
+	return true;
+}
+
+/** 三种长宽比与配方铺满规则矩形。用网格边数独立计算邻接总量，避免用被测查询生成期望。 */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFCityScaleTest, "WarSim.M1.Campaign.CityScale",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFCityScaleTest::RunTest(const FString& Parameters)
+{
+	auto State = WSFCampaignTests::MakeState();
+	State.Armies.Reset();
+	constexpr int32 Columns = 24, Rows = 16;
+	constexpr int32 Count = Columns * Rows;
+	constexpr int32 DirectedEdges = 2 * ((Columns - 1) * Rows + Columns * (Rows - 1));
+	for (int32 I = 0; I < State.Cities.Num(); ++I)
+	{
+		auto& City = State.Cities[I];
+		FWSFConstructionSpec Spec;
+		Spec.Type = FName(*FString::Printf(TEXT("Plan%d"), I));
+		Spec.Size = FIntPoint(I + 1, 1);
+		Spec.Grain = I + 1;
+		Spec.NeighborBonus = 3 - I;
+		Spec.Materials = I;
+		const auto Size = FWSFCityGrid2D::GetRotatedFootprintSize(Spec.Size, I);
+		City.Grid.Initialize(Columns * Size.X, Rows * Size.Y);
+		for (int32 J = 0; J < Count; ++J)
+		{
+			auto& Item = City.Buildings.AddDefaulted_GetRef();
+			Item.Id = City.NextBuildingId++;
+			Item.Spec = Spec;
+			Item.Remaining = 0;
+			if (!City.Grid.PlaceBuilding(Item.Id, {J % Columns * Size.X, J / Columns * Size.Y}, Spec.Size, I))
+			{
+				AddError(TEXT("规模样本占地无效"));
+				return false;
+			}
+		}
+	}
+	FWSFCampaignSimulation Sim;
+	if (!TestTrue(TEXT("多城满载初始化"), Sim.Initialize(State))) { return false; }
+	TArray<uint8> Reference;
+	for (int32 Run = 0; Run < 2; ++Run)
+	{
+		if (!Sim.Initialize(State)) { return false; }
+		if (Run) { Sim.ObserveCity(State.Cities[1].Id); }
+		TArray<double> Times;
+		for (int32 Step = 0; Step < 32; ++Step)
+		{
+			const double Start = FPlatformTime::Seconds();
+			const int32 Advanced = Sim.Advance(1.f);
+			Times.Add(1000.0 * (FPlatformTime::Seconds() - Start));
+			TestEqual(TEXT("每次只推进一段"), Advanced, 1);
+		}
+		Times.Sort();
+		AddInfo(FString::Printf(TEXT("城建负载 | 3 城 %d 栋 32 段 观察 %d 单段中位 %.3f ms 最大 %.3f ms"),
+			Count * State.Cities.Num(), Run, Times[16], Times.Last()));
+		for (int32 I = 0; I < State.Cities.Num(); ++I)
+		{
+			const auto& City = Sim.GetState().Cities[I];
+			TestEqual(TEXT("四向邻接去重并排除对角"), City.Grain, 32 * (Count * (I + 1) + DirectedEdges * (3 - I)));
+			TestEqual(TEXT("建材逐段到账"), City.Materials, 100 + 32 * Count * I);
+		}
+		TestEqual(TEXT("只追踪指定城最近一段"), Sim.GetCityReceipt().Bonuses.Num(), Run * DirectedEdges);
+		TArray<uint8> Snapshot;
+		if (!TestTrue(TEXT("满载存档"), Sim.Save(Snapshot))) { return false; }
+		if (!Run) { Reference = MoveTemp(Snapshot); }
+		else { TestTrue(TEXT("观察不改变任何存档字节"), Reference == Snapshot); }
+	}
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFCampaignMarchTest, "WarSim.M1.Campaign.March",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
 

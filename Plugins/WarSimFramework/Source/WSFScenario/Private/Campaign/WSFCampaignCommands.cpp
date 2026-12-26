@@ -25,16 +25,16 @@ void AWSFCampaignScenario::OnMarchOrder(bool bAccepted, FWSFSettlementId Target)
 
 void AWSFCampaignScenario::SingleStep()
 {
-	if (!StepCampaign()) { Notify(TEXT("请暂停并返回战略地图后单步")); }
+	if (!StepCampaign()) { Notify(TEXT("请先暂停，接敌期间不能单步")); }
 	else { Notice.Reset(); }
 }
 
 void AWSFCampaignScenario::SaveCheckpoint()
 {
 	// 接敌后保留行军现场，避免误覆盖用来复演本次遭遇的存档。
-	if (GetSimulation().HasEncounter() || GetOpenCity().IsValid())
+	if (GetSimulation().HasEncounter())
 	{
-		Notify(TEXT("请在接敌前从战略地图保存"));
+		Notify(TEXT("请在接敌前保存"));
 		return;
 	}
 	TArray<uint8> Candidate;
@@ -45,6 +45,7 @@ void AWSFCampaignScenario::SaveCheckpoint()
 	}
 	Checkpoint = MoveTemp(Candidate);
 	SavedSelection = GetSelectedArmy();
+	SavedCity = GetOpenCity();
 	Notify(TEXT("已保存至本地图内存，离开地图清除"));
 }
 
@@ -53,7 +54,8 @@ void AWSFCampaignScenario::LoadCheckpoint()
 	if (Checkpoint.IsEmpty()) { Notify(TEXT("当前地图尚无试验存档")); return; }
 	// 正式恢复接口先完整校验候选状态，再替换仿真和视图。失败不重置选军与时钟。
 	if (!RestoreCampaign(Checkpoint)) { Notify(TEXT("读档失败，保留当前进度")); return; }
-	if (SavedSelection.IsValid()) { SelectArmy(SavedSelection); }
+	if (SavedCity.IsValid()) { EnterCity(SavedCity); }
+	else if (SavedSelection.IsValid()) { SelectArmy(SavedSelection); }
 	Notify(TEXT("已恢复试验存档"));
 }
 

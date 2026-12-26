@@ -36,6 +36,12 @@ bool AWSFCampaignScenario::LoadOpening()
 		City.Id = FWSFSettlementId::FromGraphNodeId(Site.Node.NodeId);
 		City.Grid.Initialize(Site.GridSize.X, Site.GridSize.Y);
 		City.Grain = Site.Grain;
+		City.Materials = Site.Materials;
+		for (const FIntPoint Cell : Site.BlockedCells)
+		{
+			if (!City.Grid.IsValidCell(Cell.X, Cell.Y)) { return false; }
+			City.Grid.SetCellTerrainMask(Cell.X, Cell.Y, static_cast<uint8>(EWSFGridTerrainMask::Blocked));
+		}
 	}
 	for (const auto& Road : Settings.Roads)
 	{
@@ -48,11 +54,23 @@ bool AWSFCampaignScenario::LoadOpening()
 	}
 	// 其余引用、通行代价、军粮和编制交给正式初始化校验。失败时旧场景不变。
 	Initial.Armies = Settings.Armies;
+	if (Settings.StartingCity.IsValid())
+	{
+		const auto* Node = Initial.Graph.FindNode(Settings.StartingCity.ToGraphNodeId());
+		// 先验证初始视角，避免重开失败后覆盖原有会话。直接进城不接受开局即接敌的剧本。
+		if (!Node || Node->OwnerGroupId != Settings.Player.Value) { return false; }
+		if (!Initial.Armies.IsEmpty())
+		{
+			FWSFCampaignSimulation Check;
+			if (!Check.Initialize(Initial) || Check.HasEncounter()) { return false; }
+		}
+	}
 	if (Initial.Cities.IsEmpty() || !InitializeCampaign(MoveTemp(Initial), Settings.Player))
 	{
 		return false;
 	}
 	Names.Reset();
+	if (!Settings.Plans.IsEmpty()) { Blueprints = Settings.Plans; }
 	PreviewPhase = INDEX_NONE;
 	Notice.Reset();
 	for (const auto& Site : Settings.Settlements)
@@ -62,7 +80,7 @@ bool AWSFCampaignScenario::LoadOpening()
 			Names.Add(FWSFSettlementId::FromGraphNodeId(Site.Node.NodeId), Site.Label);
 		}
 	}
-	return true;
+	return !Settings.StartingCity.IsValid() || EnterCity(Settings.StartingCity);
 }
 
 void AWSFCampaignScenario::RestartOpening()
@@ -130,6 +148,11 @@ void AWSFCampaignScenario::DrawStatus(AHUD* HUD, UCanvas* Canvas)
 		return;
 	}
 	const auto& Sim = GetSimulation();
+	if (const auto* City = Sim.FindCity(GetOpenCity()))
+	{
+		DrawCityStatus(HUD, Canvas, *City);
+		return;
+	}
 #if WITH_DEV_AUTOMATION_TESTS
 	const double DrawStart = FPlatformTime::Seconds();
 #endif
@@ -221,11 +244,7 @@ void AWSFCampaignScenario::DrawStatus(AHUD* HUD, UCanvas* Canvas)
 	Label(FString::Printf(TEXT("%s     /     已推进 %lld 段     %s"), *Settings.Title, State.Clock.TotalElapsedPhases,
 		*Status), 22*S, 10*S, Gold, 1.1f);
 	FString Detail = State.Clock.TotalElapsedPhases == 0 ? Settings.OpeningHint : TEXT("左键选中本方军团查看行军命令与补给");
-	if (GetOpenCity().IsValid())
-	{
-		Detail = SettlementName(GetOpenCity()) + TEXT("     Backspace 返回战略地图");
-	}
-	else if (Army)
+	if (Army)
 	{
 		Detail = Army->Next.IsValid() ? FString::Printf(TEXT("路段 %d    %s → %s    %.0f%%"), Army->EdgeId,
 			*SettlementName(Army->Station), *SettlementName(Army->Next), Army->Progress * 100.f)

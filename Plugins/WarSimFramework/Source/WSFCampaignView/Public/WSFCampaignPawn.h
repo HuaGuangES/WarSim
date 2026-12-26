@@ -72,6 +72,12 @@ protected:
 	virtual void OnMarchOrder(bool bAccepted, FWSFSettlementId Target) {}
 	/** 仅在重建地图实例时递增。上层标注可据此失效，不必逐帧扫描图和库存。 */
 	uint64 GetMapRevision() const { return MapRevision; }
+	/** 城建标注使用视图已有的格坐标、旋转和提交预检结果，避免界面另算摆放规则。 */
+	FIntPoint GetHoveredCell() const { return Hover; }
+	int32 GetPlanRotation() const { return Rotation; }
+	const FWSFConstructionSpec* GetActivePlan() const { return Blueprints.IsValidIndex(BlueprintIndex) ? &Blueprints[BlueprintIndex] : nullptr; }
+	EWSFBuildCheck GetBuildCheck() const { return BuildCheck; }
+	static FVector CityCellCenter(const FWSFCityGrid2D& Grid, FIntPoint Anchor, FIntPoint Size, float Z);
 
 private:
 	UPROPERTY(VisibleAnywhere, Category = "WSF|Campaign")
@@ -94,7 +100,7 @@ private:
 	float VisualPhase = 1.0f;
 	int64 NotifiedSerial = 0;
 	bool bReady = false;
-	bool bMayPlace = false;
+	EWSFBuildCheck BuildCheck = EWSFBuildCheck::Invalid;
 	bool bSavedCursor = false;
 	TWeakObjectPtr<APlayerController> CursorOwner;
 	FVector2f Focus = FVector2f::ZeroVector;

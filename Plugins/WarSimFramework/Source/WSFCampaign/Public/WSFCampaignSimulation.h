@@ -4,6 +4,9 @@
 
 #include "WSFCampaignState.h"
 
+/** 战略层补充开工条件。空间原因沿用网格检查顺序，界面只负责翻译。 */
+enum class EWSFBuildCheck : uint8 { Allowed, Invalid, Encounter, Materials, Bounds, Occupied, Terrain };
+
 struct FWSFBattleInitContext;
 struct FWSFBattleResult;
 
@@ -28,6 +31,23 @@ struct FWSFSupplyReceipt
 {
 	FWSFSettlementId Source;
 	int32 Amount = 0;
+};
+
+/** 上一结算时段的到账明细。建筑编号对应结算当时的实例，拆建后不回算。 */
+struct FWSFCityReceipt
+{
+	struct FBonus
+	{
+		int32 Recipient;
+		int32 Source;
+		int32 Grain;
+	};
+	int64 Phase = INDEX_NONE;
+	int32 BaseGrain = 0;
+	int32 BonusGrain = 0;
+	int32 Materials = 0;
+	int32 Supplied = 0;
+	TArray<FBonus> Bonuses;
 };
 
 class WSFCAMPAIGN_API FWSFCampaignSimulation
@@ -62,6 +82,11 @@ public:
 	bool March(FWSFArmyId Army, FWSFSettlementId Destination);
 
 	/** 预检与提交使用相同的资源、地形、占地和尺寸约束。 */
+	EWSFBuildCheck CheckBuild(FWSFSettlementId City, const FWSFConstructionSpec& Spec, FIntPoint Anchor, int32 Rotation) const;
+	/** 仅为正在查看的城池记录回执。切换、读档即清空，不进入存档或影响结算。 */
+	void ObserveCity(FWSFSettlementId Id) { ObservedCity = Id; Receipt = {}; }
+	const FWSFCityReceipt& GetCityReceipt() const { return Receipt; }
+
 	bool CanBuild(FWSFSettlementId City, const FWSFConstructionSpec& Spec, FIntPoint Anchor, int32 Rotation) const;
 	int32 Build(FWSFSettlementId City, const FWSFConstructionSpec& Spec, FIntPoint Anchor, int32 Rotation);
 	bool Demolish(FWSFSettlementId City, int32 BuildingId);
@@ -78,6 +103,8 @@ public:
 
 private:
 	FWSFCampaignState State;
+	FWSFSettlementId ObservedCity;
+	FWSFCityReceipt Receipt;
 	TArray<FWSFCampaignLeg> RecentLegs;
 	TMap<FWSFArmyId, FWSFSupplyReceipt> Supplies;
 	/** 同一补给阶段内，默认地形规则下的最近仓库下标。控制权和库存补入只会发生在阶段之外。 */

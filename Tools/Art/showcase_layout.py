@@ -38,9 +38,10 @@ def showcase():
                 {"label": "统领", "heroNumber": 1, "heroRow": "Commander"},
                 {"label": "工师", "heroNumber": 1, "heroRow": "Engineer"}]),
             {**entry("07_Campaign", "战略行军与补给", "左键西仓驻军，右键东关，按句号单步。指向道路按 B 封路，指向据点按 O 换旗，F6 保存、F7 复演。"), "bMapDefaults": True},
+            {**entry("08_City", "城建与内政", "左键开工，Tab 换建筑，R 旋转，右键拆除。按句号单步，比较相邻与分散布局。F6 存、F7 读。"), "bMapDefaults": True},
             entry("09_GrandBattle", "千人会战", "双方各八百人。比较直接推进与先守八秒再推进，查看渡口、侧翼和各团损失。", [
                 {"label": "正午", "hour": 12}, {"label": "子夜", "hour": 0}]),
         ],
-        "upcoming": "尚未开放    08 城建    /    10 战略战术往返",
+        "upcoming": "尚未开放    10 战略战术往返",
     }
     return board

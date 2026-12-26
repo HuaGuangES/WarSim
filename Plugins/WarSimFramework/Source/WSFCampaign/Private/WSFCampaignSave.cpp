@@ -209,6 +209,7 @@ bool FWSFCampaignSimulation::Initialize(FWSFCampaignState Initial)
 	State = MoveTemp(Candidate.State);
 	RecentLegs.Reset();
 	Supplies.Reset();
+	ObserveCity({});
 	SupplySources.Reset();
 	bInitialized = true;
 	return true;

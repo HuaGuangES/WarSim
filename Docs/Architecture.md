@@ -163,7 +163,11 @@
 
 [战略视图](../Plugins/WarSimFramework/Source/WSFCampaignView/Public/WSFCampaignPawn.h)只转发命令并刷新实例批次。场景通过实际投影拾取道路和据点，按键命中时才遍历曲线路段。预计路线随时段、选军、目标和路况变化刷新，不在镜头平移缩放时重复执行 A*。复用这些接口时不得在表现层另算粮源或接敌时间。
 
+**城建入口**　[战略场景配置](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignScenario.h)允许据点指定初始建材和禁建格，场景可选开局城市与建筑方案。方案为空时保留既有默认值。开局仅进入己方有效城市，遭遇待处理时留在战略层。城内单步与连续推进共用战略时钟，遭遇或失去控制权时退出城建。[城建状态栏](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCityStatus.cpp)读取预览与施工队列，沿用既有网格、经济结算和 v2 存档格式。
+
 **补给性能边界**　一个时段先结算全部生产，再按稳定军团句柄依次补给，到全部补给结束才移动和换旗。供给期间仓库库存只会减少，因此在归属相同、出发点相同且没有地形覆盖规则时可以复用最近粮源。仓库耗尽后立即重新查询，同段无源结果只对相同条件复用。任何非空地形覆盖表均独立寻源。缓存按时段清空，不进入存档。地图静态标注只在地图批次、相机矩阵、场景变换或视口尺寸变化时重新排布，优先据点、避让重叠，最多显示 64 个静态标签，移动中的选军单独投影。缩放平移可查看密集区。
+
+**城建预检与回执**　[网格](../Plugins/WarSimFramework/Source/WSFSpatial/Public/Grid/WSFCityGrid2D.h)返回越界、占用或地形限制，[战略层](../Plugins/WarSimFramework/Source/WSFCampaign/Public/WSFCampaignSimulation.h)补齐开工条件，原布尔接口与提交都调用相同检查。视图只翻译结果并累加单施工队的剩余工期。进城时订阅一个据点的生产与调粮回执，复用结算已有的四向邻居结果，保留最近一段的实际增量和双方建筑编号。离城、换城或成功读档即清空。回执不影响正式状态、存档与战斗帧管线。试验槽额外记住城池句柄，恢复后重新校验入城权限。
 
 **目录与存读边界**　[地图入口接口](../Plugins/WarSimFramework/Source/WSFScenario/Public/WSFMapScenario.h)只报告玩家角色是否就绪及场景描述。目录中启用 `bMapDefaults` 的条目使用唯一默认条件，不注入战术参数或种子。未启用时沿用原有战术分支，`DisplayNumber` 只影响显示，地图身份仍是包路径。正式层无沙盒依赖。试验槽在当前场景实例中持有正式模拟器生成的快照与选军句柄，重开不清除，跨地图不保留。读档先校验文件头、长度、校验值和领域约束，失败保留当前局。场景不直接修改战略状态，也不访问用户正式存档。
 

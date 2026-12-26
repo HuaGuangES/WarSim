@@ -13,16 +13,34 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 const FWSFCampaignCity* FWSFCampaignSimulation::FindCity(FWSFSettlementId Id) const
 {
+	// 战略视图在未打开城市时传入空句柄，直接返回，避免每帧遍历全图。
+	if (!Id.IsValid()) { return nullptr; }
 	return State.Cities.FindByPredicate([Id](const auto& City) { return City.Id == Id; });
 }
 
 bool FWSFCampaignSimulation::CanBuild(FWSFSettlementId Id, const FWSFConstructionSpec& Spec, FIntPoint Anchor, int32 Rotation) const
 {
+	return CheckBuild(Id, Spec, Anchor, Rotation) == EWSFBuildCheck::Allowed;
+}
+
+EWSFBuildCheck FWSFCampaignSimulation::CheckBuild(FWSFSettlementId Id, const FWSFConstructionSpec& Spec, FIntPoint Anchor, int32 Rotation) const
+{
 	const auto* City = FindCity(Id);
-	return City && !HasEncounter() && City->NextBuildingId < MAX_int32 && !Spec.Type.IsNone()
-		&& Spec.Cost >= 0 && Spec.Cost <= City->Materials && Spec.Phases > 0
-		&& Spec.Grain >= 0 && Spec.Materials >= 0 && Spec.NeighborBonus >= 0
-		&& City->Grid.CanPlaceBuilding(Anchor, Spec.Size, Rotation);
+	if (!City || City->NextBuildingId >= MAX_int32 || Spec.Type.IsNone() || Spec.Cost < 0 || Spec.Phases <= 0
+		|| Spec.Grain < 0 || Spec.Materials < 0 || Spec.NeighborBonus < 0 || Spec.Size.X <= 0 || Spec.Size.Y <= 0)
+	{
+		return EWSFBuildCheck::Invalid;
+	}
+	if (HasEncounter()) { return EWSFBuildCheck::Encounter; }
+	if (Spec.Cost > City->Materials) { return EWSFBuildCheck::Materials; }
+	switch (City->Grid.CheckPlacement(Anchor, Spec.Size, Rotation))
+	{
+	case EWSFGridPlacement::Allowed: return EWSFBuildCheck::Allowed;
+	case EWSFGridPlacement::Bounds: return EWSFBuildCheck::Bounds;
+	case EWSFGridPlacement::Occupied: return EWSFBuildCheck::Occupied;
+	case EWSFGridPlacement::Terrain: return EWSFBuildCheck::Terrain;
+	default: return EWSFBuildCheck::Invalid;
+	}
 }
 
 int32 FWSFCampaignSimulation::Build(FWSFSettlementId Id, const FWSFConstructionSpec& Spec, FIntPoint Anchor, int32 Rotation)
@@ -64,6 +82,14 @@ void FWSFCampaignSimulation::Produce(FWSFCampaignCity& City)
 	{
 		--Active->Remaining;
 	}
+	// 只在观察城池复用明细缓冲。金额取库存上限截断后的实际增量。
+	const bool bRecord = City.Id == ObservedCity;
+	if (bRecord)
+	{
+		Receipt.Phase = State.Clock.TotalElapsedPhases;
+		Receipt.BaseGrain = Receipt.BonusGrain = Receipt.Materials = Receipt.Supplied = 0;
+		Receipt.Bonuses.Reset();
+	}
 	TSet<int32> Finished;
 	for (const auto& Building : City.Buildings)
 	{
@@ -81,6 +107,11 @@ void FWSFCampaignSimulation::Produce(FWSFCampaignCity& City)
 		}
 		const auto& Spec = Building.Spec;
 		int64 Grain = static_cast<int64>(City.Grain) + Spec.Grain;
+		if (bRecord)
+		{
+			Receipt.BaseGrain += FMath::Min(MAX_int32 - City.Grain, Spec.Grain);
+			Receipt.Materials += FMath::Min(MAX_int32 - City.Materials, Spec.Materials);
+		}
 		if (Spec.NeighborBonus > 0)
 		{
 			City.Grid.QueryAdjacentBuildings4Way(Building.Id, Neighbors);
@@ -88,6 +119,12 @@ void FWSFCampaignSimulation::Produce(FWSFCampaignCity& City)
 			{
 				if (Finished.Contains(Neighbor))
 				{
+					if (bRecord)
+					{
+						const int32 Added = static_cast<int32>(FMath::Min<int64>(Spec.NeighborBonus, FMath::Max<int64>(0, MAX_int32 - Grain)));
+						Receipt.BonusGrain += Added;
+						Receipt.Bonuses.Add(FWSFCityReceipt::FBonus{Building.Id, Neighbor, Added});
+					}
 					Grain += Spec.NeighborBonus;
 				}
 			}
@@ -111,6 +148,7 @@ void FWSFCampaignSimulation::Supply(FWSFCampaignArmy& Army)
 	{
 		const int32 Transfer = FMath::Min(Army.GrainCapacity - Army.Grain, Source.Grain);
 		Source.Grain -= Transfer;
+		if (Source.Id == ObservedCity) { Receipt.Supplied += Transfer; }
 		Army.Grain += Transfer;
 		Supplies.Add(Army.Id, FWSFSupplyReceipt{Source.Id, Transfer});
 	};

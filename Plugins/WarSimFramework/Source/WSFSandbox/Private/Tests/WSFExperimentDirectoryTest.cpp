@@ -170,6 +170,10 @@ namespace WSFExperimentTest
 					FAssetCompilingManager::Get().FinishAllCompilation();
 					FString Error;
 					const auto& List = View->Directory()->Settings;
+					const int32 CityEntry = List.FindPackage(TEXT("/WarSimFramework/Examples/Maps/L_08_City"));
+					if (!Test.TestTrue(TEXT("城建地图只有一组独立初态"), List.Entries.IsValidIndex(CityEntry)
+						&& List.Entries[CityEntry].bMapDefaults && List.Entries[CityEntry].Presets.Num() == 1
+						&& List.Entries[CityEntry].DisplayNumber == 8)) { return true; }
 					const int32 March = List.FindPackage(TEXT("/WarSimFramework/Examples/Maps/L_07_Campaign"));
 					if (!Test.TestTrue(TEXT("战略地图使用独立初态"), List.Entries.IsValidIndex(March)
 						&& List.Entries[March].bMapDefaults)) { return true; }
@@ -193,7 +197,10 @@ namespace WSFExperimentTest
 				const TCHAR* Name = bHome && Visit == 0 ? TEXT("Directory.png")
 					: !bHome && Visit == 1 ? TEXT("DirectoryGate.png")
 					: !bHome && Visit == 2 ? TEXT("DirectorySkills.png") : nullptr;
-				if (View->UsesMapDefaults()) { Name = TEXT("DirectoryCampaign.png"); }
+				if (View->UsesMapDefaults())
+				{
+					Name = Expected == TEXT("/WarSimFramework/Examples/Maps/L_08_City") ? TEXT("DirectoryCity.png") : TEXT("DirectoryCampaign.png");
+				}
 				if (Name) { FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / Name, true, false); }
 			}
 			if (Frame < 16) { return false; }

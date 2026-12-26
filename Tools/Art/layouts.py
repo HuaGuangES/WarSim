@@ -518,11 +518,12 @@ if __name__ == "__main__":
     from showcase_layout import showcase
     from grand_battle_layout import grand_battle
     from campaign_march_layout import campaign_march
+    from city_build_layout import city_build
 
     target = Path(sys.argv[1])
     target.mkdir(parents=True, exist_ok=True)
     for build in (campaign, city, battle, elements, navigation, formation, combat, hydrology, environment, skills,
-                  showcase, campaign_march, grand_battle):
+                  showcase, campaign_march, city_build, grand_battle):
         board = build()
         board.write(target)
         print(board.name, len(board.props), len(board.faces))

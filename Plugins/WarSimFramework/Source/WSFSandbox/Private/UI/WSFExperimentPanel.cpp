@@ -149,7 +149,7 @@ TSharedRef<SWidget> UWSFExperimentWorld::BuildMenu()
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 18, 0, 0)[Label(Menu->Settings.Upcoming, 11, Muted)]);
 	auto Backdrop = Surface(FLinearColor(.005f, .015f, .022f, .45f), FMargin(16));
 	Backdrop->SetContent(SNew(SScaleBox).Stretch(EStretch::ScaleToFit).StretchDirection(EStretchDirection::DownOnly)
-		[ SNew(SBox).WidthOverride(860).HeightOverride(566)[Main] ]);
+		[ SNew(SBox).WidthOverride(860).HeightOverride(600)[Main] ]);
 	return Backdrop;
 }
 

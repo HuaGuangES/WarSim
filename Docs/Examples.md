@@ -2,7 +2,7 @@
 
 ## 00 交互入口
 
-在 UE 5.9 的内容浏览器中启用「显示插件内容」，打开 [L_00_Showcase](../Plugins/WarSimFramework/Content/Examples/Maps/L_00_Showcase.umap) 并点击 PIE。目录可进入 01～07 和 09，共 17 组起点。八张地图均可独立打开，08、10 尚未开放。
+在 UE 5.9 的内容浏览器中启用「显示插件内容」，打开 [L_00_Showcase](../Plugins/WarSimFramework/Content/Examples/Maps/L_00_Showcase.umap) 并点击 PIE。目录可进入 01～09，共 18 组起点。07 与 08 使用地图默认初态，10 尚未开放。
 
 1. 选择「单军团行动与阵型」，把种子改为 `901`，使用「步兵 / 中门开启」，点「进入演武场」。左侧显示实际采用的开局条件。观察部队穿过中门。
 2. 点「返回目录」，保留种子。点击预设切换到「步兵 / 中门关闭」，再次进入，观察相同军团绕北门。再切两次可对照骑兵的开关门路线。
@@ -19,6 +19,7 @@
 | 05 | 正午或子夜 | 初始时辰和夜战视野 |
 | 06 | 统领或工师 | 采用对应模板的 4 或 5 个技能 |
 | 07 | 地图默认，隐藏战术种子 | 两军相向行军，封路、换旗、读档复演 |
+| 08 | 地图默认，隐藏战术种子 | 排队建造、施工存读，核对相邻与分散的实际产出 |
 | 09 | 正午或子夜 | 各八个百人军团、一名主将，检查发现时机与接敌位置 |
 
 缺图或没有可用预设时留在目录。载入后若兵种、关口或武将等条件无效，界面显示原因，点「返回目录」更换条件。
@@ -411,6 +412,26 @@ O 在中立和剧本已有势力间循环，有驻军的据点不能直接换旗
 
 [布局](../Tools/Art/campaign_march_layout.py) · [可摆放入口](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignScenario.h) · [自动化](../Plugins/WarSimFramework/Source/WSFScenario/Private/Tests/WSFCampaignMarchPlayTest.cpp)　使用 `WarSim.Interactive.CampaignMarch` 复验，附加 `-WSFCampaignCapture` 留图。生成新地图使用 `-Stage=Maps -Layout=07_Campaign`。
 
+## 08 城建与内政
+
+从 [00 交互入口](#00-交互入口) 选择「城建与内政」，也可直接打开 [L_08_City](../Plugins/WarSimFramework/Content/Examples/Maps/L_08_City.umap) 后点击 PIE，或运行 `python Tools/Art/preview.py --map CityBuild`。原有 `City` 仍打开静态陈列地图。开局暂停，12 列 6 行，粮食 0、建材 48。左上角是第 1 列第 1 行，鼠标指向建筑占地的左上格。灰格禁建，绿框可建，红框不可建。
+
+1. 先在左上角试放农田，确认建材不变。再左键第 4 列第 3 行，放置 2×2 农田，建材剩 36。
+2. 按 Tab 切换工坊，按 R 转为 1×2。左键第 6 列第 3 行，让工坊紧贴农田右侧两格，建材剩 18。
+3. 保持暂停，每按一次英文句号 `.` 推进一段。第 1 段只有农田施工，第 2 段农田完工并产粮 4，第 4 段工坊完工。观察第 5 段库存。
+4. 按 Home 重开。只把工坊移到第 9 列第 3 行，仍推进 5 段。两局建材均为 24。相邻时粮食 20，分散时粮食 16。工坊在第 4、5 段各为农田增加 2 粮，共享两格边界只算一个邻居。
+5. 右键工坊任一占地格拆除，原地左键可重建。拆除不退建材。空格切换自动推进，Backspace 返回战略地图，点本方据点重新入城。
+
+[目录进入城建](Examples/DirectoryCity.png) · [阶段验收](Examples/CityStages.txt) · [施工队列](Examples/CityQueue.png) · [相邻结果](Examples/CityAdjacent.png) · [分散结果](Examples/CitySeparate.png) · [初态布局](../Tools/Art/city_build_layout.py) · [实机自动化](../Plugins/WarSimFramework/Source/WSFScenario/Private/Tests/WSFCityBuildPlayTest.cpp)
+
+**检查预览与排队**　在第 4 列第 6 行横放工坊，按 R 后应提示占地越界。已放农田时，在第 4 列第 2 行横放工坊，按 R 后应提示占地冲突。禁建、越界、冲突或建材不足时点击不会扣费。施工标签显示队列顺序和预计还需的时段数，拆除前项会缩短后项等待。
+
+**施工中复演**　在第 1 段按 F6 保存，推进至第 5 段，按 F7 读回。两栋建筑仍按原方向占地，剩余工期分别为 1 段和 2 段。再单步 4 次复核库存。读档会重置手中的建筑模板和预览方向。试验槽随地图实例释放，Home 重开可保留，离开地图后清除。
+
+**核对收支**　底栏显示最近结算段实际到账的基础粮、邻接粮、调出的军粮和建材。建筑旁的数字是实例编号，指向建筑可筛选与它相关的来源，最多列出三条。开工费在提交时立即扣除。拆建不改写已结算的记录，读档后等下一段重新出账。
+
+超过 64 栋时仅标注施工队首与鼠标所指的建筑。运行 `WarSim.Interactive.CityBuild` 复验，附加 `-WSFCityCapture` 留图。运行 `WarSim.M1.Campaign.CityReceipt` 检查满仓与调粮，`WarSim.M1.Campaign.CityScale` 检查多城规模和存档一致性。
+
 ## 09 千人会战
 
 在 [00 交互入口](#00-交互入口)选择「千人会战」，预设切换正午或子夜。也可直接打开 [L_09_GrandBattle](../Plugins/WarSimFramework/Content/Examples/Maps/L_09_GrandBattle.umap) 后 PIE。默认正午。种子 109，双方各有 800 名士兵和一名主将，各自包含两个卫队、两个步兵、两个弓手和两个骑兵军团。中央浅滩宽 6 米、初始水深 20 厘米，两翼有林地与缓坡。滚轮缩放，空格暂停。
@@ -483,7 +504,7 @@ O 在中立和剧本已有势力间循环，有驻军的据点不能直接换旗
 
 ## 从仓库启动
 
-检出 `codex/review-fixes-20261215` 后，先看[插件内容](../Plugins/WarSimFramework/Content)。插件已包含交互入口、八张验证地图和四张陈列地图。只看效果不需要 Blender、MCP 或重新导入 FBX。
+检出 `codex/review-fixes-20261215` 后，先看[插件内容](../Plugins/WarSimFramework/Content)。插件已包含交互入口、九张验证地图和四张陈列地图。只看效果不需要 Blender、MCP 或重新导入 FBX。
 
 在 Windows 工程根目录运行下列命令。脚本使用 Python 3.10 及以上版本的标准库，编译需要 UE 5.9 Win64、Visual Studio C++ 工具链与 Windows SDK。若脚本无法定位引擎，追加 `--engine "本机的 UE 5.9 Engine 目录"`，或设置 `UE_ENGINE_DIR`。
 

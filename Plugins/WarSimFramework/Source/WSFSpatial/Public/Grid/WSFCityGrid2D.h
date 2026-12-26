@@ -6,6 +6,9 @@
 #include "Determinism/WSFChecksum.h"
 #include "WSFCityGrid2D.generated.h"
 
+/** 按行优先顺序返回第一个阻止矩形落位的原因。 */
+enum class EWSFGridPlacement : uint8 { Allowed, Invalid, Bounds, Occupied, Terrain };
+
 /**
  * @file WSFCityGrid2D.h
  * @brief 题材无关的单层 2D 离散城池内政建设网格（占地校验、90 度离散旋转、地形掩码约束与 Chebyshev 邻接加成查询）。
@@ -186,6 +189,15 @@ public:
 	 * 未与其他建筑重叠（可忽略自身 IgnoreBuildingInstanceId 以支持搬迁预览），且所有覆盖格均满足地形必需/禁用位掩码。
 	 */
 	bool CanPlaceBuilding(
+		FIntPoint AnchorCell,
+		FIntPoint BaseFootprintSize,
+		int32 RotationQuarterTurns = 0,
+		uint8 RequiredTerrainMask = static_cast<uint8>(EWSFGridTerrainMask::Buildable),
+		uint8 ForbiddenTerrainMask = static_cast<uint8>(EWSFGridTerrainMask::Blocked),
+		int32 IgnoreBuildingInstanceId = INDEX_NONE) const;
+
+	/** 与实际落位共用同一次占地扫描。 */
+	EWSFGridPlacement CheckPlacement(
 		FIntPoint AnchorCell,
 		FIntPoint BaseFootprintSize,
 		int32 RotationQuarterTurns = 0,

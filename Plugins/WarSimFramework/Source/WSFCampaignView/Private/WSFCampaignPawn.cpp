@@ -39,6 +39,11 @@ namespace WSFCampaignView
 	}
 }
 
+FVector AWSFCampaignPawn::CityCellCenter(const FWSFCityGrid2D& Grid, FIntPoint Anchor, FIntPoint Size, float Z)
+{
+	return WSFCampaignView::CellCenter(Grid, Anchor, Size, Z);
+}
+
 AWSFCampaignPawn::AWSFCampaignPawn()
 {
 	PrimaryActorTick.bCanEverTick = true;
@@ -288,14 +293,15 @@ bool AWSFCampaignPawn::PreviewBuilding(FIntPoint CellIndex, int32 QuarterTurns)
 	Rotation = FWSFCityGrid2D::NormalizeQuarterTurns(QuarterTurns);
 	MapBatches[Valid]->ClearInstances();
 	MapBatches[Invalid]->ClearInstances();
-	bMayPlace = false;
+	BuildCheck = EWSFBuildCheck::Invalid;
 	const auto* City = Simulation.FindCity(OpenCity);
 	if (!City || !City->Grid.IsValidCell(Hover.X, Hover.Y) || !Blueprints.IsValidIndex(BlueprintIndex))
 	{
 		return false;
 	}
 	const auto& Spec = Blueprints[BlueprintIndex];
-	bMayPlace = Simulation.CanBuild(OpenCity, Spec, Hover, Rotation);
+	BuildCheck = Simulation.CheckBuild(OpenCity, Spec, Hover, Rotation);
+	const bool bMayPlace = BuildCheck == EWSFBuildCheck::Allowed;
 	const FIntPoint Size = FWSFCityGrid2D::GetRotatedFootprintSize(Spec.Size, Rotation);
 	if (Size.X > 0 && Size.Y > 0)
 	{
