@@ -2,7 +2,7 @@
 
 ## 00 交互入口
 
-在 UE 5.9 的内容浏览器中启用「显示插件内容」，打开 [L_00_Showcase](../Plugins/WarSimFramework/Content/Examples/Maps/L_00_Showcase.umap) 并点击 PIE。目录可进入 01～06 和 09，共 16 组起点。七张地图均可独立打开。[07 战略行军与补给](#07-战略行军与补给)目前从独立地图进入，08、10 尚未开放。
+在 UE 5.9 的内容浏览器中启用「显示插件内容」，打开 [L_00_Showcase](../Plugins/WarSimFramework/Content/Examples/Maps/L_00_Showcase.umap) 并点击 PIE。目录可进入 01～07 和 09，共 17 组起点。八张地图均可独立打开，08、10 尚未开放。
 
 1. 选择「单军团行动与阵型」，把种子改为 `901`，使用「步兵 / 中门开启」，点「进入演武场」。左侧显示实际采用的开局条件。观察部队穿过中门。
 2. 点「返回目录」，保留种子。点击预设切换到「步兵 / 中门关闭」，再次进入，观察相同军团绕北门。再切两次可对照骑兵的开关门路线。
@@ -18,6 +18,7 @@
 | 04 | 步兵或骑兵过渡口 | 水坝开局保持关闭，进场后可开坝 |
 | 05 | 正午或子夜 | 初始时辰和夜战视野 |
 | 06 | 统领或工师 | 采用对应模板的 4 或 5 个技能 |
+| 07 | 地图默认，隐藏战术种子 | 两军相向行军，封路、换旗、读档复演 |
 | 09 | 正午或子夜 | 各八个百人军团、一名主将，检查发现时机与接敌位置 |
 
 缺图或没有可用预设时留在目录。载入后若兵种、关口或武将等条件无效，界面显示原因，点「返回目录」更换条件。
@@ -378,12 +379,35 @@
 
 ## 07 战略行军与补给
 
-打开 [L_07_Campaign](../Plugins/WarSimFramework/Content/Examples/Maps/L_07_Campaign.umap) 后点击 PIE，或运行 `python Tools/Art/preview.py --map CampaignMarch`。原有的 `Campaign` 仍打开静态陈列地图。
+从 [00 交互入口](#00-交互入口)选择「战略行军与补给」，也可打开 [L_07_Campaign](../Plugins/WarSimFramework/Content/Examples/Maps/L_07_Campaign.umap) 后点击 PIE，或运行 `python Tools/Art/preview.py --map CampaignMarch`。原有的 `Campaign` 仍打开静态陈列地图。
 
 1. 开局暂停。左键点击西仓上方的蓝色驻军，右键点击东关的红色方块。顶部应显示目标「东关」。红方已奉命从东仓出发前往西关。两军各 500 人。
 2. 按空格推进，每个时段 1.5 秒。无标注的主路基础倍率为 1，北岭山路为 1.5，南渡为 1.2。观察两军选择主路。途中只能查看军团，驻扎时可重新下令。WASD 平移，滚轮缩放，再次按空格暂停。误入本方据点时按 Backspace 返回。
 3. [推进 5 段](Examples/CampaignMarch.png)后，西仓从 120 降至 104。军团最初携粮 8，每段先补至 12 再消耗 3，故余粮为 9。西关库存为 0，越过西关后仍能从西仓获得补给。顶部百分比对应最新结算结果，军团标记会沿道路插值到该位置。
-4. [推进 7 段](Examples/CampaignContact.png)后，两军在西关与东关之间的路段各走到 50%，接敌冻结。西仓余粮 98，军团余粮 9。按 Home 重新开始。A 阶段到接敌为止，尚未切入战术战场。
+4. [推进 7 段](Examples/CampaignContact.png)后，两军在西关与东关之间的路段各走到 50%，接敌冻结。西仓余粮 98，军团余粮 9。按 Home 重新开始。本关到接敌为止，切入战术战场与战报回写安排在 L-10。
+
+### 比较路况和粮道
+
+按 Home 重新开始，仍向东关下令。保持暂停，用英文句号键 `.` 每次推进一个时段。下列实验分别从新局开始。
+
+| 操作 | 应当观察到的结果 |
+|---|---|
+| 出发前指向两关之间的主路按 B | 主路封闭，预计路线经过南渡。再次按 B 恢复剧本倍率。 |
+| 先单步一次，再分别尝试封闭西仓到西关、两关之间的道路 | 第一条已有军团通行，拒绝改动。第二条立即封闭。当前路段继续前进，第 4 段进入南渡方向的道路。 |
+| 主路、通往南渡和北岭的西侧道路都封闭后，重新向东关下令 | 目标不可达。驻军的新命令被拒绝，原命令保留。已在途的军团到站后重算，无路可走就驻扎。 |
+| 单步一次后指向西仓按 O 换旗 | 驻军离开后可换旗。西仓停止供粮，随后三段消耗随军存粮，第 5 段开始断粮降速。把西仓切回本方，下一段可经西关补粮并恢复速度。 |
+
+O 在中立和剧本已有势力间循环，有驻军的据点不能直接换旗。粮源显示的是本段真实转移量，即使本段稍后换旗也不会追溯改写。没有补给记录时仍可能有随军余粮。预计路线服从当前条件，到站后按当时的道路和归属重新规划。
+
+### 复演途中遭遇
+
+暂停下令后单步一次，封闭两关间的主路，切换西仓控制权，再单步到第 4 段。按 F6 保存。继续按句号直到接敌，记下时段、地点、两支军团和余粮。按 F7 读回，继续相同操作，结果应完全一致。
+
+试验槽只在本次地图实例的内存中。Home 重开保留它，返回目录、从目录重试或结束 PIE 会清除。F6 只在战略地图接敌前可用，避免接敌时误覆盖。F7 恢复保存时的选军、暂停状态、时段零头、道路、归属、军粮与在途进度。相机回到全图，补给回执从下一次结算重新记录。空槽或读档校验失败保留当前进度。
+
+[目录进入战略地图](Examples/DirectoryCampaign.png) · [分阶段验证](Examples/CampaignStages.txt) · [路况、补给与规模测试](../Plugins/WarSimFramework/Source/WSFCampaign/Private/Tests/WSFCampaignSimulationTest.cpp)
+
+自制地图在目录中勾选 `bMapDefaults`，只配置一组无战术参数的默认条件。玩家角色须实现[地图就绪接口](../Plugins/WarSimFramework/Source/WSFScenario/Public/WSFMapScenario.h)。`DisplayNumber` 控制显示编号，可跳号，留空使用列表次序。密集地图一次最多显示 64 个静态标签，遮挡时优先据点。使用滚轮和 WASD 查看局部。
 
 [布局](../Tools/Art/campaign_march_layout.py) · [可摆放入口](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignScenario.h) · [自动化](../Plugins/WarSimFramework/Source/WSFScenario/Private/Tests/WSFCampaignMarchPlayTest.cpp)　使用 `WarSim.Interactive.CampaignMarch` 复验，附加 `-WSFCampaignCapture` 留图。生成新地图使用 `-Stage=Maps -Layout=07_Campaign`。
 

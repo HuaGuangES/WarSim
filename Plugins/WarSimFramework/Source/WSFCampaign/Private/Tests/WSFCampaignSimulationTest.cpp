@@ -363,6 +363,177 @@ bool FWSFCampaignArchiveScaleTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFCampaignConditionsTest, "WarSim.M1.Campaign.Conditions",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFCampaignConditionsTest::RunTest(const FString&)
+{
+	auto Initial = WSFCampaignTests::MakeState();
+	const auto Start = Initial.Cities[0].Id;
+	const auto Junction = Initial.Cities[1].Id;
+	const auto Goal = Initial.Cities[2].Id;
+	auto& A = Initial.Armies[0];
+	A.Speed = 20;
+	A.Grain = 0;
+	A.GrainCapacity = 2;
+	Initial.Cities[0].Grain = 30;
+	Initial.Clock.SetPaused(true);
+	Initial.Clock.PhaseProgressSeconds = .75f;
+	Initial.Clock.TimeScale = 3.f;
+	FWSFCampaignSimulation Sim;
+	if (!TestTrue(TEXT("不同代际的图与军团"), Sim.Initialize(Initial))) { return false; }
+	TestTrue(TEXT("封路时拒绝改往不可达目标，保留原令"), Sim.March(A.Id, Junction) && Sim.SetRoadCost(2, 0)
+		&& !Sim.March(A.Id, Goal) && Sim.FindArmy(A.Id)->Destination == Junction && !Sim.SetControl(Start, 2));
+	TestTrue(TEXT("恢复通行，暂停单步只到下一边界"), Sim.SetRoadCost(2, 1) && Sim.March(A.Id, Goal)
+		&& Sim.StepPhase() && Sim.GetState().Clock.TotalElapsedPhases == 1 && Sim.GetState().Clock.IsPaused()
+		&& Sim.GetState().Clock.TimeScale == 3 && Sim.GetState().Clock.PhaseProgressSeconds == 0);
+	const auto* Receipt = Sim.GetSupply(A.Id);
+	TestTrue(TEXT("实际粮源与转移量"), Receipt && Receipt->Source == Start && Receipt->Amount == 2);
+	TestTrue(TEXT("占用路段拒绝修改，换旗切断补给"), !Sim.SetRoadCost(1, 0) && Sim.SetControl(Start, 2)
+		&& Sim.StepPhase() && !Sim.GetSupply(A.Id) && Sim.FindArmy(A.Id)->Grain == 0);
+	const float Before = Sim.FindArmy(A.Id)->Progress;
+	TestTrue(TEXT("断供降速"), Sim.StepPhase() && !Sim.FindArmy(A.Id)->bSupplied &&
+		FMath::IsNearlyEqual(Sim.FindArmy(A.Id)->Progress - Before, .2f * Initial.ForageSpeedScale));
+	TestTrue(TEXT("恢复补给，已进入路段继续推进"), Sim.SetControl(Start, 1) && Sim.SetRoadCost(2, 0)
+		&& Sim.StepPhase() && Sim.FindArmy(A.Id)->bSupplied && Sim.FindArmy(A.Id)->EdgeId == 1);
+	for (int32 I = 0; I < 4 && Sim.FindArmy(A.Id)->Next.IsValid(); ++I) { Sim.StepPhase(); }
+	TestTrue(TEXT("到达中转点再规划，不可达时驻扎"), Sim.FindArmy(A.Id)->Station == Junction
+		&& !Sim.FindArmy(A.Id)->Destination.IsValid() && Sim.SetRoadCost(1, 0));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFCampaignCompetitionTest, "WarSim.M1.Campaign.Competition",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFCampaignCompetitionTest::RunTest(const FString&)
+{
+	// 同时从两侧抵达中间据点。两个同阵营军团与一个敌军竞争，低编号优先且与输入顺序无关。
+	auto Initial = WSFCampaignTests::MakeState();
+	auto Left = Initial.Armies[0];
+	Left.Destination = Initial.Cities[1].Id;
+	Left.Speed = 50;
+	auto Ally = Left;
+	Ally.Id = FWSFArmyId(4, 9);
+	Ally.TroopRow = TEXT("Escort");
+	auto Right = Left;
+	Right.Id = FWSFArmyId(9, 3);
+	Right.Faction = FWSFFactionId(7);
+	Right.Station = Initial.Cities[2].Id;
+	Right.TroopRow = TEXT("Scout");
+	Initial.Armies = {Right, Ally, Left};
+	FWSFCampaignSimulation Direct, Replay;
+	TArray<uint8> Mid, Expected, Actual;
+	if (!TestTrue(TEXT("保存同刻抵达前的独立快照"), Direct.Initialize(Initial) && Direct.Advance(1) == 1
+		&& !Direct.HasEncounter() && Direct.Save(Mid) && Replay.Load(Mid))) { return false; }
+	TestTrue(TEXT("同刻抵达只结算一次，禁止冻结后修改地图"), Direct.Advance(9) == 1 && Direct.HasEncounter()
+		&& Direct.GetState().Encounter.Left == Left.Id && Direct.GetState().Encounter.Right == Right.Id
+		&& Direct.GetState().Encounter.Serial == 1 && Direct.FindArmy(Left.Id)->Station == Left.Destination
+		&& !Direct.SetControl(Right.Station, 3) && !Direct.SetRoadCost(1, 0) && !Direct.StepPhase());
+	TestTrue(TEXT("读档后以不同帧长推进，竞争结果与剩余时间一致"), Replay.Advance(.5f) == 0
+		&& Replay.Advance(.5f) == 1 && Direct.Save(Expected) && Replay.Save(Actual) && Actual == Expected);
+	Mid.Last() ^= 1;
+	TestTrue(TEXT("坏档不改变任何战略字段"), !Replay.Load(Mid) && Replay.Save(Actual) && Expected == Actual);
+	// 对照：一方先到驻扎，另一方仍在下一段抵达，不能在节点被占领的瞬间提前接敌。
+	Initial.Armies = {Left, Right};
+	Initial.Armies[0].Speed = 100;
+	TestTrue(TEXT("先到者等待，第二时段才接敌"), Replay.Initialize(Initial) && Replay.Advance(1) == 1
+		&& !Replay.HasEncounter() && Replay.Advance(1) == 1 && Replay.HasEncounter());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFCampaignMarchScaleTest, "WarSim.M1.Campaign.MarchScale",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFCampaignMarchScaleTest::RunTest(const FString&)
+{
+	// 改用非连续句柄、两种编制和矩形道路网。每组八团共享出发地，验证粮仓耗尽后仍能按序换源。
+	FWSFCampaignState State;
+	constexpr int32 Width = 16;
+	const auto NodeId = [](int32 I) { return FWSFGraphNodeId(3 * I + 11, 5); };
+	for (int32 I = 0; I < 128; ++I)
+	{
+		FWSFGraphNode Node;
+		Node.NodeId = NodeId(I);
+		Node.OwnerGroupId = 37;
+		Node.MapPos2D = FVector2f((I % Width) * 100.f, (I / Width) * 100.f);
+		State.Graph.AddOrUpdateNode(Node);
+		auto& City = State.Cities.AddDefaulted_GetRef();
+		City.Id = FWSFSettlementId::FromGraphNodeId(Node.NodeId);
+		City.Grid.Initialize(4, 4);
+		City.Grain = I == 0 ? 3 : I % Width == 0 ? 10000 : 0;
+		for (const int32 Offset : {1, Width})
+		{
+			if (I < Offset || (Offset == 1 && I % Width == 0)) { continue; }
+			FWSFGraphEdge Edge;
+			Edge.EdgeId = I * 2 + (Offset == 1 ? 0 : 1);
+			Edge.NodeA = NodeId(I - Offset);
+			Edge.NodeB = Node.NodeId;
+			State.Graph.AddOrUpdateEdge(Edge);
+		}
+	}
+	for (int32 I = 0; I < 64; ++I)
+	{
+		auto& Army = State.Armies.AddDefaulted_GetRef();
+		Army.Id = FWSFArmyId(I + 20, 3);
+		Army.Faction = FWSFFactionId(37, 5);
+		Army.TroopRow = I % 2 ? TEXT("Rider") : TEXT("Guard");
+		Army.Soldiers = I % 2 ? 200 : 800;
+		Army.Speed = I % 2 ? 75 : 50;
+		Army.Station = State.Cities[I / 8 * Width].Id;
+		Army.Destination = State.Cities[I / 8 * Width + Width - 1].Id;
+		Army.GrainCapacity = 1;
+		Army.Rations = 1;
+	}
+	State.Clock.SetPaused(true);
+	FWSFCampaignSimulation Sim;
+	if (!TestTrue(TEXT("替代图初始化"), Sim.Initialize(State))) { return false; }
+	TArray<double> Times;
+	for (int32 Step = 0; Step < 16; ++Step)
+	{
+		const double Start = FPlatformTime::Seconds();
+		const bool bAdvanced = Sim.StepPhase();
+		Times.Add((FPlatformTime::Seconds() - Start) * 1000);
+		if (!TestTrue(TEXT("持续推进"), bAdvanced)) { return false; }
+		if (Step == 0)
+		{
+			const auto* LastLocal = Sim.GetSupply(State.Armies[2].Id);
+			const auto* NextSource = Sim.GetSupply(State.Armies[3].Id);
+			TestTrue(TEXT("第三团耗尽本地粮后第四团立即换源"), LastLocal && NextSource &&
+				LastLocal->Source == State.Cities[0].Id && NextSource->Source == State.Cities[Width].Id);
+		}
+	}
+	int32 Total = 0;
+	for (const auto& City : Sim.GetState().Cities) { Total += City.Grain; }
+	TestTrue(TEXT("口粮守恒，快慢军团分别前进 12 格和 8 格"), Total == 70003 - 16 * 64
+		&& Sim.GetState().Armies[0].Station == State.Cities[8].Id && Sim.GetState().Armies[1].Station == State.Cities[12].Id);
+	Times.Sort();
+	AddInfo(FString::Printf(TEXT("战略负载 | 128 城 232 路 64 团 32000 人 | 16 时段中位 %.3f ms 最大 %.3f ms"),
+		(Times[7] + Times[8]) * .5, Times.Last()));
+
+	// 同一进程内对照不共享粮源的路径。空地形标签仍使用默认倍率，但配置非空，
+	// 必须逐团独立计算。移除对照项后比较整个战略快照，防止优化改变粮食流向。
+	for (auto& Unit : State.Armies) { Unit.TerrainCosts.AddDefaulted(); }
+	FWSFCampaignSimulation Reference;
+	if (!TestTrue(TEXT("独立寻源初始化"), Reference.Initialize(State))) { return false; }
+	Times.Reset();
+	for (int32 Step = 0; Step < 16; ++Step)
+	{
+		const double Start = FPlatformTime::Seconds();
+		const bool bAdvanced = Reference.StepPhase();
+		Times.Add((FPlatformTime::Seconds() - Start) * 1000);
+		if (!TestTrue(TEXT("独立寻源推进"), bAdvanced)) { return false; }
+	}
+	Times.Sort();
+	AddInfo(FString::Printf(TEXT("战略对照 | 逐团独立寻源 | 16 时段中位 %.3f ms 最大 %.3f ms"),
+		(Times[7] + Times[8]) * .5, Times.Last()));
+	auto Normalized = Reference.GetState();
+	for (auto& Unit : Normalized.Armies) { Unit.TerrainCosts.Reset(); }
+	TArray<uint8> SharedBytes, ReferenceBytes;
+	TestTrue(TEXT("共享寻源与逐团寻源的归一化快照逐字节一致"), Reference.Initialize(MoveTemp(Normalized))
+		&& Sim.Save(SharedBytes) && Reference.Save(ReferenceBytes) && SharedBytes == ReferenceBytes);
+	return true;
+}
+
 WSF_PRAGMA_END_DETERMINISTIC_FLOAT
 
 #endif

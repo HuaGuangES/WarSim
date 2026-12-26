@@ -157,7 +157,15 @@
 
 箭头从调用方向依赖模块。图中省略部分对底层模块的重复连线。以各模块的构建声明为准。[WSFScenario 的构建声明](../Plugins/WarSimFramework/Source/WSFScenario/WSFScenario.Build.cs)公开依赖 Core、Spatial、Environment、Unit 和 Battle，私有依赖两个 View、Campaign 和 InputCore。
 
-**战略场景入口（L-07 A）**　[可摆放的战略场景](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignScenario.h)直接组合空间节点、道路、开局库存和军团，复用战略 Pawn 的输入与唯一仿真。重开时重新装配并通过正式初始化校验，失败保留原会话。新增的 InputCore 私有依赖用于本地重开键，无新增插件间依赖，不改变战略存档或既有宿主入口。地图标注读取运行中的归属和库存。道路代价、粮源选择、接敌序列仍由空间与战略模块决定。跨世界会话、切入战斗及战报回写留给 [S7](ScenarioRefactor.md)。
+**战略场景入口（L-07）**　[可摆放的战略场景](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignScenario.h)直接组合空间节点、道路、开局库存和军团，复用战略 Pawn 的输入与唯一仿真。重开时重新装配并通过正式初始化校验，失败保留原会话。InputCore 私有依赖用于本地输入。跨世界会话、切入战斗及战报回写留给 [S7](ScenarioRefactor.md)。
+
+**战略命令边界**　[战略仿真](../Plugins/WarSimFramework/Source/WSFCampaign/Public/WSFCampaignSimulation.h)增加暂停单步、修改空闲道路基础代价、变更无驻军据点归属、路线预览、当期粮食转移回执。沿用强类型句柄及图节点归属组，零代价封路。禁止修改军团当前占用的道路，避免封锁造成除零、途中瞬移或非法存档。预览从下一节点起算，实际到站重新寻路。补给先于当期行军，从当前边的出发点沿友方控制链验算粮道。真实到账时记录来源和数量，未到账仍消耗随军存粮。回执与行军插值轨迹一样只在内存中保留，初始化、读档或新时段清空。存档版本仍为 2，既有调用无需改参数，使用插件二进制的宿主须重新编译。
+
+[战略视图](../Plugins/WarSimFramework/Source/WSFCampaignView/Public/WSFCampaignPawn.h)只转发命令并刷新实例批次。场景通过实际投影拾取道路和据点，按键命中时才遍历曲线路段。预计路线随时段、选军、目标和路况变化刷新，不在镜头平移缩放时重复执行 A*。复用这些接口时不得在表现层另算粮源或接敌时间。
+
+**补给性能边界**　一个时段先结算全部生产，再按稳定军团句柄依次补给，到全部补给结束才移动和换旗。供给期间仓库库存只会减少，因此在归属相同、出发点相同且没有地形覆盖规则时可以复用最近粮源。仓库耗尽后立即重新查询，同段无源结果只对相同条件复用。任何非空地形覆盖表均独立寻源。缓存按时段清空，不进入存档。地图静态标注只在地图批次、相机矩阵、场景变换或视口尺寸变化时重新排布，优先据点、避让重叠，最多显示 64 个静态标签，移动中的选军单独投影。缩放平移可查看密集区。
+
+**目录与存读边界**　[地图入口接口](../Plugins/WarSimFramework/Source/WSFScenario/Public/WSFMapScenario.h)只报告玩家角色是否就绪及场景描述。目录中启用 `bMapDefaults` 的条目使用唯一默认条件，不注入战术参数或种子。未启用时沿用原有战术分支，`DisplayNumber` 只影响显示，地图身份仍是包路径。正式层无沙盒依赖。试验槽在当前场景实例中持有正式模拟器生成的快照与选军句柄，重开不清除，跨地图不保留。读档先校验文件头、长度、校验值和领域约束，失败保留当前局。场景不直接修改战略状态，也不访问用户正式存档。
 
 ```mermaid
 flowchart TD

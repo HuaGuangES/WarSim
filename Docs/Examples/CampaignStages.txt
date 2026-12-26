@@ -1,0 +1,122 @@
+L-07 战略行军与补给　B～D 验证记录
+UE 5.9 Win64 Development，D3D12 离屏运行，隔离工程串行编译与自动化。
+B、C 定向使用 WarSim.Interactive.CampaignMarch、WarSim.M1.Campaign、WarSim.M1.CityGridAndCampaignGraph、WarSim.M1.PluginPurityAndDeterminismAudit、WarSim.M2.CampaignView、WarSim.M3.Examples、WarSim.Interactive.GrandBattle。
+D 全量使用 WarSim.M1+WarSim.M2+WarSim.M3+WarSim.Interactive。DBase 仅为 C 版添加规模测试。
+战略负载按军团推进。战略对照用非空的默认地形覆盖表禁用寻源共享，结算后移除等价配置，再比较完整快照。
+实速行依次为一倍、二倍、暂停、瞄准、四倍。单轮 P99 包含引擎与机器负载，不作为跨机器性能承诺。
+
+【B-WarSim.log】 28/28
+通过 WarSim.Interactive.CampaignMarch
+通过 WarSim.Interactive.GrandBattle
+会战结果 | 0 | 1753 步 正战 48.43 秒 EWSFBattleEndReason::PursuitEnded 胜方 1 左右幸存 194/87 阵亡 1319 被俘 0
+会战结果 | 1 | 1881 步 正战 52.70 秒 EWSFBattleEndReason::PursuitEnded 胜方 1 左右幸存 219/126 阵亡 1255 被俘 0
+通过 WarSim.Interactive.GrandBattleDecision
+会战实速 | 0 | 240 帧 5.411 秒 163 步 P99 帧间隔 35.938 游戏线程 22.760 GPU 21.787 群体同步 0.676 ms 每帧步数 1
+会战实速 | 1 | 240 帧 5.503 秒 330 步 P99 帧间隔 41.554 游戏线程 30.797 GPU 22.493 群体同步 0.838 ms 每帧步数 2
+会战实速 | 2 | 240 帧 5.242 秒 0 步 P99 帧间隔 30.396 游戏线程 22.703 GPU 22.515 群体同步 0.448 ms 每帧步数 0
+会战实速 | 3 | 240 帧 5.322 秒 16 步 P99 帧间隔 34.292 游戏线程 20.784 GPU 22.005 群体同步 0.686 ms 每帧步数 1
+会战实速 | 4 | 240 帧 6.706 秒 806 步 P99 帧间隔 48.393 游戏线程 45.234 GPU 20.620 群体同步 0.502 ms 每帧步数 6
+通过 WarSim.Interactive.GrandBattleVariants
+会战变体 | 0 | 种子 109 编制 1600 步 900 减员 263/260
+会战变体 | 1 | 种子 109 编制 1600 步 900 减员 186/193
+会战变体 | 2 | 种子 239 编制 256 步 1621 减员 105/128
+通过 WarSim.M1.Campaign.Archive
+通过 WarSim.M1.Campaign.Conditions
+通过 WarSim.M1.Campaign.Encounter
+通过 WarSim.M1.Campaign.Replay
+通过 WarSim.M1.Campaign.Supply
+通过 WarSim.M1.PluginPurityAndDeterminismAudit
+
+【C-WarSim.log】 29/29
+通过 WarSim.Interactive.CampaignMarch
+通过 WarSim.Interactive.GrandBattle
+会战结果 | 0 | 1753 步 正战 48.43 秒 EWSFBattleEndReason::PursuitEnded 胜方 1 左右幸存 194/87 阵亡 1319 被俘 0
+会战结果 | 1 | 1881 步 正战 52.70 秒 EWSFBattleEndReason::PursuitEnded 胜方 1 左右幸存 219/126 阵亡 1255 被俘 0
+通过 WarSim.Interactive.GrandBattleDecision
+会战实速 | 0 | 240 帧 5.213 秒 157 步 P99 帧间隔 39.960 游戏线程 24.459 GPU 21.169 群体同步 0.630 ms 每帧步数 1
+会战实速 | 1 | 240 帧 5.372 秒 322 步 P99 帧间隔 38.107 游戏线程 31.352 GPU 21.764 群体同步 0.621 ms 每帧步数 2
+会战实速 | 2 | 240 帧 5.216 秒 0 步 P99 帧间隔 29.187 游戏线程 18.827 GPU 21.074 群体同步 0.595 ms 每帧步数 0
+会战实速 | 3 | 240 帧 5.169 秒 15 步 P99 帧间隔 31.058 游戏线程 22.005 GPU 21.135 群体同步 0.570 ms 每帧步数 1
+会战实速 | 4 | 240 帧 6.651 秒 800 步 P99 帧间隔 52.958 游戏线程 48.065 GPU 19.213 群体同步 0.531 ms 每帧步数 6
+通过 WarSim.Interactive.GrandBattleVariants
+会战变体 | 0 | 种子 109 编制 1600 步 900 减员 263/260
+会战变体 | 1 | 种子 109 编制 1600 步 900 减员 186/193
+会战变体 | 2 | 种子 239 编制 256 步 1621 减员 105/128
+通过 WarSim.M1.Campaign.Archive
+通过 WarSim.M1.Campaign.Competition
+通过 WarSim.M1.Campaign.Conditions
+通过 WarSim.M1.Campaign.Encounter
+通过 WarSim.M1.Campaign.Replay
+通过 WarSim.M1.Campaign.Supply
+通过 WarSim.M1.PluginPurityAndDeterminismAudit
+
+【DBase-WarSim.log】 1/1
+通过 WarSim.M1.Campaign.MarchScale
+战略负载 | 128 城 232 路 64 团 32000 人 | 16 时段中位 3.436 ms 最大 6.464 ms
+
+【D-WarSim.log】 394/394
+通过 WarSim.Interactive.CampaignMarch
+战略标注 | 128 城 64 团 | 60 帧 重排 1 标签 50 平均 0.275 ms
+通过 WarSim.Interactive.ExperimentDirectory
+目录往返 | /WarSimFramework/Examples/Maps/L_07_Campaign | 战略行军与补给 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_07_Campaign | 战略行军与补给 | 重试 1
+目录负载 | 返回 17 次 GC 后 | 旧对象 0/239 旧面板 0/42 草稿 8 会话 2514 B 进程驻留 5130.6 MiB
+目录负载 | 进场 17 次 均值 117.2 峰值 193.9 ms
+目录负载 | 重试 8 次 均值 114.9 峰值 230.0 ms
+通过 WarSim.Interactive.ExperimentDirectoryInput
+通过 WarSim.Interactive.GrandBattle
+会战结果 | 0 | 1753 步 正战 48.43 秒 EWSFBattleEndReason::PursuitEnded 胜方 1 左右幸存 194/87 阵亡 1319 被俘 0
+会战结果 | 1 | 1881 步 正战 52.70 秒 EWSFBattleEndReason::PursuitEnded 胜方 1 左右幸存 219/126 阵亡 1255 被俘 0
+通过 WarSim.Interactive.GrandBattleDecision
+会战实速 | 0 | 240 帧 5.356 秒 160 步 P99 帧间隔 38.238 游戏线程 25.960 GPU 21.615 群体同步 0.581 ms 每帧步数 1
+会战实速 | 1 | 240 帧 5.519 秒 331 步 P99 帧间隔 38.680 游戏线程 33.572 GPU 21.388 群体同步 0.850 ms 每帧步数 2
+会战实速 | 2 | 240 帧 5.344 秒 0 步 P99 帧间隔 28.589 游戏线程 21.026 GPU 20.903 群体同步 0.755 ms 每帧步数 0
+会战实速 | 3 | 240 帧 5.365 秒 16 步 P99 帧间隔 30.304 游戏线程 20.956 GPU 21.430 群体同步 0.519 ms 每帧步数 1
+会战实速 | 4 | 240 帧 6.974 秒 837 步 P99 帧间隔 53.989 游戏线程 48.246 GPU 19.202 群体同步 0.511 ms 每帧步数 6
+通过 WarSim.Interactive.GrandBattleVariants
+会战变体 | 0 | 种子 109 编制 1600 步 900 减员 263/260
+会战变体 | 1 | 种子 109 编制 1600 步 900 减员 186/193
+会战变体 | 2 | 种子 239 编制 256 步 1621 减员 105/128
+通过 WarSim.M1.Campaign.Archive
+通过 WarSim.M1.Campaign.Competition
+通过 WarSim.M1.Campaign.Conditions
+通过 WarSim.M1.Campaign.Encounter
+通过 WarSim.M1.Campaign.MarchScale
+战略负载 | 128 城 232 路 64 团 32000 人 | 16 时段中位 0.811 ms 最大 1.175 ms
+战略对照 | 逐团独立寻源 | 16 时段中位 2.307 ms 最大 4.231 ms
+通过 WarSim.M1.Campaign.Replay
+通过 WarSim.M1.Campaign.Supply
+通过 WarSim.M1.PluginPurityAndDeterminismAudit
+
+【D-TP_Blank.log】 291/291
+通过 WarSim.Interactive.CampaignMarch
+战略标注 | 128 城 64 团 | 60 帧 重排 1 标签 50 平均 0.269 ms
+通过 WarSim.Interactive.ExperimentDirectory
+目录往返 | /WarSimFramework/Examples/Maps/L_07_Campaign | 战略行军与补给 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_07_Campaign | 战略行军与补给 | 重试 1
+目录负载 | 返回 17 次 GC 后 | 旧对象 0/239 旧面板 0/42 草稿 8 会话 2514 B 进程驻留 3979.8 MiB
+目录负载 | 进场 17 次 均值 117.2 峰值 195.4 ms
+目录负载 | 重试 8 次 均值 98.9 峰值 165.6 ms
+通过 WarSim.Interactive.ExperimentDirectoryInput
+通过 WarSim.Interactive.GrandBattle
+会战结果 | 0 | 1753 步 正战 48.43 秒 EWSFBattleEndReason::PursuitEnded 胜方 1 左右幸存 194/87 阵亡 1319 被俘 0
+会战结果 | 1 | 1881 步 正战 52.70 秒 EWSFBattleEndReason::PursuitEnded 胜方 1 左右幸存 219/126 阵亡 1255 被俘 0
+通过 WarSim.Interactive.GrandBattleDecision
+会战实速 | 0 | 240 帧 4.354 秒 131 步 P99 帧间隔 30.432 游戏线程 24.321 GPU 14.501 群体同步 0.549 ms 每帧步数 1
+会战实速 | 1 | 240 帧 5.535 秒 332 步 P99 帧间隔 37.869 游戏线程 32.910 GPU 13.122 群体同步 0.790 ms 每帧步数 2
+会战实速 | 2 | 240 帧 3.864 秒 0 步 P99 帧间隔 19.975 游戏线程 20.196 GPU 14.550 群体同步 0.516 ms 每帧步数 0
+会战实速 | 3 | 240 帧 3.900 秒 11 步 P99 帧间隔 20.290 游戏线程 20.805 GPU 14.474 群体同步 0.547 ms 每帧步数 1
+会战实速 | 4 | 240 帧 6.905 秒 830 步 P99 帧间隔 53.892 游戏线程 47.713 GPU 13.129 群体同步 0.517 ms 每帧步数 6
+通过 WarSim.Interactive.GrandBattleVariants
+会战变体 | 0 | 种子 109 编制 1600 步 900 减员 263/260
+会战变体 | 1 | 种子 109 编制 1600 步 900 减员 186/193
+会战变体 | 2 | 种子 239 编制 256 步 1621 减员 105/128
+通过 WarSim.M1.Campaign.Archive
+通过 WarSim.M1.Campaign.Competition
+通过 WarSim.M1.Campaign.Conditions
+通过 WarSim.M1.Campaign.Encounter
+通过 WarSim.M1.Campaign.MarchScale
+战略负载 | 128 城 232 路 64 团 32000 人 | 16 时段中位 0.789 ms 最大 1.168 ms
+战略对照 | 逐团独立寻源 | 16 时段中位 2.336 ms 最大 4.392 ms
+通过 WarSim.M1.Campaign.Replay
+通过 WarSim.M1.Campaign.Supply

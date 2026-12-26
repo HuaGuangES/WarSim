@@ -45,6 +45,10 @@ public:
 	void LeaveCity();
 	bool SelectArmy(FWSFArmyId Id);
 	bool OrderMarch(FWSFSettlementId City);
+	/** 战略命令只修改正式仿真，成功后立即同步地图，单步时不等待实时插值。 */
+	bool StepCampaign();
+	bool SetRoadCost(int32 EdgeId, float Cost);
+	bool SetControl(FWSFSettlementId Site, int32 Group);
 	bool PreviewBuilding(FIntPoint Cell, int32 QuarterTurns);
 	bool PlaceBuilding();
 	bool RemoveBuilding(FIntPoint Cell);
@@ -62,6 +66,12 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+	/** 将鼠标投影到地图局部平面，供上层交互复用相同的坐标系和命中半径。 */
+	bool CursorLocal(FVector2f& Local, float Height = 0.0f) const;
+	FWSFSettlementId PickNode(FVector2f Local) const;
+	virtual void OnMarchOrder(bool bAccepted, FWSFSettlementId Target) {}
+	/** 仅在重建地图实例时递增。上层标注可据此失效，不必逐帧扫描图和库存。 */
+	uint64 GetMapRevision() const { return MapRevision; }
 
 private:
 	UPROPERTY(VisibleAnywhere, Category = "WSF|Campaign")
@@ -74,6 +84,7 @@ private:
 	TObjectPtr<UMaterialInterface> Material;
 
 	FWSFCampaignSimulation Simulation;
+	uint64 MapRevision = 0;
 	FWSFFactionId PlayerFaction;
 	FWSFSettlementId OpenCity;
 	FWSFArmyId Selection;
@@ -97,8 +108,6 @@ private:
 	void UpdateCamera();
 	void RestoreCursor();
 	void AddBlock(int32 Layer, FVector Center, FVector Size, float Yaw = 0);
-	bool CursorLocal(FVector2f& Local, float Height = 0.0f) const;
-	FWSFSettlementId PickNode(FVector2f Local) const;
 	void Primary();
 	void Secondary();
 	void RotatePlan();

@@ -23,6 +23,13 @@ struct FWSFCampaignLeg
 	float EndProgress = 0.0f;
 };
 
+/** 只记录本时段真实发生的粮食转移。属于结算回执，不参与下次计算或正式存档。 */
+struct FWSFSupplyReceipt
+{
+	FWSFSettlementId Source;
+	int32 Amount = 0;
+};
+
 class WSFCAMPAIGN_API FWSFCampaignSimulation
 {
 public:
@@ -40,6 +47,16 @@ public:
 	int32 Advance(float DeltaSeconds);
 	void SetPaused(bool bPaused) { State.Clock.SetPaused(bPaused); }
 	void SetTimeScale(float Scale);
+
+	/** 暂停时跨到下一时段边界，仍然暂停。遭遇冻结期间拒绝所有地图命令。 */
+	bool StepPhase();
+	/** 代价零表示封锁。占用中的路段保持入边条件，拒绝改动，后续路段到站重算。 */
+	bool SetRoadCost(int32 EdgeId, float Cost);
+	/** 无驻军节点可换控制方，INDEX_NONE 为中立。 */
+	bool SetControl(FWSFSettlementId Site, int32 Group);
+	/** 预览自下一节点至目标的路径，不影响正在通过的路段。 */
+	bool PreviewRoute(FWSFArmyId Id, TArray<FWSFGraphNodeId>& Nodes) const;
+	const FWSFSupplyReceipt* GetSupply(FWSFArmyId Id) const { return Supplies.Find(Id); }
 
 	/** 仅允许驻扎集团军改令，拒绝不可达目标与过期句柄。 */
 	bool March(FWSFArmyId Army, FWSFSettlementId Destination);
@@ -62,6 +79,9 @@ public:
 private:
 	FWSFCampaignState State;
 	TArray<FWSFCampaignLeg> RecentLegs;
+	TMap<FWSFArmyId, FWSFSupplyReceipt> Supplies;
+	/** 同一补给阶段内，默认地形规则下的最近仓库下标。控制权和库存补入只会发生在阶段之外。 */
+	TMap<FWSFSettlementId, int32> SupplySources;
 	bool bInitialized = false;
 
 	void BeginPhase();

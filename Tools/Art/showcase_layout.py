@@ -12,7 +12,7 @@ def showcase():
     def entry(name, title, hint, presets=None):
         number = int(name[:2])
         package = "L_" + name
-        return {"title": title, "hint": hint, "seed": 100 + number,
+        return {"title": title, "hint": hint, "seed": 100 + number, "displayNumber": number,
                 "map": f"/WarSimFramework/Examples/Maps/{package}.{package}",
                 "presets": presets or [{"label": "地图默认"}]}
 
@@ -21,7 +21,7 @@ def showcase():
              for troop, troop_name in (("Infantry", "步兵"), ("Cavalry", "骑兵"))
              for closed in (False, True)]
     board.settings = {
-        "title": "战术演武场",
+        "title": "战略与战术演武场",
         "entries": [
             entry("01_Navigation", "单军团行动与阵型", "保持兵种和种子相同，切换中门开关。观察军团直行或绕经北门。", gates),
             entry("02_Formation", "多军团协同与阵型", "让多支军团同时穿过隘口，观察队形收缩、分流与重新集结。", [
@@ -37,9 +37,10 @@ def showcase():
             entry("06_Skills", "武将与技能", "更换武将和技能。暂停并单步推进，核对动作、命中和状态到期。", [
                 {"label": "统领", "heroNumber": 1, "heroRow": "Commander"},
                 {"label": "工师", "heroNumber": 1, "heroRow": "Engineer"}]),
+            {**entry("07_Campaign", "战略行军与补给", "左键西仓驻军，右键东关，按句号单步。指向道路按 B 封路，指向据点按 O 换旗，F6 保存、F7 复演。"), "bMapDefaults": True},
             entry("09_GrandBattle", "千人会战", "双方各八百人。比较直接推进与先守八秒再推进，查看渡口、侧翼和各团损失。", [
                 {"label": "正午", "hour": 12}, {"label": "子夜", "hour": 0}]),
         ],
-        "upcoming": "尚未开放    07 战略行军    /    08 城建    /    10 战略战术往返",
+        "upcoming": "尚未开放    08 城建    /    10 战略战术往返",
     }
     return board

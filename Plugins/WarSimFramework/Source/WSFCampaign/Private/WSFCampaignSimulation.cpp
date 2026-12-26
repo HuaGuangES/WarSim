@@ -52,6 +52,69 @@ void FWSFCampaignSimulation::SetTimeScale(float Scale)
 	}
 }
 
+bool FWSFCampaignSimulation::StepPhase()
+{
+	auto& Clock = State.Clock;
+	if (!bInitialized || HasEncounter() || !Clock.IsPaused() ||
+		Clock.TotalElapsedPhases > MAX_int64 - Clock.MaxPhasesPerAdvance || Clock.Year > MAX_int32 - Clock.MaxPhasesPerAdvance)
+	{
+		return false;
+	}
+	// 手动推进到下一边界，丢弃当前时段已显示的零头。沿用实时路径的生产、补给与事件顺序。
+	const float Scale = Clock.TimeScale;
+	Clock.SetPaused(false);
+	Clock.TimeScale = 1;
+	Clock.PhaseProgressSeconds = 0;
+	const int32 Count = Advance(Clock.SecondsPerPhase);
+	Clock.TimeScale = Scale;
+	Clock.SetPaused(true);
+	return Count == 1;
+}
+
+bool FWSFCampaignSimulation::SetRoadCost(int32 EdgeId, float Cost)
+{
+	const auto* Road = State.Graph.FindEdge(EdgeId);
+	if (!bInitialized || HasEncounter() || !Road || !FMath::IsFinite(Cost) || (Cost != 0 && Cost <= KINDA_SMALL_NUMBER) ||
+		!FMath::IsFinite(State.Graph.GetEffectiveEdgeLength(*Road) * Cost) ||
+		State.Armies.ContainsByPredicate([EdgeId](const auto& A) { return A.EdgeId == EdgeId; }))
+	{
+		return false;
+	}
+	auto Changed = *Road;
+	Changed.BaseCostMultiplier = Cost;
+	State.Graph.AddOrUpdateEdge(Changed);
+	return true;
+}
+
+bool FWSFCampaignSimulation::SetControl(FWSFSettlementId Site, int32 Group)
+{
+	if (!bInitialized || HasEncounter() || Group < INDEX_NONE || !Site.IsValid() ||
+		State.Armies.ContainsByPredicate([Site](const auto& A)
+		{
+			return A.Soldiers > 0 && A.EdgeId == INDEX_NONE && A.Station == Site;
+		}))
+	{
+		return false;
+	}
+	return State.Graph.SetNodeOwner(Site.ToGraphNodeId(), Group);
+}
+
+bool FWSFCampaignSimulation::PreviewRoute(FWSFArmyId Id, TArray<FWSFGraphNodeId>& Nodes) const
+{
+	Nodes.Reset();
+	const auto* Army = FindArmy(Id);
+	if (!Army || !Army->Destination.IsValid()) { return false; }
+	const auto From = Army->Next.IsValid() ? Army->Next : Army->Station;
+	if (From == Army->Destination)
+	{
+		Nodes.Add(From.ToGraphNodeId());
+		return true;
+	}
+	TArray<int32> Edges;
+	return State.Graph.FindShortestPathAStar(From.ToGraphNodeId(), Army->Destination.ToGraphNodeId(),
+		WSFCampaign::PathParams(*Army), Nodes, Edges);
+}
+
 bool FWSFCampaignSimulation::March(FWSFArmyId Id, FWSFSettlementId Destination)
 {
 	auto* Army = State.Armies.FindByPredicate([Id](const auto& Item) { return Item.Id == Id; });
@@ -121,6 +184,8 @@ bool FWSFCampaignSimulation::EnterRoad(FWSFCampaignArmy& Army)
 
 void FWSFCampaignSimulation::BeginPhase()
 {
+	Supplies.Reset();
+	SupplySources.Reset();
 	for (auto& City : State.Cities)
 	{
 		Produce(City);

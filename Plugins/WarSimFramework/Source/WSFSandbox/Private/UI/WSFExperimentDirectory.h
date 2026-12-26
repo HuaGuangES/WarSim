@@ -61,6 +61,14 @@ struct FWSFExperimentEntry
 	UPROPERTY(EditAnywhere, Category = "WSF")
 	TSoftObjectPtr<UWorld> Map;
 
+	/** 由地图自身提供开局条件，目录只处理旅行、重试和返回，不注入战术参数。 */
+	UPROPERTY(EditAnywhere, Category = "WSF")
+	bool bMapDefaults = false;
+
+	/** 展示编号允许跳号，未填时沿用目录位置。草稿和切图仍按完整包名识别。 */
+	UPROPERTY(EditAnywhere, Category = "WSF")
+	int32 DisplayNumber = INDEX_NONE;
+
 	UPROPERTY(EditAnywhere, Category = "WSF")
 	int32 Seed = 1;
 
@@ -119,6 +127,7 @@ class UWSFExperimentSession : public UGameInstanceSubsystem
 	FString PendingMap;
 	FWSFExperimentPreset Requested;
 	int32 RequestedSeed = 0;
+	bool bMapDefaults = false;
 
 #if WITH_DEV_AUTOMATION_TESTS
 public:
@@ -158,6 +167,7 @@ public:
 	const FWSFExperimentEntry* Entry() const;
 	const FWSFExperimentDraft& Draft() const;
 	const FString& Message() const { return Feedback; }
+	bool UsesMapDefaults() const { return bMapDefaults; }
 	bool HasPanel() const { return Panel.IsValid(); }
 	TWeakPtr<SWidget> GetPanel() const { return Panel; }
 	const AWSFExperimentDirectory* Directory() const { return Menu.Get(); }
@@ -180,6 +190,7 @@ private:
 	int32 Selection = INDEX_NONE;
 	bool bLeaving = false;
 	bool bFailed = false;
+	bool bMapDefaults = false;
 	FDelegateHandle TravelFailure;
 	FString Feedback;
 };

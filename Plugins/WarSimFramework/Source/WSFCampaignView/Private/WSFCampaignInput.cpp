@@ -208,7 +208,31 @@ bool AWSFCampaignPawn::SelectArmy(FWSFArmyId Id)
 
 bool AWSFCampaignPawn::OrderMarch(FWSFSettlementId City)
 {
-	return !OpenCity.IsValid() && Selection.IsValid() && Simulation.March(Selection, City);
+	const bool bAccepted = !OpenCity.IsValid() && Selection.IsValid() && Simulation.March(Selection, City);
+	OnMarchOrder(bAccepted, City);
+	return bAccepted;
+}
+
+bool AWSFCampaignPawn::StepCampaign()
+{
+	if (!bReady || OpenCity.IsValid() || !Simulation.StepPhase()) { return false; }
+	VisualPhase = 1;
+	RefreshScene();
+	return true;
+}
+
+bool AWSFCampaignPawn::SetRoadCost(int32 EdgeId, float Cost)
+{
+	if (!bReady || OpenCity.IsValid() || !Simulation.SetRoadCost(EdgeId, Cost)) { return false; }
+	RefreshScene();
+	return true;
+}
+
+bool AWSFCampaignPawn::SetControl(FWSFSettlementId Site, int32 Group)
+{
+	if (!bReady || OpenCity.IsValid() || !Simulation.SetControl(Site, Group)) { return false; }
+	RefreshScene();
+	return true;
 }
 
 bool AWSFCampaignPawn::EnterCity(FWSFSettlementId Id)

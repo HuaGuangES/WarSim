@@ -167,6 +167,7 @@ FIntPoint AWSFCampaignPawn::LocalToCell(FVector2f Local, const FWSFCityGrid2D& G
 
 void AWSFCampaignPawn::RefreshScene()
 {
+	++MapRevision;
 	using namespace WSFCampaignView;
 	for (auto& Batch : MapBatches)
 	{

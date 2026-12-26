@@ -105,20 +105,46 @@ void FWSFCampaignSimulation::Supply(FWSFCampaignArmy& Army)
 	{
 		return;
 	}
-	// 粮车从仓库向集团军出发行进。方向不可反转，敌占和中立据点均不能中转补给。
+	// 控制权已过滤，不同势力不会共用同一出发点。同一阶段内库存只减不增，
+	// 最近仓未耗尽时仍是最优解，耗尽后立即重新寻源。自定义地形代价不能共用此索引。
+	auto TransferFrom = [&](FWSFCampaignCity& Source)
+	{
+		const int32 Transfer = FMath::Min(Army.GrainCapacity - Army.Grain, Source.Grain);
+		Source.Grain -= Transfer;
+		Army.Grain += Transfer;
+		Supplies.Add(Army.Id, FWSFSupplyReceipt{Source.Id, Transfer});
+	};
+	const bool bShared = Army.TerrainCosts.IsEmpty();
+	if (bShared)
+	{
+		if (const int32* Index = SupplySources.Find(Army.Station))
+		{
+			if (*Index == INDEX_NONE) { return; }
+			auto& Source = State.Cities[*Index];
+			if (Source.Grain > 0) { TransferFrom(Source); return; }
+		}
+	}
+	// 本地仓库的运输代价为零，优先直取。其余粮车从仓库向军团出发地行进。
 	FWSFGraphPathParams Params;
 	Params.MovingGroupId = Group;
 	Params.TerrainCostMultipliers = Army.TerrainCosts;
+	// 自定义过滤只返回 0 或 1，可通行路径的倍率下界为 1，保留 A* 启发式。
+	Params.MinPossibleCustomCostScale = 1.f;
 	Params.CustomEdgeCostScaleFn = [this, Group](const FWSFGraphEdge&, FWSFGraphNodeId, FWSFGraphNodeId To)
 	{
 		return State.Graph.FindNode(To)->OwnerGroupId == Group ? 1.0f : 0.0f;
 	};
 	TArray<FWSFGraphNodeId> Nodes;
 	TArray<int32> Edges;
-	FWSFCampaignCity* Source = nullptr;
-	float Best = MAX_flt;
-	for (auto& City : State.Cities)
+	int32 Source = State.Cities.IndexOfByPredicate([&](const auto& City)
 	{
+		return City.Id == Army.Station && City.Grain > 0;
+	});
+	float Best = MAX_flt;
+	if (Source != INDEX_NONE) { Best = 0; }
+	for (int32 I = 0; Best > 0 && I < State.Cities.Num(); ++I)
+	{
+		const auto& City = State.Cities[I];
 		const auto From = City.Id.ToGraphNodeId();
 		if (City.Grain == 0 || State.Graph.FindNode(From)->OwnerGroupId != Group)
 		{
@@ -131,16 +157,12 @@ void FWSFCampaignSimulation::Supply(FWSFCampaignArmy& Army)
 		}
 		if (Cost < Best)
 		{
-			Source = &City;
+			Source = I;
 			Best = Cost;
 		}
 	}
-	if (Source)
-	{
-		const int32 Transfer = FMath::Min(Army.GrainCapacity - Army.Grain, Source->Grain);
-		Source->Grain -= Transfer;
-		Army.Grain += Transfer;
-	}
+	if (bShared) { SupplySources.Add(Army.Station, Source); }
+	if (Source != INDEX_NONE) { TransferFrom(State.Cities[Source]); }
 }
 
 WSF_PRAGMA_END_DETERMINISTIC_FLOAT

@@ -11,6 +11,7 @@
 #include "GameFramework/HUD.h"
 #include "GameFramework/PlayerController.h"
 #include "TimerManager.h"
+#include "SceneView.h"
 #include "WSFScenarioModule.h"
 
 AWSFCampaignScenario::AWSFCampaignScenario()
@@ -52,6 +53,8 @@ bool AWSFCampaignScenario::LoadOpening()
 		return false;
 	}
 	Names.Reset();
+	PreviewPhase = INDEX_NONE;
+	Notice.Reset();
 	for (const auto& Site : Settings.Settlements)
 	{
 		if (!Site.Label.IsEmpty())
@@ -103,6 +106,11 @@ void AWSFCampaignScenario::SetupPlayerInputComponent(UInputComponent* Input)
 {
 	Super::SetupPlayerInputComponent(Input);
 	Input->BindKey(EKeys::Home, IE_Pressed, this, &AWSFCampaignScenario::RestartOpening);
+	Input->BindKey(EKeys::Period, IE_Pressed, this, &AWSFCampaignScenario::SingleStep);
+	Input->BindKey(EKeys::B, IE_Pressed, this, &AWSFCampaignScenario::ToggleRoad);
+	Input->BindKey(EKeys::O, IE_Pressed, this, &AWSFCampaignScenario::CycleOwner);
+	Input->BindKey(EKeys::F6, IE_Pressed, this, &AWSFCampaignScenario::SaveCheckpoint);
+	Input->BindKey(EKeys::F7, IE_Pressed, this, &AWSFCampaignScenario::LoadCheckpoint);
 }
 
 FString AWSFCampaignScenario::SettlementName(FWSFSettlementId Id) const
@@ -122,6 +130,9 @@ void AWSFCampaignScenario::DrawStatus(AHUD* HUD, UCanvas* Canvas)
 		return;
 	}
 	const auto& Sim = GetSimulation();
+#if WITH_DEV_AUTOMATION_TESTS
+	const double DrawStart = FPlatformTime::Seconds();
+#endif
 	const auto& State = Sim.GetState();
 	const float W = Canvas->ClipX;
 	const float H = Canvas->ClipY;
@@ -140,47 +151,70 @@ void AWSFCampaignScenario::DrawStatus(AHUD* HUD, UCanvas* Canvas)
 	// 标签跟随投影。归属与库存必须取运行态，不能继续显示开局的所有者。
 	if (!GetOpenCity().IsValid())
 	{
-		auto Pin = [&](FVector2f Pos, float Z, float Offset, const FString& Text, FLinearColor Tint)
+		const auto DrawPin = [&](const FMapPin& Item)
 		{
-			FVector2D P;
-			if (!PC->ProjectWorldLocationToScreen(GetActorTransform().TransformPosition(
-				FVector(Pos.X, Pos.Y, Z)), P, true))
-			{
-				return;
-			}
+			const auto Corner = Item.Box.Min;
+			const auto Size = Item.Box.GetSize();
+			HUD->DrawRect(Ink, Corner.X, Corner.Y, Size.X, Size.Y);
+			HUD->DrawRect(Item.Tint, Corner.X, Corner.Y, 2*S, Size.Y);
+			Label(Item.Text, Corner.X + 8*S, Corner.Y + 4*S, Item.Tint);
+		};
+		const auto Pin = [&](FVector2f Pos, float Z, float Offset, const FString& Text, FLinearColor Tint, bool bMoving = false)
+		{
+			const FVector P = Canvas->Project(GetActorTransform().TransformPosition(FVector(Pos.X, Pos.Y, Z)), false);
+			if (P.Z <= 0 || P.X < 0 || P.X > W || P.Y < 0 || P.Y > H) { return; }
 			float Width, Height;
 			HUD->GetTextSize(Text, Width, Height, Font, S);
-			const float X = P.X - Width / 2;
-			const float Y = P.Y + Offset * S;
-			HUD->DrawRect(Ink, X - 8*S, Y - 4*S, Width + 16*S, Height + 8*S);
-			HUD->DrawRect(Tint, X - 8*S, Y - 4*S, 2*S, Height + 8*S);
-			Label(Text, X, Y, Tint);
-		};
-		for (const auto& Road : State.Graph.GetEdges())
-		{
-			if (!FMath::IsNearlyEqual(Road.BaseCostMultiplier, 1.f))
+			const FVector2f Min(P.X - Width / 2 - 8*S, P.Y + (Offset - 4)*S);
+			const FBox2f Box(Min, Min + FVector2f(Width + 16*S, Height + 8*S));
+			if (Box.Min.X < 0 || Box.Max.X > W || Box.Min.Y < 99*S || Box.Max.Y > H - 44*S) { return; }
+			if (bMoving) { DrawPin({Box, Text, Tint}); return; }
+			if (!Pins.ContainsByPredicate([&](const auto& Other) { return Other.Box.Intersect(Box); }))
 			{
-				const FString Cost = Road.BaseCostMultiplier > 0 ?
+				Pins.Add(FMapPin{Box, Text, Tint});
+			}
+		};
+		const auto Projection = Canvas->SceneView ? Canvas->SceneView->ViewMatrices.GetWorldToClip() : FMatrix::Identity;
+		if (PinRevision != GetMapRevision() || PinProjection != Projection || PinSize != FVector2f(W, H)
+			|| !PinTransform.Equals(GetActorTransform()))
+		{
+			PinRevision = GetMapRevision();
+#if WITH_DEV_AUTOMATION_TESTS
+			++LayoutPasses;
+#endif
+			PinProjection = Projection;
+			PinSize = FVector2f(W, H);
+			PinTransform = GetActorTransform();
+			Pins.Reset();
+			// 先保留据点读数，再使用剩余空间显示非默认倍率。限制密集图的字体测量和绘制量。
+			constexpr int32 MaxPins = 64;
+			for (const auto& City : State.Cities)
+			{
+				if (Pins.Num() >= MaxPins) { break; }
+				const auto* Node = State.Graph.FindNode(City.Id.ToGraphNodeId());
+				if (!Node) { continue; }
+				const FLinearColor Tint = Node->OwnerGroupId == INDEX_NONE ? FLinearColor::White :
+					Node->OwnerGroupId == GetPlayerFaction().Value ? Sky : Red;
+				Pin(Node->MapPos2D, 0, 18, FString::Printf(TEXT("%s   粮 %d"), *SettlementName(City.Id), City.Grain), Tint);
+			}
+			for (const auto& Road : State.Graph.GetEdges())
+			{
+				if (Pins.Num() >= MaxPins) { break; }
+				if (FMath::IsNearlyEqual(Road.BaseCostMultiplier, 1.f)) { continue; }
+				const FString Cost = Road.BaseCostMultiplier > KINDA_SMALL_NUMBER ?
 					FString::Printf(TEXT("× %.1f"), Road.BaseCostMultiplier) : TEXT("封路");
 				Pin(RoadPoint(State.Graph, Road, .5f), 0, -7, Cost, Gold);
 			}
 		}
-		for (const auto& City : State.Cities)
-		{
-			const auto* Node = State.Graph.FindNode(City.Id.ToGraphNodeId());
-			if (!Node) { continue; }
-			const FLinearColor Tint = Node->OwnerGroupId == INDEX_NONE ? FLinearColor::White :
-				Node->OwnerGroupId == GetPlayerFaction().Value ? Sky : Red;
-			Pin(Node->MapPos2D, 0, 18, FString::Printf(TEXT("%s   粮 %d"), *SettlementName(City.Id), City.Grain), Tint);
-		}
+		for (const auto& Item : Pins) { DrawPin(Item); }
 		if (Army)
 		{
 			const FString Badge = bContact ? TEXT("接敌") :
 				FString::Printf(TEXT("军团 %d   %d 人"), Army->Id.Value, Army->Soldiers);
-			Pin(GetArmyPosition(*Army), 140, -26, Badge, Gold);
+			Pin(GetArmyPosition(*Army), 140, -26, Badge, Gold, true);
 		}
 	}
-	HUD->DrawRect(Ink, 0, 0, W, 76*S);
+	HUD->DrawRect(Ink, 0, 0, W, 99*S);
 	HUD->DrawRect(Ink, 0, H - 44*S, W, 44*S);
 	const FString Status = bContact ? FString::Printf(TEXT("遭遇 #%lld    军团 %d 与 %d 接敌    时钟冻结"),
 		State.Encounter.Serial, State.Encounter.Left.Value, State.Encounter.Right.Value) : GetStatus();
@@ -212,7 +246,21 @@ void AWSFCampaignScenario::DrawStatus(AHUD* HUD, UCanvas* Canvas)
 		}
 	}
 	Label(Detail, 22*S, 42*S, FLinearColor::White);
-	Label(bContact ? TEXT("遭遇已记录    Home 重新开始") :
-		TEXT("左键 选军     右键 据点下令     空格 暂停 / 继续     WASD 平移     滚轮 缩放     Home 重开"),
+	FString Report;
+	if (Army && !GetOpenCity().IsValid())
+	{
+		const auto* Receipt = Sim.GetSupply(Army->Id);
+		Report = Receipt ? FString::Printf(TEXT("本段补给  %s +%d      "), *SettlementName(Receipt->Source), Receipt->Amount)
+			: TEXT("本段无补给记录      ");
+		if (!bContact && Army->Destination.IsValid()) { Report += RouteText(*Army); }
+	}
+	if (GetWorld()->GetTimeSeconds() < NoticeUntil) { Report = Notice + TEXT("      ") + Report; }
+	Label(Report, 22*S, 69*S, Sky);
+	Label(bContact ? TEXT("接敌冻结    F7 读回试验存档    Home 重新开始") :
+		TEXT("左键 选军    右键 下令    空格 暂停    . 单步    道路 B 开闭    据点 O 换旗    F6 存 / F7 读    Home 重开"),
 		22*S, H - 32*S, Sky);
+#if WITH_DEV_AUTOMATION_TESTS
+	DrawSeconds += FPlatformTime::Seconds() - DrawStart;
+	++DrawPasses;
+#endif
 }

@@ -1,9 +1,10 @@
 // Copyright WarSim Team. All Rights Reserved.
 
+#include "Simulation/WSFSquadMarch.h"
+
 #if WITH_DEV_AUTOMATION_TESTS
 #include "ProfilingDebugging/ScopedTimers.h"
 #endif
-#include "Simulation/WSFSquadMarch.h"
 #include "Async/ParallelFor.h"
 
 #include "Determinism/WSFFloatDeterminism.h"

@@ -61,16 +61,17 @@ TSharedRef<SWidget> UWSFExperimentWorld::BuildMenu()
 	auto List = SNew(SScrollBox).Tag(TEXT("WSF.Entries"));
 	for (int32 I = 0; I < Menu->Settings.Entries.Num(); ++I)
 	{
+		const int32 Number = Menu->Settings.Entries[I].DisplayNumber;
 		List->AddSlot().Padding(0, 0, 0, 5)
 		[
-			SNew(SBox).HeightOverride(50)
+			SNew(SBox).HeightOverride(42)
 			[
 				SNew(SButton).Tag(FName(*FString::Printf(TEXT("WSF.Entry%d"), I))).ButtonStyle(FlatButton()).HAlign(HAlign_Left).VAlign(VAlign_Center).ContentPadding(FMargin(18, 0))
 				.ButtonColorAndOpacity_Lambda([this, I]() { return Selection == I ? Jade : Tile; })
 				.OnClicked_Lambda([this, I]() { Select(I); return FReply::Handled(); })
 				[
 					SNew(SHorizontalBox)
-					+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 18, 0)[Label(FString::Printf(TEXT("%02d"), I + 1), 15, Gold)]
+					+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 18, 0)[Label(FString::Printf(TEXT("%02d"), Number == INDEX_NONE ? I + 1 : Number), 15, Gold)]
 					+ SHorizontalBox::Slot().AutoWidth()[Label(Menu->Settings.Entries[I].Title, 15)]
 				]
 			]
@@ -112,7 +113,7 @@ TSharedRef<SWidget> UWSFExperimentWorld::BuildMenu()
 		]
 		+ SVerticalBox::Slot().AutoHeight()
 		[
-			SNew(SHorizontalBox)
+			SNew(SHorizontalBox).Visibility_Lambda([this]() { return Entry()->bMapDefaults ? EVisibility::Collapsed : EVisibility::Visible; })
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 20, 0)[Label(TEXT("种子"), 14, Muted)]
 			+ SHorizontalBox::Slot()
 			[
@@ -136,7 +137,7 @@ TSharedRef<SWidget> UWSFExperimentWorld::BuildMenu()
 		];
 
 	Main->SetContent(SNew(SVerticalBox)
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 5)[Label(TEXT("W A R S I M     /     战术实验"), 11, Gold)]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 5)[Label(TEXT("W A R S I M     /     交互实验"), 11, Gold)]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 22)[Label(Menu->Settings.Title, 26)]
 		+ SVerticalBox::Slot()
 		[
@@ -148,7 +149,7 @@ TSharedRef<SWidget> UWSFExperimentWorld::BuildMenu()
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 18, 0, 0)[Label(Menu->Settings.Upcoming, 11, Muted)]);
 	auto Backdrop = Surface(FLinearColor(.005f, .015f, .022f, .45f), FMargin(16));
 	Backdrop->SetContent(SNew(SScaleBox).Stretch(EStretch::ScaleToFit).StretchDirection(EStretchDirection::DownOnly)
-		[ SNew(SBox).WidthOverride(860).HeightOverride(520)[Main] ]);
+		[ SNew(SBox).WidthOverride(860).HeightOverride(566)[Main] ]);
 	return Backdrop;
 }
 

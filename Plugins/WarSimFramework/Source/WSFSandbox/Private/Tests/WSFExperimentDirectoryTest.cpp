@@ -14,6 +14,8 @@
 #include "UObject/GarbageCollection.h"
 #include "Tests/AutomationCommon.h"
 #include "UI/WSFExperimentDirectory.h"
+#include "WSFMapScenario.h"
+#include "GameFramework/Pawn.h"
 #include "UnrealClient.h"
 #include "WSFBattleWorldSubsystem.h"
 
@@ -89,7 +91,7 @@ namespace WSFExperimentTest
 			{
 				if (Cases.ContainsByPredicate([&](const FVisitCase& Item) { return Item.Package == Package && Item.Preset == Preset; })) { continue; }
 				// 第一关的种子会被交互流程改为 901，新增预设也应继承该草稿。
-				Cases.Add(FVisitCase{Package, 0, Preset, Package == GoldenMaps[0] ? 901 : Entry.Seed, false});
+				Cases.Add(FVisitCase{Package, 0, Preset, Package == GoldenMaps[0] ? 901 : Entry.Seed, Entry.bMapDefaults});
 			}
 		}
 		return true;
@@ -167,11 +169,15 @@ namespace WSFExperimentTest
 				{
 					FAssetCompilingManager::Get().FinishAllCompilation();
 					FString Error;
-					if (!BuildVisits(View->Directory()->Settings, Cases, Error)) { Test.AddError(Error); return true; }
+					const auto& List = View->Directory()->Settings;
+					const int32 March = List.FindPackage(TEXT("/WarSimFramework/Examples/Maps/L_07_Campaign"));
+					if (!Test.TestTrue(TEXT("战略地图使用独立初态"), List.Entries.IsValidIndex(March)
+						&& List.Entries[March].bMapDefaults)) { return true; }
+					if (!BuildVisits(List, Cases, Error)) { Test.AddError(Error); return true; }
 					if (!View->Entry()) { Test.AddError(TEXT("目录未选中有效地图")); return true; }
 					Viewed.Add(UWorld::RemovePIEPrefix(View->Entry()->Map.ToSoftObjectPath().GetLongPackageName()));
 				}
-				if (!bHome)
+				if (!bHome && !View->UsesMapDefaults())
 				{
 					auto* Scene = AWSFBattleScenario::Find(World);
 					if (!Test.TestTrue(*FString::Printf(TEXT("战场就绪 %s"), *View->Message()), Scene && Scene->IsReady()))
@@ -187,6 +193,7 @@ namespace WSFExperimentTest
 				const TCHAR* Name = bHome && Visit == 0 ? TEXT("Directory.png")
 					: !bHome && Visit == 1 ? TEXT("DirectoryGate.png")
 					: !bHome && Visit == 2 ? TEXT("DirectorySkills.png") : nullptr;
+				if (View->UsesMapDefaults()) { Name = TEXT("DirectoryCampaign.png"); }
 				if (Name) { FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / Name, true, false); }
 			}
 			if (Frame < 16) { return false; }
@@ -234,6 +241,18 @@ namespace WSFExperimentTest
 				Watch(*World, *View);
 				if (!View->Enter()) { Test.AddError(TEXT("无法进入实验 ") + View->Message()); return true; }
 				Test.TestFalse(TEXT("拒绝双击重复跳转"), View->Enter());
+			}
+			else if (View->UsesMapDefaults())
+			{
+				auto* PC = World->GetFirstPlayerController();
+				APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+				const auto* Map = Cast<IWSFMapScenario>(Pawn);
+				if (!Test.TestTrue(TEXT("地图自主装配并持有交互镜头，无残留战术会话"),
+					Map && Map->IsMapReady() && PC->GetViewTarget() == Pawn && Map->DescribeMap() == View->Message()
+					&& UWorld::RemovePIEPrefix(World->GetOutermost()->GetName()) == Expected
+					&& !World->GetSubsystem<UWSFBattleWorldSubsystem>()->IsBattleActive())) { return true; }
+				Test.AddInfo(FString::Printf(TEXT("目录往返 | %s | %s | 重试 %d"), *Expected, *View->Message(), bRetry));
+				Objects.Add(Pawn);
 			}
 			else
 			{
@@ -292,8 +311,11 @@ namespace WSFExperimentTest
 					Test.TestTrue(TEXT("开门直行，闭门绕北"), Units.Pos2D[0].X >= 0
 						&& FMath::Abs(Units.Pos2D[0].Y - (Visit ? -1700.f : 0.f)) <= 250.f);
 				}
+			}
+			if (!bHome)
+			{
 				Watch(*World, *View);
-				if (!bRetry && Case.bRetry)
+				if (!bRetry && Cases[Visit].bRetry)
 				{
 					if (!Test.TestTrue(TEXT("原条件重试只允许提交一次"), View->Retry() && !View->Retry())) { return true; }
 					Previous = View;

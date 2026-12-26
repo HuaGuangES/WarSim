@@ -30,6 +30,15 @@ namespace WSFCampaignMarchTests
 				return true;
 			}
 			if (!Pawn || PC->GetViewTarget() != Pawn || !PC->GetHUD()) { return false; }
+			if (bMeasuring)
+			{
+				if (Pawn->DrawPasses < 60) { return false; }
+				Test.AddInfo(FString::Printf(TEXT("战略标注 | 128 城 64 团 | %d 帧 重排 %d 标签 %d 平均 %.3f ms"),
+					Pawn->DrawPasses, Pawn->LayoutPasses, Pawn->GetPinCount(), Pawn->DrawSeconds * 1000 / Pawn->DrawPasses));
+				Test.TestTrue(TEXT("静止镜头复用标注且密集图有显示上限"), Pawn->LayoutPasses > 0 &&
+					Pawn->LayoutPasses <= 3 && Pawn->GetPinCount() > 0 && Pawn->GetPinCount() <= 64);
+				return true;
+			}
 			const auto& Sim = Pawn->GetSimulation();
 			const auto& State = Sim.GetState();
 			const auto* A = Sim.FindArmy(FWSFArmyId(1));
@@ -114,18 +123,113 @@ namespace WSFCampaignMarchTests
 					State.Clock.TotalElapsedPhases == 7 && Depot->Grain == 98 && A->Grain == 9);
 				Input(EKeys::Home, IE_Pressed);
 				break;
-			default:
+			case 9:
 				Input(EKeys::Home, IE_Released);
 				Test.TestTrue(TEXT("重开清除遭遇、命令、选择和消耗"), !Sim.HasEncounter() && !A->Destination.IsValid()
 					&& State.Clock.IsPaused() && State.Clock.TotalElapsedPhases == 0 && Depot->Grain == 120
 					&& !Pawn->GetSelectedArmy().IsValid());
-				return true;
+				if (!Pawn->SelectArmy(A->Id) || !Pawn->OrderMarch(FWSFSettlementId(3)))
+				{
+					Test.AddError(TEXT("新局行军下令失败"));
+					return true;
+				}
+				Input(EKeys::Period, IE_Pressed);
+				break;
+			case 10:
+			{
+				Input(EKeys::Period, IE_Released);
+				Test.TestTrue(TEXT("暂停跨一段"), State.Clock.TotalElapsedPhases == 1 && State.Clock.IsPaused());
+				const auto* Road = State.Graph.FindEdge(2);
+				if (!Road) { Test.AddError(TEXT("缺少主路")); return true; }
+				const auto Mid = Pawn->RoadPoint(State.Graph, *Road, .5f);
+				FVector2D P;
+				if (!PC->ProjectWorldLocationToScreen(FVector(Mid.X, Mid.Y, 0), P)) { return false; }
+				PC->SetMouseLocation(FMath::RoundToInt(P.X), FMath::RoundToInt(P.Y));
+				Input(EKeys::B, IE_Pressed);
+				break;
+			}
+			case 11:
+			{
+				Input(EKeys::B, IE_Released);
+				TArray<FWSFGraphNodeId> Route;
+				Test.TestTrue(TEXT("指向主路封闭，下一站预览绕南渡"), Sim.PreviewRoute(A->Id, Route)
+					&& Route.Num() == 3 && Route[1].Value == 6 && A->EdgeId == 1);
+				if (!Point(1, 0)) { return false; }
+				Input(EKeys::O, IE_Pressed);
+				break;
+			}
+			case 12:
+				Input(EKeys::O, IE_Released);
+				Test.TestTrue(TEXT("切换西仓控制后无法再补粮"), Pawn->StepCampaign() && !Sim.GetSupply(A->Id));
+				Test.TestTrue(TEXT("到站改走南渡"), Pawn->StepCampaign() && Pawn->StepCampaign()
+					&& A->Next.Value == 6 && B->Next.Value == 6);
+				Input(EKeys::F6, IE_Pressed);
+				break;
+			case 13:
+				Input(EKeys::F6, IE_Released);
+				if (!ReachContact(*Pawn, Reference)) { return true; }
+				Input(EKeys::F7, IE_Pressed);
+				break;
+			default:
+			{
+				Input(EKeys::F7, IE_Released);
+				if (!Test.TestTrue(TEXT("恢复军令、暂停、道路、控制权及选军"), State.Clock.IsPaused()
+					&& State.Clock.TotalElapsedPhases == 4 && !Sim.HasEncounter() && A->Next.Value == 6
+					&& State.Graph.FindEdge(2) && State.Graph.FindEdge(2)->BaseCostMultiplier == 0
+					&& State.Graph.FindNode(FWSFGraphNodeId(1))->OwnerGroupId == 2
+					&& Pawn->GetSelectedArmy() == A->Id && !Sim.GetSupply(A->Id))) { return true; }
+				TArray<uint8> Replay;
+				if (ReachContact(*Pawn, Replay))
+				{
+					Test.TestTrue(TEXT("途中读档后复演至同一遭遇，整份存档逐字节一致"), Replay == Reference);
+				}
+				// 在同一玩家视图装配另一张图，实测静止时的标注开销。地图和兵种不依赖范例配置。
+				FWSFCampaignState Large;
+				Large.Clock.SetPaused(true);
+				for (int32 I = 0; I < 128; ++I)
+				{
+					FWSFGraphNode Node;
+					Node.NodeId = FWSFGraphNodeId(500 + I);
+					Node.OwnerGroupId = 31;
+					Node.MapPos2D = FVector2f((I % 16) * 200.f, (I / 16) * 200.f);
+					Large.Graph.AddOrUpdateNode(Node);
+					auto& City = Large.Cities.AddDefaulted_GetRef();
+					City.Id = FWSFSettlementId::FromGraphNodeId(Node.NodeId);
+					City.Grid.Initialize(4, 4);
+					if (I % 2 == 0)
+					{
+						auto& Unit = Large.Armies.AddDefaulted_GetRef();
+						Unit.Id = FWSFArmyId(I);
+						Unit.Faction = FWSFFactionId(31);
+						Unit.TroopRow = TEXT("Escort");
+						Unit.Soldiers = 500;
+						Unit.Station = City.Id;
+					}
+				}
+				if (!Test.TestTrue(TEXT("替换地图与军团"), Pawn->InitializeCampaign(MoveTemp(Large), FWSFFactionId(31)))) { return true; }
+				Pawn->LayoutPasses = Pawn->DrawPasses = 0;
+				Pawn->DrawSeconds = 0;
+				bMeasuring = true;
+				return false;
+			}
 			}
 			++Step;
 			return false;
 		}
 
 	private:
+		bool ReachContact(AWSFCampaignScenario& Pawn, TArray<uint8>& Bytes)
+		{
+			for (int32 I = 0; I < 20 && !Pawn.GetSimulation().HasEncounter(); ++I)
+			{
+				if (!Pawn.StepCampaign()) { break; }
+			}
+			return Test.TestTrue(TEXT("南渡方向遭遇冻结并能写入快照"),
+				Pawn.GetSimulation().HasEncounter() && Pawn.GetSimulation().Save(Bytes) && !Bytes.IsEmpty());
+		}
+
+		TArray<uint8> Reference;
+		bool bMeasuring = false;
 		FAutomationTestBase& Test;
 		double Start = FPlatformTime::Seconds();
 		double FrozenAt = 0;

@@ -8,6 +8,9 @@
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
 #include "EngineUtils.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "WSFMapScenario.h"
 #include "GameFramework/HUD.h"
 #include "Kismet/GameplayStatics.h"
 #include "Widgets/Input/SEditableTextBox.h"
@@ -100,6 +103,8 @@ void UWSFExperimentWorld::OnWorldBeginPlay(UWorld& World)
 
 void UWSFExperimentWorld::Prepare(UWSFExperimentSession& State)
 {
+	bMapDefaults = State.bMapDefaults;
+	if (bMapDefaults) { return; }
 	auto* Scene = AWSFBattleScenario::Find(this);
 	if (!Scene) { Feedback = TEXT("目标地图缺少唯一的战术入口"); return; }
 	// 在场景 BeginPlay 之前应用，不启动一次默认局再重开。拒绝时不静默换回默认条件。
@@ -168,6 +173,15 @@ void UWSFExperimentWorld::Show()
 	if (Menu.IsValid())
 	{
 		Panel = BuildMenu();
+	}
+	else if (bMapDefaults)
+	{
+		// 独立地图通过当前玩家的入口回报真实初始化结果，沙盒无需了解具体仿真模块。
+		const auto* PC = World->GetFirstPlayerController();
+		const auto* Scene = PC ? Cast<IWSFMapScenario>(PC->GetPawn()) : nullptr;
+		bFailed = !Scene || !Scene->IsMapReady();
+		Feedback = bFailed ? FString(TEXT("地图入口未就绪，请检查初态和玩家控制权")) : Scene->DescribeMap();
+		Panel = BuildReturn();
 	}
 	else
 	{
@@ -312,7 +326,18 @@ bool UWSFExperimentWorld::Enter()
 	if (!Menu->Settings.ValidateUniqueMaps(Feedback)) { return false; }
 	const auto& Config = Draft();
 	if (!Entry()->Presets.IsValidIndex(Config.Preset)) { Feedback = TEXT("未配置有效的开局预设"); return false; }
-	if (Config.Seed.IsEmpty() || Config.Seed.Len() > 10
+	if (Entry()->bMapDefaults)
+	{
+		const auto& Request = Entry()->Presets[Config.Preset];
+		if (Entry()->Presets.Num() != 1 || !Request.Troop.IsNone() || !Request.Gate.IsNone() || Request.bClosed
+			|| Request.Count != INDEX_NONE || Request.Hour != INDEX_NONE || Request.HeroNumber != INDEX_NONE
+			|| !Request.HeroRow.IsNone() || Request.Trajectory != EWSFProjectileTrajectory::None)
+		{
+			Feedback = TEXT("地图自行装配时只允许一组无战术参数的默认条件");
+			return false;
+		}
+	}
+	else if (Config.Seed.IsEmpty() || Config.Seed.Len() > 10
 		|| !Algo::AllOf(Config.Seed, [](TCHAR C) { return C >= '0' && C <= '9'; })
 		|| FCString::Atoi64(*Config.Seed) > MAX_int32)
 	{
@@ -327,7 +352,8 @@ bool UWSFExperimentWorld::Enter()
 		return false;
 	}
 	State.Requested = Entry()->Presets[Config.Preset];
-	State.RequestedSeed = FCString::Atoi(*Config.Seed);
+	State.bMapDefaults = Entry()->bMapDefaults;
+	State.RequestedSeed = State.bMapDefaults ? 0 : FCString::Atoi(*Config.Seed);
 	return Travel(Path, true);
 }
 
