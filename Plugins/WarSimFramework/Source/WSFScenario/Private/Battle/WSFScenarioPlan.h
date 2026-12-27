@@ -1,0 +1,60 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#pragma once
+
+#include "Battle/WSFBattleScenario.h"
+
+/**
+ * 只在装配期间保留的有序描述。编辑器预检与运行时都按同一顺序放置障碍、校验阵型和下令。
+ * 不缓存上一次运行的槽位、格子视图或障碍句柄。
+ */
+struct FWSFScenarioPlan
+{
+	struct FDeployment
+	{
+		FWSFSquadId Squad;
+		TOptional<FVector2f> Goal;
+		/** 仅供局内重开的预检使用。剧本原始编制与原始兵种的摆放始终严格验收。 */
+		bool bRosterChanged = false;
+	};
+
+	struct FBarrier
+	{
+		AWSFScenarioBarrier* Source = nullptr;
+		TArray<FWSFObstacleShape25D> Shapes;
+		TArray<int32> GateIndices;
+		TArray<FWSFObstacleId> Handles;
+	};
+
+	/** 软引用解析结果和临时地表需跨过旧局退出与新局阶段回调，直到仿真与表现分别接管引用。 */
+	void Retain(UObject* Asset)
+	{
+		if (Asset)
+		{
+			RetainedAssets.Emplace(Asset);
+		}
+	}
+
+	TArray<TStrongObjectPtr<UObject>> RetainedAssets;
+	FWSFBattleInitContext Context;
+	TMap<FName, FWSFTroopTableRow> Troops;
+	TMap<FName, FWSFHeroTableRow> Heroes;
+	TArray<FDeployment> Deployments;
+	TArray<UWSFGroupDefinition*> Groups;
+
+	/** 只有关卡摆放能确定主军团是否入组，供预检判断其全部候选兵种是否都需要行为资产。 */
+	bool bPrimaryGrouped = false;
+
+	/** 各军团原本的摆放人数，独立于本次启动选项。 */
+	TMap<int32, int32> SpawnCounts;
+	TArray<FWSFScenarioWaterRegion> WaterRegions;
+	TArray<FBarrier> Walls;
+	TArray<FWSFScenarioGateState> Gates;
+	TArray<FWSFObstacleId> GateHandles;
+
+	/** 地图预设与战略交接共用装备技能校验和软引用保活。 */
+	bool ResolveHeroes(const UWSFBattleScenarioAsset* Preset, FString& Error);
+	bool AddBarrier(AWSFScenarioBarrier& Actor, const FWSFBattleField25D& Field, float FirstWidth, FString& Error);
+	bool Deploy(FWSFBattleSimulation& Sim, FString& Error, int32* BlockedUnit = nullptr);
+	bool Preview(const UWSFBattleScenarioAsset& Preset, FString& Error, bool bFitRoster = false);
+};

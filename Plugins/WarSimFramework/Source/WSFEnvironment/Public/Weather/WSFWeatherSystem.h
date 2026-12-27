@@ -93,4 +93,11 @@ public:
 		FVector2f WorldPos2D,
 		bool bIsNightBattle,
 		float LightSourceRadiusCells = 6.0f);
+
+	/** 逐格检查视线段，浓烟阻断远程索敌。火焰本身仍发光，只对命中率产生干扰。 */
+	static bool IsSightBlockedBySmoke(
+		const FWSFBattleField25D& Field,
+		TConstArrayView<FWSFCellElementState> ElementCells,
+		FVector2f Start,
+		FVector2f End);
 };

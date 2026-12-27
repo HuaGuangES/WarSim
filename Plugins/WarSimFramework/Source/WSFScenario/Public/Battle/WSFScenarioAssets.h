@@ -1,0 +1,247 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "BattleField/WSFBattleField25D.h"
+#include "Engine/DataAsset.h"
+#include "Engine/DataTable.h"
+#include "Data/WSFTroopTypes.h"
+#include "Organization/WSFGroupDefinition.h"
+#include "WSFBattleContracts.h"
+#include "WSFScenarioAssets.generated.h"
+
+class UWSFElementReactionMatrix;
+class UAnimMontage;
+class UWSFSkillDataAsset;
+class UWSFTroopVisualAsset;
+struct FWSFTroopTableRow;
+struct FWSFScenarioOptions;
+
+/**
+ * @file WSFScenarioAssets.h
+ * @brief 关卡制作数据。格子与地表索引表共同保存，同一块场地可供多套战术预设使用。
+ */
+
+/** 表现子资源由剧本和编辑器共用同一套检查。逐字段报告，便于作者一次定位全部缺项。 */
+namespace WSFScenarioValidation
+{
+	using FReportIssue = TFunctionRef<void(const TCHAR* Field, const FString& Reason)>;
+
+	/** 兵种表与剧本共用的战术行为校验。仅当军团编入战术组时强制要求填写行为。 */
+	WSFSCENARIO_API bool CheckBehavior(const FWSFTroopTableRow& Row, bool bRequired, FString& OutError);
+
+	WSFSCENARIO_API void CheckVisual(const UWSFTroopVisualAsset& Visual, FReportIssue Report);
+	WSFSCENARIO_API void CheckVisual(const UWSFHeroVisualAsset& Visual, FReportIssue Report);
+}
+
+/** 仿真与地表表现共用厘米坐标，原点对应左下格的最小角。 */
+UCLASS(BlueprintType)
+class WSFSCENARIO_API UWSFBattleFieldAsset : public UDataAsset
+{
+	GENERATED_BODY()
+
+public:
+	/** 高度场的尺寸与存储长度必须一致。 */
+	UPROPERTY(EditAnywhere, Category = "WSF|Field")
+	FWSFBattleField25D Field;
+
+	/** 数组下标对应每格 TerrainPaletteIndex，改变顺序时须同步迁移格子索引。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Field")
+	TArray<TObjectPtr<UWSFTerrainProfile>> Palette;
+
+	bool ValidateField(FString& OutError) const;
+};
+
+/** 初始水柱或受门控制的坝格。边界为场地格号，包含两端，水深以厘米计。
+ *  普通水区只在装配时写入一次。绑定门的区域由关闭的门拦水，开口后由水文求解器接管。
+ */
+USTRUCT(BlueprintType)
+struct WSFSCENARIO_API FWSFScenarioWaterRegion
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Water")
+	FIntPoint First = FIntPoint::ZeroValue;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Water")
+	FIntPoint Last = FIntPoint::ZeroValue;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Water", meta = (ClampMin = "0", Units = "cm"))
+	float Depth = 0;
+
+	/** 可选的一次性坝口。与场景门共用标识，放水后只能通过重开恢复，避免在单位脚下复建坝体。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Water")
+	FName DamGate;
+};
+
+/** 场景只保存可复用的开局条件，运行时修改均作用于本局副本。 */
+UCLASS(BlueprintType)
+class WSFSCENARIO_API UWSFBattleScenarioAsset : public UDataAsset
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	FText Title;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TObjectPtr<UWSFBattleFieldAsset> FieldAsset;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TObjectPtr<UDataTable> TroopTable;
+
+	/** 留空时按表中行名排序。显式列表限定可切换的兵种及其界面顺序。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TArray<FName> TroopChoices;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TObjectPtr<UDataTable> HeroTable;
+
+	/** 与军团共用阵营 1、2。武将位置由战局根据所属阵营的部署决定。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TArray<FWSFHeroInstance> Heroes;
+
+	/** 显式引用模板以外的可装备技能，独立工程无需为这些技能额外配置主资产扫描。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TArray<TObjectPtr<UWSFSkillDataAsset>> ExtraSkills;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TObjectPtr<UAnimMontage> SkillMontage;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TObjectPtr<UWSFBattleRuleConfig> Rules;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	TObjectPtr<UWSFElementReactionMatrix> ReactionMatrix;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	FWSFBattleEnvironmentState Environment;
+
+	/** 区域不能重叠。留空沿用无预置水量的开局。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Water")
+	TArray<FWSFScenarioWaterRegion> WaterRegions;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	int32 RandomSeed = 12345;
+
+	/** 按场景摆放编号装配战术编组。成员行为固定取自兵种行，未编组军团沿用原有行军与作战规则。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Tactics")
+	TArray<TObjectPtr<UWSFGroupDefinition>> Groups;
+
+	/** 阵型可独立于兵种切换，同一份资产可以被多支军团采用。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Tactics")
+	TArray<TObjectPtr<UWSFFormationProfile>> FormationChoices;
+
+	/** 动态地表跟随形变。带 WSF.ScenarioGround 标签的静态地面在此模式下自动隐藏。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Presentation")
+	bool bDynamicTerrain = true;
+
+	/** 明确允许没有表现资产的原型使用基础几何体。已填写但无法加载的引用仍报错。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Presentation")
+	bool bAllowFallbackVisuals = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Interaction")
+	bool bStartPaused = false;
+
+	/** 建议调试工具初始显示战斗检查面板。正式场景不据此改变任何战斗规则。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Inspection")
+	bool bCombatInspection = false;
+
+	/** 供沙盒对照照明的固定光源格。默认熄灭，调试工具可成组切换，正式战局不自动点亮。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Inspection")
+	TArray<FIntPoint> InspectionLightCells;
+
+	/** 持续演练可关闭交战时限。全灭、溃败和追击仍使用常规结算。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Interaction")
+	bool bUnlimitedCombat = false;
+
+	/** 全部仍有效的行军命令到达后暂停一次。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Interaction")
+	bool bPauseOnArrival = false;
+
+	/** 配置战术编组时的自动接敌距离（厘米）。正值表示直接行进，主军团接敌后自动开战。
+	 *  填零沿用场景原有的启动暂停设置，由调用方决定开战时机。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Interaction", meta = (ClampMin = "0", Units = "cm"))
+	float TacticalContactDistance = 0.0f;
+
+	/** 布阵和交战时允许整队移动，追击和结算阶段不再受理。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Interaction")
+	bool bAllowMarch = true;
+
+	/** 指定单类地表代价覆盖的目标索引。INDEX_NONE 表示没有指定地表。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Inspection")
+	int32 CostPaletteIndex = INDEX_NONE;
+
+	/** 用于标注地表与坡度的采样位置，均为战场世界平面坐标。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Inspection")
+	TArray<FVector2D> TerrainSamples;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Inspection")
+	TArray<FVector2D> SlopeSamples;
+
+	/** 完整资产预检包括所有可切换的候选兵种，未指定列表时按行名排序检查全表。 */
+	bool ValidatePreset(FString& OutError) const;
+
+private:
+	friend class AWSFBattleScenario;
+	friend struct FWSFScenarioPlan;
+	friend class AWSFCampaignScenario;
+
+	/** 运行时只解析本局实际部署的表现，编辑器预检再检查候选列表，避免每次重开加载整表。 */
+	TArray<FName> CollectTroopNames() const;
+	bool ValidateReferences(FString& OutError) const;
+	bool ValidateTactics(TSet<int32>& GroupedSquads, FString& OutError) const;
+	bool ValidateCandidates(const FWSFScenarioOptions& Settings, bool bPrimaryGrouped, FString& OutError) const;
+	bool ValidateTroop(FName Name, const FWSFTroopTableRow& Row, bool bOverrideCost, bool bGrouped, FString& OutError) const;
+	bool ValidateHero(FName Name, const FWSFHeroTableRow& Row, FString& OutError) const;
+};
+
+/**
+ * 本次启动的可选覆盖。未指定行名时使用首个军团的原始兵种，负一表示沿用资产值。
+ * 只覆盖主军团所用的表行，同兵种的其他军团共享该行。地表代价按移动类型生效。
+ */
+USTRUCT(BlueprintType)
+struct WSFSCENARIO_API FWSFScenarioOptions
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	FName TroopRow;
+
+	/** 用于主兵种所有远程方式，None 沿用原表。近战方式不受影响。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	EWSFProjectileTrajectory TrajectoryOverride = EWSFProjectileTrajectory::None;
+
+	/** 只关闭随机散布，仍然受地形、风和目标运动影响。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	bool bDisableScatter = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	float CollisionRadius = -1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	float MaxSlopeDegrees = -1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	float TerrainCost = -1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	bool bUniformCost = false;
+
+	/** 沿用摆放顺序，调整第一扇门的完整开口宽度，单位为厘米。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	float GateWidth = -1;
+
+	/** 主军团的入场人数（含军团内领袖）。-1 沿用摆放对象，正数只覆盖本次部署，不更改同兵种的其他军团。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario", meta = (ClampMin = "-1"))
+	int32 PrimarySquadSize = -1;
+
+	/** 其余军团按关卡摆放编号指定兵种，省略时沿用地图。主军团仍由 TroopRow 单独管理。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	TMap<int32, FName> SquadTroops;
+
+	/** 其余军团按摆放编号指定正数入场人数。重开后句柄世代改变，编号与地图的对应关系不变。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Scenario")
+	TMap<int32, int32> SquadSizes;
+};

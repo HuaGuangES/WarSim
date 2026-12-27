@@ -12,10 +12,9 @@ class USceneComponent;
 class USpringArmComponent;
 
 /**
- * Fixed-yaw broadside tactical commander camera pawn.
- * Locks horizontal orientation to Yaw = -90 deg (looking -Y) so Left Faction (-X) sits on Screen-Left
- * and Right Faction (+X) sits on Screen-Right, while dynamically coupling camera Pitch (-33 deg .. -58 deg)
- * to zoom arm length (1500 .. 9500) and applying transient FeelFeedback zoom/shake impulses.
+ * 固定偏航的横轴战场镜头。
+ * 默认朝向负 Y 轴，使负 X 阵营位于屏幕左侧。
+ * 拉远镜头时同步增大俯视角，近景保留交战细节，远景覆盖全局。
  */
 UCLASS(BlueprintType)
 class WSFBATTLEVIEW_API AWSFBattlePawn : public APawn
@@ -26,23 +25,27 @@ public:
 	AWSFBattlePawn();
 
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaTime) override;
 
-	/** Accumulates screen-aligned broadside pan input (RightAxis: +1 = Screen Right/+X, UpAxis: +1 = Screen Up/-Y). */
+	/** 累计沿屏幕水平和垂直方向的平移输入。 */
 	void AddBroadsidePanInput(float RightAxis, float UpAxis);
 
-	/** Applies a 1:1 world-space XY drag offset from middle/right mouse ground dragging. */
+	/** 按世界空间平面位移调整目标焦点。 */
 	void AddWorldDragOffset(const FVector2D& WorldDeltaXY);
 
-	/** Steps target camera zoom arm length via mouse wheel input (+1 = zoom in, -1 = zoom out). */
+	/** 保持抓取点位于光标下方，两个投影点必须位于同一水平面。 */
+	void DragGroundAnchor(const FVector& Anchor, const FVector& CursorPoint);
+
+	/** 滚轮正向拉近，反向拉远。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Camera")
 	void AddCameraZoomStep(float WheelDelta);
 
-	/** Cycles camera follow-lock across alive player (Left Faction) Hero commanders. */
+	/** 循环跟随己方存活主将。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Camera")
 	FWSFHeroId CycleFollowPlayerHero();
 
-	/** Smoothly focuses camera onto an explicit 2D world coordinate and clears hero follow-lock. */
+	/** 聚焦指定位置并解除跟随，可选立即对齐。 */
 	void FocusWorldPosition2D(FVector2f TargetWorldPos2D, bool bInstantSnap = false);
 
 	FWSFHeroId GetFollowedHeroId() const { return FollowedHeroId; }
@@ -59,7 +62,7 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Camera")
 	TObjectPtr<UCameraComponent> CameraComponent;
 
-	/** Locked broadside camera yaw (-90 deg looks along -Y, placing -X on Screen-Left and +X on Screen-Right). */
+	/** 横轴偏航角，默认朝向世界负 Y 轴。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Camera")
 	float BroadsideYawDegrees = -90.0f;
 
@@ -69,11 +72,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Camera", meta = (ClampMin = "1000.0"))
 	float MaxZoomArmLength = 9500.0f;
 
-	/** Visceral low-angle clash pitch when zoomed all the way in (1500 arm length). */
+	/** 最近观察距离的俯仰角。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Camera")
 	float NearZoomPitchDegrees = -33.0f;
 
-	/** Strategic panorama pitch when zoomed all the way out (9500 arm length). */
+	/** 最远观察距离的俯仰角。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Camera")
 	float FarZoomPitchDegrees = -58.0f;
 
@@ -101,6 +104,7 @@ private:
 
 	FWSFHeroId FollowedHeroId;
 	bool bHasAutoCenteredOnField = false;
-	uint32 LastCenteredFieldWidth = 0;
-	uint32 LastCenteredFieldHeight = 0;
+	bool bPendingExplicitFocus = false;
+	FVector2f LastFieldOrigin = FVector2f::ZeroVector;
+	FVector2f LastFieldSize = FVector2f::ZeroVector;
 };

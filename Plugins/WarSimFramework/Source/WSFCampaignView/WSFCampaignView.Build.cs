@@ -8,27 +8,17 @@ public class WSFCampaignView : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
+		// 战略表现从 Campaign 读取状态，通过命令提交改动，不直接依赖战场表现或沙盒。
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
 			"Core",
 			"CoreUObject",
 			"Engine",
-			"InputCore",
-			"EnhancedInput",
-			"UMG",
-			"CommonUI",
-			"GameplayTags",
 			"WSFCore",
 			"WSFSpatial",
-			"WSFEnvironment",
 			"WSFUnit",
-			"WSFCampaign",
+			"WSFCampaign"
 		});
-
-		PrivateDependencyModuleNames.AddRange(new string[]
-		{
-			"Slate",
-			"SlateCore",
-		});
+		PrivateDependencyModuleNames.Add("InputCore");
 	}
 }

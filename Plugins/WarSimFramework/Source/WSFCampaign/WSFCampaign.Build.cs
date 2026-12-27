@@ -8,16 +8,15 @@ public class WSFCampaign : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
+		// 战略快照持有空间与武将数据。战斗桥接只在实现文件中展开入战及结算契约。
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
 			"Core",
 			"CoreUObject",
-			"Engine",
-			"GameplayTags",
 			"WSFCore",
 			"WSFSpatial",
-			"WSFEnvironment",
-			"WSFUnit",
+			"WSFUnit"
 		});
+		PrivateDependencyModuleNames.AddRange(new string[] { "WSFBattle", "WSFEnvironment" });
 	}
 }

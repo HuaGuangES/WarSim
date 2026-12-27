@@ -56,6 +56,14 @@ namespace WSFCampaignGraphInternal
 	}
 }
 
+void FWSFCampaignGraph::PostSerialize(const FArchive& Ar)
+{
+	if (Ar.IsLoading())
+	{
+		RebuildAdjacency();
+	}
+}
+
 void FWSFCampaignGraph::Reset()
 {
 	Nodes.Reset();
@@ -156,7 +164,8 @@ void FWSFCampaignGraph::AddOrUpdateNode(const FWSFGraphNode& InNode)
 
 	if (const int32* ExistingIdx = NodeIdToIndex.Find(InNode.NodeId))
 	{
-		const bool bPositionChanged = !Nodes[*ExistingIdx].MapPos2D.Equals(InNode.MapPos2D, KINDA_SMALL_NUMBER);
+		// 即使坐标偏移小于常用几何容差，也可能降低道路长度与直线距离的最小比值。
+		const bool bPositionChanged = Nodes[*ExistingIdx].MapPos2D != InNode.MapPos2D;
 		Nodes[*ExistingIdx] = InNode;
 		if (bPositionChanged)
 		{
@@ -196,9 +205,13 @@ void FWSFCampaignGraph::AddOrUpdateEdge(const FWSFGraphEdge& InEdge)
 
 bool FWSFCampaignGraph::SetNodeOwner(FWSFGraphNodeId NodeId, int32 NewOwnerGroupId)
 {
-	if (FWSFGraphNode* Node = FindNodeMutable(NodeId))
+	if (!IsAdjacencySynced())
 	{
-		Node->OwnerGroupId = NewOwnerGroupId;
+		RebuildAdjacency();
+	}
+	if (const int32* Idx = NodeIdToIndex.Find(NodeId))
+	{
+		Nodes[*Idx].OwnerGroupId = NewOwnerGroupId;
 		return true;
 	}
 	return false;
@@ -225,21 +238,6 @@ const FWSFGraphNode* FWSFCampaignGraph::FindNode(FWSFGraphNodeId NodeId) const
 		}
 	}
 	return nullptr;
-}
-
-FWSFGraphNode* FWSFCampaignGraph::FindNodeMutable(FWSFGraphNodeId NodeId)
-{
-	if (!NodeId.IsValid())
-	{
-		return nullptr;
-	}
-
-	if (!IsAdjacencySynced())
-	{
-		RebuildAdjacency();
-	}
-	const int32* IdxPtr = NodeIdToIndex.Find(NodeId);
-	return IdxPtr ? &Nodes[*IdxPtr] : nullptr;
 }
 
 const FWSFGraphEdge* FWSFCampaignGraph::FindEdge(int32 EdgeId) const
@@ -412,7 +410,9 @@ bool FWSFCampaignGraph::FindShortestPathAStar(
 	const FVector2f GoalPos = Nodes[GoalIdx].MapPos2D;
 	auto ComputeHeuristic = [&](int32 NodeIdx) -> float
 	{
-		return FVector2f::Distance(Nodes[NodeIdx].MapPos2D, GoalPos) * EffectiveHeuristicScale;
+		return EffectiveHeuristicScale > 0.0f
+			? FVector2f::Distance(Nodes[NodeIdx].MapPos2D, GoalPos) * EffectiveHeuristicScale
+			: 0.0f;
 	};
 
 	GScore[StartIdx] = 0.0f;

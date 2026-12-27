@@ -67,6 +67,26 @@ struct WSFENVIRONMENT_API FWSFCellElementState
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Environment")
 	uint8 bHydraulicWall : 1;
 
+	/** 仅在矩阵明确禁止燃尽焦土时置位。默认零值保留自然火焰的燃尽规则。 */
+	UPROPERTY(SaveGame)
+	uint8 bSuppressScorch : 1;
+
+	/** 仅产生烟幕的反应独立计时，保留原有地表元素及其剩余寿命。 */
+	UPROPERTY(EditAnywhere, SaveGame, Category = "WSF|Environment")
+	uint16 SmokeOverlayTicks = 0;
+
+	/** 未填写规则时长时沿用施加者的持续时间，重复施加时不缩短已有烟幕。 */
+	void ApplySmokeOverlay(int32 RuleTicks, int32 FallbackTicks)
+	{
+		const int32 Ticks = RuleTicks > 0 ? RuleTicks : (FallbackTicks > 0 ? FallbackTicks : 50);
+		SmokeOverlayTicks = FMath::Max(SmokeOverlayTicks, static_cast<uint16>(FMath::Clamp(Ticks, 1, 65535)));
+	}
+
+	FORCEINLINE bool IsSmokeObscured() const
+	{
+		return bObscuredBySmoke || SmokeOverlayTicks > 0;
+	}
+
 	FWSFCellElementState()
 		: bScorchedInert(0)
 		, bFrozenSurface(0)
@@ -75,6 +95,7 @@ struct WSFENVIRONMENT_API FWSFCellElementState
 		, bStaticLightSource(0)
 		, bWaterDamBarrier(0)
 		, bHydraulicWall(0)
+		, bSuppressScorch(0)
 	{
 	}
 
@@ -103,6 +124,8 @@ struct WSFENVIRONMENT_API FWSFCellElementState
 	void ClearActiveElement()
 	{
 		ElementIndex = 0;
+		bObscuredBySmoke = 0;
+		bSuppressScorch = 0;
 		Intensity = 0;
 		RemainingTicks = 0;
 		bEmitsLight = 0;
@@ -114,6 +137,7 @@ struct WSFENVIRONMENT_API FWSFCellElementState
 		Checksum.AddUInt8(ElementIndex);
 		Checksum.AddUInt8(Intensity);
 		Checksum.AddUInt16(RemainingTicks);
+		Checksum.AddUInt16(SmokeOverlayTicks);
 		Checksum.AddUInt8(ReactionCooldownTicks);
 		const uint8 PackedBits =
 			static_cast<uint8>((bScorchedInert ? 1u : 0u)
@@ -122,7 +146,8 @@ struct WSFENVIRONMENT_API FWSFCellElementState
 			| ((bEmitsLight ? 1u : 0u) << 3u)
 			| ((bStaticLightSource ? 1u : 0u) << 4u)
 			| ((bWaterDamBarrier ? 1u : 0u) << 5u)
-			| ((bHydraulicWall ? 1u : 0u) << 6u));
+			| ((bHydraulicWall ? 1u : 0u) << 6u)
+			| ((bSuppressScorch ? 1u : 0u) << 7u));
 		Checksum.AddUInt8(PackedBits);
 	}
 };

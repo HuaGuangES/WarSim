@@ -10,6 +10,61 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 namespace WSFObstacleGeometryInternal
 {
+	/**
+	 * 零半径走廊的禁行格检测。起终点已通过 IsFree，沿线按 DDA 逐格检查地表与外部动态代价。
+	 * 点探针没有可供侧翼扫掠的面积，即使只穿过格角极短一段也要检查该格。
+	 * 每步至少有一个轴向终格靠近，最坏步数为两端的曼哈顿格距，无临时分配。
+	 */
+	static bool IsPointTerrainCorridorClear(
+		const FWSFBattleField25D& Field,
+		const FWSFNavTerrainCostProfile& Costs,
+		FVector2f Start,
+		FVector2f End)
+	{
+		// 与 IsFree 保持一致，允许零半径探针恰好落在战场最外侧的网格线上。
+		auto ToCell = [&Field](FVector2f Pos)
+		{
+			const FIntPoint Cell = Field.WorldToCell(Pos);
+			return FIntPoint(FMath::Clamp(Cell.X, 0, Field.GridWidth - 1), FMath::Clamp(Cell.Y, 0, Field.GridHeight - 1));
+		};
+		FIntPoint Cell = ToCell(Start);
+		const FIntPoint Goal = ToCell(End);
+		const int32 StepX = Cell.X < Goal.X ? 1 : -1;
+		const int32 StepY = Cell.Y < Goal.Y ? 1 : -1;
+		const double AbsDX = FMath::Abs(static_cast<double>(End.X) - Start.X);
+		const double AbsDY = FMath::Abs(static_cast<double>(End.Y) - Start.Y);
+
+		while (Cell != Goal)
+		{
+			bool bStepX = Cell.X != Goal.X;
+			bool bStepY = Cell.Y != Goal.Y;
+			if (bStepX && bStepY)
+			{
+				// 直接从格线编号计算交点，交叉相乘比较两个轴的到达时间，避免长距离反复累加误差。
+				const double NextX = Field.Origin2D.X + static_cast<double>(Cell.X + (StepX > 0 ? 1 : 0)) * Field.CellSize;
+				const double NextY = Field.Origin2D.Y + static_cast<double>(Cell.Y + (StepY > 0 ? 1 : 0)) * Field.CellSize;
+				const double TimeX = FMath::Abs(NextX - Start.X) * AbsDY;
+				const double TimeY = FMath::Abs(NextY - Start.Y) * AbsDX;
+				bStepX = TimeX <= TimeY;
+				bStepY = TimeY <= TimeX;
+				// 精确穿越公共顶点时，与战术 A* 的对角步进一致，禁止从任一侧的禁行格切角。
+				if (bStepX && bStepY
+					&& (!Costs.IsCellPassable(Field, Field.GetCellIndex(Cell.X + StepX, Cell.Y))
+						|| !Costs.IsCellPassable(Field, Field.GetCellIndex(Cell.X, Cell.Y + StepY))))
+				{
+					return false;
+				}
+			}
+			Cell.X += bStepX ? StepX : 0;
+			Cell.Y += bStepY ? StepY : 0;
+			if (!Costs.IsCellPassable(Field, Field.GetCellIndex(Cell)))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
 	FORCEINLINE FVector2f NormalizeSafe2D(FVector2f Vec, FVector2f Fallback = FVector2f(1.0f, 0.0f))
 	{
 		const float LenSq = Vec.SizeSquared();
@@ -322,7 +377,10 @@ void FWSFObstacleField25D::Reset()
 	CellSize = 100.0f;
 	Origin2D = FVector2f::ZeroVector;
 	GeometryRevision = 0;
+	ClearanceTerrainHash = 0;
+	ClearanceGeometryHash = 0;
 	Obstacles.Reset();
+	ActiveShapeLayers = 0;
 	AliveObstacleHandles.Reset();
 	Barriers.Reset();
 	BarrierCellOffsets.Reset();
@@ -353,6 +411,9 @@ void FWSFObstacleField25D::RebuildFromField(
 	{
 		GridWidth = 0;
 		GridHeight = 0;
+		ActiveShapeLayers = 0xff;
+		ClearanceTerrainHash = 0;
+		ClearanceGeometryHash = 0;
 		Barriers.Reset();
 		BarrierCellOffsets.Reset();
 		BarrierCellIndices.Reset();
@@ -368,8 +429,36 @@ void FWSFObstacleField25D::RebuildFromField(
 	CellSize = Field.CellSize;
 	Origin2D = Field.Origin2D;
 
+	// 场实例独立计数，复制后分别修改或 Reset 后重建都可能产生相同版本号。
+	// 净空还取决于脚下高程与静态禁行边界，在重建屏障时一次性记录这些输入。
+	FWSFChecksum TerrainHash;
+	Field.AppendChecksum(TerrainHash);
+	TerrainHash.AddFloat(MinSlopeBarrierHeightStep);
+	TerrainHash.AddBytes(OptionalImpassablePaletteFlags.GetData(), OptionalImpassablePaletteFlags.Num());
+	ClearanceTerrainHash = TerrainHash.Finalize();
+
 	BuildBarriersFromField(Field, MinSlopeBarrierHeightStep, OptionalImpassablePaletteFlags);
 	RebuildShapeSpatialIndexAndPrefixSum();
+	++GeometryRevision;
+}
+
+void FWSFObstacleField25D::RefreshShapeIndex(const FWSFBattleField25D& Field)
+{
+	if (!Field.IsValidGrid())
+	{
+		// 仍允许脱离有效网格使用三维射线。屏蔽过期的矩形和通道缓存，退回有序遍历。
+		InteractionPrefixSum.Reset();
+		ActiveShapeLayers = 0xff;
+	}
+	else if (!IsSynchronizedWithField(Field))
+	{
+		RebuildFromField(Field, CachedMinSlopeBarrierHeightStep);
+		return;
+	}
+	else
+	{
+		RebuildShapeSpatialIndexAndPrefixSum();
+	}
 	++GeometryRevision;
 }
 
@@ -380,18 +469,7 @@ FWSFObstacleId FWSFObstacleField25D::AddObstacle(const FWSFBattleField25D& Field
 
 	const FWSFObstacleId NewId = Obstacles.Emplace(Sanitized);
 	RefreshAliveHandleCache();
-
-	if (Field.IsValidGrid())
-	{
-		if (!IsSynchronizedWithField(Field))
-		{
-			RebuildFromField(Field, CachedMinSlopeBarrierHeightStep);
-			return NewId;
-		}
-		RebuildShapeSpatialIndexAndPrefixSum();
-	}
-
-	++GeometryRevision;
+	RefreshShapeIndex(Field);
 	return NewId;
 }
 
@@ -402,18 +480,7 @@ bool FWSFObstacleField25D::RemoveObstacle(const FWSFBattleField25D& Field, FWSFO
 		return false;
 	}
 	RefreshAliveHandleCache();
-
-	if (Field.IsValidGrid())
-	{
-		if (!IsSynchronizedWithField(Field))
-		{
-			RebuildFromField(Field, CachedMinSlopeBarrierHeightStep);
-			return true;
-		}
-		RebuildShapeSpatialIndexAndPrefixSum();
-	}
-
-	++GeometryRevision;
+	RefreshShapeIndex(Field);
 	return true;
 }
 
@@ -431,17 +498,7 @@ bool FWSFObstacleField25D::SetObstacleEnabled(const FWSFBattleField25D& Field, F
 	}
 
 	ShapePtr->bEnabled = bNewEnabled;
-	if (Field.IsValidGrid())
-	{
-		if (!IsSynchronizedWithField(Field))
-		{
-			RebuildFromField(Field, CachedMinSlopeBarrierHeightStep);
-			return true;
-		}
-		RebuildShapeSpatialIndexAndPrefixSum();
-	}
-
-	++GeometryRevision;
+	RefreshShapeIndex(Field);
 	return true;
 }
 
@@ -455,18 +512,7 @@ bool FWSFObstacleField25D::UpdateObstacle(const FWSFBattleField25D& Field, FWSFO
 
 	*ShapePtr = NewShape;
 	ShapePtr->RefreshDerivedGeometry();
-
-	if (Field.IsValidGrid())
-	{
-		if (!IsSynchronizedWithField(Field))
-		{
-			RebuildFromField(Field, CachedMinSlopeBarrierHeightStep);
-			return true;
-		}
-		RebuildShapeSpatialIndexAndPrefixSum();
-	}
-
-	++GeometryRevision;
+	RefreshShapeIndex(Field);
 	return true;
 }
 
@@ -665,12 +711,17 @@ void FWSFObstacleField25D::RebuildShapeSpatialIndexAndPrefixSum()
 		return true;
 	};
 
+	FWSFChecksum GeometryHash;
+	GeometryHash.AddUInt64(ClearanceTerrainHash);
+	ActiveShapeLayers = 0;
 	ForEachObstacle([&](FWSFObstacleId /*Handle*/, const FWSFObstacleShape25D& Shape)
 	{
 		if (!Shape.bEnabled)
 		{
 			return;
 		}
+		Shape.AppendChecksum(GeometryHash);
+		ActiveShapeLayers |= Shape.CollisionLayerMask;
 		int32 X0 = 0, X1 = 0, Y0 = 0, Y1 = 0;
 		if (!ComputeShapeCellBounds(Shape, X0, X1, Y0, Y1))
 		{
@@ -686,6 +737,7 @@ void FWSFObstacleField25D::RebuildShapeSpatialIndexAndPrefixSum()
 		}
 	});
 
+	ClearanceGeometryHash = GeometryHash.Finalize();
 	for (int32 CellIdx = 0; CellIdx < NumCells; ++CellIdx)
 	{
 		ShapeCellOffsets[CellIdx + 1] += ShapeCellOffsets[CellIdx];
@@ -729,22 +781,10 @@ void FWSFObstacleField25D::RebuildShapeSpatialIndexAndPrefixSum()
 			const int32 CellIdx = CellRowOff + X;
 			const bool bHasBarrier = (BarrierCellOffsets[CellIdx + 1] > BarrierCellOffsets[CellIdx]);
 
-			constexpr uint8 NonMovementOnlyMask =
-				static_cast<uint8>(EWSFObstacleCollisionLayer::Projectile)
-				| static_cast<uint8>(EWSFObstacleCollisionLayer::Vision);
-
-			bool bHasMovementShape = false;
-			for (int32 Cursor = ShapeCellOffsets[CellIdx]; Cursor < ShapeCellOffsets[CellIdx + 1]; ++Cursor)
-			{
-				const FWSFObstacleShape25D* ShapePtr = Obstacles.TryGet(ShapeCellHandles[Cursor]);
-				if (ShapePtr && ShapePtr->bEnabled && ((ShapePtr->CollisionLayerMask & ~NonMovementOnlyMask) != 0))
-				{
-					bHasMovementShape = true;
-					break;
-				}
-			}
-
-			RowRunningSum += (bHasBarrier || bHasMovementShape) ? 1 : 0;
+			// 所有通道共用前缀和，空矩形必须对任意查询掩码都安全。
+			// 形状桶只登记已启用的障碍，具体通道与高度交给精确走廊检测过滤。
+			const bool bHasShape = ShapeCellOffsets[CellIdx + 1] > ShapeCellOffsets[CellIdx];
+			RowRunningSum += (bHasBarrier || bHasShape) ? 1 : 0;
 			InteractionPrefixSum[(Y + 1) * Stride + (X + 1)] = InteractionPrefixSum[Y * Stride + (X + 1)] + RowRunningSum;
 		}
 	}
@@ -904,16 +944,21 @@ bool FWSFObstacleField25D::IsFree(
 		return false;
 	}
 
-	const float GroundZ = Field.SampleGroundHeight(WorldPos2D);
-	const bool bInfiniteHeight = (BodySpec.BodyHeight <= 0.0f);
-	const float AgentBottomZ = GroundZ + BodySpec.BottomClearance;
-	const float AgentTopZ = GroundZ + FMath::Max(BodySpec.BottomClearance, BodySpec.BodyHeight);
-
-	if (ExtraCandidateShape
-		&& DoesShapeBlockDisc25D(*ExtraCandidateShape, WorldPos2D, SafeRadius, AgentBottomZ, AgentTopZ, bInfiniteHeight, BodySpec.BlockingLayerMask))
+	// 高程仅参与三维形状检测。空桶、坡边和禁行地表只需二维判定，
+	// 同一圆盘首次遇到形状时才采样，并复用结果。临时预放的形状也走相同路径。
+	bool bSampled = false;
+	float GroundZ = 0;
+	auto HitsShape = [&](const FWSFObstacleShape25D& Shape)
 	{
-		return false;
-	}
+		if (!bSampled)
+		{
+			GroundZ = Field.SampleGroundHeight(WorldPos2D);
+			bSampled = true;
+		}
+		return DoesShapeBlockDisc25D(Shape, WorldPos2D, SafeRadius, GroundZ + BodySpec.BottomClearance,
+			GroundZ + FMath::Max(BodySpec.BottomClearance, BodySpec.BodyHeight), BodySpec.BodyHeight <= 0.f, BodySpec.BlockingLayerMask);
+	};
+	if (ExtraCandidateShape && HitsShape(*ExtraCandidateShape)) { return false; }
 
 	if (!IsSynchronizedWithField(Field))
 	{
@@ -972,7 +1017,7 @@ bool FWSFObstacleField25D::IsFree(
 			for (int32 Cursor = ShapeCellOffsets[CellIdx]; Cursor < ShapeCellOffsets[CellIdx + 1]; ++Cursor)
 			{
 				const FWSFObstacleShape25D* ShapePtr = Obstacles.TryGet(ShapeCellHandles[Cursor]);
-				if (ShapePtr && DoesShapeBlockDisc25D(*ShapePtr, WorldPos2D, SafeRadius, AgentBottomZ, AgentTopZ, bInfiniteHeight, BodySpec.BlockingLayerMask))
+				if (ShapePtr && HitsShape(*ShapePtr))
 				{
 					return false;
 				}
@@ -996,6 +1041,14 @@ bool FWSFObstacleField25D::IsCorridorClear(
 		return false;
 	}
 
+	// 极短线段也可能跨过格角，点探针须先检查禁行格，再按几何容差处理近零位移。
+	const float SafeRadius = FMath::Max(0.0f, BodySpec.Radius);
+	if (SafeRadius == 0.0f && BodySpec.TerrainCostProfile
+		&& !WSFObstacleGeometryInternal::IsPointTerrainCorridorClear(Field, *BodySpec.TerrainCostProfile, Start2D, End2D))
+	{
+		return false;
+	}
+
 	const FVector2f Delta = End2D - Start2D;
 	const float DistSq = Delta.SizeSquared();
 	if (DistSq <= 1.0e-8f)
@@ -1003,11 +1056,32 @@ bool FWSFObstacleField25D::IsCorridorClear(
 		return true;
 	}
 
-	const float SafeRadius = FMath::Max(0.0f, BodySpec.Radius);
 	const float InvCell = 1.0f / Field.CellSize;
 
-	float MinGroundZ = FMath::Min(Field.SampleGroundHeight(Start2D), Field.SampleGroundHeight(End2D));
-	float MaxGroundZ = FMath::Max(Field.SampleGroundHeight(Start2D), Field.SampleGroundHeight(End2D));
+	// 与下方窄相检测使用相同的桶区间。只有走局部桶且矩形无形状时才能跳过高度采样。
+	// 全表回退、未提交的候选障碍和不同步的空间索引不得根据局部桶排除碰撞。
+	const bool bIndexed = IsSynchronizedWithField(Field);
+	const int32 X0 = FMath::Clamp(FMath::FloorToInt((FMath::Min(Start2D.X, End2D.X) - SafeRadius - Origin2D.X) * InvCell), 0, Field.GridWidth - 1);
+	const int32 X1 = FMath::Clamp(FMath::FloorToInt((FMath::Max(Start2D.X, End2D.X) + SafeRadius - Origin2D.X) * InvCell), 0, Field.GridWidth - 1);
+	const int32 Y0 = FMath::Clamp(FMath::FloorToInt((FMath::Min(Start2D.Y, End2D.Y) - SafeRadius - Origin2D.Y) * InvCell), 0, Field.GridHeight - 1);
+	const int32 Y1 = FMath::Clamp(FMath::FloorToInt((FMath::Max(Start2D.Y, End2D.Y) + SafeRadius - Origin2D.Y) * InvCell), 0, Field.GridHeight - 1);
+
+	const int64 BoxCells = static_cast<int64>(X1 - X0 + 1) * static_cast<int64>(Y1 - Y0 + 1);
+
+	const bool bUseBins = BoxCells < static_cast<int64>(FMath::Max(1, Obstacles.NumAlive()) * 4);
+	bool bNeedHeight = ExtraCandidateShape != nullptr || (bIndexed && !bUseBins && Obstacles.NumAlive() > 0);
+	if (bIndexed && bUseBins && !bNeedHeight)
+	{
+		for (int32 Y = Y0; Y <= Y1; ++Y)
+		{
+			const int32 Row = Y * GridWidth;
+			if (ShapeCellOffsets[Row + X0] != ShapeCellOffsets[Row + X1 + 1]) { bNeedHeight = true; break; }
+		}
+	}
+	const float StartHeight = bNeedHeight ? Field.SampleGroundHeight(Start2D) : 0.f;
+	const float EndHeight = bNeedHeight ? Field.SampleGroundHeight(End2D) : 0.f;
+	float MinGroundZ = FMath::Min(StartHeight, EndHeight);
+	float MaxGroundZ = FMath::Max(StartHeight, EndHeight);
 
 	const float TotalDist = FMath::Sqrt(DistSq);
 	const int32 NumSamples = FMath::Max(1, FMath::CeilToInt(TotalDist / (0.5f * Field.CellSize)));
@@ -1019,7 +1093,7 @@ bool FWSFObstacleField25D::IsCorridorClear(
 	{
 		const float Alpha = static_cast<float>(Step) / static_cast<float>(NumSamples);
 		const FVector2f ProbePos = Start2D + Delta * Alpha;
-		const float ProbeGroundZ = Field.SampleGroundHeight(ProbePos);
+		const float ProbeGroundZ = bNeedHeight ? Field.SampleGroundHeight(ProbePos) : 0.f;
 		MinGroundZ = FMath::Min(MinGroundZ, ProbeGroundZ);
 		MaxGroundZ = FMath::Max(MaxGroundZ, ProbeGroundZ);
 
@@ -1027,7 +1101,7 @@ bool FWSFObstacleField25D::IsCorridorClear(
 			FMath::Clamp(FMath::FloorToInt((ProbePos.X - Field.Origin2D.X) * InvCell), 0, Field.GridWidth - 1),
 			FMath::Clamp(FMath::FloorToInt((ProbePos.Y - Field.Origin2D.Y) * InvCell), 0, Field.GridHeight - 1));
 
-		if (BodySpec.TerrainCostProfile && !BodySpec.TerrainCostProfile->IsCellPassable(Field, Field.GetCellIndex(CurrCell)))
+		if (SafeRadius > 0.0f && BodySpec.TerrainCostProfile && !BodySpec.TerrainCostProfile->IsCellPassable(Field, Field.GetCellIndex(CurrCell)))
 		{
 			return false;
 		}
@@ -1060,17 +1134,7 @@ bool FWSFObstacleField25D::IsCorridorClear(
 		return false;
 	}
 
-	if (!IsSynchronizedWithField(Field))
-	{
-		return true;
-	}
-
-	const int32 X0 = FMath::Clamp(FMath::FloorToInt((FMath::Min(Start2D.X, End2D.X) - SafeRadius - Origin2D.X) * InvCell), 0, GridWidth - 1);
-	const int32 X1 = FMath::Clamp(FMath::FloorToInt((FMath::Max(Start2D.X, End2D.X) + SafeRadius - Origin2D.X) * InvCell), 0, GridWidth - 1);
-	const int32 Y0 = FMath::Clamp(FMath::FloorToInt((FMath::Min(Start2D.Y, End2D.Y) - SafeRadius - Origin2D.Y) * InvCell), 0, GridHeight - 1);
-	const int32 Y1 = FMath::Clamp(FMath::FloorToInt((FMath::Max(Start2D.Y, End2D.Y) + SafeRadius - Origin2D.Y) * InvCell), 0, GridHeight - 1);
-
-	const int64 BoxCells = static_cast<int64>(X1 - X0 + 1) * static_cast<int64>(Y1 - Y0 + 1);
+	if (!bIndexed) { return true; }
 
 	if (BoxCells < static_cast<int64>(Barriers.Num()))
 	{
@@ -1138,7 +1202,8 @@ bool FWSFObstacleField25D::IsCorridorClear(
 		}
 	}
 
-	if (BoxCells < static_cast<int64>(FMath::Max(1, Obstacles.NumAlive()) * 4))
+	if (!bNeedHeight) { return true; }
+	if (bUseBins)
 	{
 		for (int32 Y = Y0; Y <= Y1; ++Y)
 		{
@@ -1427,7 +1492,7 @@ FVector2f FWSFObstacleField25D::ClipMotion(
 	return ContactDelta;
 }
 
-bool FWSFObstacleField25D::HasUnobstructedInteractionRect(FVector2f PosA, FVector2f PosB) const
+bool FWSFObstacleField25D::HasUnobstructedInteractionRect(FVector2f PosA, FVector2f PosB, FIntRect* OutBounds) const
 {
 	if (InteractionPrefixSum.IsEmpty() || GridWidth <= 0 || GridHeight <= 0)
 	{
@@ -1449,6 +1514,10 @@ bool FWSFObstacleField25D::HasUnobstructedInteractionRect(FVector2f PosA, FVecto
 	const int32 Y0 = FMath::Clamp(FMath::FloorToInt((FMath::Min(PosA.Y, PosB.Y) - Origin2D.Y) * InvCell), 0, GridHeight - 1);
 	const int32 X1 = FMath::Clamp(FMath::FloorToInt((FMath::Max(PosA.X, PosB.X) - Origin2D.X) * InvCell), 0, GridWidth - 1) + 1;
 	const int32 Y1 = FMath::Clamp(FMath::FloorToInt((FMath::Max(PosA.Y, PosB.Y) - Origin2D.Y) * InvCell), 0, GridHeight - 1) + 1;
+	if (OutBounds)
+	{
+		*OutBounds = FIntRect(X0, Y0, X1, Y1);
+	}
 
 	const int32 Stride = GridWidth + 1;
 	const int32 BlockedCount = InteractionPrefixSum[Y1 * Stride + X1]
@@ -1472,7 +1541,10 @@ bool FWSFObstacleField25D::CanInteractLocally(
 		return false;
 	}
 
-	if (IsSynchronizedWithField(Field) && HasUnobstructedInteractionRect(PosA, PosB))
+	// 未入桶的缓坡仍可能超过查询方的高差上限。对角步进最多跨两条正交边。
+	const bool bAllBlockingSlopesIndexed = MaxInteractClimbHeightDelta < 0.0f
+		|| (CachedMinSlopeBarrierHeightStep >= 0.0f && MaxInteractClimbHeightDelta >= 2.0f * CachedMinSlopeBarrierHeightStep);
+	if (bAllBlockingSlopesIndexed && IsSynchronizedWithField(Field) && HasUnobstructedInteractionRect(PosA, PosB))
 	{
 		return true;
 	}
@@ -1576,10 +1648,13 @@ bool FWSFObstacleField25D::IsCellStepBlockedByShapes(
 
 	if (IsSynchronizedWithField(Field))
 	{
-		const int32 X0 = FMath::Clamp(FMath::Min(FromX, ToX), 0, GridWidth - 1);
-		const int32 X1 = FMath::Clamp(FMath::Max(FromX, ToX), 0, GridWidth - 1);
-		const int32 Y0 = FMath::Clamp(FMath::Min(FromY, ToY), 0, GridHeight - 1);
-		const int32 Y1 = FMath::Clamp(FMath::Max(FromY, ToY), 0, GridHeight - 1);
+		// 两端格心均可站立时，宽体单位的扫掠侧翼仍可能擦到相邻桶中的短墙。
+		// 格心到本格边界已有半格净空，相切放行，仅为超出部分扩张查询范围。
+		const int32 ExtraCells = SafeRadius <= 0.5f * CellSize ? 0 : FMath::CeilToInt(SafeRadius / CellSize - 0.5f);
+		const int32 X0 = FMath::Max(0, FMath::Min(FromX, ToX) - ExtraCells);
+		const int32 X1 = FMath::Min(GridWidth - 1, FMath::Max(FromX, ToX) + ExtraCells);
+		const int32 Y0 = FMath::Max(0, FMath::Min(FromY, ToY) - ExtraCells);
+		const int32 Y1 = FMath::Min(GridHeight - 1, FMath::Max(FromY, ToY) + ExtraCells);
 
 		for (int32 Y = Y0; Y <= Y1; ++Y)
 		{
@@ -1620,7 +1695,9 @@ bool FWSFObstacleField25D::RaycastShapes3D(
 	OutHit = FWSFSpatialRayHit3D();
 
 	const FVector3f RayDelta = End3D - Start3D;
-	if (RayDelta.SizeSquared() <= 1.0e-10f)
+	FIntRect Bounds(0, 0, 0, 0);
+	if (!HasActiveShapeLayers(BlockingLayerMask) || RayDelta.SizeSquared() <= 1.0e-10f
+		|| HasUnobstructedInteractionRect({Start3D.X, Start3D.Y}, {End3D.X, End3D.Y}, &Bounds))
 	{
 		return false;
 	}
@@ -1670,7 +1747,12 @@ bool FWSFObstacleField25D::RaycastShapes3D(
 			}
 		}
 
-		if (TZMin >= BestHitT)
+		// 分桶顺序与对象池顺序不同。命中距离相等时仍选槽位较小者，形状内部沿用原分解顺序。
+		const auto IsEarlier = [&](float T)
+		{
+			return T < BestHitT || (T == BestHitT && Handle.Value < OutHit.HitObstacleId.Value);
+		};
+		if (!IsEarlier(TZMin))
 		{
 			return;
 		}
@@ -1714,7 +1796,7 @@ bool FWSFObstacleField25D::RaycastShapes3D(
 				TExit = FMath::Min(TExit, TCyl1);
 			}
 
-			if (TEnter <= TExit && TEnter < BestHitT)
+			if (TEnter <= TExit && IsEarlier(TEnter))
 			{
 				BestHitT = TEnter;
 				OutHit.bBlocked = true;
@@ -1787,7 +1869,7 @@ bool FWSFObstacleField25D::RaycastShapes3D(
 					return;
 				}
 
-				if (TEnter <= TExit && TEnter < BestHitT)
+				if (TEnter <= TExit && IsEarlier(TEnter))
 				{
 					BestHitT = TEnter;
 					OutHit.bBlocked = true;
@@ -1836,7 +1918,7 @@ bool FWSFObstacleField25D::RaycastShapes3D(
 					TExit = FMath::Min(TExit, TCyl1);
 				}
 
-				if (TEnter <= TExit && TEnter < BestHitT)
+				if (TEnter <= TExit && IsEarlier(TEnter))
 				{
 					BestHitT = TEnter;
 					OutHit.bBlocked = true;
@@ -1900,7 +1982,52 @@ bool FWSFObstacleField25D::RaycastShapes3D(
 		}
 	};
 
-	ForEachObstacle(TestSingleShape3D);
+	// 形状桶按行连续。短射线只读其包围盒覆盖的各段，无需分配候选数组。
+	// 对场外射线、形状很少或跨格重复过多的场地回退一次有序扫描，限制最坏开销。
+	// 长墙会在多个相邻格反复出现。读取桶下标和跳过重复句柄的成本低于一次三维求交，
+	// 分别限制读桶数与精判次数，既能处理门洞两侧长墙，也避免在巨大重复区域扫描整张图。
+	int32 ShapeBudget = AliveObstacleHandles.Num();
+	int32 ReadBudget = 4 * ShapeBudget;
+	if (ShapeBudget > 1 && Bounds.Height() > 0 && Bounds.Height() < ReadBudget)
+	{
+		FWSFObstacleId Previous;
+		for (int32 Y = Bounds.Min.Y; Y < Bounds.Max.Y; ++Y)
+		{
+			const int32 Start = ShapeCellOffsets[Y * GridWidth + Bounds.Min.X];
+			const int32 End = ShapeCellOffsets[Y * GridWidth + Bounds.Max.X];
+			ReadBudget -= End - Start;
+			if (ReadBudget < 0)
+			{
+				ShapeBudget = 0;
+				break;
+			}
+			for (int32 I = Start; I < End; ++I)
+			{
+				const FWSFObstacleId Handle = ShapeCellHandles[I];
+				if (Handle != Previous)
+				{
+					TestSingleShape3D(Handle, *Obstacles.TryGet(Handle));
+					Previous = Handle;
+					if (--ShapeBudget == 0)
+					{
+						break;
+					}
+				}
+			}
+			if (ShapeBudget == 0)
+			{
+				break;
+			}
+		}
+	}
+	else
+	{
+		ShapeBudget = 0;
+	}
+	if (ShapeBudget == 0)
+	{
+		ForEachObstacle(TestSingleShape3D);
+	}
 
 	if (OutHit.bBlocked && GridWidth > 0 && GridHeight > 0 && CellSize > KINDA_SMALL_NUMBER)
 	{

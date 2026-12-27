@@ -121,6 +121,18 @@ public:
 		const FWSFTacticalPathParams& Params,
 		FWSFTacticalRoute25D& OutRoute);
 
+	/** 同一通行规格的一批端点。结果由调用方持有，仅在同步规划期间写入。 */
+	struct FRouteRequest
+	{
+		FVector2f Start;
+		FVector2f Goal;
+		FWSFTacticalRoute25D& Route;
+	};
+
+	/** 共享本批次的地表代价和有向格边净空，每个成员仍独立选择最小代价路径。 */
+	void PlanRoutes(const FWSFBattleField25D& Field, const FWSFObstacleField25D& Obstacles,
+		const FWSFTacticalPathParams& Params, TConstArrayView<FRouteRequest> Requests);
+
 	EWSFEscapeOutcome PlanEscapeFromShape(
 		const FWSFBattleField25D& Field,
 		const FWSFObstacleField25D& CurrentObstacles,
@@ -137,18 +149,24 @@ public:
 		FVector2f Start2D,
 		const FWSFMovementBodySpec& BodySpec,
 		TConstArrayView<FWSFOccupiedDisc2D> OccupiedDiscs,
-		FWSFEscapePlan25D& OutEscapePlan);
+		FWSFEscapePlan25D& OutEscapePlan,
+		/** 仅在地表通行性发生变化时传入。退出前沿用 BodySpec，出口及其后续路径必须满足新代价表。 */
+		const FWSFNavTerrainCostProfile* AfterTerrainCosts = nullptr);
 
 private:
+	friend class FWSFTacticalRouteBatch25D;
 	struct FClearanceCacheKey
 	{
 		int32 GridWidth = 0;
 		int32 GridHeight = 0;
-		uint64 GeometryRevision = 0;
-		int32 RadiusTenthsMm = 0;
-		int32 BottomClearanceTenthsMm = 0;
-		int32 BodyHeightTenthsMm = 0;
-		int32 MaxClimbHeightTenthsMm = 0;
+		float CellSize = 0.0f;
+		FVector2f Origin2D = FVector2f::ZeroVector;
+		uint64 GeometryHash = 0;
+		// 净空取决于精确相切边界。不同体型即使只差不足 0.01cm，也不能复用同一份结果。
+		float Radius = 0.0f;
+		float BottomClearance = 0.0f;
+		float BodyHeight = 0.0f;
+		float MaxClimbHeightDelta = 0.0f;
 		uint64 PaletteClimbScalesHash = 0;
 		uint8 BlockingLayerMask = 0;
 
@@ -156,11 +174,13 @@ private:
 		{
 			return GridWidth == Other.GridWidth
 				&& GridHeight == Other.GridHeight
-				&& GeometryRevision == Other.GeometryRevision
-				&& RadiusTenthsMm == Other.RadiusTenthsMm
-				&& BottomClearanceTenthsMm == Other.BottomClearanceTenthsMm
-				&& BodyHeightTenthsMm == Other.BodyHeightTenthsMm
-				&& MaxClimbHeightTenthsMm == Other.MaxClimbHeightTenthsMm
+				&& CellSize == Other.CellSize
+				&& Origin2D == Other.Origin2D
+				&& GeometryHash == Other.GeometryHash
+				&& Radius == Other.Radius
+				&& BottomClearance == Other.BottomClearance
+				&& BodyHeight == Other.BodyHeight
+				&& MaxClimbHeightDelta == Other.MaxClimbHeightDelta
 				&& PaletteClimbScalesHash == Other.PaletteClimbScalesHash
 				&& BlockingLayerMask == Other.BlockingLayerMask;
 		}
@@ -188,6 +208,13 @@ private:
 	TArray<int32> OpenHeapCells;
 
 private:
+	/** 低八位记录已测方向，高八位记录对应方向是否可通行。单次寻路不分配。 */
+	TArray<uint16> CorridorMasks;
+
+	bool PlanRouteInternal(const FWSFBattleField25D& Field, const FWSFObstacleField25D& ObstacleField,
+		FVector2f Start2D, FVector2f Goal2D, const FWSFTacticalPathParams& Params,
+		FWSFTacticalRoute25D& OutRoute, float& MinPositiveMultiplier, bool bBatch);
+
 	const TArray<uint8>& GetOrBuildClearanceMap(
 		const FWSFBattleField25D& Field,
 		const FWSFObstacleField25D& ObstacleField,
@@ -215,5 +242,25 @@ private:
 		FVector2f Start2D,
 		const FWSFMovementBodySpec& BodySpec,
 		TConstArrayView<FWSFOccupiedDisc2D> OccupiedDiscs,
-		FWSFEscapePlan25D& OutEscapePlan);
+		FWSFEscapePlan25D& OutEscapePlan,
+		const FWSFNavTerrainCostProfile* AfterTerrainCosts = nullptr);
+};
+
+/**
+ * 在线批量寻路。后一个目标依赖前一人的接敌占位时，无法预先提交整个请求数组。
+ * 每次 Begin 固定地形、障碍和通行参数，只借用到本批最后一次 Plan。期间调用方不得修改
+ * 这些输入及代价视图。独占工作区，不能被单次查询或其他批次覆盖；不同批次仅复用容量和几何缓存。
+ */
+class WSFSPATIAL_API FWSFTacticalRouteBatch25D
+{
+public:
+	void Begin(const FWSFBattleField25D& InField, const FWSFObstacleField25D& InObstacles, const FWSFTacticalPathParams& InParams);
+	bool Plan(FVector2f Start, FVector2f Goal, FWSFTacticalRoute25D& OutRoute);
+
+private:
+	FWSFTacticalPathfinder25D Solver;
+	const FWSFBattleField25D* Field = nullptr;
+	const FWSFObstacleField25D* Obstacles = nullptr;
+	FWSFTacticalPathParams Params;
+	float Minimum = 0;
 };

@@ -5,7 +5,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "BattleField/WSFBattleField25D.h"
-#include "Demo/WSFDemoBattleScenarioBuilder.h"
+#include "WSFSimulationFixtures.h"
 #include "NativeGameplayTags.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Tags/WSFEnvironmentTags.h"
@@ -86,7 +86,7 @@ bool FWSFM2SC2PushAndBracedSpearVsCavalryTest::RunTest(const FString& Parameters
 	const FWSFFactionId RightFaction(2);
 
 	TMap<FName, FWSFTroopTableRow> TroopTable;
-	FWSFDemoBattleScenarioBuilder::PopulateTroopTable(TroopTable);
+	WarSimFixtures::BuildTroops(TroopTable);
 	TMap<FName, FWSFHeroTableRow> EmptyHeroTable;
 
 	// --- Subtest A: Friendly moving Heavy Cavalry behind idle friendly ranks smoothly parts/passes through without deadlock ---
@@ -96,7 +96,7 @@ bool FWSFM2SC2PushAndBracedSpearVsCavalryTest::RunTest(const FString& Parameters
 
 		// Stationary non-bracing friendly garrison archetype (holds firing line at X=-250 while enemy sits within 0.82 * AttackRange)
 		const FName Row_IdleFriendlyGarrison(TEXT("TestIdleGarrison"));
-		FWSFTroopTableRow GarrisonRow = TroopTable.FindChecked(FWSFDemoBattleScenarioBuilder::Row_ShieldInfantry);
+		FWSFTroopTableRow GarrisonRow = TroopTable.FindChecked(WarSimFixtures::Shield);
 		GarrisonRow.TrajectoryType = EWSFProjectileTrajectory::DirectFlat;
 		GarrisonRow.AttackRange = 1900.0f;
 		GarrisonRow.AttackDamage = 0.0f;
@@ -115,9 +115,9 @@ bool FWSFM2SC2PushAndBracedSpearVsCavalryTest::RunTest(const FString& Parameters
 		// Squad 0: Idle non-bracing friendly infantry block at (-250, 0)
 		Ctx.ParticipatingSquads.Add({ FWSFSquadId(1), LeftFaction, Row_IdleFriendlyGarrison, 28, FVector2f(-250.0f, 0.0f), 0.0f });
 		// Squad 1: Friendly Heavy Cavalry starting directly behind them at (-880, 0)
-		Ctx.ParticipatingSquads.Add({ FWSFSquadId(2), LeftFaction, FWSFDemoBattleScenarioBuilder::Row_HeavyCavalry, 18, FVector2f(-880.0f, 0.0f), 0.0f });
+		Ctx.ParticipatingSquads.Add({ FWSFSquadId(2), LeftFaction, WarSimFixtures::Charge, 18, FVector2f(-880.0f, 0.0f), 0.0f });
 		// Squad 2: Distant enemy anchor at (+1050, 0)
-		Ctx.ParticipatingSquads.Add({ FWSFSquadId(3), RightFaction, FWSFDemoBattleScenarioBuilder::Row_HeavySpear, 20, FVector2f(1050.0f, 0.0f), 180.0f });
+		Ctx.ParticipatingSquads.Add({ FWSFSquadId(3), RightFaction, WarSimFixtures::Heavy, 20, FVector2f(1050.0f, 0.0f), 180.0f });
 
 		FWSFBattleSimulation Sim;
 		Sim.InitializeBattle(Ctx, FlatField, TroopTable, EmptyHeroTable);
@@ -155,7 +155,7 @@ bool FWSFM2SC2PushAndBracedSpearVsCavalryTest::RunTest(const FString& Parameters
 
 			TMap<FName, FWSFTroopTableRow> LocalTroopTable = TroopTable;
 			// Zero out archer arrow damage so comparison purely measures frontline charge impact, knockback & melee clash
-			LocalTroopTable.FindChecked(FWSFDemoBattleScenarioBuilder::Row_Longbowmen).AttackDamage = 1.0f;
+			LocalTroopTable.FindChecked(WarSimFixtures::Arc).AttackDamage = 1.0f;
 
 			UWSFBattleRuleConfig* RuleCfg = NewObject<UWSFBattleRuleConfig>(GetTransientPackage());
 			RuleCfg->MacroCommandGlobalCooldown = 60.0f;
@@ -167,11 +167,11 @@ bool FWSFM2SC2PushAndBracedSpearVsCavalryTest::RunTest(const FString& Parameters
 			Ctx.RuleConfigOverride = RuleCfg;
 
 			const FName DefenderRow = bBracedHeavySpearmen
-				? FWSFDemoBattleScenarioBuilder::Row_HeavySpear
-				: FWSFDemoBattleScenarioBuilder::Row_Longbowmen;
+				? WarSimFixtures::Heavy
+				: WarSimFixtures::Arc;
 
 			Ctx.ParticipatingSquads.Add({ FWSFSquadId(10), LeftFaction, DefenderRow, 42, FVector2f(0.0f, 0.0f), 0.0f });
-			Ctx.ParticipatingSquads.Add({ FWSFSquadId(20), RightFaction, FWSFDemoBattleScenarioBuilder::Row_HeavyCavalry, 32, FVector2f(640.0f, 0.0f), 180.0f });
+			Ctx.ParticipatingSquads.Add({ FWSFSquadId(20), RightFaction, WarSimFixtures::Charge, 32, FVector2f(640.0f, 0.0f), 180.0f });
 
 			FWSFBattleSimulation Sim;
 			Sim.InitializeBattle(Ctx, ArenaField, LocalTroopTable, EmptyHeroTable);
@@ -288,14 +288,11 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 	const FWSFFactionId LeftFaction(1);
 	const FWSFFactionId RightFaction(2);
 
-	TArray<TObjectPtr<UObject>> TempAssets;
 	TArray<TObjectPtr<UWSFTerrainProfile>> Palette;
-	FWSFBattleField25D DummyBuilderField;
-	FWSFDemoBattleScenarioBuilder::BuildBowangFieldAndTerrainPalette(GetTransientPackage(), DummyBuilderField, Palette, TempAssets);
-
-	// Fast-burn PineForest fuel (16 ticks @ 5Hz = 3.2s) for crisp deterministic burnout->scorch verification
-	Palette[FWSFDemoBattleScenarioBuilder::PaletteIdx_PineForest]->DefaultFuelTicks = 16;
-	Palette[FWSFDemoBattleScenarioBuilder::PaletteIdx_Plain]->bFlammable = false;
+	WarSimFixtures::BuildPalette(Palette);
+	// 为燃尽和焦土检查设定 16 个环境时段的燃料。
+	Palette[1]->DefaultFuelTicks = 16;
+	Palette[0]->bFlammable = false;
 
 	FWSFBattleField25D EnvField;
 	EnvField.Initialize(64, 28, 100.0f, FVector2f(-3200.0f, -1400.0f));
@@ -305,7 +302,7 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 	{
 		for (int32 Cx = 8; Cx <= 56; ++Cx)
 		{
-			EnvField.GetCellMutable(Cx, Cy).TerrainPaletteIndex = FWSFDemoBattleScenarioBuilder::PaletteIdx_PineForest;
+			EnvField.GetCellMutable(Cx, Cy).TerrainPaletteIndex = 1;
 		}
 	}
 
@@ -317,12 +314,12 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 		{
 			FWSFBattleCell& ResCell = EnvField.GetCellMutable(Cx, Cy);
 			ResCell.BaseHeight = 45.0f;
-			ResCell.TerrainPaletteIndex = FWSFDemoBattleScenarioBuilder::PaletteIdx_RiverFord;
+			ResCell.TerrainPaletteIndex = 2;
 		}
 	}
 
 	TMap<FName, FWSFTroopTableRow> TroopTable;
-	FWSFDemoBattleScenarioBuilder::PopulateTroopTable(TroopTable);
+	WarSimFixtures::BuildTroops(TroopTable);
 	TMap<FName, FWSFHeroTableRow> EmptyHeroTable;
 
 	UWSFBattleRuleConfig* RuleCfg = NewObject<UWSFBattleRuleConfig>(GetTransientPackage());
@@ -336,8 +333,8 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 	Ctx.RuleConfigOverride = RuleCfg;
 	Ctx.TerrainPalette = Palette;
 	// Two small isolated sentry squads on non-flammable corners keep CombatActive alive
-	Ctx.ParticipatingSquads.Add({ FWSFSquadId(1), LeftFaction, FWSFDemoBattleScenarioBuilder::Row_HeavySpear, 6, FVector2f(-2950.0f, -1250.0f), 0.0f });
-	Ctx.ParticipatingSquads.Add({ FWSFSquadId(2), RightFaction, FWSFDemoBattleScenarioBuilder::Row_HeavySpear, 6, FVector2f(2950.0f, -1250.0f), 180.0f });
+	Ctx.ParticipatingSquads.Add({ FWSFSquadId(1), LeftFaction, WarSimFixtures::Heavy, 6, FVector2f(-2950.0f, -1250.0f), 0.0f });
+	Ctx.ParticipatingSquads.Add({ FWSFSquadId(2), RightFaction, WarSimFixtures::Heavy, 6, FVector2f(2950.0f, -1250.0f), 180.0f });
 
 	FWSFBattleSimulation Sim;
 	Sim.InitializeBattle(Ctx, EnvField, TroopTable, EmptyHeroTable);
@@ -375,7 +372,7 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 
 	const FIntPoint FireOriginCell(22, 8);
 	const FVector2f FireOriginWorld = Sim.GetBattleField().CellToWorldCenter(FireOriginCell);
-	Sim.SandboxApplySurfaceElementCircle(FireOriginWorld, 145.0f, EWSFBuiltinElementType::Fire, /*DurationTicks=*/15);
+	Sim.ApplySurfaceElementCircle(FireOriginWorld, 145.0f, EWSFBuiltinElementType::Fire, /*DurationTicks=*/15);
 
 	TestEqual(
 		TEXT("Origin cell (22,8) ignited to Fire"),
@@ -430,7 +427,7 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 	TestFalse(TEXT("Burned-out origin cell has no active fire remaining"), BurnedOutOrigin.HasActiveElement());
 
 	// Attempt to re-ignite scorched origin cell -> must refuse re-ignition!
-	Sim.SandboxApplySurfaceElementCircle(FireOriginWorld, 120.0f, EWSFBuiltinElementType::Fire, 45);
+	Sim.ApplySurfaceElementCircle(FireOriginWorld, 120.0f, EWSFBuiltinElementType::Fire, 45);
 	TestNotEqual(
 		TEXT("Scorched inert cell refuses re-ignition"),
 		Sim.GetCellElement(FireOriginCell).ElementIndex,
@@ -438,7 +435,7 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 
 	// 2. Ignite active fire downstream of the WaterDam, breach the dam, and verify floodwater quenches Fire into DenseSmoke!
 	const FVector2f DownstreamFireCenter = Sim.GetBattleField().CellToWorldCenter(15, 21);
-	Sim.SandboxApplySurfaceElementCircle(DownstreamFireCenter, 260.0f, EWSFBuiltinElementType::Fire, /*DurationTicks=*/140);
+	Sim.ApplySurfaceElementCircle(DownstreamFireCenter, 260.0f, EWSFBuiltinElementType::Fire, /*DurationTicks=*/140);
 	TestEqual(
 		TEXT("Downstream cell (15,21) is actively burning before dam breach"),
 		Sim.GetCellElement(15, 21).ElementIndex,
@@ -446,7 +443,7 @@ bool FWSFM2WindFireScorchAndDamFloodQuenchTest::RunTest(const FString& Parameter
 
 	const FVector2f DamMin = Sim.GetBattleField().CellToWorldCenter(12, 18) - FVector2f(80.0f, 80.0f);
 	const FVector2f DamMax = Sim.GetBattleField().CellToWorldCenter(12, 24) + FVector2f(80.0f, 80.0f);
-	Sim.SandboxBreachObstacleRect(DamMin, DamMax);
+	Sim.BreachObstacleRect(DamMin, DamMax);
 
 	// Step 90 fixed ticks (3.0s = 15 flood & quench steps @ 5Hz)
 	int32 ObservedQuenchedSmokeCells = 0;
@@ -497,7 +494,7 @@ bool FWSFM2DualTrajectoryAndMidnightIlluminationTest::RunTest(const FString& Par
 	const FWSFFactionId RightFaction(2);
 
 	TMap<FName, FWSFTroopTableRow> TroopTable;
-	FWSFDemoBattleScenarioBuilder::PopulateTroopTable(TroopTable);
+	WarSimFixtures::BuildTroops(TroopTable);
 	TMap<FName, FWSFHeroTableRow> EmptyHeroTable;
 
 	// --- Subtest A: DirectFlat Crossbow blocked by intervening cliff ridge vs ParabolicArc Longbow arcing over ridge ---
@@ -526,7 +523,7 @@ bool FWSFM2DualTrajectoryAndMidnightIlluminationTest::RunTest(const FString& Par
 			Ctx.RuleConfigOverride = RuleCfg;
 
 			Ctx.ParticipatingSquads.Add({ FWSFSquadId(1), LeftFaction, ShooterRowName, 24, FVector2f(-750.0f, 0.0f), 0.0f });
-			Ctx.ParticipatingSquads.Add({ FWSFSquadId(2), RightFaction, FWSFDemoBattleScenarioBuilder::Row_HeavySpear, 24, FVector2f(750.0f, 0.0f), 180.0f });
+			Ctx.ParticipatingSquads.Add({ FWSFSquadId(2), RightFaction, WarSimFixtures::Heavy, 24, FVector2f(750.0f, 0.0f), 180.0f });
 
 			FWSFBattleSimulation Sim;
 			Sim.InitializeBattle(Ctx, RidgeField, TroopTable, EmptyHeroTable);
@@ -543,8 +540,8 @@ bool FWSFM2DualTrajectoryAndMidnightIlluminationTest::RunTest(const FString& Par
 			return InitialTargetHP - FinalTargetHP;
 		};
 
-		const float CrossbowDamageAcrossRidge = RunRidgeShootingCase(FWSFDemoBattleScenarioBuilder::Row_Crossbowmen);
-		const float LongbowDamageAcrossRidge = RunRidgeShootingCase(FWSFDemoBattleScenarioBuilder::Row_Longbowmen);
+		const float CrossbowDamageAcrossRidge = RunRidgeShootingCase(WarSimFixtures::Direct);
+		const float LongbowDamageAcrossRidge = RunRidgeShootingCase(WarSimFixtures::Arc);
 
 		TestEqual(
 			TEXT("Subtest A: DirectFlat Crossbow bolts are completely blocked by intervening 190cm cliff ridge"),
@@ -565,9 +562,9 @@ bool FWSFM2DualTrajectoryAndMidnightIlluminationTest::RunTest(const FString& Par
 
 		TMap<FName, FWSFTroopTableRow> NightTroopTable = TroopTable;
 		// Ensure target squad carries NO torches so it starts completely hidden in Midnight darkness
-		NightTroopTable.FindChecked(FWSFDemoBattleScenarioBuilder::Row_HeavySpear).bCarriesTorchAtNight = false;
-		NightTroopTable.FindChecked(FWSFDemoBattleScenarioBuilder::Row_Longbowmen).bCarriesTorchAtNight = false;
-		NightTroopTable.FindChecked(FWSFDemoBattleScenarioBuilder::Row_Longbowmen).NightVisionRadius = 800.0f;
+		NightTroopTable.FindChecked(WarSimFixtures::Heavy).bCarriesTorchAtNight = false;
+		NightTroopTable.FindChecked(WarSimFixtures::Arc).bCarriesTorchAtNight = false;
+		NightTroopTable.FindChecked(WarSimFixtures::Arc).NightVisionRadius = 800.0f;
 
 		UWSFBattleRuleConfig* RuleCfg = NewObject<UWSFBattleRuleConfig>(GetTransientPackage());
 		RuleCfg->MacroCommandGlobalCooldown = 60.0f;
@@ -580,8 +577,8 @@ bool FWSFM2DualTrajectoryAndMidnightIlluminationTest::RunTest(const FString& Par
 		Ctx.Environment.FixedTimeOfDayNormalized = WSFTimeOfDayNormalized::Midnight;
 		Ctx.Environment.GlobalVisionMultiplier = 0.45f; // Effective night vision = 800 * 0.45 = 360cm << 1500cm separation
 
-		Ctx.ParticipatingSquads.Add({ FWSFSquadId(1), LeftFaction, FWSFDemoBattleScenarioBuilder::Row_Longbowmen, 24, FVector2f(-750.0f, 0.0f), 0.0f });
-		Ctx.ParticipatingSquads.Add({ FWSFSquadId(2), RightFaction, FWSFDemoBattleScenarioBuilder::Row_HeavySpear, 24, FVector2f(750.0f, 0.0f), 180.0f });
+		Ctx.ParticipatingSquads.Add({ FWSFSquadId(1), LeftFaction, WarSimFixtures::Arc, 24, FVector2f(-750.0f, 0.0f), 0.0f });
+		Ctx.ParticipatingSquads.Add({ FWSFSquadId(2), RightFaction, WarSimFixtures::Heavy, 24, FVector2f(750.0f, 0.0f), 180.0f });
 
 		FWSFBattleSimulation Sim;
 		Sim.InitializeBattle(Ctx, NightField, NightTroopTable, EmptyHeroTable);
@@ -603,7 +600,7 @@ bool FWSFM2DualTrajectoryAndMidnightIlluminationTest::RunTest(const FString& Par
 		TestEqual(TEXT("Subtest B: Unlit Midnight target squad takes 0 damage"), InitialTargetHP - ComputeSquadTotalHealth(Sim, 1), 0.0f, KINDA_SMALL_NUMBER);
 
 		// Ignite a burning fire beacon 320cm beside the enemy squad (within 6-cell illumination radius, outside soldier footprint so 0 burn DoT)
-		Sim.SandboxApplySurfaceElementCircle(FVector2f(750.0f, 340.0f), 110.0f, EWSFBuiltinElementType::Fire, 180);
+		Sim.ApplySurfaceElementCircle(FVector2f(750.0f, 340.0f), 110.0f, EWSFBuiltinElementType::Fire, 180);
 
 		int32 MaxProjectilesInFlightWhenLit = 0;
 		for (int32 Tick = 0; Tick < 90; ++Tick)
@@ -624,218 +621,7 @@ bool FWSFM2DualTrajectoryAndMidnightIlluminationTest::RunTest(const FString& Par
 }
 
 // ============================================================================
-// 4. WarSim.M2.FullDemoScenario1600Units
-// ============================================================================
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-	FWSFM2FullDemoScenario1600UnitsTest,
-	"WarSim.M2.FullDemoScenario1600Units",
-	WSFM2Tests::M2TestFlags)
-
-bool FWSFM2FullDemoScenario1600UnitsTest::RunTest(const FString& Parameters)
-{
-	using namespace WSFM2Tests;
-
-	FWSFDemoScenarioPackage ScenarioPkg;
-	FWSFDemoBattleScenarioBuilder::BuildBowangRiverValleyScenario(GetTransientPackage(), ScenarioPkg, 20809);
-
-	FWSFBattleSimulation Sim;
-	Sim.InitializeBattle(
-		ScenarioPkg.InitContext,
-		ScenarioPkg.BattleField,
-		ScenarioPkg.TroopTable,
-		ScenarioPkg.HeroTable,
-		ScenarioPkg.ReactionMatrix);
-	FWSFDemoBattleScenarioBuilder::ApplyBowangEnvironmentSetup(Sim);
-
-	const FWSFFactionId LeftFaction = Sim.GetLeftFactionId();
-	const FWSFFactionId RightFaction = Sim.GetRightFactionId();
-
-	// 1. Verify initial 1,600-soldier + 4-hero Bowang River Valley scenario setup
-	TestTrue(TEXT("Initial phase is PreBattleDeployment"), Sim.GetPhase() == EWSFBattlePhase::PreBattleDeployment);
-	TestEqual(TEXT("BattleField width is 120"), Sim.GetBattleField().GridWidth, 120);
-	TestEqual(TEXT("BattleField height is 56"), Sim.GetBattleField().GridHeight, 56);
-	TestEqual(TEXT("Left side deploys 800 soldiers across 12 squads"), Sim.GetTotalAliveSoldiers(LeftFaction), 800);
-	TestEqual(TEXT("Right side deploys 800 soldiers across 12 squads"), Sim.GetTotalAliveSoldiers(RightFaction), 800);
-	TestEqual(TEXT("4 Hero commanders deployed"), Sim.GetHeroes().Num(), 4);
-	TestEqual(TEXT("Total SoA unit count is 1,604"), Sim.GetUnits().NumUnits, 1604);
-
-	// 2. Test Pre-Battle formation switching & Pre-Battle Advisor Stratagem (奇策·借东风)
-	const FWSFSquadId FirstLeftSquadId = Sim.GetSquads()[0].SquadId;
-	TestTrue(TEXT("Pre-Battle SetSquadFormation to ChargeWedge succeeds"),
-		Sim.SetSquadFormation(FirstLeftSquadId, EWSFFormationType::ChargeWedge));
-	TestTrue(TEXT("Squad formation updated to ChargeWedge"),
-		Sim.GetSquads()[0].Formation == EWSFFormationType::ChargeWedge);
-
-	const FWSFHeroId StrategistId(FWSFDemoBattleScenarioBuilder::LeftStrategistHeroValue);
-	const FWSFHeroId MarshalId(FWSFDemoBattleScenarioBuilder::LeftMarshalHeroValue);
-
-	FString FailReason;
-	TestFalse(
-		TEXT("Combat-only Hero Skill (烈火破军) is blocked during PreBattleDeployment"),
-		Sim.CanCastHeroSkill(StrategistId, FWSFDemoBattleScenarioBuilder::StrategistSlot_Firebreaker, &FailReason));
-
-	TestTrue(
-		TEXT("Pre-Battle Advisor Stratagem (奇策·借东风) is allowed during PreBattleDeployment"),
-		Sim.CanCastHeroSkill(StrategistId, FWSFDemoBattleScenarioBuilder::StrategistSlot_BorrowEastWind, &FailReason));
-	TestTrue(
-		TEXT("Cast 奇策·借东风 succeeds"),
-		Sim.TryCastHeroSkill(StrategistId, FWSFDemoBattleScenarioBuilder::StrategistSlot_BorrowEastWind, ScenarioPkg.BowangPineForestWorld2D, &FailReason));
-
-	TestTrue(TEXT("奇策·借东风 sets strong +X East Wind direction"), Sim.GetEnvironment().WindDirection.X > 0.95f);
-	TestTrue(TEXT("奇策·借东风 sets gale WindStrength >= 0.95"), Sim.GetEnvironment().WindStrength >= 0.95f);
-
-	// 3. Transition to CombatActive and verify Macro Command shared global cooldown enforcement
-	TestTrue(TEXT("StartCombat transitions to CombatActive"), Sim.StartCombat());
-	TestTrue(TEXT("Phase is CombatActive"), Sim.GetPhase() == EWSFBattlePhase::CombatActive);
-
-	TestTrue(
-		TEXT("First Macro Command (AllOutCharge) succeeds off cooldown"),
-		Sim.IssueMacroCommand(LeftFaction, EWSFMacroCommandType::AllOutCharge, /*bIgnoreCooldown=*/false));
-	TestTrue(TEXT("Macro Command sets shared faction drum cooldown > 0"), Sim.GetFactionCommandCooldown(LeftFaction) > 2.0f);
-	TestFalse(
-		TEXT("Immediate second Macro Command is rejected while drum cooldown is active"),
-		Sim.IssueMacroCommand(LeftFaction, EWSFMacroCommandType::FlankManeuver, /*bIgnoreCooldown=*/false));
-
-	// 4. Run 300 fixed 30Hz ticks (10.0s of full 1,600-unit clash), tracking Hero Rage & casting Mid-Battle Hero Skills
-	float MaxObservedLeftHeroRage = 0.0f;
-	bool bCastMidBattleFirebreaker = false;
-	bool bCastMidBattleRageUltimate = false;
-	bool bObservedFeelHitStop = false;
-
-	for (int32 Tick = 0; Tick < 300; ++Tick)
-	{
-		Sim.StepFixedTick(FixedDt30Hz);
-
-		for (const FWSFHeroBattleRuntime& Hero : Sim.GetHeroes())
-		{
-			if (Hero.FactionId == LeftFaction)
-			{
-				MaxObservedLeftHeroRage = FMath::Max(MaxObservedLeftHeroRage, Hero.CurrentRage);
-			}
-		}
-
-		// Cast Mid-Battle 武将技·烈火破军 at tick 90 (3.0s into clash)
-		if (Tick == 90 && !bCastMidBattleFirebreaker)
-		{
-			bCastMidBattleFirebreaker = Sim.TryCastHeroSkill(
-				StrategistId,
-				FWSFDemoBattleScenarioBuilder::StrategistSlot_Firebreaker,
-				FVector2f(650.0f, 0.0f),
-				&FailReason);
-			if (Sim.GetFeelFeedback().HitStopRemainingSeconds > 0.0f && Sim.GetFeelFeedback().EnvironmentDimmingWeight > 0.0f)
-			{
-				bObservedFeelHitStop = true;
-			}
-		}
-
-		// Once frontline combat earns >= 45 Rage on Left Marshal, unleash 必杀技·霸王破阵!
-		if (!bCastMidBattleRageUltimate
-			&& Sim.CanCastHeroSkill(MarshalId, FWSFDemoBattleScenarioBuilder::MarshalSlot_OverlordCleave, nullptr))
-		{
-			const int32 MarshalUnitIdx = Sim.GetHeroes()[1].UnitSoAIndex;
-			const FVector2f MarshalAim = Sim.GetUnits().Pos2D[MarshalUnitIdx] + FVector2f(350.0f, 0.0f);
-			bCastMidBattleRageUltimate = Sim.TryCastHeroSkill(
-				MarshalId,
-				FWSFDemoBattleScenarioBuilder::MarshalSlot_OverlordCleave,
-				MarshalAim,
-				&FailReason);
-		}
-	}
-
-	TestTrue(TEXT("Mid-Battle Hero Skill (武将技·烈火破军) executed during CombatActive"), bCastMidBattleFirebreaker);
-	TestTrue(TEXT("Mid-Battle Hero Skill triggered FeelTrack HitStop & EnvironmentDimming feedback"), bObservedFeelHitStop);
-	TestTrue(
-		FString::Printf(TEXT("Frontline combat accumulated CurrentRage on Left Heroes (MaxRage=%.1f)"), MaxObservedLeftHeroRage),
-		MaxObservedLeftHeroRage > 10.0f);
-
-	if (MaxObservedLeftHeroRage >= 45.0f)
-	{
-		TestTrue(TEXT("Zero-Mana Rage Ultimate (必杀技·霸王破阵) cast once Rage >= 45"), bCastMidBattleRageUltimate);
-	}
-
-	// 5. Verify strict post-300-tick state invariants across all units & squads
-	const FWSFUnitSoA& Units = Sim.GetUnits();
-	const FWSFBattleField25D& Field = Sim.GetBattleField();
-	const FVector2f WorldMin = Field.Origin2D - FVector2f(10.0f, 10.0f);
-	const FVector2f WorldMax = Field.Origin2D + FVector2f(Field.GridWidth * Field.CellSize + 10.0f, Field.GridHeight * Field.CellSize + 10.0f);
-
-	int32 CountedAliveLeftSoldiers = 0;
-	int32 CountedAliveRightSoldiers = 0;
-
-	for (int32 Idx = 0; Idx < Units.NumUnits; ++Idx)
-	{
-		const FVector2f Pos = Units.Pos2D[Idx];
-		const FVector2f PrevPos = Units.PrevPos2D[Idx];
-		const FVector2f Vel = Units.Vel2D[Idx];
-		const float HP = Units.Health[Idx];
-		const float Facing = Units.FacingRad[Idx];
-
-		if (!FMath::IsFinite(Pos.X) || !FMath::IsFinite(Pos.Y)
-			|| !FMath::IsFinite(PrevPos.X) || !FMath::IsFinite(PrevPos.Y)
-			|| !FMath::IsFinite(Vel.X) || !FMath::IsFinite(Vel.Y)
-			|| !FMath::IsFinite(HP) || !FMath::IsFinite(Facing))
-		{
-			AddError(FString::Printf(TEXT("Non-finite NaN/Inf state detected on unit %d"), Idx));
-			return false;
-		}
-
-		if (HP < 0.0f)
-		{
-			AddError(FString::Printf(TEXT("Negative health %.2f on unit %d"), HP, Idx));
-			return false;
-		}
-
-		if (Units.bAlive[Idx])
-		{
-			if (Pos.X < WorldMin.X || Pos.X > WorldMax.X || Pos.Y < WorldMin.Y || Pos.Y > WorldMax.Y)
-			{
-				AddError(FString::Printf(TEXT("Alive unit %d out of battlefield bounds: (%.1f, %.1f)"), Idx, Pos.X, Pos.Y));
-				return false;
-			}
-
-			if (Units.bIsHero[Idx] == 0)
-			{
-				if (Units.FactionId[Idx] == LeftFaction)
-				{
-					++CountedAliveLeftSoldiers;
-				}
-				else if (Units.FactionId[Idx] == RightFaction)
-				{
-					++CountedAliveRightSoldiers;
-				}
-			}
-		}
-	}
-
-	for (const FWSFSquadRuntime& Squad : Sim.GetSquads())
-	{
-		if (Squad.AliveCount < 0 || Squad.AliveCount > Squad.InitialCount)
-		{
-			AddError(FString::Printf(TEXT("Invalid squad AliveCount=%d (Initial=%d)"), Squad.AliveCount, Squad.InitialCount));
-			return false;
-		}
-		if (Squad.FactionId == LeftFaction && Squad.AliveCount >= FMath::RoundToInt(Squad.InitialCount * 0.65f))
-		{
-			TestFalse(
-				FString::Printf(TEXT("Healthy Left Squad %d (%d/%d alive, Morale=%.1f) must not prematurely rout in first 10s"),
-					Squad.SquadId.Value, Squad.AliveCount, Squad.InitialCount, Squad.CurrentMorale),
-				Squad.bIsRouting);
-		}
-	}
-
-	TestEqual(TEXT("GetTotalAliveSoldiers(Left) matches SoA alive count"), Sim.GetTotalAliveSoldiers(LeftFaction), CountedAliveLeftSoldiers);
-	TestEqual(TEXT("GetTotalAliveSoldiers(Right) matches SoA alive count"), Sim.GetTotalAliveSoldiers(RightFaction), CountedAliveRightSoldiers);
-	TestTrue(
-		FString::Printf(TEXT("10.0s 1,600-unit clash produced active combat casualties (Remaining=%d < 1600)"),
-			CountedAliveLeftSoldiers + CountedAliveRightSoldiers),
-		(CountedAliveLeftSoldiers + CountedAliveRightSoldiers) < 1600 && (CountedAliveLeftSoldiers + CountedAliveRightSoldiers) > 200);
-
-	return true;
-}
-
-// ============================================================================
-// 5. WarSim.M2.Environment4SubSolversToggleAndRay25D
+// 4. WarSim.M2.Environment4SubSolversToggleAndRay25D
 // ============================================================================
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -885,7 +671,7 @@ bool FWSFM2Environment4SubSolversToggleAndRay25DTest::RunTest(const FString& Par
 		FWSFWeatherSystem::ApplyWeatherTagTransition(EnvState, WSFTags::Weather::FreezingSnow);
 		TestTrue(TEXT("Canonical WSFTags::Weather::FreezingSnow raises AmbientColdness >= 0.6"), EnvState.AmbientColdness >= 0.6f);
 
-		FRandomStream Rng(998877);
+		FWSFDeterministicRng Rng(998877);
 		FWSFEnvironmentSimulator EnvSim;
 		EnvSim.ReserveBuffers(Field.GetNumCells());
 		EnvSim.SetWaterDepth(Field, 3, 4, 120.0f);

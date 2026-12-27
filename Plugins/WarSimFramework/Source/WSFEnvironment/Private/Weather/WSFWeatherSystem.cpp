@@ -1,23 +1,20 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Weather/WSFWeatherSystem.h"
+#include "Weather/WSFSmokeVisibility.h"
+#include "Determinism/WSFFloatDeterminism.h"
 
+#include "Elements/WSFElementReactionMatrix.h"
 #include "HAL/UnrealMemory.h"
 #include "Tags/WSFEnvironmentTags.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFWeatherSystem)
 
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
+
+
 namespace WSFWeatherInternal
 {
-	static bool TagContainsKeyword(const FGameplayTag& Tag, const TCHAR* Keyword)
-	{
-		if (!Tag.IsValid() || Keyword == nullptr)
-		{
-			return false;
-		}
-		return Tag.GetTagName().ToString().Contains(Keyword, ESearchCase::IgnoreCase);
-	}
-
 	FORCEINLINE float GetStaticCellEmitterPeak(
 		int32 CellIdx,
 		TConstArrayView<FWSFCellElementState> ElementCells)
@@ -70,29 +67,34 @@ namespace WSFWeatherInternal
 		const int32 MinY = FMath::Clamp(CenterCell.Y - CellRadius, 0, Field.GridHeight - 1);
 		const int32 MaxY = FMath::Clamp(CenterCell.Y + CellRadius, 0, Field.GridHeight - 1);
 
-		for (int32 Y = MinY; Y <= MaxY; ++Y)
+		// 正交格的 X 距离只与列有关。分段缓存平方项，任意光源半径均只使用固定大小的栈空间。
+		// 坐标仍由格心函数逐列计算，不递推坐标，避免亚格火把在边界累积舍入误差。
+		constexpr int32 Block = 32;
+		float HorizontalSq[Block];
+		for (int32 Base = MinX; Base <= MaxX; Base += Block)
 		{
-			const int32 RowOffset = Y * Field.GridWidth;
-			for (int32 X = MinX; X <= MaxX; ++X)
+			const int32 Count = FMath::Min(Block, MaxX - Base + 1);
+			for (int32 I = 0; I < Count; ++I)
 			{
-				const int32 CellIdx = RowOffset + X;
-				if (OutLightData[CellIdx] >= PeakIntensity)
-				{
-					continue;
-				}
+				const float DX = Field.CellToWorldCenter(Base + I, MinY).X - LightWorldPos.X;
+				HorizontalSq[I] = DX * DX;
+			}
+			for (int32 Y = MinY; Y <= MaxY; ++Y)
+			{
+				const float DY = Field.CellToWorldCenter(Base, Y).Y - LightWorldPos.Y;
+				const float VerticalSq = DY * DY;
+				if (VerticalSq > WorldRadiusSq) { continue; }
 
-				const float DistSq = FVector2f::DistSquared(LightWorldPos, Field.CellToWorldCenter(X, Y));
-				if (DistSq > WorldRadiusSq)
+				// 圆与一行的交集是连续区间。用和原逐格算法相同的平方和裁两端，圆周仍包含在内。
+				int32 First = 0, Last = Count - 1;
+				while (First <= Last && HorizontalSq[First] + VerticalSq > WorldRadiusSq) { ++First; }
+				while (First <= Last && HorizontalSq[Last] + VerticalSq > WorldRadiusSq) { --Last; }
+				float* Row = OutLightData + Y * Field.GridWidth + Base;
+				for (int32 I = First; I <= Last; ++I)
 				{
-					continue;
-				}
-
-				// Smooth radial quadratic falloff with a 0.10 rim floor inside WorldRadiusSq so illuminated perimeter cells remain > 0
-				const float Falloff = FMath::Max(0.10f, 1.0f - (DistSq * InvWorldRadiusSq) * 0.90f);
-				const float Contribution = PeakIntensity * Falloff;
-				if (Contribution > OutLightData[CellIdx])
-				{
-					OutLightData[CellIdx] = Contribution;
+					const float DistSq = HorizontalSq[I] + VerticalSq;
+					const float Falloff = FMath::Max(0.10f, 1.0f - (DistSq * InvWorldRadiusSq) * 0.90f);
+					Row[I] = FMath::Max(Row[I], PeakIntensity * Falloff);
 				}
 			}
 		}
@@ -134,8 +136,37 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	// 1. Canonical WSFTags::Weather::* hierarchical match
-	if (NewWeatherTag.MatchesTag(WSFTags::Weather::Clear))
+	// 原生标签优先。宿主别名只在此处归类，后续温湿度、风力和视距复用相同规则。
+	// EnvState 保留调用方的标签，便于宿主读取自己的资源和表现配置。
+	FGameplayTag Semantic = NewWeatherTag;
+	if (!Semantic.MatchesTag(WSFTags::Weather::Clear) && !Semantic.MatchesTag(WSFTags::Weather::EastGale)
+		&& !Semantic.MatchesTag(WSFTags::Weather::HeavyRain) && !Semantic.MatchesTag(WSFTags::Weather::FreezingSnow)
+		&& !Semantic.MatchesTag(WSFTags::Weather::DenseFog))
+	{
+		const FString Name = NewWeatherTag.GetTagName().ToString();
+		if (Name.Contains(TEXT("Snow")) || Name.Contains(TEXT("Freez")) || Name.Contains(TEXT("Cold")))
+		{
+			Semantic = WSFTags::Weather::FreezingSnow;
+		}
+		else if (Name.Contains(TEXT("Rain")) || Name.Contains(TEXT("Storm")))
+		{
+			Semantic = WSFTags::Weather::HeavyRain;
+		}
+		else if (Name.Contains(TEXT("Fog")) || Name.Contains(TEXT("Mist")))
+		{
+			Semantic = WSFTags::Weather::DenseFog;
+		}
+		else if (Name.Contains(TEXT("Gale")) || Name.Contains(TEXT("Wind")))
+		{
+			Semantic = WSFTags::Weather::EastGale;
+		}
+		else if (Name.Contains(TEXT("Clear")))
+		{
+			Semantic = WSFTags::Weather::Clear;
+		}
+	}
+
+	if (Semantic.MatchesTag(WSFTags::Weather::Clear))
 	{
 		EnvState.AmbientWetness = 0.0f;
 		EnvState.AmbientColdness = 0.0f;
@@ -143,7 +174,7 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	if (NewWeatherTag.MatchesTag(WSFTags::Weather::EastGale))
+	if (Semantic.MatchesTag(WSFTags::Weather::EastGale))
 	{
 		EnvState.AmbientWetness = FMath::Min(EnvState.AmbientWetness, 0.15f);
 		EnvState.AmbientColdness = 0.0f;
@@ -156,7 +187,7 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	if (NewWeatherTag.MatchesTag(WSFTags::Weather::HeavyRain))
+	if (Semantic.MatchesTag(WSFTags::Weather::HeavyRain))
 	{
 		EnvState.AmbientWetness = FMath::Max(EnvState.AmbientWetness, 0.85f);
 		EnvState.AmbientColdness = FMath::Min(EnvState.AmbientColdness, 0.25f);
@@ -166,7 +197,7 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	if (NewWeatherTag.MatchesTag(WSFTags::Weather::FreezingSnow))
+	if (Semantic.MatchesTag(WSFTags::Weather::FreezingSnow))
 	{
 		EnvState.AmbientColdness = FMath::Max(EnvState.AmbientColdness, 0.85f);
 		EnvState.AmbientWetness = FMath::Min(EnvState.AmbientWetness, 0.25f);
@@ -176,45 +207,11 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	if (NewWeatherTag.MatchesTag(WSFTags::Weather::DenseFog))
+	if (Semantic.MatchesTag(WSFTags::Weather::DenseFog))
 	{
 		EnvState.GlobalVisionMultiplier = FMath::Min(
 			EnvState.GlobalVisionMultiplier,
 			EnvState.IsNightBattle() ? 0.35f : 0.50f);
-		return;
-	}
-
-	// 2. Fallback keyword mapping for custom downstream project weather tags
-	if (WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Rain"))
-		|| WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Storm")))
-	{
-		EnvState.AmbientWetness = FMath::Max(EnvState.AmbientWetness, 0.85f);
-	}
-	else if (WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Snow"))
-		|| WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Freez"))
-		|| WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Cold")))
-	{
-		EnvState.AmbientColdness = FMath::Max(EnvState.AmbientColdness, 0.85f);
-	}
-	else if (WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Fog"))
-		|| WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Mist")))
-	{
-		EnvState.GlobalVisionMultiplier = FMath::Min(EnvState.GlobalVisionMultiplier, 0.50f);
-	}
-	else if (WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Gale"))
-		|| WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Wind")))
-	{
-		if (EnvState.WindDirection.IsNearlyZero())
-		{
-			EnvState.WindDirection = FVector2f(1.0f, 0.0f);
-		}
-		EnvState.WindStrength = FMath::Max(EnvState.WindStrength, 0.85f);
-	}
-	else if (WSFWeatherInternal::TagContainsKeyword(NewWeatherTag, TEXT("Clear")))
-	{
-		EnvState.AmbientWetness = 0.0f;
-		EnvState.AmbientColdness = 0.0f;
-		EnvState.GlobalVisionMultiplier = BaseTimeVision;
 	}
 }
 
@@ -241,7 +238,7 @@ void FWSFWeatherSystem::BuildIlluminationGrid(
 
 	float* RESTRICT LightData = OutCellLightValues.GetData();
 
-	// Daytime / non-night battles enjoy full sky illumination [1.0] across the entire battlefield
+	// 非夜战时所有格均有满强度天光。
 	if (!EnvState.IsNightBattle())
 	{
 		for (int32 CellIdx = 0; CellIdx < NumCells; ++CellIdx)
@@ -251,7 +248,7 @@ void FWSFWeatherSystem::BuildIlluminationGrid(
 		return;
 	}
 
-	// Midnight night battle: base darkness is 0.0, lit by static braziers, burning surface elements, and mobile torches
+	// 夜战从全暗开始，逐格叠加固定光源、燃烧地表与移动火把的最大亮度。
 	FMemory::Memzero(LightData, sizeof(float) * static_cast<SIZE_T>(NumCells));
 
 	const float StaticLightRadiusCm = FMath::Max(0.0f, BrazierRadiusCells) * Field.CellSize;
@@ -293,7 +290,7 @@ void FWSFWeatherSystem::BuildIlluminationGrid(
 		}
 	}
 
-	// 2. O(Torches) splat for mobile torch-bearing units
+	// 每个存活持炬者贡献一片光照。超大格子内火把可能离格心超过半径，所在格始终可见。
 	if (DynamicTorchRadiusCm > KINDA_SMALL_NUMBER)
 	{
 		for (const FVector2f& TorchPos : DynamicTorchPositions)
@@ -304,6 +301,11 @@ void FWSFWeatherSystem::BuildIlluminationGrid(
 				DynamicTorchRadiusCm,
 				1.0f,
 				LightData);
+			const FIntPoint TorchCell = Field.WorldToCell(TorchPos);
+			if (Field.IsValidCell(TorchCell))
+			{
+				LightData[Field.GetCellIndex(TorchCell)] = 1.0f;
+			}
 		}
 	}
 }
@@ -359,3 +361,70 @@ bool FWSFWeatherSystem::IsWorldPosIlluminated(
 
 	return false;
 }
+
+bool FWSFWeatherSystem::IsSightBlockedBySmoke(
+	const FWSFBattleField25D& Field,
+	TConstArrayView<FWSFCellElementState> ElementCells,
+	FVector2f Start,
+	FVector2f End)
+{
+	FIntPoint Cell = Field.WorldToCell(Start);
+	const FIntPoint Target = Field.WorldToCell(End);
+	if (!Field.IsValidCell(Cell) || !Field.IsValidCell(Target) || ElementCells.Num() < Field.GetNumCells())
+	{
+		return false;
+	}
+
+	auto BlocksSight = [&](int32 X, int32 Y)
+	{
+		return WSFSmokeVisibility::BlocksSight(ElementCells[Field.GetCellIndex(X, Y)]);
+	};
+
+	// 用两轴距下一条格线的距离交叉相乘比较进入时刻，避免零方向除法。
+	// 只在尚未抵达目标的轴上前进，起终点和单格宽的烟带均参与判定。
+	const int32 StepX = Target.X > Cell.X ? 1 : -1;
+	const int32 StepY = Target.Y > Cell.Y ? 1 : -1;
+	const double DX = FMath::Abs(static_cast<double>(End.X) - Start.X);
+	const double DY = FMath::Abs(static_cast<double>(End.Y) - Start.Y);
+	for (;;)
+	{
+		if (BlocksSight(Cell.X, Cell.Y))
+		{
+			return true;
+		}
+		if (Cell == Target)
+		{
+			return false;
+		}
+		if (Cell.X == Target.X)
+		{
+			Cell.Y += StepY;
+			continue;
+		}
+		if (Cell.Y == Target.Y)
+		{
+			Cell.X += StepX;
+			continue;
+		}
+
+		const double EdgeX = Field.Origin2D.X + static_cast<double>(Cell.X + (StepX > 0)) * Field.CellSize;
+		const double EdgeY = Field.Origin2D.Y + static_cast<double>(Cell.Y + (StepY > 0)) * Field.CellSize;
+		const double CrossX = FMath::Abs(EdgeX - Start.X) * DY;
+		const double CrossY = FMath::Abs(EdgeY - Start.Y) * DX;
+		// 射线恰穿格角时，两侧同时有烟才算封住对角缝隙。
+		if (CrossX == CrossY && BlocksSight(Cell.X + StepX, Cell.Y) && BlocksSight(Cell.X, Cell.Y + StepY))
+		{
+			return true;
+		}
+		if (CrossX <= CrossY)
+		{
+			Cell.X += StepX;
+		}
+		if (CrossY <= CrossX)
+		{
+			Cell.Y += StepY;
+		}
+	}
+}
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT

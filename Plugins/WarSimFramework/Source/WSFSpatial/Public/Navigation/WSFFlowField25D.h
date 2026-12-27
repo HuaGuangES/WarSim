@@ -149,6 +149,8 @@ private:
 	TArray<int32> CellHeapPositions;
 	TArray<float> ScratchSingleCellCosts;
 	TArray<float> ScratchFootprintCosts;
+	// 当前建场期间，单格锚点周围是否可能触及形状。只保留容量，不跨次复用判定。
+	TArray<uint8> ScratchShapeNeighbors;
 
 private:
 	void HeapPushOrDecreaseKey(int32 CellIndex);

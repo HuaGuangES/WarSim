@@ -1,0 +1,143 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "AssetDefinitionRegistry.h"
+#include "Assets/WSFAssetDefinitions.h"
+#include "Battle/WSFBattleScenario.h"
+#include "Data/WSFTroopTypes.h"
+#include "Engine/World.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
+#include "Scenario/WSFFieldAuthoring.h"
+#include "Terrain/WSFTerrainProfile.h"
+#include "Validation/WSFAssetValidation.h"
+
+/**
+ * @file WSFFieldAuthoringTest.cpp
+ * @brief 从空白资产和独立世界验证制作工具。用例不引用范例地图、关卡名称或宿主表行。
+ */
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFEditorFieldBrushTest, "WarSim.M2.Editor.FieldBrush",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFEditorFieldBrushTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFFieldAuthoring;
+	auto* Registry = UAssetDefinitionRegistry::Get();
+	TestNotNull(TEXT("内容浏览器注册战术场地"), Cast<UAssetDefinition_WSFBattleField>(
+		Registry->GetAssetDefinitionForClass(UWSFBattleFieldAsset::StaticClass())));
+	TestNotNull(TEXT("内容浏览器注册战术剧本"), Cast<UAssetDefinition_WSFBattleScenario>(
+		Registry->GetAssetDefinitionForClass(UWSFBattleScenarioAsset::StaticClass())));
+
+	auto* Asset = CastChecked<UWSFBattleFieldAsset>(NewObject<UWSFBattleFieldFactory>()->FactoryCreateNew(
+		UWSFBattleFieldAsset::StaticClass(), GetTransientPackage(), NAME_None, RF_Transient, nullptr, GWarn));
+	TestTrue(TEXT("场地进入撤销历史"), Asset->HasAnyFlags(RF_Transactional));
+	FBrush Brush;
+	FString Error;
+	TestFalse(TEXT("缺少地表时禁止创建"), Brush.Apply(*Asset, EEdit::Initialize, Error));
+	Asset->Palette.Add(NewObject<UWSFTerrainProfile>());
+	Asset->Palette.Add(NewObject<UWSFTerrainProfile>());
+	Brush.Dimensions = FIntPoint(7, 5);
+	Brush.CellSize = 120;
+	Brush.NearHeight = -20;
+	if (!TestTrue(TEXT("创建平地"), Brush.Apply(*Asset, EEdit::Initialize, Error)))
+	{
+		return false;
+	}
+	const auto& Field = Asset->Field;
+	TestTrue(TEXT("奇数宽高的正中格心位于世界原点"), Field.CellToWorldCenter(3, 2).IsNearlyZero());
+	Brush.Select(FIntPoint(5, 3), false);
+	Brush.Select(FIntPoint(1, 1), true);
+	TestTrue(TEXT("反向扩选包含两端格心"), Brush.First == FIntPoint(1, 1) && Brush.Extent == FIntPoint(5, 3));
+	Brush.PaletteIndex = 1;
+	TestTrue(TEXT("矩形涂地表"), Brush.Apply(*Asset, EEdit::Terrain, Error));
+	TestEqual(TEXT("涂地表保留负高程"), Field.GetCell(3, 2).BaseHeight, -20.0f);
+	Brush.FarHeight = 180;
+	TestTrue(TEXT("沿 X 轴烘焙坡面"), Brush.Apply(*Asset, EEdit::SlopeX, Error));
+	TestEqual(TEXT("坡面中点"), Field.GetCell(3, 2).BaseHeight, 80.0f);
+	TestEqual(TEXT("坡面末格"), Field.GetCell(5, 3).BaseHeight, 180.0f);
+	TestEqual(TEXT("坡面保留地表"), Field.GetCell(5, 3).TerrainPaletteIndex, uint8(1));
+	TestEqual(TEXT("选区外高度不变"), Field.GetCell(6, 3).BaseHeight, -20.0f);
+	TestEqual(TEXT("选区外地表不变"), Field.GetCell(0, 2).TerrainPaletteIndex, uint8(0));
+	Brush.FarHeight = -60;
+	TestTrue(TEXT("沿 Y 轴烘焙降坡"), Brush.Apply(*Asset, EEdit::SlopeY, Error));
+	TestEqual(TEXT("降坡中点"), Field.GetCell(4, 2).BaseHeight, -40.0f);
+
+	Brush.Extent = FIntPoint(1, 1);
+	TestFalse(TEXT("一格不能覆盖两个不同高度"), Brush.Apply(*Asset, EEdit::SlopeX, Error));
+	Brush.Extent.X = MAX_int32;
+	TestFalse(TEXT("拒绝越界选区"), Brush.Apply(*Asset, EEdit::SlopeX, Error));
+	Brush.CellSize = 0.5f;
+	TestFalse(TEXT("拒绝会被运行时抬升的格长"), Brush.Apply(*Asset, EEdit::Initialize, Error));
+	Brush.CellSize = MAX_flt;
+	TestFalse(TEXT("拒绝世界范围溢出的格长"), Brush.Apply(*Asset, EEdit::Initialize, Error));
+	Brush.CellSize = 120;
+	Brush.Dimensions.X = MAX_int32;
+	TestFalse(TEXT("拒绝溢出尺寸"), Brush.Apply(*Asset, EEdit::Initialize, Error));
+	Brush.PaletteIndex = 2;
+	TestFalse(TEXT("拒绝未配置地表"), Brush.Apply(*Asset, EEdit::Terrain, Error));
+	TestEqual(TEXT("失败操作保留原场地"), Field.GetCell(4, 2).BaseHeight, -40.0f);
+	TestTrue(TEXT("制作后运行时校验通过"), Asset->ValidateField(Error));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFEditorScenarioCheckTest, "WarSim.M2.Editor.ScenarioCheck",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFEditorScenarioCheckTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFAssetValidation;
+	auto* Asset = NewObject<UWSFBattleFieldAsset>();
+	auto* Preset = CastChecked<UWSFBattleScenarioAsset>(NewObject<UWSFBattleScenarioFactory>()->FactoryCreateNew(
+		UWSFBattleScenarioAsset::StaticClass(), GetTransientPackage(), NAME_None, RF_Transient, nullptr, GWarn));
+	TestTrue(TEXT("剧本可撤销且两类资产均进入原生校验"), Preset->HasAnyFlags(RF_Transactional)
+		&& Supports(Preset) && Supports(Asset));
+	UObject* Sources[] = { Asset, Preset };
+	TestEqual(TEXT("空场地和空剧本各自定位错误"), Check(MakeArrayView(Sources)).NumErrors, 2);
+
+	Asset->Palette.Add(NewObject<UWSFTerrainProfile>());
+	Asset->Field.Initialize(16, 12, 100, FVector2f(-800, -600));
+	Preset->FieldAsset = Asset;
+	Preset->TroopTable = NewObject<UDataTable>();
+	Preset->TroopTable->RowStruct = FWSFTroopTableRow::StaticStruct();
+	Preset->TroopTable->AddRow(TEXT("TestUnit"), FWSFTroopTableRow());
+	Preset->TroopChoices.Add(TEXT("TestUnit"));
+	Preset->bAllowFallbackVisuals = true;
+	TestEqual(TEXT("剧本引用有效的公开场地"), Check(MakeArrayView(Sources)).NumErrors, 0);
+	Asset->Field.Cells[15].TerrainPaletteIndex = 1;
+	const auto Invalid = Check(MakeArrayView(Sources));
+	TestTrue(TEXT("错误标明越界格坐标且未修改原资产"), Invalid.NumErrors == 2
+		&& Invalid.Issues[0].Message.Contains(TEXT("(15, 0)")) && Asset->Field.Cells[15].TerrainPaletteIndex == 1);
+	Asset->Field.Cells[15].TerrainPaletteIndex = 0;
+
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("独立测试世界"), World))
+	{
+		return false;
+	}
+	ON_SCOPE_EXIT
+	{
+		World->DestroyWorld(false);
+	};
+	const auto MissingEntry = CheckScenario(*World);
+	TestTrue(TEXT("缺少场景入口时定位到当前世界"), MissingEntry.NumErrors == 1 && MissingEntry.Issues[0].bInWorld);
+	auto* Entry = World->SpawnActor<AWSFBattleScenario>();
+	auto* Start = World->SpawnActor<AWSFSquadSpawner>();
+	if (!Entry || !Start)
+	{
+		return false;
+	}
+	Entry->Preset = Preset;
+	Start->TroopRow = TEXT("TestUnit");
+	TestEqual(TEXT("可独立预检军团和场地"), CheckScenario(*World).NumErrors, 0);
+	TestFalse(TEXT("预检不启动真实战局"), Entry->IsReady());
+	Start->InitialTarget = TEXT("Missing");
+	TestEqual(TEXT("找不到目标时与运行时一样拒绝"), CheckScenario(*World).NumErrors, 1);
+	Start->InitialTarget = NAME_None;
+	World->SpawnActor<AWSFBattleScenario>();
+	TestEqual(TEXT("重复场景入口不可运行"), CheckScenario(*World).NumErrors, 1);
+	return true;
+}
+
+#endif

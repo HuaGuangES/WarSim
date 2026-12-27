@@ -22,6 +22,15 @@ USTRUCT(BlueprintType)
 struct WSFSPATIAL_API FWSFObstacleId
 {
 	GENERATED_BODY()
+
+	/** 对象池槽位或静态编号，INDEX_NONE 表示无效。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|ID")
+	int32 Value = INDEX_NONE;
+
+	/** 静态编号使用第 0 代，动态槽位从第 1 代起，每次回收后递增。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|ID")
+	int32 Generation = 0;
+
 	WSF_IMPLEMENT_ID_HANDLE_BODY(FWSFObstacleId)
 };
 
@@ -290,7 +299,14 @@ public:
 	}
 
 	FORCEINLINE uint64 GetGeometryRevision() const { return GeometryRevision; }
+	/** 净空缓存按几何内容区分同版本的不同场景。地形高程或调色板变化后须调用 RebuildFromField。 */
+	FORCEINLINE uint64 GetClearanceGeometryHash() const { return ClearanceGeometryHash; }
 	FORCEINLINE int32 GetNumObstacles() const { return Obstacles.NumAlive(); }
+	/** 当前是否可能有指定通道的形状。索引未建立时保守返回，避免遗漏场外障碍。 */
+	FORCEINLINE bool HasActiveShapeLayers(uint8 Mask) const
+	{
+		return !AliveObstacleHandles.IsEmpty() && (ActiveShapeLayers & Mask) != 0;
+	}
 	FORCEINLINE TConstArrayView<FWSFBarrierSegment25D> GetBarriers() const { return Barriers; }
 
 	// -------------------------------------------------------------------------
@@ -413,24 +429,31 @@ private:
 	float CachedMinSlopeBarrierHeightStep = 25.0f;
 	FVector2f Origin2D = FVector2f::ZeroVector;
 	uint64 GeometryRevision = 0;
+	/** 全量重建时记录地形指纹。仅增删障碍时复用该值，无需再次扫描高度场。 */
+	uint64 ClearanceTerrainHash = 0;
+	uint64 ClearanceGeometryHash = 0;
 
 	TWSFGenerationalArena<FWSFObstacleShape25D, FWSFObstacleId> Obstacles;
 	TArray<FWSFObstacleId> AliveObstacleHandles;
 	TArray<FWSFBarrierSegment25D> Barriers;
 	TArray<int32> BarrierCellOffsets;
 	TArray<int32> BarrierCellIndices;
+	// 流场批量读取已同步的桶范围，避免为每条邻边重复判断几何版本。具体碰撞仍走本类。
+	friend class FWSFFlowField25D;
 	TArray<int32> ShapeCellOffsets;
 	TArray<FWSFObstacleId> ShapeCellHandles;
 	TArray<int32> InteractionPrefixSum;
+	uint8 ActiveShapeLayers = 0;
 
 private:
 	void RefreshAliveHandleCache();
+	void RefreshShapeIndex(const FWSFBattleField25D& Field);
 	void BuildBarriersFromField(
 		const FWSFBattleField25D& Field,
 		float MinSlopeBarrierHeightStep,
 		TConstArrayView<uint8> ImpassablePaletteFlags);
 	void RebuildShapeSpatialIndexAndPrefixSum();
-	bool HasUnobstructedInteractionRect(FVector2f PosA, FVector2f PosB) const;
+	bool HasUnobstructedInteractionRect(FVector2f PosA, FVector2f PosB, FIntRect* OutBounds = nullptr) const;
 
 	bool FindClosestBlockingNormalAtPosition(
 		const FWSFBattleField25D& Field,

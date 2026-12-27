@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 2,
-	"VersionName": "0.2.0",
+	"Version": 3,
+	"VersionName": "0.3.0",
 	"FriendlyName": "WarSim Framework",
 	"Description": "Genre-agnostic single-player SLG & large-scale 2.5D auto-battle foundation framework.",
 	"Category": "Gameplay",
@@ -56,6 +56,11 @@
 			"LoadingPhase": "Default"
 		},
 		{
+			"Name": "WSFScenario",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		},
+		{
 			"Name": "WSFSandbox",
 			"Type": "Runtime",
 			"LoadingPhase": "Default"
@@ -67,6 +72,16 @@
 		}
 	],
 	"Plugins": [
+		{
+			"Name": "DataValidation",
+			"Enabled": true,
+			"TargetAllowList": [ "Editor" ]
+		},
+		{
+			"Name": "EngineAssetDefinitions",
+			"Enabled": true,
+			"TargetAllowList": [ "Editor" ]
+		},
 		{
 			"Name": "EnhancedInput",
 			"Enabled": true

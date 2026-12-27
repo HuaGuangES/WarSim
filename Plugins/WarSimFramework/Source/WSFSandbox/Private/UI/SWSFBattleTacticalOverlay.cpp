@@ -3,6 +3,11 @@
 #include "UI/SWSFBattleTacticalOverlay.h"
 
 #include "BattleField/WSFBattleField25D.h"
+#include "Battle/WSFBattleScenario.h"
+#include "Engine/DataTable.h"
+#include "EngineUtils.h"
+#include "Rendering/WSFBattleCrowdRendererActor.h"
+#include "UI/WSFExperimentReservePoint.h"
 #include "Camera/WSFBattlePlayerController.h"
 #include "Data/WSFTroopTypes.h"
 #include "Elements/WSFElementReactionMatrix.h"
@@ -11,8 +16,8 @@
 #include "Styling/CoreStyle.h"
 #include "Tags/WSFBattleTags.h"
 #include "Tags/WSFEnvironmentTags.h"
-#include "Tags/WSFUnitTags.h"
 #include "UI/WSFBattleSandboxHUD.h"
+#include "UI/WSFBattleSandboxMode.h"
 #include "WSFBattleWorldSubsystem.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBorder.h"
@@ -46,13 +51,18 @@ void SWSFBattleTacticalOverlay::Construct(const FArguments& InArgs)
 {
 	OwningHUD = InArgs._OwningHUD;
 	SetCanTick(true);
+	if (auto* Sub = GetBattleSubsystem())
+	{
+		// 弱绑定不延长控件寿命。固定步通知覆盖暂停单步和加速时同一渲染帧内的多次变化。
+		Sub->OnBattleStep.AddSP(this, &SWSFBattleTacticalOverlay::ObserveBattleStep);
+	}
 
 	ChildSlot
 	[
 		SNew(SOverlay)
 		.Visibility(EVisibility::SelfHitTestInvisible)
 
-		// 1. Top Status Strip
+		// 顶部状态栏。
 		+ SOverlay::Slot()
 		.HAlign(HAlign_Fill)
 		.VAlign(VAlign_Top)
@@ -61,7 +71,7 @@ void SWSFBattleTacticalOverlay::Construct(const FArguments& InArgs)
 			BuildTopStatusStrip()
 		]
 
-		// 2. Right Collapsible Playtest Sandbox Drawer
+		// 右侧调试抽屉，可单独折叠。
 		+ SOverlay::Slot()
 		.HAlign(HAlign_Right)
 		.VAlign(VAlign_Center)
@@ -70,7 +80,7 @@ void SWSFBattleTacticalOverlay::Construct(const FArguments& InArgs)
 			BuildRightSandboxDrawer()
 		]
 
-		// 3. Center Settlement Modal Card (shown only in Settlement phase)
+		// 结算时显示战报与重开按钮。
 		+ SOverlay::Slot()
 		.HAlign(HAlign_Center)
 		.VAlign(VAlign_Center)
@@ -78,7 +88,7 @@ void SWSFBattleTacticalOverlay::Construct(const FArguments& InArgs)
 			BuildSettlementPanel()
 		]
 
-		// 4. Bottom Commander Deck (PreBattleDeployment vs CombatActive)
+		// 底部操作区按阶段切换。
 		+ SOverlay::Slot()
 		.HAlign(HAlign_Center)
 		.VAlign(VAlign_Bottom)
@@ -93,6 +103,7 @@ void SWSFBattleTacticalOverlay::Tick(const FGeometry& AllottedGeometry, const do
 {
 	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
 	RefreshDynamicSkillButtonsIfNeeded();
+	RefreshReinforcementsIfNeeded();
 }
 
 TSharedRef<SWidget> SWSFBattleTacticalOverlay::MakeStyledActionButton(
@@ -100,7 +111,8 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::MakeStyledActionButton(
 	FOnClicked OnClickedDelegate,
 	const TAttribute<FSlateColor>& BackgroundTintAttr,
 	const FVector2D& MinSize,
-	int32 FontSize)
+	int32 FontSize,
+	bool bRequiresEdit)
 {
 	const FSlateBrush* WhiteBrush = FCoreStyle::Get().GetBrush("WhiteBrush");
 
@@ -109,6 +121,9 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::MakeStyledActionButton(
 		.MinDesiredHeight(MinSize.Y)
 		[
 			SNew(SButton)
+			.IsEnabled(bRequiresEdit
+				? TAttribute<bool>::CreateSP(this, &SWSFBattleTacticalOverlay::CanEditBattle)
+				: TAttribute<bool>(true))
 			.ButtonStyle(&FCoreStyle::Get().GetWidgetStyle<FButtonStyle>("Button"))
 			.ButtonColorAndOpacity(BackgroundTintAttr)
 			.ContentPadding(FMargin(8.0f, 4.0f))
@@ -145,7 +160,7 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildTopStatusStrip()
 		[
 			SNew(SHorizontalBox)
 
-			// Phase & 90s Countdown
+			// 显示当前阶段及本阶段剩余时间。
 			+ SHorizontalBox::Slot()
 			.AutoWidth()
 			.VAlign(VAlign_Center)
@@ -173,7 +188,7 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildTopStatusStrip()
 				]
 			]
 
-			// Left vs Right Total Troops Tug-of-War Bar
+			// 两侧人数与兵力条使用相同统计方式。
 			+ SHorizontalBox::Slot()
 			.FillWidth(1.0f)
 			.VAlign(VAlign_Center)
@@ -222,7 +237,7 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildTopStatusStrip()
 				]
 			]
 
-			// Time-of-Day + Weather/Wind Readout
+			// 当前时刻、天气与风场。
 			+ SHorizontalBox::Slot()
 			.AutoWidth()
 			.VAlign(VAlign_Center)
@@ -234,7 +249,7 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildTopStatusStrip()
 				.ColorAndOpacity(WSFSandboxUIColors::TextParchment)
 			]
 
-			// Speed Controls: 暂停 | 子弹时间 | 1x | 2x | 4x (正交暂停 + 无级浮点倍速)
+			// 暂停、战术慢放与玩家倍率分别保存，退出瞄准后恢复原有速度。
 			+ SHorizontalBox::Slot()
 			.AutoWidth()
 			.VAlign(VAlign_Center)
@@ -329,7 +344,7 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildPreBattleDeck()
 			[
 				SNew(SHorizontalBox)
 
-				// Formation Preset Buttons
+				// 选中军团的阵型预设。
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.0f, 0.0f, 4.0f, 0.0f)
 				[
 					MakeStyledActionButton(
@@ -355,13 +370,13 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildPreBattleDeck()
 						FVector2D(92.0f, 36.0f), 11)
 				]
 
-				// Pre-Battle Advisor Stratagems (军师技)
+				// 战前可用的军师技。
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(4.0f, 0.0f, 16.0f, 0.0f)
 				[
 					SAssignNew(PreBattleSkillsContainer, SHorizontalBox)
 				]
 
-				// Large 【擂鼓开战】 Start Battle Button
+				// 擂鼓开战。
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 				[
 					MakeStyledActionButton(
@@ -395,7 +410,7 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildCombatDeck()
 		[
 			SNew(SVerticalBox)
 
-			// Row 1: Drum Cooldown + 6 Macro Drum Commands
+			// 战鼓冷却与六种宏观军令。
 			+ SVerticalBox::Slot()
 			.AutoHeight()
 			.Padding(0.0f, 0.0f, 0.0f, 8.0f)
@@ -416,7 +431,7 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildCombatDeck()
 				+ SHorizontalBox::Slot().AutoWidth().Padding(2.0f, 0.0f) [ MakeDrumBtn(TEXT("鸣金收兵"), EWSFMacroCommandType::SoundRetreat) ]
 			]
 
-			// Row 2: Player Hero Active Skills (武将决胜技 -> enters 0.1x Tactical Bullet-Time aiming)
+			// 武将技的实际瞄准倍率取自战斗规则，暂停时仍可确认落点。
 			+ SVerticalBox::Slot()
 			.AutoHeight()
 			[
@@ -424,7 +439,7 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildCombatDeck()
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.0f, 0.0f, 10.0f, 0.0f)
 				[
 					SNew(STextBlock)
-					.Text(FText::FromString(TEXT("武将决胜技 (点击进入0.1x子弹时间瞄准):")))
+					.Text(FText::FromString(TEXT("武将技　点击瞄准 · 左键施放 · 右键取消")))
 					.Font(FCoreStyle::GetDefaultFontStyle("Regular", 10))
 					.ColorAndOpacity(WSFSandboxUIColors::TextMuted)
 				]
@@ -440,6 +455,14 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildSettlementPanel()
 {
 	const FSlateBrush* WhiteBrush = FCoreStyle::Get().GetBrush("WhiteBrush");
 
+	auto MakeColumn = [this](bool bLeft)
+	{
+		return SNew(STextBlock)
+			.Text_Lambda([this, bLeft]() { return bLeft ? LeftReport : RightReport; })
+			.Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+			.ColorAndOpacity(WSFSandboxUIColors::TextParchment)
+			.AutoWrapText(true);
+	};
 	return SNew(SBorder)
 		.Visibility(this, &SWSFBattleTacticalOverlay::GetSettlementVisibility)
 		.BorderImage(WhiteBrush)
@@ -475,11 +498,37 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildSettlementPanel()
 			.AutoHeight()
 			.HAlign(HAlign_Center)
 			[
+				SNew(STextBlock)
+				.Text_Lambda([this]() { return EventReport; })
+				.Font(FCoreStyle::GetDefaultFontStyle("Bold", 11))
+				.ColorAndOpacity(WSFSandboxUIColors::TextGold)
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0, 12)
+			[
+				SNew(SBox)
+				.WidthOverride(670.f)
+				.MaxDesiredHeight(215.f)
+				[
+					SAssignNew(ReportScroll, SScrollBox)
+					+ SScrollBox::Slot()
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot().Padding(6, 0)[ MakeColumn(true) ]
+						+ SHorizontalBox::Slot().Padding(6, 0)[ MakeColumn(false) ]
+					]
+				]
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.HAlign(HAlign_Center)
+			[
 				MakeStyledActionButton(
 					FText::FromString(TEXT("【再来一局】")),
 					FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickRestartScenario),
 					FSlateColor(WSFSandboxUIColors::BtnWarDrumCrimson),
-					FVector2D(168.0f, 42.0f), 13)
+					FVector2D(168.0f, 42.0f), 13, /*bRequiresEdit=*/false)
 			]
 		];
 }
@@ -503,7 +552,7 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildRightSandboxDrawer()
 			FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickToggleDebugLayer, LayerFlag),
 			TAttribute<FSlateColor>::Create(TAttribute<FSlateColor>::FGetter::CreateSP(this, &SWSFBattleTacticalOverlay::GetDebugLayerButtonTint, LayerFlag)),
 			FVector2D(258.0f, 25.0f),
-			10);
+			10, /*bRequiresEdit=*/false);
 	};
 
 	auto MakeStepperRow = [this](
@@ -537,6 +586,27 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildRightSandboxDrawer()
 			];
 	};
 
+	// 实战沙盒按剧本提供编组操作。普通宿主复用战术界面时不增加空面板。
+	const TWeakObjectPtr<AWSFBattleSandboxMode> Mode = OwningHUD.IsValid()
+		? OwningHUD->GetWorld()->GetAuthGameMode<AWSFBattleSandboxMode>() : nullptr;
+	using Action = EWSFRosterAction;
+	auto Row = [this, Mode](std::initializer_list<TPair<const TCHAR*, Action>> Items)
+	{
+		auto Buttons = SNew(SHorizontalBox);
+		for (const auto& Item : Items)
+		{
+			Buttons->AddSlot().FillWidth(1).Padding(1.f)
+			[
+				MakeStyledActionButton(FText::FromString(Item.Key), FOnClicked::CreateLambda([Mode, Command = Item.Value]()
+				{
+					if (Mode.IsValid()) { Mode->Compare(Command); }
+					return FReply::Handled();
+				}), FSlateColor(WSFSandboxUIColors::BtnIdleSlate), FVector2D(40, 24), 10, false)
+			];
+		}
+		return Buttons;
+	};
+
 	return SNew(SBox)
 		.WidthOverride(288.0f)
 		.MaxDesiredHeight(620.0f)
@@ -544,7 +614,7 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildRightSandboxDrawer()
 			SNew(SVerticalBox)
 			.Visibility(EVisibility::Visible)
 
-			// Drawer Toggle Header
+			// 抽屉标题始终可见。
 			+ SVerticalBox::Slot()
 			.AutoHeight()
 			[
@@ -552,10 +622,10 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildRightSandboxDrawer()
 					TAttribute<FText>::Create(TAttribute<FText>::FGetter::CreateSP(this, &SWSFBattleTacticalOverlay::GetSandboxDrawerToggleLabel)),
 					FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickToggleSandboxDrawer),
 					FSlateColor(WSFSandboxUIColors::PanelHeaderGold),
-					FVector2D(288.0f, 32.0f), 11)
+					FVector2D(288.0f, 32.0f), 11, /*bRequiresEdit=*/false)
 			]
 
-			// Collapsible Sandbox Body
+			// 展开后显示调试操作。
 			+ SVerticalBox::Slot()
 			.FillHeight(1.0f)
 			[
@@ -565,9 +635,30 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildRightSandboxDrawer()
 				.BorderBackgroundColor(WSFSandboxUIColors::PanelBgDark)
 				.Padding(FMargin(10.0f, 8.0f))
 				[
-					SNew(SScrollBox)
+					SNew(SScrollBox).Tag(TEXT("WSF.DrawerScroll"))
 
-					// 0. Live Tactical Visual Telemetry Layers (F1~F5)
+					+ SScrollBox::Slot().Padding(0, 0, 0, 5)
+					[
+						SNew(SVerticalBox)
+						.Visibility_Lambda([Mode]() { return Mode.IsValid() && Mode->HasRoster() ? EVisibility::Visible : EVisibility::Collapsed; })
+						+ SVerticalBox::Slot().AutoHeight()[MakeSectionHeader(TEXT("编组对照 · 改编会重新布阵"))]
+						+ SVerticalBox::Slot().AutoHeight().Padding(2, 4)
+						[
+							SNew(STextBlock).AutoWrapText(true).Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+							.Text_Lambda([Mode]() { return Mode.IsValid() ? Mode->Describe() : FText::GetEmpty(); })
+						]
+						+ SVerticalBox::Slot().AutoHeight()[Row({{TEXT("切将"), Action::Hero}, {TEXT("换模板"), Action::Template}, {TEXT("增将"), Action::Add}, {TEXT("减将"), Action::Remove}})]
+						+ SVerticalBox::Slot().AutoHeight()[Row({{TEXT("选槽"), Action::Slot}, {TEXT("换技能"), Action::Equip}, {TEXT("选敌队"), Action::Target}})]
+						+ SVerticalBox::Slot().AutoHeight()[Row({{TEXT("换敌兵种"), Action::Troop}, {TEXT("敌 −1"), Action::Fewer}, {TEXT("敌 +1"), Action::More}})]
+						+ SVerticalBox::Slot().AutoHeight()[Row({{TEXT("重开"), Action::Retry}, {TEXT("还原"), Action::Restore}, {TEXT("单步"), Action::Step}, {TEXT("记录"), Action::Record}})]
+						+ SVerticalBox::Slot().AutoHeight().Padding(2, 4)
+						[
+							SNew(STextBlock).AutoWrapText(true).Font(FCoreStyle::GetDefaultFontStyle("Regular", 10))
+							.Text_Lambda([Mode]() { return Mode.IsValid() ? Mode->DescribeHistory() : FText::GetEmpty(); })
+						]
+					]
+
+					// 五个透视层与键盘快捷键共用开关。
 					+ SScrollBox::Slot().Padding(0.0f, 2.0f, 0.0f, 4.0f) [ MakeSectionHeader(TEXT("【透视调试层 (F1~F5)】")) ]
 					+ SScrollBox::Slot().Padding(0.0f, 1.5f) [ MakeDebugToggleRow(TEXT("[F1] 碰撞与驻定质量"), EWSFBattleDebugLayerFlags::F1_CollisionAndMass) ]
 					+ SScrollBox::Slot().Padding(0.0f, 1.5f) [ MakeDebugToggleRow(TEXT("[F2] 阵型槽位牵引"), EWSFBattleDebugLayerFlags::F2_FormationAndSlots) ]
@@ -610,7 +701,7 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildRightSandboxDrawer()
 						]
 					]
 
-					// 2. Weather & Wind
+					// 天气与风场预设。
 					+ SScrollBox::Slot().Padding(0.0f, 2.0f, 0.0f, 4.0f) [ MakeSectionHeader(TEXT("天象与风向反应")) ]
 					+ SScrollBox::Slot().Padding(0.0f, 0.0f, 0.0f, 3.0f)
 					[
@@ -649,7 +740,7 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildRightSandboxDrawer()
 						]
 					]
 
-					// 3. Instant Battlefield Actions
+					// 立即作用于当前战场的调试操作。
 					+ SScrollBox::Slot().Padding(0.0f, 2.0f, 0.0f, 4.0f) [ MakeSectionHeader(TEXT("即时战场改造与援军")) ]
 					+ SScrollBox::Slot().Padding(0.0f, 0.0f, 0.0f, 3.0f)
 					[
@@ -671,24 +762,10 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildRightSandboxDrawer()
 					]
 					+ SScrollBox::Slot().Padding(0.0f, 0.0f, 0.0f, 8.0f)
 					[
-						SNew(SHorizontalBox)
-						+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.5f)
-						[
-							MakeStyledActionButton(
-								FText::FromString(TEXT("+援军长枪")),
-								FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickSandboxSpawnReinforcement, false),
-								FSlateColor(WSFSandboxUIColors::BtnIdleSlate), FVector2D(120.0f, 28.0f), 10)
-						]
-						+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.5f)
-						[
-							MakeStyledActionButton(
-								FText::FromString(TEXT("+援军重骑")),
-								FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickSandboxSpawnReinforcement, true),
-								FSlateColor(WSFSandboxUIColors::BtnIdleSlate), FVector2D(120.0f, 28.0f), 10)
-						]
+						SAssignNew(Reinforcements, SVerticalBox)
 					]
 
-					// 4. Live RuleConfig Steppers
+					// 独立调整本局规则。
 					+ SScrollBox::Slot().Padding(0.0f, 2.0f, 0.0f, 4.0f) [ MakeSectionHeader(TEXT("UWSFBattleRuleConfig 实时热调")) ]
 					+ SScrollBox::Slot().Padding(0.0f, 2.0f)
 					[
@@ -701,10 +778,18 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildRightSandboxDrawer()
 					+ SScrollBox::Slot().Padding(0.0f, 2.0f)
 					[
 						MakeStepperRow(
-							TEXT("高地加成"),
-							TAttribute<FText>::Create(TAttribute<FText>::FGetter::CreateSP(this, &SWSFBattleTacticalOverlay::GetHighGroundRuleValueText)),
-							FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickAdjustHighGroundBonus, -0.05f),
-							FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickAdjustHighGroundBonus, 0.05f))
+							TEXT("高地伤害"),
+							TAttribute<FText>::Create(TAttribute<FText>::FGetter::CreateSP(this, &SWSFBattleTacticalOverlay::GetHighGroundRuleValueText, false)),
+							FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickAdjustHighGroundBonus, -0.05f, false),
+							FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickAdjustHighGroundBonus, 0.05f, false))
+					]
+					+ SScrollBox::Slot().Padding(0.0f, 2.0f)
+					[
+						MakeStepperRow(
+							TEXT("高地射程"),
+							TAttribute<FText>::Create(TAttribute<FText>::FGetter::CreateSP(this, &SWSFBattleTacticalOverlay::GetHighGroundRuleValueText, true)),
+							FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickAdjustHighGroundBonus, -0.05f, true),
+							FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickAdjustHighGroundBonus, 0.05f, true))
 					]
 					+ SScrollBox::Slot().Padding(0.0f, 2.0f)
 					[
@@ -719,6 +804,37 @@ TSharedRef<SWidget> SWSFBattleTacticalOverlay::BuildRightSandboxDrawer()
 		];
 }
 
+FText SWSFBattleTacticalOverlay::GetSkillLabel(FWSFHeroId HeroId, int32 SlotIndex, bool bPreBattle) const
+{
+	const UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
+	if (!Sub || !Sub->IsBattleActive())
+	{
+		return FText::GetEmpty();
+	}
+
+	for (const FWSFHeroBattleRuntime& Hero : Sub->GetSimulation().GetHeroes())
+	{
+		if (Hero.HeroId != HeroId || !Hero.Skills.IsValidIndex(SlotIndex) || !Hero.Skills[SlotIndex])
+		{
+			continue;
+		}
+		const FText HeroName = Hero.DisplayName.IsEmpty() ? FText::FromName(Hero.HeroRowName) : Hero.DisplayName;
+		const FText& Name = Hero.Skills[SlotIndex]->DisplayName;
+		const FText SkillName = Name.IsEmpty() ? FText::FromString(bPreBattle ? TEXT("军师奇策") : TEXT("武将战法")) : Name;
+		if (bPreBattle)
+		{
+			return FText::Format(FText::FromString(TEXT("军师技·{0} ({1})")), SkillName, HeroName);
+		}
+		if (Hero.SkillCooldownRemaining.IsValidIndex(SlotIndex) && Hero.SkillCooldownRemaining[SlotIndex] > 0.05f)
+		{
+			return FText::FromString(FString::Printf(TEXT("%s·%s (%.1fs)"),
+				*HeroName.ToString(), *SkillName.ToString(), Hero.SkillCooldownRemaining[SlotIndex]));
+		}
+		return FText::Format(FText::FromString(TEXT("{0}·【{1}】")), HeroName, SkillName);
+	}
+	return FText::GetEmpty();
+}
+
 void SWSFBattleTacticalOverlay::RefreshDynamicSkillButtonsIfNeeded()
 {
 	UWSFBattleWorldSubsystem* BattleSubsystem = GetBattleSubsystem();
@@ -731,17 +847,24 @@ void SWSFBattleTacticalOverlay::RefreshDynamicSkillButtonsIfNeeded()
 	const EWSFBattlePhase Phase = Sim.GetPhase();
 	const FWSFFactionId LeftFaction = Sim.GetLeftFactionId();
 
-	uint64 Signature = static_cast<uint64>(Phase) * 1099511628211ULL;
+	const auto* Mode = BattleSubsystem->GetWorld()->GetAuthGameMode<AWSFBattleSandboxMode>();
+	const FWSFHeroId Selected = Mode ? Mode->SelectedHero() : FWSFHeroId();
+	uint64 Signature = static_cast<uint64>(Phase) * 1099511628211ULL + BattleSubsystem->GetSessionRevision();
 	for (const FWSFHeroBattleRuntime& Hero : Sim.GetHeroes())
 	{
-		if (Hero.FactionId == LeftFaction)
+		if (Hero.FactionId == LeftFaction && (!Selected.IsValid() || Hero.HeroId == Selected))
 		{
-			Signature ^= static_cast<uint64>(Hero.HeroId.Value + 131) * 1469598103934665603ULL;
+			Signature ^= static_cast<uint64>(GetTypeHash(Hero.HeroId)) * 1469598103934665603ULL;
 			Signature ^= static_cast<uint64>(GetTypeHash(Hero.HeroRowName)) * 1099511628211ULL;
 			Signature ^= static_cast<uint64>(Hero.Skills.Num() + 17) * 16777619ULL;
 			for (const TObjectPtr<UWSFSkillDataAsset>& SkillPtr : Hero.Skills)
 			{
-				Signature ^= static_cast<uint64>(PointerHash(SkillPtr.Get())) * 2654435761ULL;
+				// 槽位换序或规则热改时同步刷新按钮，重复技能不能互相抵消。
+				Signature = (Signature ^ PointerHash(SkillPtr.Get())) * 1099511628211ULL;
+				if (SkillPtr)
+				{
+					Signature = (Signature ^ static_cast<uint64>(Sim.IsSkillAllowedInPhase(*SkillPtr, Phase))) * 1099511628211ULL;
+				}
 			}
 		}
 	}
@@ -754,14 +877,12 @@ void SWSFBattleTacticalOverlay::RefreshDynamicSkillButtonsIfNeeded()
 	CachedSkillListSignature = Signature;
 	CachedSkillPhase = Phase;
 
-	const UWSFBattleRuleConfig* RuleConfig = Sim.GetRuleConfig();
-
 	if (PreBattleSkillsContainer.IsValid())
 	{
 		PreBattleSkillsContainer->ClearChildren();
 		for (const FWSFHeroBattleRuntime& Hero : Sim.GetHeroes())
 		{
-			if (Hero.FactionId != LeftFaction)
+			if (Hero.FactionId != LeftFaction || (Selected.IsValid() && Hero.HeroId != Selected))
 			{
 				continue;
 			}
@@ -774,44 +895,20 @@ void SWSFBattleTacticalOverlay::RefreshDynamicSkillButtonsIfNeeded()
 					continue;
 				}
 
-				bool bAllowedPreBattle = false;
-				if (RuleConfig && !RuleConfig->PreBattleAllowedSkillCategories.IsEmpty() && Skill->SkillCategoryTag.IsValid())
-				{
-					bAllowedPreBattle = RuleConfig->IsSkillCategoryAllowedInPhase(EWSFBattlePhase::PreBattleDeployment, Skill->SkillCategoryTag);
-				}
-				else if (Skill->SkillCategoryTag.MatchesTag(WSFTags::Skill::Category::AdvisorStratagem)
-					|| (!Skill->AllowedPhaseTags.IsEmpty() && Skill->IsAllowedInPhase(WSFTags::Phase::PreBattle)))
-				{
-					bAllowedPreBattle = true;
-				}
-				else
-				{
-					const FString CatStr = Skill->SkillCategoryTag.ToString();
-					bAllowedPreBattle = CatStr.Contains(TEXT("Advisor"), ESearchCase::IgnoreCase)
-						|| CatStr.Contains(TEXT("Stratagem"), ESearchCase::IgnoreCase)
-						|| CatStr.Contains(TEXT("PreBattle"), ESearchCase::IgnoreCase)
-						|| Skill->AllowedPhaseTags.ToString().Contains(TEXT("PreBattle"), ESearchCase::IgnoreCase);
-				}
-
-				if (!bAllowedPreBattle)
+				if (!Sim.IsSkillAllowedInPhase(*Skill, EWSFBattlePhase::PreBattleDeployment))
 				{
 					continue;
 				}
 
 				const FWSFHeroId CapturedHeroId = Hero.HeroId;
 				const int32 CapturedSlot = SlotIdx;
-				const FText HeroDisplay = Hero.DisplayName.IsEmpty() ? FText::FromName(Hero.HeroRowName) : Hero.DisplayName;
-				const FText SkillDisplay = Skill->DisplayName.IsEmpty() ? FText::FromString(TEXT("军师奇策")) : Skill->DisplayName;
-
 				PreBattleSkillsContainer->AddSlot()
 				.AutoWidth()
 				.Padding(3.0f, 0.0f)
 				[
 					MakeStyledActionButton(
-						TAttribute<FText>::Create(TAttribute<FText>::FGetter::CreateLambda([HeroDisplay, SkillDisplay]()
-						{
-							return FText::Format(FText::FromString(TEXT("军师技·{0} ({1})")), SkillDisplay, HeroDisplay);
-						})),
+						TAttribute<FText>::CreateSP(this, &SWSFBattleTacticalOverlay::GetSkillLabel,
+							CapturedHeroId, CapturedSlot, true),
 						FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickHeroSkill, CapturedHeroId, CapturedSlot),
 						TAttribute<FSlateColor>::Create(TAttribute<FSlateColor>::FGetter::CreateLambda([this, CapturedHeroId, CapturedSlot]() -> FSlateColor
 						{
@@ -838,7 +935,7 @@ void SWSFBattleTacticalOverlay::RefreshDynamicSkillButtonsIfNeeded()
 		CombatSkillsContainer->ClearChildren();
 		for (const FWSFHeroBattleRuntime& Hero : Sim.GetHeroes())
 		{
-			if (Hero.FactionId != LeftFaction)
+			if (Hero.FactionId != LeftFaction || (Selected.IsValid() && Hero.HeroId != Selected))
 			{
 				continue;
 			}
@@ -851,45 +948,20 @@ void SWSFBattleTacticalOverlay::RefreshDynamicSkillButtonsIfNeeded()
 					continue;
 				}
 
-				if (RuleConfig && !RuleConfig->CombatAllowedSkillCategories.IsEmpty() && Skill->SkillCategoryTag.IsValid())
+				if (!Sim.IsSkillAllowedInPhase(*Skill, EWSFBattlePhase::CombatActive))
 				{
-					if (!RuleConfig->IsSkillCategoryAllowedInPhase(EWSFBattlePhase::CombatActive, Skill->SkillCategoryTag))
-					{
-						continue;
-					}
+					continue;
 				}
 
 				const FWSFHeroId CapturedHeroId = Hero.HeroId;
 				const int32 CapturedSlot = SlotIdx;
-				const FText HeroDisplay = Hero.DisplayName.IsEmpty() ? FText::FromName(Hero.HeroRowName) : Hero.DisplayName;
-				const FText SkillDisplay = Skill->DisplayName.IsEmpty() ? FText::FromString(TEXT("武将战法")) : Skill->DisplayName;
-
 				CombatSkillsContainer->AddSlot()
 				.AutoWidth()
 				.Padding(3.0f, 0.0f)
 				[
 					MakeStyledActionButton(
-						TAttribute<FText>::Create(TAttribute<FText>::FGetter::CreateLambda([this, CapturedHeroId, CapturedSlot, HeroDisplay, SkillDisplay]()
-						{
-							const UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
-							if (Sub && Sub->IsBattleActive())
-							{
-								for (const FWSFHeroBattleRuntime& LiveHero : Sub->GetSimulation().GetHeroes())
-								{
-									if (LiveHero.HeroId == CapturedHeroId && LiveHero.SkillCooldownRemaining.IsValidIndex(CapturedSlot))
-									{
-										const float Cd = LiveHero.SkillCooldownRemaining[CapturedSlot];
-										if (Cd > 0.05f)
-										{
-											return FText::FromString(FString::Printf(TEXT("%s·%s (%.1fs)"),
-												*HeroDisplay.ToString(), *SkillDisplay.ToString(), Cd));
-										}
-									}
-								}
-							}
-							return FText::FromString(FString::Printf(TEXT("%s·【%s】"),
-								*HeroDisplay.ToString(), *SkillDisplay.ToString()));
-						})),
+						TAttribute<FText>::CreateSP(this, &SWSFBattleTacticalOverlay::GetSkillLabel,
+							CapturedHeroId, CapturedSlot, false),
 						FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickHeroSkill, CapturedHeroId, CapturedSlot),
 						TAttribute<FSlateColor>::Create(TAttribute<FSlateColor>::FGetter::CreateLambda([this, CapturedHeroId, CapturedSlot]() -> FSlateColor
 						{
@@ -939,7 +1011,13 @@ FText SWSFBattleTacticalOverlay::GetPhaseTitleText() const
 	{
 	case EWSFBattlePhase::PreBattleDeployment: return FText::FromString(TEXT("【战前布阵】"));
 	case EWSFBattlePhase::CombatActive:        return FText::FromString(TEXT("【两军交锋】"));
-	case EWSFBattlePhase::Pursuit:             return FText::FromString(TEXT("【乘胜追击】"));
+	case EWSFBattlePhase::Pursuit:
+	{
+		const FWSFBattleSimulation& Sim = Sub->GetSimulation();
+		return Sim.GetSettlementResult().WinnerFactionId == Sim.GetLeftFactionId()
+			? FText::FromString(TEXT("【乘胜追击】"))
+			: FText::FromString(TEXT("【败退撤离】"));
+	}
 	case EWSFBattlePhase::Settlement:          return FText::FromString(TEXT("【战役结算】"));
 	default:                                   return FText::FromString(TEXT("【战场筹备】"));
 	}
@@ -953,18 +1031,85 @@ FText SWSFBattleTacticalOverlay::GetCountdownText() const
 		return FText::FromString(TEXT("90.0s"));
 	}
 
-	const float Remaining = FMath::Max(0.0f, Sub->GetSimulation().GetRemainingCombatSeconds());
+	const float Remaining = Sub->GetSimulation().GetRemainingCombatSeconds();
+	if (Remaining < 0.0f)
+	{
+		return FText::FromString(TEXT("不限时"));
+	}
 	return FText::FromString(FString::Printf(TEXT("%04.1fs"), Remaining));
 }
 
 FSlateColor SWSFBattleTacticalOverlay::GetCountdownColor() const
 {
 	const UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
-	if (Sub && Sub->IsBattleActive() && Sub->GetSimulation().GetRemainingCombatSeconds() <= 15.0f)
+	if (Sub && Sub->IsBattleActive() && FMath::IsWithinInclusive(Sub->GetSimulation().GetRemainingCombatSeconds(), 0.0f, 15.0f))
 	{
 		return FSlateColor(FLinearColor(1.0f, 0.30f, 0.22f, 1.0f));
 	}
 	return FSlateColor(WSFSandboxUIColors::TextParchment);
+}
+
+namespace WSFSandboxOutcome
+{
+	/** 士兵按去向互斥统计。溃散记录的是军团数，不能再次从存留人数中扣除。 */
+	struct FSide
+	{
+		int32 Surviving = 0;
+		int32 Killed = 0;
+		int32 Captured = 0;
+		int32 RoutedSquads = 0;
+	};
+
+	/** 结算快照按军团句柄关联，找不到归属的记录不能直接算到敌方。 */
+	struct FSummary
+	{
+		FSide Left;
+		FSide Right;
+
+		explicit FSummary(const FWSFBattleSimulation& Sim, FString* LeftRows = nullptr, FString* RightRows = nullptr)
+		{
+			// 仿真按军团顺序生成战报。常规刷新只需一次线性扫描，不在 Slate 属性求值时重建哈希表。
+			const auto& Squads = Sim.GetSquads();
+			const auto& Outcomes = Sim.GetSettlementResult().SquadOutcomes;
+			for (int32 Index = 0; Index < Outcomes.Num(); ++Index)
+			{
+				const auto& Outcome = Outcomes[Index];
+				const auto* Squad = Squads.IsValidIndex(Index) && Squads[Index].SquadId == Outcome.SquadId
+					? &Squads[Index]
+					: Squads.FindByPredicate([&Outcome](const FWSFSquadRuntime& Item)
+					{
+						return Item.SquadId == Outcome.SquadId;
+					});
+				if (!Squad || (Squad->FactionId != Sim.GetLeftFactionId() && Squad->FactionId != Sim.GetRightFactionId()))
+				{
+					continue;
+				}
+				FSide& Side = Squad->FactionId == Sim.GetLeftFactionId() ? Left : Right;
+				Side.Surviving += Outcome.SurvivingCount;
+				Side.Killed += Outcome.KilledCount;
+				Side.Captured += Outcome.CapturedCount;
+				Side.RoutedSquads += Outcome.bRouted ? 1 : 0;
+				if (auto* Rows = Squad->FactionId == Sim.GetLeftFactionId() ? LeftRows : RightRows)
+				{
+					const FString Name = Squad->DisplayName.IsEmpty() ? Squad->TroopRowName.ToString() : Squad->DisplayName.ToString();
+					Rows->Appendf(TEXT("\n#%d %s　存%d  亡%d  俘%d  士气%.0f%s"),
+						Outcome.SquadId.GetIndex(), *Name, Outcome.SurvivingCount, Outcome.KilledCount,
+						Outcome.CapturedCount, Squad->CurrentMorale, Outcome.bRouted ? TEXT(" · 溃") : TEXT(""));
+				}
+			}
+		}
+	};
+
+	/** 结算前沿用战场存活口径，结算后顶部人数和兵力条均显示扣除俘虏后的存留人数。 */
+	static int32 Count(const FWSFBattleSimulation& Sim, FWSFFactionId Id)
+	{
+		if (Sim.GetPhase() == EWSFBattlePhase::Settlement)
+		{
+			const FSummary Summary(Sim);
+			return Id == Sim.GetLeftFactionId() ? Summary.Left.Surviving : Summary.Right.Surviving;
+		}
+		return Sim.GetTotalAliveSoldiers(Id);
+	}
 }
 
 FText SWSFBattleTacticalOverlay::GetLeftTroopCountText() const
@@ -975,7 +1120,7 @@ FText SWSFBattleTacticalOverlay::GetLeftTroopCountText() const
 		return FText::FromString(TEXT("我军 0"));
 	}
 	const FWSFBattleSimulation& Sim = Sub->GetSimulation();
-	return FText::FromString(FString::Printf(TEXT("我军 %d"), Sim.GetTotalAliveSoldiers(Sim.GetLeftFactionId())));
+	return FText::FromString(FString::Printf(TEXT("我军 %d"), WSFSandboxOutcome::Count(Sim, Sim.GetLeftFactionId())));
 }
 
 FText SWSFBattleTacticalOverlay::GetRightTroopCountText() const
@@ -986,7 +1131,7 @@ FText SWSFBattleTacticalOverlay::GetRightTroopCountText() const
 		return FText::FromString(TEXT("0 敌军"));
 	}
 	const FWSFBattleSimulation& Sim = Sub->GetSimulation();
-	return FText::FromString(FString::Printf(TEXT("%d 敌军"), Sim.GetTotalAliveSoldiers(Sim.GetRightFactionId())));
+	return FText::FromString(FString::Printf(TEXT("%d 敌军"), WSFSandboxOutcome::Count(Sim, Sim.GetRightFactionId())));
 }
 
 TOptional<float> SWSFBattleTacticalOverlay::GetLeftTroopBalanceRatio() const
@@ -997,8 +1142,8 @@ TOptional<float> SWSFBattleTacticalOverlay::GetLeftTroopBalanceRatio() const
 		return 0.5f;
 	}
 	const FWSFBattleSimulation& Sim = Sub->GetSimulation();
-	const int32 LeftAlive = Sim.GetTotalAliveSoldiers(Sim.GetLeftFactionId());
-	const int32 RightAlive = Sim.GetTotalAliveSoldiers(Sim.GetRightFactionId());
+	const int32 LeftAlive = WSFSandboxOutcome::Count(Sim, Sim.GetLeftFactionId());
+	const int32 RightAlive = WSFSandboxOutcome::Count(Sim, Sim.GetRightFactionId());
 	const int32 Total = LeftAlive + RightAlive;
 	return (Total > 0) ? (static_cast<float>(LeftAlive) / static_cast<float>(Total)) : 0.5f;
 }
@@ -1074,13 +1219,9 @@ FSlateColor SWSFBattleTacticalOverlay::GetPauseButtonTint() const
 FSlateColor SWSFBattleTacticalOverlay::GetBulletTimeButtonTint() const
 {
 	const UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
-	if (Sub && !Sub->IsBattlePaused())
+	if (Sub && Sub->IsSlowMoActive())
 	{
-		const float BulletScale = Sub->GetAimingBulletTimeScale();
-		if (Sub->IsTacticalAimingSlowMo() || FMath::IsNearlyEqual(Sub->GetEffectiveBattleTimeScale(), BulletScale, 0.01f))
-		{
-			return FSlateColor(WSFSandboxUIColors::BtnActiveGold);
-		}
+		return FSlateColor(WSFSandboxUIColors::BtnActiveGold);
 	}
 	return FSlateColor(WSFSandboxUIColors::BtnIdleSlate);
 }
@@ -1088,7 +1229,7 @@ FSlateColor SWSFBattleTacticalOverlay::GetBulletTimeButtonTint() const
 FSlateColor SWSFBattleTacticalOverlay::GetTimeScaleButtonTint(float TargetScale) const
 {
 	const UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
-	if (Sub && !Sub->IsBattlePaused() && !Sub->IsTacticalAimingSlowMo()
+	if (Sub && !Sub->IsBattlePaused() && !Sub->IsSlowMoActive()
 		&& FMath::IsNearlyEqual(Sub->GetEffectiveBattleTimeScale(), TargetScale, 0.02f))
 	{
 		return FSlateColor(WSFSandboxUIColors::BtnActiveGold);
@@ -1112,7 +1253,7 @@ EVisibility SWSFBattleTacticalOverlay::GetCombatDeckVisibility() const
 	if (Sub && Sub->IsBattleActive())
 	{
 		const EWSFBattlePhase Phase = Sub->GetSimulation().GetPhase();
-		if (Phase == EWSFBattlePhase::CombatActive || Phase == EWSFBattlePhase::Pursuit)
+		if (Phase == EWSFBattlePhase::CombatActive)
 		{
 			return EVisibility::Visible;
 		}
@@ -1148,19 +1289,26 @@ FText SWSFBattleTacticalOverlay::GetSelectedSquadLabel() const
 	const AWSFBattlePlayerController* PC = GetBattlePlayerController();
 	if (!Sub || !Sub->IsBattleActive() || !PC)
 	{
-		return FText::FromString(TEXT("左键点击我方部队选定阵型，点击左侧阵地调整站位"));
+		return FText::FromString(TEXT("等待战局就绪"));
 	}
 
+	if (PC->IsSkillAiming())
+	{
+		return FText::FromString(TEXT("军师技瞄准中　左键施放 · 右键取消"));
+	}
+	const TCHAR* Hint = PC->IsDeploymentMarchEnabled()
+		? TEXT("左键选军 · 右键行军 · 右键拖动镜头")
+		: TEXT("左键选军 · 左键点击我方阵地调整站位");
 	const FWSFSquadId SelId = PC->GetSelectedSquadId();
 	for (const FWSFSquadRuntime& Squad : Sub->GetSimulation().GetSquads())
 	{
 		if (Squad.SquadId == SelId)
 		{
 			const FString NameStr = Squad.DisplayName.IsEmpty() ? Squad.TroopRowName.ToString() : Squad.DisplayName.ToString();
-			return FText::FromString(FString::Printf(TEXT("当前选定: 【%s】 (%d人) — 左键点击我方阵地调整布阵位置"), *NameStr, Squad.AliveCount));
+			return FText::FromString(FString::Printf(TEXT("已选【%s】%d 人　%s"), *NameStr, Squad.AliveCount, Hint));
 		}
 	}
-	return FText::FromString(TEXT("左键点击我方部队选定阵型，点击左侧阵地调整站位"));
+	return FText::FromString(Hint);
 }
 
 FSlateColor SWSFBattleTacticalOverlay::GetFormationButtonTint(EWSFFormationType FormationType) const
@@ -1236,9 +1384,17 @@ FText SWSFBattleTacticalOverlay::GetSettlementHeadlineText() const
 
 	const FWSFBattleSimulation& Sim = Sub->GetSimulation();
 	const FWSFBattleResult& Res = Sim.GetSettlementResult();
-	if (Res.bIsDrawTimeout || !Res.WinnerFactionId.IsValid())
+	if (Res.EndReason == EWSFBattleEndReason::MutualDefeat)
 	{
-		return FText::FromString(TEXT("【鸣金收兵 · 势均力敌】"));
+		return FText::FromString(TEXT("【两败俱伤 · 双方溃败】"));
+	}
+	if (Res.EndReason == EWSFBattleEndReason::Timeout)
+	{
+		return FText::FromString(TEXT("【时限已至 · 势均力敌】"));
+	}
+	if (!Res.WinnerFactionId.IsValid())
+	{
+		return FText::FromString(TEXT("【战役结束】"));
 	}
 	if (Res.WinnerFactionId == Sim.GetLeftFactionId())
 	{
@@ -1266,6 +1422,62 @@ FSlateColor SWSFBattleTacticalOverlay::GetSettlementHeadlineColor() const
 	return FSlateColor(WSFSandboxUIColors::TextParchment);
 }
 
+void SWSFBattleTacticalOverlay::ObserveBattleStep()
+{
+	const auto* Sub = GetBattleSubsystem();
+	if (!Sub || !Sub->IsBattleActive()) { return; }
+	const auto& Sim = Sub->GetSimulation();
+	if (ReportSession != Sub->GetSessionRevision())
+	{
+		ReportSession = Sub->GetSessionRevision();
+		bRecordedLoss = bRecordedRout = bRecordedPursuit = false;
+		Milestones.Reset();
+		LeftReport = RightReport = EventReport = FText::GetEmpty();
+	}
+	const auto Phase = Sim.GetPhase();
+	if (Phase == EWSFBattlePhase::PreBattleDeployment) { return; }
+
+	// 撤离同样会减少在场人数，故只记录“减员”，人数去向以最终战报为准。
+	auto Record = [&](const TCHAR* Event)
+	{
+		if (!Milestones.IsEmpty()) { Milestones += TEXT("　·　"); }
+		Milestones.Appendf(TEXT("%.1f 秒 %s"), Sim.GetElapsedCombatSeconds(), Event);
+	};
+	if (!bRecordedLoss || !bRecordedRout)
+	{
+		bool bLoss = false, bRout = false;
+		for (const auto& Squad : Sim.GetSquads())
+		{
+			bLoss |= Squad.AliveCount < Squad.InitialCount;
+			bRout |= Squad.bIsRouting;
+		}
+		if (bLoss && !bRecordedLoss) { Record(TEXT("首次减员")); bRecordedLoss = true; }
+		if (bRout && !bRecordedRout) { Record(TEXT("首团溃退")); bRecordedRout = true; }
+	}
+	if (Phase == EWSFBattlePhase::Pursuit && !bRecordedPursuit)
+	{
+		Record(TEXT("开始追击"));
+		bRecordedPursuit = true;
+	}
+	if (Phase != EWSFBattlePhase::Settlement) { return; }
+	FString Left, Right;
+	const WSFSandboxOutcome::FSummary Summary(Sim, &Left, &Right);
+	LeftReport = FText::FromString(FString::Printf(TEXT("我军　损失 %d 人"), Summary.Left.Killed + Summary.Left.Captured) + Left);
+	RightReport = FText::FromString(FString::Printf(TEXT("敌军　损失 %d 人"), Summary.Right.Killed + Summary.Right.Captured) + Right);
+	const TCHAR* Reason = TEXT("战斗结束");
+	switch (Sim.GetSettlementResult().EndReason)
+	{
+	case EWSFBattleEndReason::Rout: Reason = TEXT("溃败"); break;
+	case EWSFBattleEndReason::Elimination: Reason = TEXT("全灭"); break;
+	case EWSFBattleEndReason::PursuitEnded: Reason = TEXT("追击结束"); break;
+	case EWSFBattleEndReason::Timeout: Reason = TEXT("时限已至"); break;
+	case EWSFBattleEndReason::MutualDefeat: Reason = TEXT("双方失去战力"); break;
+	default: break;
+	}
+	EventReport = FText::FromString(Milestones.IsEmpty() ? FString(Reason) : Milestones + TEXT("　·　") + Reason);
+	if (ReportScroll) { ReportScroll->ScrollToStart(); }
+}
+
 FText SWSFBattleTacticalOverlay::GetSettlementDetailsText() const
 {
 	const UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
@@ -1276,43 +1488,15 @@ FText SWSFBattleTacticalOverlay::GetSettlementDetailsText() const
 
 	const FWSFBattleSimulation& Sim = Sub->GetSimulation();
 	const FWSFBattleResult& Res = Sim.GetSettlementResult();
-	const FWSFFactionId LeftId = Sim.GetLeftFactionId();
-
-	TMap<FWSFSquadId, FWSFFactionId> SquadFactionLookup;
-	for (const FWSFSquadRuntime& Squad : Sim.GetSquads())
-	{
-		SquadFactionLookup.Add(Squad.SquadId, Squad.FactionId);
-	}
-
-	int32 LeftSurviving = 0;
-	int32 LeftKilled = 0;
-	int32 LeftRoutedSquads = 0;
-	int32 RightSurviving = 0;
-	int32 RightKilled = 0;
-	int32 RightRoutedSquads = 0;
-
-	for (const FWSFSquadBattleOutcome& Outcome : Res.SquadOutcomes)
-	{
-		const FWSFFactionId* FoundFaction = SquadFactionLookup.Find(Outcome.SquadId);
-		if (FoundFaction && *FoundFaction == LeftId)
-		{
-			LeftSurviving += Outcome.SurvivingCount;
-			LeftKilled += Outcome.KilledCount;
-			if (Outcome.bRouted) { ++LeftRoutedSquads; }
-		}
-		else
-		{
-			RightSurviving += Outcome.SurvivingCount;
-			RightKilled += Outcome.KilledCount;
-			if (Outcome.bRouted) { ++RightRoutedSquads; }
-		}
-	}
-
+	const WSFSandboxOutcome::FSummary Summary(Sim);
+	const auto& Left = Summary.Left;
+	const auto& Right = Summary.Right;
 	return FText::FromString(FString::Printf(
-		TEXT("交战历时: %.1f 秒\n我军战果: 存留 %d 人 | 阵亡 %d 人 | 溃散 %d 队\n敌军战损: 存留 %d 人 | 阵亡 %d 人 | 溃散 %d 队"),
+		TEXT("交战历时 %.1f 秒\n我军  存留 %d 人 | 阵亡 %d 人 | 被俘 %d 人 | 溃散 %d 队\n")
+		TEXT("敌军  存留 %d 人 | 阵亡 %d 人 | 被俘 %d 人 | 溃散 %d 队"),
 		Res.ElapsedBattleSeconds,
-		LeftSurviving, LeftKilled, LeftRoutedSquads,
-		RightSurviving, RightKilled, RightRoutedSquads));
+		Left.Surviving, Left.Killed, Left.Captured, Left.RoutedSquads,
+		Right.Surviving, Right.Killed, Right.Captured, Right.RoutedSquads));
 }
 
 FText SWSFBattleTacticalOverlay::GetFireBoostRuleValueText() const
@@ -1322,11 +1506,13 @@ FText SWSFBattleTacticalOverlay::GetFireBoostRuleValueText() const
 	return FText::FromString(FString::Printf(TEXT("%.2fx"), Cfg ? Cfg->DownwindFireSpreadBoost : 2.5f));
 }
 
-FText SWSFBattleTacticalOverlay::GetHighGroundRuleValueText() const
+FText SWSFBattleTacticalOverlay::GetHighGroundRuleValueText(bool bRange) const
 {
 	const UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
 	const UWSFBattleRuleConfig* Cfg = (Sub && Sub->IsBattleActive()) ? Sub->GetSimulation().GetRuleConfig() : nullptr;
-	const int32 BonusPct = FMath::RoundToInt((Cfg ? Cfg->HighGroundDamageBonusPerCliff : 0.12f) * 100.0f);
+	const float Bonus = bRange ? (Cfg ? Cfg->HighGroundRangeBonusPerCliff : 0.15f)
+		: (Cfg ? Cfg->HighGroundDamageBonusPerCliff : 0.12f);
+	const int32 BonusPct = FMath::RoundToInt(Bonus * 100.0f);
 	return FText::FromString(FString::Printf(TEXT("+%d%%"), BonusPct));
 }
 
@@ -1338,13 +1524,28 @@ FText SWSFBattleTacticalOverlay::GetBraceRuleValueText() const
 	return FText::FromString(FString::Printf(TEXT("%.2fx"), MassScale));
 }
 
+UWSFBattleWorldSubsystem* SWSFBattleTacticalOverlay::GetEditableSubsystem() const
+{
+	UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
+	if (!Sub || !Sub->IsBattleActive())
+	{
+		return nullptr;
+	}
+	const EWSFBattlePhase Phase = Sub->GetSimulation().GetPhase();
+	return Phase == EWSFBattlePhase::None || Phase == EWSFBattlePhase::Settlement ? nullptr : Sub;
+}
+
 FReply SWSFBattleTacticalOverlay::OnClickTogglePause()
 {
+	if (!CanEditBattle())
+	{
+		return FReply::Handled();
+	}
 	if (AWSFBattlePlayerController* PC = GetBattlePlayerController())
 	{
 		PC->TogglePauseBattle();
 	}
-	else if (UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem())
+	else if (UWSFBattleWorldSubsystem* Sub = GetEditableSubsystem())
 	{
 		Sub->ToggleBattlePaused();
 	}
@@ -1353,11 +1554,15 @@ FReply SWSFBattleTacticalOverlay::OnClickTogglePause()
 
 FReply SWSFBattleTacticalOverlay::OnClickTimeScale(float TargetScale)
 {
+	if (!CanEditBattle())
+	{
+		return FReply::Handled();
+	}
 	if (AWSFBattlePlayerController* PC = GetBattlePlayerController())
 	{
 		PC->ApplyBattleTimeScale(TargetScale);
 	}
-	else if (UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem())
+	else if (UWSFBattleWorldSubsystem* Sub = GetEditableSubsystem())
 	{
 		Sub->SetBattleTimeScale(TargetScale, /*bAutoUnpause=*/true);
 	}
@@ -1366,27 +1571,16 @@ FReply SWSFBattleTacticalOverlay::OnClickTimeScale(float TargetScale)
 
 FReply SWSFBattleTacticalOverlay::OnClickBulletTimeToggle()
 {
-	AWSFBattlePlayerController* PC = GetBattlePlayerController();
-	UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
-	if (PC && PC->IsSkillAiming())
+	if (UWSFBattleWorldSubsystem* Sub = GetEditableSubsystem())
 	{
-		PC->CancelSkillAiming();
-		return FReply::Handled();
-	}
-
-	if (Sub)
-	{
-		const float BulletScale = Sub->GetAimingBulletTimeScale();
-		const bool bCurrentlySlowMo = !Sub->IsBattlePaused()
-			&& (Sub->IsTacticalAimingSlowMo() || FMath::IsNearlyEqual(Sub->GetEffectiveBattleTimeScale(), BulletScale, 0.01f));
-		const float TargetScale = bCurrentlySlowMo ? 1.0f : BulletScale;
-		if (PC)
+		// 瞄准时沿用取消操作，普通切换不写入玩家倍率，也不解除暂停。
+		if (AWSFBattlePlayerController* PC = GetBattlePlayerController(); PC && PC->IsSkillAiming())
 		{
-			PC->ApplyBattleTimeScale(TargetScale);
+			PC->CancelSkillAiming();
 		}
 		else
 		{
-			Sub->SetBattleTimeScale(TargetScale, /*bAutoUnpause=*/true);
+			Sub->SetManualSlowMo(!Sub->IsSlowMoActive());
 		}
 	}
 	return FReply::Handled();
@@ -1394,9 +1588,9 @@ FReply SWSFBattleTacticalOverlay::OnClickBulletTimeToggle()
 
 FReply SWSFBattleTacticalOverlay::OnClickSetFormation(EWSFFormationType FormationType)
 {
-	UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
+	UWSFBattleWorldSubsystem* Sub = GetEditableSubsystem();
 	AWSFBattlePlayerController* PC = GetBattlePlayerController();
-	if (Sub && Sub->IsBattleActive() && PC && PC->GetSelectedSquadId().IsValid())
+	if (Sub && PC && PC->GetSelectedSquadId().IsValid())
 	{
 		Sub->GetSimulation().SetSquadFormation(PC->GetSelectedSquadId(), FormationType);
 	}
@@ -1405,6 +1599,10 @@ FReply SWSFBattleTacticalOverlay::OnClickSetFormation(EWSFFormationType Formatio
 
 FReply SWSFBattleTacticalOverlay::OnClickStartCombat()
 {
+	if (!CanEditBattle())
+	{
+		return FReply::Handled();
+	}
 	if (AWSFBattlePlayerController* PC = GetBattlePlayerController())
 	{
 		if (PC->IsSkillAiming())
@@ -1412,7 +1610,7 @@ FReply SWSFBattleTacticalOverlay::OnClickStartCombat()
 			PC->CancelSkillAiming();
 		}
 	}
-	if (UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem())
+	if (UWSFBattleWorldSubsystem* Sub = GetEditableSubsystem())
 	{
 		Sub->BeginCombatPhase();
 	}
@@ -1421,7 +1619,7 @@ FReply SWSFBattleTacticalOverlay::OnClickStartCombat()
 
 FReply SWSFBattleTacticalOverlay::OnClickMacroCommand(EWSFMacroCommandType CommandType)
 {
-	if (UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem())
+	if (UWSFBattleWorldSubsystem* Sub = GetEditableSubsystem())
 	{
 		if (Sub->IsBattleActive())
 		{
@@ -1434,6 +1632,10 @@ FReply SWSFBattleTacticalOverlay::OnClickMacroCommand(EWSFMacroCommandType Comma
 
 FReply SWSFBattleTacticalOverlay::OnClickHeroSkill(FWSFHeroId HeroId, int32 SkillSlotIndex)
 {
+	if (!CanEditBattle())
+	{
+		return FReply::Handled();
+	}
 	if (AWSFBattlePlayerController* PC = GetBattlePlayerController())
 	{
 		PC->ArmSkillAiming(HeroId, SkillSlotIndex);
@@ -1471,7 +1673,7 @@ FReply SWSFBattleTacticalOverlay::OnClickToggleDebugLayer(EWSFBattleDebugLayerFl
 
 FReply SWSFBattleTacticalOverlay::OnClickSandboxTimeOfDay(float NewTimeOfDayNormalized)
 {
-	if (UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem())
+	if (UWSFBattleWorldSubsystem* Sub = GetEditableSubsystem())
 	{
 		if (Sub->IsBattleActive())
 		{
@@ -1479,12 +1681,13 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxTimeOfDay(float NewTimeOfDayNorm
 			Sim.SandboxSetTimeOfDayNormalized(NewTimeOfDayNormalized);
 			const FWSFBattleEnvironmentState& Env = Sim.GetEnvironment();
 
-			const TCHAR* BannerLabel = Env.IsNightBattle()
-				? TEXT("子夜夜战开启 —— 火光即视野！")
-				: (Env.IsDuskWindow()
-					? TEXT("日暮黄昏 —— 残阳如血")
-					: (Env.IsDawnWindow() ? TEXT("破晓晨光 —— 薄雾渐散") : TEXT("白昼晴明 —— 视野全开")));
-			Sim.AnnounceBanner(FText::FromString(BannerLabel), 2.2f);
+			// 切换昼夜不会清除雨雪或浓雾。以切换后的实际视野规则决定提示。
+			const TCHAR* Period = Env.IsNightBattle() ? TEXT("子夜夜战")
+				: Env.IsDuskWindow() ? TEXT("日暮黄昏")
+				: Env.IsDawnWindow() ? TEXT("破晓晨光") : TEXT("白昼");
+			const TCHAR* Vision = Env.IsNightBattle() ? TEXT("火光即视野")
+				: Sim.IsDayVisionLimited() ? TEXT("视野受限") : TEXT("视野全开");
+			Sim.AnnounceBanner(FText::FromString(FString::Printf(TEXT("%s · %s"), Period, Vision)), 2.2f);
 		}
 	}
 	return FReply::Handled();
@@ -1492,8 +1695,8 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxTimeOfDay(float NewTimeOfDayNorm
 
 FReply SWSFBattleTacticalOverlay::OnClickSandboxWeatherPreset(int32 PresetIndex)
 {
-	UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
-	if (!Sub || !Sub->IsBattleActive())
+	UWSFBattleWorldSubsystem* Sub = GetEditableSubsystem();
+	if (!Sub)
 	{
 		return FReply::Handled();
 	}
@@ -1533,7 +1736,12 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxWeatherPreset(int32 PresetIndex)
 			0.55f,
 			1.0f,
 			0.0f);
-		// Quench active surface fires into steam/mud bog on low ground for immediate tactile feedback
+		// 显式切换天气不要求元素演算开启。关闭元素时保留既有火焰、烟雾与光源。
+		if (!Sim.GetEnvironmentSimulator().Toggles.bEnableElements)
+		{
+			Sim.AnnounceBanner(FText::FromString(TEXT("已切换暴雨，元素演算关闭，地表保持不变")), 2.5f);
+			break;
+		}
 		Sim.GetEnvironmentSimulator().EnsureSized(MutableField.GetNumCells());
 		for (FWSFCellElementState& Elem : Sim.GetEnvironmentSimulator().GetElementCellsMutable())
 		{
@@ -1547,7 +1755,7 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxWeatherPreset(int32 PresetIndex)
 			}
 		}
 		Sim.GetEnvironmentSimulator().RefreshHazardCosts(MutableField);
-		Sim.SandboxApplySurfaceElementCircle(FieldCenter, 650.0f, EWSFBuiltinElementType::MudBog, 140);
+		Sim.ApplySurfaceElementCircle(FieldCenter, 650.0f, EWSFBuiltinElementType::MudBog, 140);
 		Sim.AnnounceBanner(FText::FromString(TEXT("暴雨倾盆 · 烈火熄灭、低地化泥！")), 2.5f);
 		break;
 
@@ -1558,16 +1766,20 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxWeatherPreset(int32 PresetIndex)
 			0.50f,
 			0.05f,
 			1.0f);
-		Sim.GetEnvironmentSimulator().EnsureSized(MutableField.GetNumCells());
-		for (int32 CellIdx = 0; CellIdx < MutableField.Cells.Num(); ++CellIdx)
+		// 即时寒潮与自然结冰共用深度开区间。关闭水文时仍可切换天气，但不写入冰面。
+		if (FWSFEnvironmentSimulator& Env = Sim.GetEnvironmentSimulator(); Env.Toggles.bEnableHydrology)
 		{
-			if (Sim.GetEnvironmentSimulator().HasWater(CellIdx))
+			Env.EnsureSized(MutableField.GetNumCells());
+			const auto Depths = Env.GetWaterDepthCells();
+			auto Cells = Env.GetElementCellsMutable();
+			for (int32 Index = 0; Index < Depths.Num(); ++Index)
 			{
-				Sim.GetEnvironmentSimulator().GetElementCellsMutable()[CellIdx].bFrozenSurface = 1;
+				Cells[Index].bFrozenSurface = FWSFHydrologyStepConfig::CanFreezeDepth(
+					Depths[Index], Env.HydrologyConfig.MaxFreezableDepth);
 			}
+			Env.RefreshHazardCosts(MutableField);
 		}
-		Sim.GetEnvironmentSimulator().RefreshHazardCosts(MutableField);
-		Sim.AnnounceBanner(FText::FromString(TEXT("朔风凛冽 · 河道冰封可渡铁骑！")), 2.5f);
+		Sim.AnnounceBanner(FText::FromString(TEXT("朔风凛冽 · 寒潮来袭")), 2.5f);
 		break;
 
 	default:
@@ -1579,8 +1791,8 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxWeatherPreset(int32 PresetIndex)
 
 FReply SWSFBattleTacticalOverlay::OnClickSandboxBreachDamFlood()
 {
-	UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
-	if (!Sub || !Sub->IsBattleActive())
+	UWSFBattleWorldSubsystem* Sub = GetEditableSubsystem();
+	if (!Sub)
 	{
 		return FReply::Handled();
 	}
@@ -1592,61 +1804,62 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxBreachDamFlood()
 		return FReply::Handled();
 	}
 
-	FVector2f DamMin(TNumericLimits<float>::Max(), TNumericLimits<float>::Max());
-	FVector2f DamMax(TNumericLimits<float>::Lowest(), TNumericLimits<float>::Lowest());
-	bool bFoundDamCells = false;
-
-	for (int32 Cy = 0; Cy < MutableField.GridHeight; ++Cy)
+	FWSFEnvironmentSimulator& Env = Sim.GetEnvironmentSimulator();
+	if (!Env.Toggles.bEnableHydrology || !Env.Toggles.bEnableTerrainDeform)
 	{
-		for (int32 Cx = 0; Cx < MutableField.GridWidth; ++Cx)
+		Sim.AnnounceBanner(FText::FromString(TEXT("决堤需要启用水文和地形形变")), 2.0f);
+		return FReply::Handled();
+	}
+
+	// 每行只合并相邻坝格。用格心界定破障区，不让两段坝之间的障碍被大矩形一并清除。
+	// 涌水范围额外扩展三格，相邻段重叠时按最低水位合并，不累加水深。
+	bool bFoundDam = false;
+	for (int32 Y = 0; Y < MutableField.GridHeight; ++Y)
+	{
+		for (int32 X = 0; X < MutableField.GridWidth; ++X)
 		{
-			if (Sim.GetCellElement(Cx, Cy).bWaterDamBarrier != 0)
+			if (!Sim.GetCellElement(X, Y).bWaterDamBarrier)
 			{
-				const FVector2f Center = MutableField.CellToWorldCenter(Cx, Cy);
-				DamMin.X = FMath::Min(DamMin.X, Center.X - MutableField.CellSize);
-				DamMin.Y = FMath::Min(DamMin.Y, Center.Y - MutableField.CellSize);
-				DamMax.X = FMath::Max(DamMax.X, Center.X + MutableField.CellSize);
-				DamMax.Y = FMath::Max(DamMax.Y, Center.Y + MutableField.CellSize);
-				bFoundDamCells = true;
+				continue;
+			}
+			bFoundDam = true;
+			const int32 First = X;
+			while (X + 1 < MutableField.GridWidth && Sim.GetCellElement(X + 1, Y).bWaterDamBarrier)
+			{
+				++X;
+			}
+			Sim.BreachObstacleRect(MutableField.CellToWorldCenter(First, Y), MutableField.CellToWorldCenter(X, Y));
+			for (int32 Row = FMath::Max(0, Y - 3); Row <= FMath::Min(MutableField.GridHeight - 1, Y + 3); ++Row)
+			{
+				for (int32 Col = FMath::Max(0, First - 3); Col <= FMath::Min(MutableField.GridWidth - 1, X + 3); ++Col)
+				{
+					if (!Sim.GetCellElement(Col, Row).HasHydraulicStructure())
+					{
+						Sim.GetCellElementMutable(Col, Row).bFrozenSurface = 0;
+						Env.SetWaterDepth(MutableField, Col, Row, FMath::Max(Env.GetWaterDepth(MutableField, Col, Row), 210.0f));
+					}
+				}
 			}
 		}
 	}
 
-	if (bFoundDamCells)
+	if (!bFoundDam)
 	{
-		Sim.SandboxBreachObstacleRect(DamMin, DamMax);
-
-		// Boost reservoir water surge around breached dam
-		const FIntPoint MinCell = MutableField.WorldToCell(DamMin);
-		const FIntPoint MaxCell = MutableField.WorldToCell(DamMax);
-		for (int32 Cy = FMath::Max(0, MinCell.Y - 3); Cy <= FMath::Min(MutableField.GridHeight - 1, MaxCell.Y + 3); ++Cy)
-		{
-			for (int32 Cx = FMath::Max(0, MinCell.X - 3); Cx <= FMath::Min(MutableField.GridWidth - 1, MaxCell.X + 3); ++Cx)
-			{
-				Sim.GetCellElementMutable(Cx, Cy).bFrozenSurface = 0;
-				const float CurDepth = Sim.GetEnvironmentSimulator().GetWaterDepth(MutableField, Cx, Cy);
-				Sim.GetEnvironmentSimulator().SetWaterDepth(MutableField, Cx, Cy, FMath::Max(CurDepth, 210.0f));
-			}
-		}
-		Sim.GetEnvironmentSimulator().RefreshHazardCosts(MutableField);
-	}
-	else
-	{
-		// Fallback on maps without pre-placed dam cells: unleash upstream flood surge along upper central river channel
+		// 无预设堤坝时保留上游注水入口，避开不可淹没的水工设施。
 		const int32 MidX = MutableField.GridWidth / 2;
-		for (int32 Cy = 0; Cy < FMath::Min(MutableField.GridHeight, 10); ++Cy)
+		for (int32 Y = 0; Y < FMath::Min(MutableField.GridHeight, 10); ++Y)
 		{
-			for (int32 Cx = FMath::Max(0, MidX - 6); Cx <= FMath::Min(MutableField.GridWidth - 1, MidX + 6); ++Cx)
+			for (int32 X = FMath::Max(0, MidX - 6); X <= FMath::Min(MutableField.GridWidth - 1, MidX + 6); ++X)
 			{
-				FWSFCellElementState& Elem = Sim.GetCellElementMutable(Cx, Cy);
-				Elem.bWaterDamBarrier = 0;
-				Elem.bFrozenSurface = 0;
-				const float CurDepth = Sim.GetEnvironmentSimulator().GetWaterDepth(MutableField, Cx, Cy);
-				Sim.GetEnvironmentSimulator().SetWaterDepth(MutableField, Cx, Cy, CurDepth + 240.0f);
+				if (!Sim.GetCellElement(X, Y).HasHydraulicStructure())
+				{
+					Sim.GetCellElementMutable(X, Y).bFrozenSurface = 0;
+					Env.SetWaterDepth(MutableField, X, Y, Env.GetWaterDepth(MutableField, X, Y) + 240.0f);
+				}
 			}
 		}
-		Sim.GetEnvironmentSimulator().RefreshHazardCosts(MutableField);
 	}
+	Env.RefreshHazardCosts(MutableField);
 
 	Sim.AnnounceBanner(FText::FromString(TEXT("决堤放水 · 浊浪排空淹没低地！")), 2.8f);
 	return FReply::Handled();
@@ -1654,129 +1867,181 @@ FReply SWSFBattleTacticalOverlay::OnClickSandboxBreachDamFlood()
 
 FReply SWSFBattleTacticalOverlay::OnClickSandboxCenterFire()
 {
-	UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
-	if (!Sub || !Sub->IsBattleActive())
+	UWSFBattleWorldSubsystem* Sub = GetEditableSubsystem();
+	if (!Sub)
 	{
 		return FReply::Handled();
 	}
 
 	FWSFBattleSimulation& Sim = Sub->GetSimulation();
 	const FWSFBattleField25D& Field = Sim.GetBattleField();
-	const FVector2f Center2D = Field.IsValidGrid()
-		? (Field.Origin2D + FVector2f(Field.GridWidth, Field.GridHeight) * (Field.CellSize * 0.5f))
-		: FVector2f::ZeroVector;
-
+	if (!Field.IsValidGrid())
+	{
+		return FReply::Handled();
+	}
+	const FVector2f Center2D = Field.Origin2D + FVector2f(Field.GridWidth, Field.GridHeight) * (Field.CellSize * 0.5f);
+	constexpr float FireRadius = 520.0f;
+	if (!Sim.GetEnvironmentSimulator().Toggles.bEnableElements)
+	{
+		Sim.AnnounceBanner(FText::FromString(TEXT("点火需要启用元素演算")), 2.0f);
+		return FReply::Handled();
+	}
 	const FVector2f DownwindDir = Sim.GetEnvironment().WindDirection.GetSafeNormal();
-	Sim.SandboxApplySurfaceElementCircle(Center2D + DownwindDir * 500.0f, 620.0f, EWSFBuiltinElementType::FlammableOil, 160);
-	Sim.SandboxApplySurfaceElementCircle(Center2D, 520.0f, EWSFBuiltinElementType::Fire, 110);
-	Sim.AnnounceBanner(FText::FromString(TEXT("中路火起 · 烈焰借风席卷敌阵！")), 2.6f);
+	Sim.ApplySurfaceElementCircle(Center2D + DownwindDir * 500.0f, 620.0f, EWSFBuiltinElementType::FlammableOil, 160);
+	Sim.ApplySurfaceElementCircle(Center2D, FireRadius, EWSFBuiltinElementType::Fire, 110);
+	// 地表反应可能立即熄火。只检查本次施加范围，避免其他区域的火焰造成误报。
+	bool bBurning = false;
+	const FIntPoint CenterCell = Field.WorldToCell(Center2D);
+	const int32 Reach = FMath::CeilToInt(FireRadius / Field.CellSize);
+	const int32 MaxY = FMath::Min(Field.GridHeight - 1, CenterCell.Y + Reach);
+	const int32 MaxX = FMath::Min(Field.GridWidth - 1, CenterCell.X + Reach);
+	for (int32 Y = FMath::Max(0, CenterCell.Y - Reach); Y <= MaxY && !bBurning; ++Y)
+	{
+		for (int32 X = FMath::Max(0, CenterCell.X - Reach); X <= MaxX; ++X)
+		{
+			const FWSFCellElementState& Cell = Sim.GetCellElement(X, Y);
+			if (Cell.HasActiveElement() && Cell.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire)
+				&& FVector2f::DistSquared(Field.CellToWorldCenter(X, Y), Center2D) <= FMath::Square(FireRadius))
+			{
+				bBurning = true;
+				break;
+			}
+		}
+	}
+	Sim.AnnounceBanner(FText::FromString(bBurning ? TEXT("中路火起") : TEXT("中路未形成火势")), 2.6f);
 	return FReply::Handled();
 }
 
-FReply SWSFBattleTacticalOverlay::OnClickSandboxSpawnReinforcement(bool bHeavyCavalry)
+void SWSFBattleTacticalOverlay::RefreshReinforcementsIfNeeded()
 {
-	UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem();
-	if (!Sub || !Sub->IsBattleActive())
+	const auto* Sub = GetEditableSubsystem();
+	if (!Sub || !Reinforcements || ReinforcementSession == Sub->GetSessionRevision()) { return; }
+	ReinforcementSession = Sub->GetSessionRevision();
+	Reinforcements->ClearChildren();
+	const auto* Scene = AWSFBattleScenario::Find(Sub->GetWorld());
+	const auto* Preset = Scene && Scene->IsReady() ? Scene->GetActivePreset() : nullptr;
+	if (!Preset || !Preset->TroopTable) { return; }
+
+	const auto& Sim = Sub->GetSimulation();
+	const auto AddButton = [&](const FWSFSquadSpawnSnapshot& Snapshot)
 	{
-		return FReply::Handled();
+		const auto Name = Snapshot.TroopRowName;
+		const auto* Row = Preset->TroopTable->FindRow<FWSFTroopTableRow>(Name, TEXT("SandboxReserve"), false);
+		const auto Label = Row && !Row->DisplayName.IsEmpty() ? Row->DisplayName.ToString() : Name.ToString();
+		const auto Side = Snapshot.FactionId == Sim.GetRightFactionId() ? TEXT("右") : TEXT("左");
+		auto Button = MakeStyledActionButton(
+			FText::FromString(FString::Printf(TEXT("+ %s侧援军  %s ×%d"), Side, *Label, Snapshot.InitialSoldierCount)),
+			FOnClicked::CreateSP(this, &SWSFBattleTacticalOverlay::OnClickSandboxSpawnReinforcement, Snapshot, ReinforcementSession),
+			FSlateColor(WSFSandboxUIColors::BtnIdleSlate), FVector2D(120.0f, 28.0f), 10);
+		Button->SetTag(FName(*FString::Printf(TEXT("WSF.Reserve.%s"), *Name.ToString())));
+		Button->SetToolTipText(FText::FromString(FString::Printf(TEXT("%s  (%.0f, %.0f)"), *Name.ToString(),
+			Snapshot.DeployOffset2D.X, Snapshot.DeployOffset2D.Y)));
+		Reinforcements->AddSlot().AutoHeight().Padding(1.5f)[Button];
+	};
+
+	TArray<AWSFExperimentReservePoint*> Points;
+	for (TActorIterator<AWSFExperimentReservePoint> It(Sub->GetWorld()); It; ++It) { Points.Add(*It); }
+	if (!Points.IsEmpty())
+	{
+		Points.Sort([](const auto& A, const auto& B) { return A.GetPathName() < B.GetPathName(); });
+		for (const auto* Point : Points) { AddButton(Point->Describe(Sim)); }
+		return;
 	}
 
-	FWSFBattleSimulation& Sim = Sub->GetSimulation();
-	const FWSFBattleField25D& Field = Sim.GetBattleField();
-	const FVector2f FieldMin = Field.IsValidGrid() ? Field.Origin2D : FVector2f(-4000.0f, -2500.0f);
-	const FVector2f FieldSpan = Field.IsValidGrid()
-		? FVector2f(Field.GridWidth * Field.CellSize, Field.GridHeight * Field.CellSize)
-		: FVector2f(8000.0f, 5000.0f);
-
-	FWSFTroopTableRow ArchetypeRow;
-	FWSFSquadSpawnSnapshot SpawnSnapshot;
-	SpawnSnapshot.FactionId = Sim.GetLeftFactionId();
-	SpawnSnapshot.InitialFacingYaw = 0.0f;
-
-	if (bHeavyCavalry)
+	// 旧地图没有单独的增援起点。每个候选兵种沿用主队编制、阵型与朝向，落在主队起点与己方边界之间。
+	// 不搜索空位，不绕过碰撞或边界。场地过窄时由内容作者摆放独立起点。
+	const auto* Primary = Sim.GetSquads().FindByPredicate([Scene](const auto& Squad) { return Squad.SquadId == Scene->GetPrimarySquad(); });
+	if (!Primary) { return; }
+	for (TActorIterator<AWSFSquadSpawner> It(Sub->GetWorld()); It; ++It)
 	{
-		ArchetypeRow.DisplayName = FText::FromString(TEXT("玄甲突骑援军"));
-		ArchetypeRow.TroopCategoryTag = WSFTags::Troop::Cavalry;
-		ArchetypeRow.MovementTypeTag = WSFTags::MoveType::Cavalry;
-		ArchetypeRow.MaxHealth = 175.0f;
-		ArchetypeRow.AttackDamage = 26.0f;
-		ArchetypeRow.Armor = 9.0f;
-		ArchetypeRow.AttackInterval = 1.15f;
-		ArchetypeRow.MoveSpeed = 575.0f;
-		ArchetypeRow.CollisionRadius = 52.0f;
-		ArchetypeRow.UnitMass = 215.0f;
-		ArchetypeRow.BracingMassMultiplier = 1.4f;
-		ArchetypeRow.ChargeBonusMultiplier = 2.15f;
-		ArchetypeRow.AttackRange = 145.0f;
-		ArchetypeRow.DefaultSquadSize = 32;
-		ArchetypeRow.FormationSlotSpacing = 140.0f;
-		ArchetypeRow.BaseMorale = 115.0f;
-		ArchetypeRow.bCarriesTorchAtNight = true;
-
-		SpawnSnapshot.TroopRowName = FName(TEXT("SandboxHeavyCavalry"));
-		SpawnSnapshot.InitialSoldierCount = 32;
-		SpawnSnapshot.DeployOffset2D = FVector2f(FieldMin.X + 750.0f, FieldMin.Y + FieldSpan.Y * 0.28f);
+		if (It->SquadNumber != Primary->SquadId.GetIndex()) { continue; }
+		const auto& Field = Sim.GetBattleField();
+		const auto Start = It->GetActorLocation();
+		const float Edge = Field.Origin2D.X + (It->bRightSide ? Field.GridWidth * Field.CellSize : 0.0f);
+		const FVector2f Position((Edge + float(Start.X)) * 0.5f, float(Start.Y));
+		for (FName Name : Scene->GetTroopNames())
+		{
+			AddButton({FWSFSquadId(), Primary->FactionId, Name, Primary->InitialCount,
+				Position, float(It->GetActorRotation().Yaw), It->Formation});
+		}
+		break;
 	}
-	else
+}
+
+FReply SWSFBattleTacticalOverlay::OnClickSandboxSpawnReinforcement(FWSFSquadSpawnSnapshot Snapshot, uint64 Session)
+{
+	auto* Sub = GetEditableSubsystem();
+	if (!Sub || Sub->GetSessionRevision() != Session) { return FReply::Handled(); }
+	auto* Scene = AWSFBattleScenario::Find(Sub->GetWorld());
+	if (Scene && Scene->IsReady() && Scene->GetActivePreset())
 	{
-		ArchetypeRow.DisplayName = FText::FromString(TEXT("重甲长枪援军"));
-		ArchetypeRow.TroopCategoryTag = WSFTags::Troop::Spear;
-		ArchetypeRow.MovementTypeTag = WSFTags::MoveType::Infantry;
-		ArchetypeRow.MaxHealth = 135.0f;
-		ArchetypeRow.AttackDamage = 18.0f;
-		ArchetypeRow.Armor = 8.0f;
-		ArchetypeRow.AttackInterval = 1.10f;
-		ArchetypeRow.MoveSpeed = 330.0f;
-		ArchetypeRow.CollisionRadius = 40.0f;
-		ArchetypeRow.UnitMass = 95.0f;
-		ArchetypeRow.BracingMassMultiplier = 3.80f;
-		ArchetypeRow.ChargeBonusMultiplier = 1.15f;
-		ArchetypeRow.AttackRange = 155.0f;
-		ArchetypeRow.DefaultSquadSize = 56;
-		ArchetypeRow.FormationSlotSpacing = 104.0f;
-		ArchetypeRow.BaseMorale = 110.0f;
-		ArchetypeRow.bCarriesTorchAtNight = true;
-
-		SpawnSnapshot.TroopRowName = FName(TEXT("SandboxHeavySpear"));
-		SpawnSnapshot.InitialSoldierCount = 56;
-		SpawnSnapshot.DeployOffset2D = FVector2f(FieldMin.X + 750.0f, FieldMin.Y + FieldSpan.Y * 0.72f);
+		DeployReserve(Snapshot, Session, *Scene->GetActivePreset(), Scene->GetCrowd());
 	}
-
-	Sim.SandboxSpawnSquad(SpawnSnapshot, ArchetypeRow);
-	Sim.AnnounceBanner(
-		bHeavyCavalry
-			? FText::FromString(TEXT("铁骑援军抵达侧翼！"))
-			: FText::FromString(TEXT("重甲长枪援军入阵！")),
-		2.2f);
 	return FReply::Handled();
 }
 
+bool SWSFBattleTacticalOverlay::DeployReserve(const FWSFSquadSpawnSnapshot& Snapshot, uint64 Session,
+	const UWSFBattleScenarioAsset& Preset, AWSFBattleCrowdRendererActor* Crowd)
+{
+	auto* Sub = GetEditableSubsystem();
+	if (!Sub || Sub->GetSessionRevision() != Session) { return false; }
+	auto& Sim = Sub->GetSimulation();
+	const FName Name = Snapshot.TroopRowName;
+	const auto* Row = Preset.TroopTable ? Preset.TroopTable->FindRow<FWSFTroopTableRow>(Name, TEXT("SandboxReserve"), false) : nullptr;
+	if (!Row)
+	{
+		Sim.AnnounceBanner(FText::FromString(FString::Printf(TEXT("剧本缺少增援兵种 %s"), *Name.ToString())), 2.2f);
+		return false;
+	}
+	// 同行共享表现批次。只有首次引入新行才加载并绑定表现，避免清空已经显示的同种军团。
+	if (!Sim.GetSquads().ContainsByPredicate([Name](const auto& Squad) { return Squad.TroopRowName == Name; }))
+	{
+		if (!Row->VisualAsset.IsNull())
+		{
+			const auto* Visual = Row->VisualAsset.LoadSynchronous();
+			if (!Crowd || !Visual || !Crowd->BindTroopVisual(Name, *Visual))
+			{
+				Sim.AnnounceBanner(FText::FromString(TEXT("增援兵种表现资源加载失败")), 2.2f);
+				return false;
+			}
+		}
+		else if (!Preset.bAllowFallbackVisuals)
+		{
+			Sim.AnnounceBanner(FText::FromString(TEXT("增援兵种缺少表现资源")), 2.2f);
+			return false;
+		}
+	}
+
+	if (!Sim.SpawnSquad(Snapshot, *Row).IsValid())
+	{
+		Sim.AnnounceBanner(FText::FromString(TEXT("当前阶段、兵种配置或部署位置不允许增援")), 2.2f);
+		return false;
+	}
+	Sim.AnnounceBanner(FText::FromString(Sim.GetSquads().Last().DisplayName.ToString() + TEXT(" 援军抵达")), 2.2f);
+	return true;
+}
+
+// 每个调节器只改对应读数，不代发军令，也不隐式联动其他规则。
 FReply SWSFBattleTacticalOverlay::OnClickAdjustFireSpreadBoost(float Delta)
 {
-	if (UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem())
+	if (UWSFBattleWorldSubsystem* Sub = GetEditableSubsystem())
 	{
-		if (Sub->IsBattleActive())
+		if (UWSFBattleRuleConfig* Cfg = Sub->GetSimulation().GetRuleConfigMutable())
 		{
-			if (UWSFBattleRuleConfig* Cfg = Sub->GetSimulation().GetRuleConfigMutable())
-			{
-				Cfg->DownwindFireSpreadBoost = FMath::Clamp(Cfg->DownwindFireSpreadBoost + Delta, 1.0f, 6.0f);
-			}
+			Cfg->DownwindFireSpreadBoost = FMath::Clamp(Cfg->DownwindFireSpreadBoost + Delta, 1.0f, 6.0f);
 		}
 	}
 	return FReply::Handled();
 }
 
-FReply SWSFBattleTacticalOverlay::OnClickAdjustHighGroundBonus(float Delta)
+FReply SWSFBattleTacticalOverlay::OnClickAdjustHighGroundBonus(float Delta, bool bRange)
 {
-	if (UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem())
+	if (UWSFBattleWorldSubsystem* Sub = GetEditableSubsystem())
 	{
-		if (Sub->IsBattleActive())
+		if (UWSFBattleRuleConfig* Cfg = Sub->GetSimulation().GetRuleConfigMutable())
 		{
-			if (UWSFBattleRuleConfig* Cfg = Sub->GetSimulation().GetRuleConfigMutable())
-			{
-				Cfg->HighGroundDamageBonusPerCliff = FMath::Clamp(Cfg->HighGroundDamageBonusPerCliff + Delta, 0.0f, 0.75f);
-				Cfg->HighGroundRangeBonusPerCliff = FMath::Clamp(Cfg->HighGroundRangeBonusPerCliff + Delta, 0.0f, 0.85f);
-			}
+			float& Bonus = bRange ? Cfg->HighGroundRangeBonusPerCliff : Cfg->HighGroundDamageBonusPerCliff;
+			Bonus = FMath::Clamp(Bonus + Delta, 0.0f, bRange ? 0.85f : 0.75f);
 		}
 	}
 	return FReply::Handled();
@@ -1784,21 +2049,11 @@ FReply SWSFBattleTacticalOverlay::OnClickAdjustHighGroundBonus(float Delta)
 
 FReply SWSFBattleTacticalOverlay::OnClickAdjustBraceResistance(float Delta)
 {
-	if (UWSFBattleWorldSubsystem* Sub = GetBattleSubsystem())
+	if (UWSFBattleWorldSubsystem* Sub = GetEditableSubsystem())
 	{
-		if (Sub->IsBattleActive())
+		if (UWSFBattleRuleConfig* Cfg = Sub->GetSimulation().GetRuleConfigMutable())
 		{
-			FWSFBattleSimulation& Sim = Sub->GetSimulation();
-			if (UWSFBattleRuleConfig* Cfg = Sim.GetRuleConfigMutable())
-			{
-				Cfg->GlobalBracingMassScale = FMath::Clamp(Cfg->GlobalBracingMassScale + Delta, 0.25f, 3.50f);
-				Cfg->FlankMoraleShockMultiplier = FMath::Clamp(Cfg->FlankMoraleShockMultiplier - Delta, 0.6f, 2.5f);
-				Cfg->RoutingMoraleThreshold = FMath::Clamp(Cfg->RoutingMoraleThreshold - Delta * 20.0f, 5.0f, 35.0f);
-			}
-			if (Delta > 0.0f && Sim.GetPhase() == EWSFBattlePhase::CombatActive)
-			{
-				Sim.IssueMacroCommand(Sim.GetLeftFactionId(), EWSFMacroCommandType::HoldAndBrace, /*bIgnoreCooldown=*/true);
-			}
+			Cfg->GlobalBracingMassScale = FMath::Clamp(Cfg->GlobalBracingMassScale + Delta, 0.25f, 3.50f);
 		}
 	}
 	return FReply::Handled();

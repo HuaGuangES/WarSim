@@ -10,11 +10,6 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 namespace WSFTacticalPathInternal
 {
 	static constexpr float UnreachableCost = FWSFNavTerrainCostProfile::UnreachableCost;
-
-	FORCEINLINE int32 QuantizeToTenthsMm(float ValueCm)
-	{
-		return FMath::RoundToInt32(ValueCm * 100.0f);
-	}
 }
 
 FWSFTacticalPathParams FWSFTacticalPathParams::FromFlowFieldParams(
@@ -34,7 +29,7 @@ FWSFTacticalPathParams FWSFTacticalPathParams::FromFlowFieldParams(
 
 void FWSFTacticalPathfinder25D::ReserveForGrid(int32 InGridWidth, int32 InGridHeight)
 {
-	const int32 TotalCells = FMath::Max(0, InGridWidth) * FMath::Max(0, InGridHeight);
+	const int32 TotalCells = WSFGridDimensions::CheckedBattleCellCount(InGridWidth, InGridHeight);
 	GScoreBuffer.Reserve(TotalCells);
 	FScoreBuffer.Reserve(TotalCells);
 	HScoreBuffer.Reserve(TotalCells);
@@ -52,6 +47,7 @@ void FWSFTacticalPathfinder25D::Reset()
 	FScoreBuffer.Reset();
 	HScoreBuffer.Reset();
 	SingleCellCostBuffer.Reset();
+	CorridorMasks.Reset();
 	ParentCellBuffer.Reset();
 	CellHeapPosBuffer.Reset();
 	OpenHeapCells.Reset();
@@ -65,11 +61,13 @@ const TArray<uint8>& FWSFTacticalPathfinder25D::GetOrBuildClearanceMap(
 	FClearanceCacheKey TargetKey;
 	TargetKey.GridWidth = Field.GridWidth;
 	TargetKey.GridHeight = Field.GridHeight;
-	TargetKey.GeometryRevision = ObstacleField.GetGeometryRevision();
-	TargetKey.RadiusTenthsMm = WSFTacticalPathInternal::QuantizeToTenthsMm(GeometryOnlySpec.Radius);
-	TargetKey.BottomClearanceTenthsMm = WSFTacticalPathInternal::QuantizeToTenthsMm(GeometryOnlySpec.BottomClearance);
-	TargetKey.BodyHeightTenthsMm = WSFTacticalPathInternal::QuantizeToTenthsMm(GeometryOnlySpec.BodyHeight);
-	TargetKey.MaxClimbHeightTenthsMm = WSFTacticalPathInternal::QuantizeToTenthsMm(GeometryOnlySpec.MaxClimbHeightDelta);
+	TargetKey.CellSize = Field.CellSize;
+	TargetKey.Origin2D = Field.Origin2D;
+	TargetKey.GeometryHash = ObstacleField.GetClearanceGeometryHash();
+	TargetKey.Radius = GeometryOnlySpec.Radius;
+	TargetKey.BottomClearance = GeometryOnlySpec.BottomClearance;
+	TargetKey.BodyHeight = GeometryOnlySpec.BodyHeight;
+	TargetKey.MaxClimbHeightDelta = GeometryOnlySpec.MaxClimbHeightDelta;
 	TargetKey.BlockingLayerMask = GeometryOnlySpec.BlockingLayerMask;
 
 	if (GeometryOnlySpec.TerrainCostProfile && !GeometryOnlySpec.TerrainCostProfile->PaletteMaxClimbScales.IsEmpty())
@@ -216,6 +214,56 @@ bool FWSFTacticalPathfinder25D::PlanRoute(
 	const FWSFTacticalPathParams& Params,
 	FWSFTacticalRoute25D& OutRoute)
 {
+	float Minimum = 0.0f;
+	return PlanRouteInternal(Field, ObstacleField, Start2D, Goal2D, Params, OutRoute, Minimum, false);
+}
+
+void FWSFTacticalRouteBatch25D::Begin(const FWSFBattleField25D& InField, const FWSFObstacleField25D& InObstacles,
+	const FWSFTacticalPathParams& InParams)
+{
+	Field = &InField;
+	Obstacles = &InObstacles;
+	Params = InParams;
+	// 来自调用方的 Body 可能指向栈上临时代价结构。内部搜索始终绑定自己的 TerrainCosts。
+	Params.BodySpec.TerrainCostProfile = nullptr;
+	Minimum = 0;
+	if (Field->IsValidGrid())
+	{
+		Solver.ReserveForGrid(Field->GridWidth, Field->GridHeight);
+		Solver.CorridorMasks.Init(0, Field->GetNumCells());
+	}
+}
+
+bool FWSFTacticalRouteBatch25D::Plan(FVector2f Start, FVector2f Goal, FWSFTacticalRoute25D& OutRoute)
+{
+	if (!Field)
+	{
+		OutRoute.Reset();
+		return false;
+	}
+	return Solver.PlanRouteInternal(*Field, *Obstacles, Start, Goal, Params, OutRoute, Minimum, true);
+}
+
+void FWSFTacticalPathfinder25D::PlanRoutes(const FWSFBattleField25D& Field, const FWSFObstacleField25D& Obstacles,
+	const FWSFTacticalPathParams& Params, TConstArrayView<FRouteRequest> Requests)
+{
+	// 不跨批次复用判定。地形、障碍或兵种变化后，即使数组地址不变也不会读到旧结果。
+	float Minimum = 0.0f;
+	const bool bBatch = Requests.Num() > 1 && Field.IsValidGrid();
+	if (bBatch)
+	{
+		CorridorMasks.Init(0, Field.GetNumCells());
+	}
+	for (const auto& Request : Requests)
+	{
+		PlanRouteInternal(Field, Obstacles, Request.Start, Request.Goal, Params, Request.Route, Minimum, bBatch);
+	}
+}
+
+bool FWSFTacticalPathfinder25D::PlanRouteInternal(const FWSFBattleField25D& Field, const FWSFObstacleField25D& ObstacleField,
+	FVector2f Start2D, FVector2f Goal2D, const FWSFTacticalPathParams& Params,
+	FWSFTacticalRoute25D& OutRoute, float& MinPositiveMultiplier, bool bBatch)
+{
 	OutRoute.Reset();
 	OutRoute.Goal2D = Goal2D;
 	OutRoute.GeometryRevision = ObstacleField.GetGeometryRevision();
@@ -248,16 +296,19 @@ bool FWSFTacticalPathfinder25D::PlanRoute(
 
 	SingleCellCostBuffer.SetNumUninitialized(NumCells, EAllowShrinking::No);
 	float* RESTRICT CellCosts = SingleCellCostBuffer.GetData();
-	float MinPositiveMultiplier = WSFTacticalPathInternal::UnreachableCost;
-
-	for (int32 Idx = 0; Idx < NumCells; ++Idx)
+	if (MinPositiveMultiplier == 0.0f)
 	{
-		bool bPassable = false;
-		const float Mult = Params.TerrainCosts.EvaluateCellCost(Field, Idx, bPassable);
-		CellCosts[Idx] = Mult;
-		if (bPassable && Mult < MinPositiveMultiplier)
+		MinPositiveMultiplier = WSFTacticalPathInternal::UnreachableCost;
+
+		for (int32 Idx = 0; Idx < NumCells; ++Idx)
 		{
-			MinPositiveMultiplier = Mult;
+			bool bPassable = false;
+			const float Mult = Params.TerrainCosts.EvaluateCellCost(Field, Idx, bPassable);
+			CellCosts[Idx] = Mult;
+			if (bPassable && Mult < MinPositiveMultiplier)
+			{
+				MinPositiveMultiplier = Mult;
+			}
 		}
 	}
 
@@ -308,13 +359,8 @@ bool FWSFTacticalPathfinder25D::PlanRoute(
 	OpenHeapCells.Reset();
 	OpenHeapCells.Reserve(NumCells);
 
-	for (int32 Idx = 0; Idx < NumCells; ++Idx)
-	{
-		GScoreBuffer[Idx] = WSFTacticalPathInternal::UnreachableCost;
-		FScoreBuffer[Idx] = WSFTacticalPathInternal::UnreachableCost;
-		HScoreBuffer[Idx] = WSFTacticalPathInternal::UnreachableCost;
-		ParentCellBuffer[Idx] = INDEX_NONE;
-	}
+	// 堆位置是本次查询有效性的唯一标记。起点和邻居均在首次入堆前写完 G、H、F 和父格，
+	// 未访问格按不可达计分，避免每个成员都清空另外四张全图缓冲。
 	static_assert(HeapPosNotVisited == -1, "Memset 0xFF requires HeapPosNotVisited == -1");
 	FMemory::Memset(CellHeapPosBuffer.GetData(), 0xFF, sizeof(int32) * static_cast<SIZE_T>(NumCells));
 
@@ -463,12 +509,6 @@ bool FWSFTacticalPathfinder25D::PlanRoute(
 				}
 			}
 
-			const FVector2f NextPos = Field.CellToWorldCenter(NX, NY);
-			if (!ObstacleField.IsCorridorClear(Field, CurrPos, NextPos, EffectiveBodySpec))
-			{
-				continue;
-			}
-
 			const float StepWorldDist = NeighborStepFactor[Dir] * CellSize;
 			const float HeightDiff = Field.Cells[NextIdx].BaseHeight - CurrElevation;
 
@@ -485,8 +525,30 @@ bool FWSFTacticalPathfinder25D::PlanRoute(
 			const float StepCost = StepWorldDist * (0.5f * (CurrMult + NextMult) + SlopePenalty);
 			const float CandidateG = CurrG + StepCost;
 
-			if (CandidateG < GScoreBuffer[NextIdx])
+			const float PreviousG = CellHeapPosBuffer[NextIdx] == HeapPosNotVisited
+				? WSFTacticalPathInternal::UnreachableCost : GScoreBuffer[NextIdx];
+			if (CandidateG < PreviousG)
 			{
+				// 只有更短的候选路径才需要扫掠。反向经过同一格边时仍按原方向独立判断。
+				const FVector2f NextPos = Field.CellToWorldCenter(NX, NY);
+				const uint16 Bit = static_cast<uint16>(1u << Dir);
+				uint16 Mask = bBatch ? CorridorMasks[CurrIdx] : 0;
+				if ((Mask & Bit) == 0)
+				{
+					Mask |= Bit;
+					if (ObstacleField.IsCorridorClear(Field, CurrPos, NextPos, EffectiveBodySpec))
+					{
+						Mask |= static_cast<uint16>(Bit << 8);
+					}
+					if (bBatch)
+					{
+						CorridorMasks[CurrIdx] = Mask;
+					}
+				}
+				if ((Mask & (Bit << 8)) == 0)
+				{
+					continue;
+				}
 				GScoreBuffer[NextIdx] = CandidateG;
 				const float H = EvalOctileHeuristic(NextPos);
 				HScoreBuffer[NextIdx] = H;
@@ -631,7 +693,8 @@ EWSFEscapeOutcome FWSFTacticalPathfinder25D::PlanEscapeToTargetField(
 	FVector2f Start2D,
 	const FWSFMovementBodySpec& BodySpec,
 	TConstArrayView<FWSFOccupiedDisc2D> OccupiedDiscs,
-	FWSFEscapePlan25D& OutEscapePlan)
+	FWSFEscapePlan25D& OutEscapePlan,
+	const FWSFNavTerrainCostProfile* AfterTerrainCosts)
 {
 	return PlanEscapeInternal(
 		Field,
@@ -641,7 +704,8 @@ EWSFEscapeOutcome FWSFTacticalPathfinder25D::PlanEscapeToTargetField(
 		Start2D,
 		BodySpec,
 		OccupiedDiscs,
-		OutEscapePlan);
+		OutEscapePlan,
+		AfterTerrainCosts);
 }
 
 EWSFEscapeOutcome FWSFTacticalPathfinder25D::PlanEscapeInternal(
@@ -652,7 +716,8 @@ EWSFEscapeOutcome FWSFTacticalPathfinder25D::PlanEscapeInternal(
 	FVector2f Start2D,
 	const FWSFMovementBodySpec& BodySpec,
 	TConstArrayView<FWSFOccupiedDisc2D> OccupiedDiscs,
-	FWSFEscapePlan25D& OutEscapePlan)
+	FWSFEscapePlan25D& OutEscapePlan,
+	const FWSFNavTerrainCostProfile* AfterTerrainCosts)
 {
 	OutEscapePlan = FWSFEscapePlan25D();
 	OutEscapePlan.Route.GeometryRevision = OptionalAfterField
@@ -665,17 +730,23 @@ EWSFEscapeOutcome FWSFTacticalPathfinder25D::PlanEscapeInternal(
 		return OutEscapePlan.Outcome;
 	}
 
+	// 形状变化与地表禁行共用单向退出搜索。姿态、碰撞半径、坡度能力始终沿用同一实体的规格。
+	FWSFMovementBodySpec AfterBody = BodySpec;
+	if (AfterTerrainCosts)
+	{
+		AfterBody.TerrainCostProfile = AfterTerrainCosts;
+	}
 	auto IsFreeAfter = [&](FVector2f Pos) -> bool
 	{
 		return OptionalAfterField
-			? OptionalAfterField->IsFree(Field, Pos, BodySpec)
+			? OptionalAfterField->IsFree(Field, Pos, AfterBody)
 			: CurrentObstacles.IsFree(Field, Pos, BodySpec, OptionalCandidateShape);
 	};
 
 	auto IsCorridorClearAfter = [&](FVector2f A, FVector2f B) -> bool
 	{
 		return OptionalAfterField
-			? OptionalAfterField->IsCorridorClear(Field, A, B, BodySpec)
+			? OptionalAfterField->IsCorridorClear(Field, A, B, AfterBody)
 			: CurrentObstacles.IsCorridorClear(Field, A, B, BodySpec, OptionalCandidateShape);
 	};
 

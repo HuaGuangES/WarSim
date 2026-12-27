@@ -10,6 +10,11 @@
  * @brief 单位与技能数据契约层（WSFUnit）注册导出的分层嵌套原生 GameplayTags。
  * 涵盖移动介质类型、兵种战术分类、技能大类、可叠加状态标签与核心武将/部队属性标签。
  */
+namespace WSFTags::Status
+{
+	WSFUNIT_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(Empowered);
+}
+
 namespace WSFTags::MoveType
 {
 	/** 徒步步兵移动介质（WSF.MoveType.Infantry） */
@@ -20,6 +25,30 @@ namespace WSFTags::MoveType
 	WSFUNIT_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(Aquatic);
 	/** 重型攻城器械/辎重车移动介质（WSF.MoveType.Siege） */
 	WSFUNIT_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(Siege);
+}
+
+namespace WSFTags::Capability
+{
+	/** 主动移动（WSF.Capability.Movement.Move）。 */
+	WSFUNIT_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(Move);
+	/** 转向（WSF.Capability.Movement.Turn）。 */
+	WSFUNIT_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(Turn);
+	/** 选择目标（WSF.Capability.Targeting.Select）。 */
+	WSFUNIT_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(Target);
+	/** 跟随与返回阵型槽位（WSF.Capability.Movement.Follow）。 */
+	WSFUNIT_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(Follow);
+	/** 近战攻击（WSF.Capability.Combat.Melee）。 */
+	WSFUNIT_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(Melee);
+	/** 远程攻击（WSF.Capability.Combat.Ranged）。 */
+	WSFUNIT_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(Ranged);
+	/** 移动射击，需同时具备远程攻击能力（WSF.Capability.Combat.MovingFire）。 */
+	WSFUNIT_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(MovingFire);
+	/** 冲锋接敌（WSF.Capability.Movement.Charge）。 */
+	WSFUNIT_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(Charge);
+	/** 驻定架枪（WSF.Capability.Defense.Brace）。 */
+	WSFUNIT_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(Brace);
+	/** 举盾防御（WSF.Capability.Defense.RaiseShield）。 */
+	WSFUNIT_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(Shield);
 }
 
 namespace WSFTags::Troop

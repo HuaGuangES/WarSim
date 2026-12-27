@@ -10,6 +10,19 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 namespace WSFFlowFieldInternal
 {
+	/** 格心净空和转向扫掠共用同一套体型，代价视图仅在本次流场生成期间有效。 */
+	FORCEINLINE FWSFMovementBodySpec MakeFlowProbe(const FWSFFlowFieldCostParams& Params)
+	{
+		FWSFMovementBodySpec Probe;
+		Probe.Radius = FMath::Max(0.0f, Params.ObstacleProbeRadius);
+		Probe.BottomClearance = Params.UnitBottomClearance;
+		Probe.BodyHeight = Params.UnitBodyHeight;
+		Probe.BlockingLayerMask = Params.ObstacleBlockingLayerMask;
+		Probe.MaxClimbHeightDelta = Params.MaxClimbHeightDelta;
+		Probe.TerrainCostProfile = &Params.TerrainCosts;
+		return Probe;
+	}
+
 	/**
 	 * 二叉堆严格全序比较：优先按积分代价升序；当积分代价完全相等时，严格按网格线性下标 CellIndex 升序决胜，
 	 * 彻底消除堆元素交换历史引起的跨帧/跨端平局弹出顺序差异。
@@ -36,9 +49,7 @@ namespace WSFFlowFieldInternal
 
 void FWSFFlowField25D::ReserveForGrid(int32 InGridWidth, int32 InGridHeight)
 {
-	const int32 SafeWidth = FMath::Max(0, InGridWidth);
-	const int32 SafeHeight = FMath::Max(0, InGridHeight);
-	const int32 TotalCells = SafeWidth * SafeHeight;
+	const int32 TotalCells = WSFGridDimensions::CheckedBattleCellCount(InGridWidth, InGridHeight);
 
 	IntegrationCost.Reserve(TotalCells);
 	FlowVectors.Reserve(TotalCells);
@@ -61,6 +72,7 @@ void FWSFFlowField25D::Reset()
 	CellHeapPositions.Reset();
 	ScratchSingleCellCosts.Reset();
 	ScratchFootprintCosts.Reset();
+	ScratchShapeNeighbors.Reset();
 }
 
 float FWSFFlowField25D::EvaluateCellBaseCostMultiplier(
@@ -72,22 +84,22 @@ float FWSFFlowField25D::EvaluateCellBaseCostMultiplier(
 {
 	const int32 CellIndex = CellY * Field.GridWidth + CellX;
 
-	// 1. 若绑定了亚格三维形状几何场，则按寻路兵种身高包络校验格子中心是否被三维形状占据
-	if (CostParams.ObstacleField
-		&& CostParams.ObstacleField->IsCellCenterBlockedByShapes(
-			Field,
-			CellX,
-			CellY,
-			CostParams.ObstacleProbeRadius,
-			CostParams.UnitBottomClearance,
-			CostParams.UnitBodyHeight,
-			CostParams.ObstacleBlockingLayerMask))
+	// 半径不超过半格时，格心圆盘至多与格边相切，只需额外检查亚格障碍。
+	// 较大的圆盘还可能侵入邻格的禁行地表、坡边或地图外部，须按实际移动规则判定。
+	if (const FWSFObstacleField25D* Obstacles = CostParams.ObstacleField)
 	{
-		bOutPassable = false;
-		return UnreachableCost;
+		const bool bBlocked = CostParams.ObstacleProbeRadius > 0.5f * Field.CellSize
+			? !Obstacles->IsFree(Field, Field.CellToWorldCenter(CellX, CellY), WSFFlowFieldInternal::MakeFlowProbe(CostParams))
+			: Obstacles->IsCellCenterBlockedByShapes(Field, CellX, CellY, CostParams.ObstacleProbeRadius,
+				CostParams.UnitBottomClearance, CostParams.UnitBodyHeight, CostParams.ObstacleBlockingLayerMask);
+		if (bBlocked)
+		{
+			bOutPassable = false;
+			return UnreachableCost;
+		}
 	}
 
-	// 2. 委托共享纯空间地形代价契约求值（静动态禁行与地形倍率）
+	// 委托共享纯空间地形代价契约求值（静动态禁行与地形倍率）。
 	return CostParams.TerrainCosts.EvaluateCellCost(Field, CellIndex, bOutPassable);
 }
 
@@ -285,15 +297,42 @@ void FWSFFlowField25D::GenerateFlowField(
 	}
 
 	// 校验两个相邻 KxK 足迹锚点 FromAnchor -> ToAnchor 之间是否可物理平滑推移（无悬崖跳变且无跨格缝三维形状阻挡）
+	const bool bHasShapes = CostParams.ObstacleField && CostParams.ObstacleField->HasActiveShapeLayers(CostParams.ObstacleBlockingLayerMask);
+	// 半径不超过半格时，相邻格心间任意直线的形状查询最多覆盖起点周围九格。
+	// 逐行桶偏移单调，相等即整段为空。只排除空桶，绝不由格心可站立推断跨格可达。
+	// 大体型、复合足迹和未同步的场继续使用完整扫掠。每个方向持有独立工作区。
+	const uint8* NearShape = nullptr;
+	if (bHasShapes && ClearanceK == 1 && CostParams.ObstacleField->IsSynchronizedWithField(Field)
+		&& CostParams.ObstacleProbeRadius <= 0.5f * CostParams.ObstacleField->CellSize)
+	{
+		const int32* Offsets = CostParams.ObstacleField->ShapeCellOffsets.GetData();
+		ScratchShapeNeighbors.SetNumUninitialized(NumCells, EAllowShrinking::No);
+		for (int32 Y = 0; Y < GridHeight; ++Y)
+		{
+			const int32 Row = Y * GridWidth;
+			const int32 Above = FMath::Max(0, Row - GridWidth);
+			const int32 Below = FMath::Min(NumCells - GridWidth, Row + GridWidth);
+			for (int32 X = 0; X < GridWidth; ++X)
+			{
+				const int32 L = FMath::Max(0, X - 1);
+				const int32 R = FMath::Min(GridWidth, X + 2);
+				ScratchShapeNeighbors[Row + X] = Offsets[Row + L] != Offsets[Row + R]
+					|| Offsets[Above + L] != Offsets[Above + R] || Offsets[Below + L] != Offsets[Below + R];
+			}
+		}
+		NearShape = ScratchShapeNeighbors.GetData();
+	}
 	auto CanStepFootprint = [&](int32 FromFX, int32 FromFY, int32 ToFX, int32 ToFY) -> bool
 	{
 		if (ClearanceK == 1)
 		{
-			if (!CostParams.TerrainCosts.CanTraverseSlopeBetweenCells(Field, FromFX, FromFY, ToFX, ToFY, CostParams.MaxClimbHeightDelta))
+			// 调用处已经筛过边界和单格代价。同高相邻格必然通过坡度检查，无需为每条边重复解算抓地力。
+			if (CellData[FromFY * GridWidth + FromFX].BaseHeight != CellData[ToFY * GridWidth + ToFX].BaseHeight
+				&& !CostParams.TerrainCosts.CanTraverseSlopeBetweenCells(Field, FromFX, FromFY, ToFX, ToFY, CostParams.MaxClimbHeightDelta))
 			{
 				return false;
 			}
-			if (CostParams.ObstacleField
+			if (bHasShapes && (!NearShape || NearShape[FromFY * GridWidth + FromFX])
 				&& CostParams.ObstacleField->IsCellStepBlockedByShapes(
 					Field,
 					FromFX,
@@ -515,6 +554,34 @@ void FWSFFlowField25D::GenerateFlowField(
 	// 第五阶段：沿积分梯度下降方向生成防贴墙归一化 2D 导向矢量 FlowVectors
 	FVector2f* RESTRICT FlowData = FlowVectors.GetData();
 
+	// 正交方向和 45° 对角方向已由邻接检测覆盖。其余角度的梯度可能恰好扫过两条
+	// 合法连线之间的细障碍，按足迹逐格检查到主轴下一格中心线为止的实际扫掠。
+	auto IsSteeringCorridorClear = [&](int32 FX, int32 FY, FVector2f Steering) -> bool
+	{
+		const float AbsX = FMath::Abs(Steering.X);
+		const float AbsY = FMath::Abs(Steering.Y);
+		if (!CostParams.ObstacleField || CostParams.ObstacleField->GetNumObstacles() == 0
+			|| AbsX == 0.0f || AbsY == 0.0f || AbsX == AbsY)
+		{
+			return true;
+		}
+
+		const FWSFMovementBodySpec Probe = WSFFlowFieldInternal::MakeFlowProbe(CostParams);
+		const FVector2f Step = Steering * (Field.CellSize / FMath::Max(AbsX, AbsY));
+		for (int32 SubY = 0; SubY < ClearanceK; ++SubY)
+		{
+			for (int32 SubX = 0; SubX < ClearanceK; ++SubX)
+			{
+				const FVector2f Start = Field.CellToWorldCenter(FX + SubX, FY + SubY);
+				if (!CostParams.ObstacleField->IsCorridorClear(Field, Start, Start + Step, Probe))
+				{
+					return false;
+				}
+			}
+		}
+		return true;
+	};
+
 	for (int32 Y = 0; Y <= MaxAnchorY; ++Y)
 	{
 		const int32 RowOffset = Y * GridWidth;
@@ -569,6 +636,9 @@ void FWSFFlowField25D::GenerateFlowField(
 			// 同步检索 8 邻域最速合法下降方向（处理仅对角出口或局部鞍点）
 			float BestDescentDelta = 0.0f;
 			FVector2f BestNeighborDir = FVector2f::ZeroVector;
+			// 两条正交边均可走，不代表其合成方向可走。复用下方通过侧翼和步进
+			// 校验的下降邻居，只有对应象限的对角边也合法时才接纳双轴梯度。
+			bool bSteeringAllowed = GradX == 0.0f || GradY == 0.0f;
 
 			for (int32 Dir = 0; Dir < 8; ++Dir)
 			{
@@ -605,6 +675,10 @@ void FWSFFlowField25D::GenerateFlowField(
 					{
 						continue;
 					}
+					if (GradX * DX > 0.0f && GradY * DY > 0.0f)
+					{
+						bSteeringAllowed = true;
+					}
 				}
 
 				const float InvDist = 1.0f / NeighborStepDist[Dir];
@@ -618,7 +692,9 @@ void FWSFFlowField25D::GenerateFlowField(
 
 			const FVector2f Steering(GradX, GradY);
 			const float SteeringLenSq = Steering.SizeSquared();
-			if (SteeringLenSq > KINDA_SMALL_NUMBER && (BestDescentDelta <= 0.0f || FVector2f::DotProduct(Steering, BestNeighborDir) > 0.0f))
+			if (bSteeringAllowed && SteeringLenSq > KINDA_SMALL_NUMBER
+				&& FVector2f::DotProduct(Steering, BestNeighborDir) > 0.0f
+				&& IsSteeringCorridorClear(X, Y, Steering))
 			{
 				FlowData[CenterIndex] = WSFFlowFieldInternal::NormalizeDeterministic2D(Steering);
 			}

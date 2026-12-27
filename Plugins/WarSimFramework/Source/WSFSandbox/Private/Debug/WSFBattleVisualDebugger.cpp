@@ -4,6 +4,7 @@
 
 #include "BattleField/WSFBattleField25D.h"
 #include "Camera/WSFBattlePlayerController.h"
+#include "Debug/WSFSandboxNavigation.h"
 #include "CanvasItem.h"
 #include "Data/WSFTroopTypes.h"
 #include "Elements/WSFElementReactionMatrix.h"
@@ -237,9 +238,7 @@ namespace WSFVisualDebugInternal
 			(T - 0.5f) * 2.0f);
 	}
 
-	// ========================================================================
-	// Layer F1: Collision Circles & Bracing / Charge / Surround Mass States
-	// ========================================================================
+	// F1 显示碰撞半径、架阵、冲锋与武将受围状态。
 	static void DrawLayerF1_CollisionAndMass(
 		UCanvas* Canvas,
 		const AWSFBattlePlayerController* BattlePC,
@@ -259,7 +258,7 @@ namespace WSFVisualDebugInternal
 		const float ScreenH = static_cast<float>(Canvas->SizeY);
 		const bool bValidGrid = Field.IsValidGrid();
 
-		// Adaptive stride keeps 1,600~3,000+ regular soldiers >90 FPS while drawing 100% of Heroes & Selected Squad
+		// 按在场规模抽样绘制普通士兵，武将和选中军团始终保留。
 		const int32 RegularStride = (Units.NumUnits > 850)
 			? FMath::Max(2, (Units.NumUnits + 749) / 750)
 			: 1;
@@ -317,8 +316,8 @@ namespace WSFVisualDebugInternal
 					&& (HeroRuntime->SurroundingEnemyCount >= HeroRuntime->SurroundPenaltyThreshold);
 
 				const FLinearColor HeroRingColor = bSurrounded
-					? FLinearColor(1.0f, 0.10f + 0.25f * PulseAlpha, 0.88f, 0.98f) // Pulsing Magenta encirclement alert!
-					: FLinearColor(1.0f, 0.82f, 0.14f, 0.98f);                     // Thick Gold commander ring
+					? FLinearColor(1.0f, 0.10f + 0.25f * PulseAlpha, 0.88f, 0.98f) // 受围时使用脉冲紫色。
+					: FLinearColor(1.0f, 0.82f, 0.14f, 0.98f);                     // 普通武将使用金色。
 
 				DrawFlatCircle3D(
 					Canvas,
@@ -358,7 +357,7 @@ namespace WSFVisualDebugInternal
 				continue;
 			}
 
-			// Regular unit collision ring colored by mass / kinematic state
+			// 普通士兵按当前运动状态区分颜色。
 			const EWSFUnitAnimState State = Units.AnimState[UnitIdx];
 			const bool bBraced = (State == EWSFUnitAnimState::Brace)
 				|| (ParentSquad && ParentSquad->bIsBracing && State != EWSFUnitAnimState::Routing && State != EWSFUnitAnimState::Stagger);
@@ -368,22 +367,22 @@ namespace WSFVisualDebugInternal
 
 			if (State == EWSFUnitAnimState::Stagger)
 			{
-				RingColor = FLinearColor(1.0f, 0.16f, 0.16f, 0.96f); // Red: Staggered
+				RingColor = FLinearColor(1.0f, 0.16f, 0.16f, 0.96f); // 红色表示硬直。
 				Thickness = 2.3f;
 			}
 			else if (State == EWSFUnitAnimState::Routing || (ParentSquad && ParentSquad->bIsRouting))
 			{
-				RingColor = FLinearColor(0.48f, 0.50f, 0.54f, 0.58f); // Dim Grey: Routing
+				RingColor = FLinearColor(0.48f, 0.50f, 0.54f, 0.58f); // 灰色表示溃逃。
 				Thickness = 1.2f;
 			}
 			else if (bBraced)
 			{
-				RingColor = FLinearColor(0.14f, 0.94f, 1.00f, 0.94f); // Cyan heavy ring: Bracing mass wall
+				RingColor = FLinearColor(0.14f, 0.94f, 1.00f, 0.94f); // 青色表示架阵。
 				Thickness = 2.4f;
 			}
 			else if (State == EWSFUnitAnimState::Charge)
 			{
-				RingColor = FLinearColor(1.00f, 0.52f, 0.10f, 0.94f); // Orange: Charging momentum
+				RingColor = FLinearColor(1.00f, 0.52f, 0.10f, 0.94f); // 橙色表示冲锋。
 				Thickness = 2.1f;
 			}
 			else
@@ -405,7 +404,7 @@ namespace WSFVisualDebugInternal
 				GCircleLUT.Unit12,
 				FPrecomputedUnitCircle::FastUnitSegs);
 
-			// Double inner ring when effective braced mass multiplier >= 2.2x
+			// 架阵质量倍率达到 2.2 时增加内圈，便于核对局内调参效果。
 			if (bBraced && (Units.BracingMassMult[UnitIdx] * GlobalBraceScale) >= 2.2f)
 			{
 				DrawFlatCircle3D(
@@ -421,9 +420,7 @@ namespace WSFVisualDebugInternal
 		}
 	}
 
-	// ========================================================================
-	// Layer F2: Formation Slots, Spring Tether Lines & Anchor Command Vectors
-	// ========================================================================
+	// F2 显示阵型槽位、成员偏移与军令目标。
 	static void DrawLayerF2_FormationAndSlots(
 		UCanvas* Canvas,
 		const AWSFBattlePlayerController* BattlePC,
@@ -455,7 +452,7 @@ namespace WSFVisualDebugInternal
 			float CosF = 1.0f;
 			FMath::SinCos(&SinF, &CosF, Squad.FacingRad);
 
-			// 1. AnchorPos2D -> TargetAnchorPos2D command vector
+			// 从当前重心指向军令目标锚点。
 			const float AnchorZ = (bValidGrid ? Sim.SampleSurfaceHeight(Squad.AnchorPos2D) : 0.0f) + 26.0f;
 			const float TargetZ = (bValidGrid ? Sim.SampleSurfaceHeight(Squad.TargetAnchorPos2D) : 0.0f) + 26.0f;
 			const FVector Anchor3D(Squad.AnchorPos2D.X, Squad.AnchorPos2D.Y, AnchorZ);
@@ -470,7 +467,7 @@ namespace WSFVisualDebugInternal
 				DrawArrow3D(Canvas, Anchor3D, TargetAnchor3D, CommandColor, bIsSelected ? 2.8f : 1.9f, bIsSelected ? 58.0f : 42.0f);
 			}
 
-			// TargetAnchor diamond marker
+			// 以菱形标记目标锚点。
 			DrawFlatCircle3D(
 				Canvas,
 				Squad.TargetAnchorPos2D,
@@ -481,7 +478,7 @@ namespace WSFVisualDebugInternal
 				GCircleLUT.Unit12,
 				FPrecomputedUnitCircle::FastUnitSegs);
 
-			// 2. World-space Formation Slot Markers
+			// 将局部槽位旋转到世界坐标。
 			const int32 NumSlots = Squad.LocalSlotOffsets.Num();
 			const int32 SlotStride = (!bIsSelected && NumSlots > 56) ? 2 : 1;
 			const float CrossHalf = bIsSelected ? 18.0f : 12.0f;
@@ -515,7 +512,7 @@ namespace WSFVisualDebugInternal
 					bIsSelected ? 1.8f : 1.2f);
 			}
 
-			// 3. Unit-to-Slot Spring Tether Lines
+			// 用连线表示单位偏离所属槽位的距离。
 			for (int32 MemberListIdx = 0; MemberListIdx < Squad.MemberUnitIndices.Num(); ++MemberListIdx)
 			{
 				if (!bIsSelected && NonSelectedUnitStride > 1 && (MemberListIdx % NonSelectedUnitStride) != 0)
@@ -562,38 +559,20 @@ namespace WSFVisualDebugInternal
 		}
 	}
 
-	// ========================================================================
-	// Layer F3: 2.5D Flow-Field Directional Arrows, SC2 Ramps & Blocked/Dam Cells
-	// ========================================================================
+	// F3 显示所选军团的通行状态与流场方向。
 	static void DrawLayerF3_FlowFieldAndCliffs(
 		UCanvas* Canvas,
-		const AWSFBattlePlayerController* BattlePC,
-		const FWSFBattleSimulation& Sim)
+		const WSFSandboxNavigation::FFlowView& View)
 	{
+		const FWSFBattleSimulation& Sim = View.Simulation;
 		const FWSFBattleField25D& Field = Sim.GetBattleField();
 		if (!Field.IsValidGrid())
 		{
 			return;
 		}
 
-		// Select active side flow field (defaults to LeftToRight, switches to RightToLeft if inspecting a Right-side squad)
-		bool bUseRightToLeft = false;
-		const FWSFSquadId SelectedSquadId = BattlePC->GetSelectedSquadId();
-		if (SelectedSquadId.IsValid())
-		{
-			for (const FWSFSquadRuntime& Squad : Sim.GetSquads())
-			{
-				if (Squad.SquadId == SelectedSquadId && Squad.FactionId == Sim.GetRightFactionId())
-				{
-					bUseRightToLeft = true;
-					break;
-				}
-			}
-		}
-
-		const FWSFFlowField25D& FlowField = bUseRightToLeft ? Sim.GetRightToLeftFlowField() : Sim.GetLeftToRightFlowField();
-		const bool bFlowValid = FlowField.IsValidForField(Field);
-
+		const FWSFFlowField25D& FlowField = View.Flow;
+		const bool bFlowValid = !View.bPending;
 		float MaxReachableCost = 1.0f;
 		if (bFlowValid)
 		{
@@ -617,17 +596,6 @@ namespace WSFVisualDebugInternal
 			{
 				const FWSFBattleCell& Cell = Field.GetCell(Cx, Cy);
 				const FWSFCellElementState& CellElem = Sim.GetCellElement(Cx, Cy);
-				const bool bCellBlocked = Sim.IsCellBlockedForGround(Cx, Cy);
-				const float CellSlope = Field.SampleSlopeGradient(Field.CellToWorldCenter(Cx, Cy)).Size();
-				const bool bIsWalkableSlope = !bCellBlocked && (CellSlope > 0.35f && CellSlope <= 1.50f);
-				const bool bDrawCellOutline = bIsWalkableSlope || bCellBlocked;
-				const bool bSampleFlowArrow = bFlowValid && ((Cx & 1) == 0) && ((Cy & 1) == 0);
-
-				if (!bDrawCellOutline && !bSampleFlowArrow)
-				{
-					continue;
-				}
-
 				const FVector2f Center2D = Field.CellToWorldCenter(Cx, Cy);
 				const float SurfaceZ = Cell.BaseHeight + Sim.GetEnvironmentSimulator().GetWaterDepth(Field, Cx, Cy) + 18.0f;
 
@@ -638,7 +606,14 @@ namespace WSFVisualDebugInternal
 					continue;
 				}
 
-				// 1. Walkable Slope (Green) and Blocked / WaterDam (Red) Cell Outlines
+				// 先剔除屏幕外的格子。坡度仅控制显示密度，通行能力由所选军团的净空与流场决定。
+				using WSFSandboxNavigation::ECellState;
+				const ECellState State = View.Sample(Cx, Cy);
+				const bool bCellBlocked = State == ECellState::Blocked;
+				const bool bIsWalkableSlope = State == ECellState::Reachable
+					&& Field.SampleSlopeGradient(Center2D).SizeSquared() > FMath::Square(0.35f);
+				const bool bDrawCellOutline = bIsWalkableSlope || bCellBlocked || State == ECellState::Unreachable;
+				const bool bSampleFlowArrow = State == ECellState::Reachable && (Cx & 1) == 0 && (Cy & 1) == 0;
 				if (bDrawCellOutline)
 				{
 					FLinearColor OutlineColor(0.96f, 0.16f, 0.14f, 0.84f);
@@ -649,6 +624,11 @@ namespace WSFVisualDebugInternal
 					{
 						OutlineColor = FLinearColor(0.16f, 0.96f, 0.38f, 0.86f);
 						OutlineThickness = 1.9f;
+					}
+					else if (State == ECellState::Unreachable)
+					{
+						OutlineColor = FLinearColor(0.58f, 0.52f, 0.78f, 0.55f);
+						OutlineThickness = 1.0f;
 					}
 					else if (CellElem.bWaterDamBarrier != 0)
 					{
@@ -676,8 +656,8 @@ namespace WSFVisualDebugInternal
 					DrawLine3D(Canvas, C3, C0, OutlineColor, OutlineThickness);
 				}
 
-				// 2. Strided 2.5D Flow-Field Directional Arrows colored by Integration Cost
-				if (bSampleFlowArrow && FlowField.IsCellReachable(Cx, Cy))
+				// 每隔一格采样方向，按积分代价着色。
+				if (bSampleFlowArrow)
 				{
 					const FVector2f FlowVec = FlowField.GetCellFlowVector(Cx, Cy);
 					if (FlowVec.SizeSquared() > 0.01f)
@@ -701,11 +681,15 @@ namespace WSFVisualDebugInternal
 				}
 			}
 		}
+		// 流场指向军团集结点。单兵仍按自身的战术路线入槽，使用青色实线单独标明。
+		View.VisitRoute([&](FVector2f From, FVector2f To)
+		{
+			DrawLine3D(Canvas, FVector(From.X, From.Y, Sim.SampleSurfaceHeight(From) + 24.0f),
+				FVector(To.X, To.Y, Sim.SampleSurfaceHeight(To) + 24.0f), FLinearColor(0.08f, 1.0f, 0.82f), 2.5f);
+		});
 	}
 
-	// ========================================================================
-	// Layer F4: Dual-Track 3D Ballistics, Target Engagement Lines & 3D AttackRange
-	// ========================================================================
+	// F4 显示投射物、索敌连线与选中军团的基础攻击范围。
 	static void DrawLayerF4_BallisticsAndSight(
 		UCanvas* Canvas,
 		const AWSFBattlePlayerController* BattlePC,
@@ -719,7 +703,7 @@ namespace WSFVisualDebugInternal
 		const FWSFFactionId LeftFaction = Sim.GetLeftFactionId();
 		const bool bValidGrid = Field.IsValidGrid();
 
-		// 1. Live Dual-Track 3D Projectiles (Cyan = DirectFlat, Warm Gold = ParabolicArc)
+		// 在途投射物按相邻逻辑步的位置插值。
 		for (const FWSFProjectileInstance& Proj : Sim.GetProjectiles())
 		{
 			if (!Proj.bActive)
@@ -733,8 +717,8 @@ namespace WSFVisualDebugInternal
 
 			const bool bDirectFlat = (Proj.TrajectoryType == EWSFProjectileTrajectory::DirectFlat);
 			const FLinearColor ProjColor = bDirectFlat
-				? FLinearColor(0.18f, 0.95f, 1.00f, 0.96f)  // Cyan: DirectFlat bolt/gun
-				: FLinearColor(1.00f, 0.78f, 0.18f, 0.96f); // Warm Gold: ParabolicArc arrow/boulder
+				? FLinearColor(0.18f, 0.95f, 1.00f, 0.96f)  // 青色表示平射。
+				: FLinearColor(1.00f, 0.78f, 0.18f, 0.96f); // 金色表示抛射。
 
 			const FVector TrailTail3D = FVector(Proj.PrevPos3D.X, Proj.PrevPos3D.Y, Proj.PrevPos3D.Z) - Vel3D * 0.045;
 			const FVector VelTip3D = Curr3D + Vel3D * 0.095;
@@ -754,7 +738,7 @@ namespace WSFVisualDebugInternal
 			}
 		}
 
-		// 2. Engaged Unit -> LastTargetUnitIndex Combat Sightlines
+		// 仅连接仍在场的单位及其最近目标。
 		const int32 SightlineStride = (Units.NumUnits > 850) ? 3 : 1;
 		for (int32 UnitIdx = 0; UnitIdx < Units.NumUnits; ++UnitIdx)
 		{
@@ -781,10 +765,21 @@ namespace WSFVisualDebugInternal
 			const FVector2f From2D = Units.GetInterpolatedPos2D(UnitIdx, InterpAlpha);
 			const FVector2f To2D = Units.GetInterpolatedPos2D(TargetIdx, InterpAlpha);
 
-			const float MaxDisplayRange = FMath::Max(Units.AttackRange[UnitIdx] * 1.45f, 360.0f);
-			if (FVector2f::DistSquared(From2D, To2D) > FMath::Square(MaxDisplayRange))
+			// 选中军团仅沿当前目标方向画出额外射程，避免把某一目标的高差推广到整圈。
+			if (bInSelectedSquad)
 			{
-				continue;
+				const float BaseRange = Units.AttackRange[UnitIdx];
+				const float Range = Sim.GetAttackRangeAgainst(UnitIdx, TargetIdx);
+				if (Range > BaseRange + KINDA_SMALL_NUMBER)
+				{
+					const FVector2f Direction = (Units.Pos2D[TargetIdx] - Units.Pos2D[UnitIdx]).GetSafeNormal();
+					const FVector2f Start = Units.Pos2D[UnitIdx] + Direction * BaseRange;
+					const FVector2f End = Units.Pos2D[UnitIdx] + Direction * Range;
+					DrawLine3D(Canvas,
+						FVector(Start.X, Start.Y, Sim.SampleSurfaceHeight(Start) + 30.0f),
+						FVector(End.X, End.Y, Sim.SampleSurfaceHeight(End) + 30.0f),
+						FLinearColor(0.96f, 0.28f, 1.0f, 0.88f), 2.0f);
+				}
 			}
 
 			const float FromZ = (bValidGrid ? Sim.SampleSurfaceHeight(From2D) : 0.0f) + (bIsHero ? 160.0f : 96.0f);
@@ -803,8 +798,7 @@ namespace WSFVisualDebugInternal
 				(bIsHero || bInSelectedSquad) ? 1.9f : 1.1f);
 		}
 
-		// 3. Selected Squad's Effective 3D AttackRange Ring (including SC2 High-Ground Cliff Elevation Bonus!)
-		if (SelectedSquadId.IsValid())
+		// 基础圈以军团重心为圆心，取在场成员基础攻击距离的平均值。\n		if (SelectedSquadId.IsValid())
 		{
 			for (const FWSFSquadRuntime& Squad : Squads)
 			{
@@ -830,18 +824,6 @@ namespace WSFVisualDebugInternal
 
 				if (BaseRange > 20.0f)
 				{
-					float ElevBonusTiers = 0.0f;
-					if (bValidGrid)
-					{
-						const float AnchorHeight = Field.SampleGroundHeight(Squad.AnchorPos2D);
-						ElevBonusTiers = FMath::Clamp(AnchorHeight / 200.0f, 0.0f, 3.0f);
-					}
-
-					const float HighGroundBonusPerCliff = Sim.GetRuleConfig()
-						? Sim.GetRuleConfig()->HighGroundRangeBonusPerCliff
-						: 0.15f;
-					const float EffectiveRange3D = BaseRange * (1.0f + ElevBonusTiers * HighGroundBonusPerCliff);
-
 					const FLinearColor RangeRingColor = (Squad.TrajectoryType == EWSFProjectileTrajectory::DirectFlat)
 						? FLinearColor(0.20f, 0.95f, 1.00f, 0.92f)
 						: ((Squad.TrajectoryType == EWSFProjectileTrajectory::ParabolicArc)
@@ -852,221 +834,110 @@ namespace WSFVisualDebugInternal
 						Canvas,
 						Sim,
 						Squad.AnchorPos2D,
-						EffectiveRange3D,
+						BaseRange,
 						24.0f,
 						RangeRingColor,
 						2.5f,
 						GCircleLUT.Ring36,
 						FPrecomputedUnitCircle::LargeRingSegs);
-
-					if (ElevBonusTiers > 0.05f && EffectiveRange3D > BaseRange + 10.0f)
-					{
-						DrawTerrainCircle3D(
-							Canvas,
-							Sim,
-							Squad.AnchorPos2D,
-							BaseRange,
-							20.0f,
-							RangeRingColor * FLinearColor(1.0f, 1.0f, 1.0f, 0.38f),
-							1.3f,
-							GCircleLUT.Ring36,
-							FPrecomputedUnitCircle::LargeRingSegs);
-					}
 				}
 				break;
 			}
 		}
 	}
 
-	// ========================================================================
-	// Layer F5: Night Illumination Radius Rings & Player Night-Vision Boundaries
-	// ========================================================================
+	// F5：金色边界为所有光源合成后的真实照明范围，蓝圈为己方独立夜视。
 	static void DrawLayerF5_NightIllumination(
 		UCanvas* Canvas,
-		const AWSFBattlePlayerController* BattlePC,
-		const FWSFBattleSimulation& Sim,
-		float InterpAlpha)
+		FWSFSquadId Selected,
+		const FWSFBattleSimulation& Sim)
 	{
 		const FWSFBattleField25D& Field = Sim.GetBattleField();
-		const FWSFBattleEnvironmentState& Env = Sim.GetEnvironment();
-		const FWSFUnitSoA& Units = Sim.GetUnits();
-		const TArray<FWSFSquadRuntime>& Squads = Sim.GetSquads();
+		if (!Field.IsValidGrid() || !Sim.GetEnvironment().IsNightBattle())
+		{
+			return;
+		}
+		const FLinearColor Amber(1.0f, 0.68f, 0.15f, 0.95f);
+		const FLinearColor Blue(0.24f, 0.74f, 1.0f, 0.90f);
+		auto Vertex = [&](int32 X, int32 Y)
+		{
+			const FVector2f P = Field.Origin2D + FVector2f(static_cast<float>(X), static_cast<float>(Y)) * Field.CellSize;
+			return FVector(P.X, P.Y, Sim.SampleSurfaceHeight(P) + 26.0f);
+		};
+
+		// 逐行比较左、上两条边，内部共边只判断一次。最右列和最底行外补暗格，
+		// 保留贴边光源的完整轮廓。逐段取实际地表高度，避免跨过坡顶或水面。
+		const int32 Width = Field.GridWidth, Height = Field.GridHeight;
+		for (int32 Y = 0; Y <= Height; ++Y)
+		{
+			bool bLeftLit = false;
+			for (int32 X = 0; X < Width; ++X)
+			{
+				const bool bLit = Y < Height && Sim.GetCellLight(Y * Width + X) > 0;
+				const bool bAboveLit = Y > 0 && Sim.GetCellLight((Y - 1) * Width + X) > 0;
+				if (bLit != bLeftLit)
+				{
+					DrawLine3D(Canvas, Vertex(X, Y), Vertex(X, Y + 1), Amber, 2.0f);
+				}
+				if (bLit != bAboveLit)
+				{
+					DrawLine3D(Canvas, Vertex(X, Y), Vertex(X + 1, Y), Amber, 2.0f);
+				}
+				bLeftLit = bLit;
+			}
+			if (bLeftLit)
+			{
+				DrawLine3D(Canvas, Vertex(Width, Y), Vertex(Width, Y + 1), Amber, 2.0f);
+			}
+		}
+
 		const FWSFFactionId LeftFaction = Sim.GetLeftFactionId();
-		const FWSFSquadId SelectedSquadId = BattlePC->GetSelectedSquadId();
-
-		const float CellSize = Field.IsValidGrid() ? Field.CellSize : 100.0f;
-		const float IlluminationRadius = 6.0f * CellSize;
-
-		const FLinearColor BrazierAmber(1.00f, 0.62f, 0.12f, 0.92f);
-		const FLinearColor FireGlowAmber(1.00f, 0.48f, 0.10f, 0.72f);
-		const FLinearColor TorchSquadAmber(1.00f, 0.76f, 0.26f, 0.84f);
-		const FLinearColor NightVisionBlue(0.24f, 0.74f, 1.00f, 0.90f);
-
-		// 1. Static LightSource Braziers + Clustered Active bEmitsLight Burning Cells
-		if (Field.IsValidGrid())
+		const FWSFUnitSoA& Units = Sim.GetUnits();
+		for (const FWSFHeroBattleRuntime& Hero : Sim.GetHeroes())
 		{
-			for (int32 Cy = 0; Cy < Field.GridHeight; ++Cy)
+			if (Hero.FactionId == LeftFaction && Units.bAlive.IsValidIndex(Hero.UnitSoAIndex) && Units.bAlive[Hero.UnitSoAIndex])
 			{
-				for (int32 Cx = 0; Cx < Field.GridWidth; ++Cx)
-				{
-					const FWSFBattleCell& Cell = Field.GetCell(Cx, Cy);
-					const FWSFCellElementState& CellElem = Sim.GetCellElement(Cx, Cy);
-					if (CellElem.bStaticLightSource != 0)
-					{
-						const FVector2f BrazierPos = Field.CellToWorldCenter(Cx, Cy);
-						DrawTerrainCircle3D(
-							Canvas,
-							Sim,
-							BrazierPos,
-							IlluminationRadius,
-							24.0f,
-							BrazierAmber,
-							2.4f,
-							GCircleLUT.Ring36,
-							FPrecomputedUnitCircle::LargeRingSegs);
-						DrawFlatCircle3D(
-							Canvas,
-							BrazierPos,
-							Cell.BaseHeight + Sim.GetEnvironmentSimulator().GetWaterDepth(Field, Cx, Cy) + 26.0f,
-							45.0f,
-							BrazierAmber,
-							2.2f,
-							GCircleLUT.Unit12,
-							FPrecomputedUnitCircle::FastUnitSegs);
-					}
-				}
-			}
-
-			// Cluster burning light-emitting cells on 3x3 blocks so large wildfires stay crisp & >90 FPS
-			constexpr int32 ClusterSize = 3;
-			int32 DrawnFireClusters = 0;
-			for (int32 BlockY = 0; BlockY < Field.GridHeight && DrawnFireClusters < 56; BlockY += ClusterSize)
-			{
-				for (int32 BlockX = 0; BlockX < Field.GridWidth && DrawnFireClusters < 56; BlockX += ClusterSize)
-				{
-					FVector2f EmittingCentroid = FVector2f::ZeroVector;
-					int32 EmittingCount = 0;
-
-					const int32 EndY = FMath::Min(Field.GridHeight, BlockY + ClusterSize);
-					const int32 EndX = FMath::Min(Field.GridWidth, BlockX + ClusterSize);
-					for (int32 Cy = BlockY; Cy < EndY; ++Cy)
-					{
-						for (int32 Cx = BlockX; Cx < EndX; ++Cx)
-						{
-							const FWSFCellElementState& CellElem = Sim.GetCellElement(Cx, Cy);
-							const bool bFire = CellElem.HasActiveElement()
-								&& CellElem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::Fire);
-							if (CellElem.bStaticLightSource == 0
-								&& (CellElem.bEmitsLight || bFire))
-							{
-								EmittingCentroid += Field.CellToWorldCenter(Cx, Cy);
-								++EmittingCount;
-							}
-						}
-					}
-
-					if (EmittingCount > 0)
-					{
-						EmittingCentroid /= static_cast<float>(EmittingCount);
-						DrawTerrainCircle3D(
-							Canvas,
-							Sim,
-							EmittingCentroid,
-							IlluminationRadius,
-							20.0f,
-							FireGlowAmber,
-							1.7f,
-							GCircleLUT.Ring24,
-							FPrecomputedUnitCircle::MedRingSegs);
-						++DrawnFireClusters;
-					}
-				}
+				DrawTerrainCircle3D(Canvas, Sim, Units.Pos2D[Hero.UnitSoAIndex], Sim.GetHeroNightVisionRadius(),
+					24.0f, Blue, 1.8f, GCircleLUT.Ring24, FPrecomputedUnitCircle::MedRingSegs);
 			}
 		}
-
-		// 2. Hero Torchlight Pools
-		for (int32 UnitIdx = 0; UnitIdx < Units.NumUnits; ++UnitIdx)
+		for (const FWSFSquadRuntime& Squad : Sim.GetSquads())
 		{
-			if (Units.bAlive[UnitIdx] != 0 && Units.bIsHero[UnitIdx] != 0)
+			if (Squad.AliveCount > 0 && Squad.FactionId == LeftFaction)
 			{
-				const FVector2f HeroPos = Units.GetInterpolatedPos2D(UnitIdx, InterpAlpha);
-				DrawTerrainCircle3D(
-					Canvas,
-					Sim,
-					HeroPos,
-					IlluminationRadius,
-					22.0f,
-					TorchSquadAmber,
-					2.0f,
-					GCircleLUT.Ring24,
-					FPrecomputedUnitCircle::MedRingSegs);
-			}
-		}
-
-		// 3. Torch-Bearing Squad Centers & Cool Blue Player Night-Vision Rings
-		for (const FWSFSquadRuntime& Squad : Squads)
-		{
-			if (Squad.AliveCount <= 0)
-			{
-				continue;
-			}
-
-			FVector2f TorchSum = FVector2f::ZeroVector;
-			int32 TorchBearerCount = 0;
-			for (int32 MemberIdx : Squad.MemberUnitIndices)
-			{
-				if (MemberIdx >= 0
-					&& MemberIdx < Units.NumUnits
-					&& Units.bAlive[MemberIdx] != 0
-					&& Units.bCarriesTorch[MemberIdx] != 0)
-				{
-					TorchSum += Units.GetInterpolatedPos2D(MemberIdx, InterpAlpha);
-					++TorchBearerCount;
-				}
-			}
-
-			if (TorchBearerCount > 0)
-			{
-				const FVector2f TorchCenter = TorchSum / static_cast<float>(TorchBearerCount);
-				DrawTerrainCircle3D(
-					Canvas,
-					Sim,
-					TorchCenter,
-					IlluminationRadius,
-					20.0f,
-					TorchSquadAmber,
-					1.8f,
-					GCircleLUT.Ring24,
-					FPrecomputedUnitCircle::MedRingSegs);
-			}
-
-			// Cool blue NightVisionRadius * GlobalVisionMultiplier ring around player squads
-			if (Squad.FactionId == LeftFaction)
-			{
-				const float EffectiveVisionRadius = FMath::Max(120.0f, Squad.NightVisionRadius * Env.GlobalVisionMultiplier);
-				const bool bIsSelected = (Squad.SquadId == SelectedSquadId);
-				DrawTerrainCircle3D(
-					Canvas,
-					Sim,
-					Squad.AnchorPos2D,
-					EffectiveVisionRadius,
-					26.0f,
-					bIsSelected ? FLinearColor(0.38f, 0.86f, 1.0f, 0.96f) : NightVisionBlue,
-					bIsSelected ? 2.6f : 1.8f,
-					GCircleLUT.Ring36,
-					FPrecomputedUnitCircle::LargeRingSegs);
+				const bool bIsSelected = Squad.SquadId == Selected;
+				DrawTerrainCircle3D(Canvas, Sim, Squad.AnchorPos2D, Sim.GetNightVisionRadius(Squad),
+					26.0f, bIsSelected ? FLinearColor(0.38f, 0.86f, 1.0f, 0.96f) : Blue,
+					bIsSelected ? 2.6f : 1.8f, GCircleLUT.Ring36, FPrecomputedUnitCircle::LargeRingSegs);
 			}
 		}
 	}
 
-	static void DrawActiveLayersLegendBadge(UCanvas* Canvas, uint8 ActiveMask)
+	static void DrawActiveLayersLegendBadge(UCanvas* Canvas, uint8 ActiveMask, bool bPendingFlow, bool bMarchFlow)
 	{
 		FString ActiveList = TEXT("【透视调试层】");
-		if (ActiveMask & static_cast<uint8>(EWSFBattleDebugLayerFlags::F1_CollisionAndMass))   { ActiveList += TEXT(" [F1:碰撞/驻定质量]"); }
-		if (ActiveMask & static_cast<uint8>(EWSFBattleDebugLayerFlags::F2_FormationAndSlots))  { ActiveList += TEXT(" [F2:阵型槽位牵引]"); }
-		if (ActiveMask & static_cast<uint8>(EWSFBattleDebugLayerFlags::F3_FlowFieldAndCliffs)) { ActiveList += TEXT(" [F3:2.5D流场/斜坡]"); }
-		if (ActiveMask & static_cast<uint8>(EWSFBattleDebugLayerFlags::F4_BallisticsAndSight)) { ActiveList += TEXT(" [F4:双轨弹道/索敌]"); }
-		if (ActiveMask & static_cast<uint8>(EWSFBattleDebugLayerFlags::F5_NightIllumination))  { ActiveList += TEXT(" [F5:夜战火光视野]"); }
+		if (ActiveMask & static_cast<uint8>(EWSFBattleDebugLayerFlags::F1_CollisionAndMass))
+		{
+			ActiveList += TEXT(" [F1:碰撞/驻定质量]");
+		}
+		if (ActiveMask & static_cast<uint8>(EWSFBattleDebugLayerFlags::F2_FormationAndSlots))
+		{
+			ActiveList += TEXT(" [F2:阵型槽位牵引]");
+		}
+		if (ActiveMask & static_cast<uint8>(EWSFBattleDebugLayerFlags::F3_FlowFieldAndCliffs))
+		{
+			ActiveList += bMarchFlow ? TEXT(" [F3 行军集结") : TEXT(" [F3 交战流场");
+			ActiveList += bPendingFlow ? TEXT(" 待刷新，仅显示禁行格]")
+				: bMarchFlow ? TEXT(" 青线槽位路线 红禁行 紫无路]") : TEXT(" 红禁行 紫无路 绿可达坡]");
+		}
+		if (ActiveMask & static_cast<uint8>(EWSFBattleDebugLayerFlags::F4_BallisticsAndSight))
+		{
+			ActiveList += TEXT(" [F4:基础圈 紫线加成]");
+		}
+		if (ActiveMask & static_cast<uint8>(EWSFBattleDebugLayerFlags::F5_NightIllumination))
+		{
+			ActiveList += TEXT(" [F5:夜战火光视野]");
+		}
 
 		FCanvasTileItem BgTile(
 			FVector2D(14.0f, 54.0f),
@@ -1076,6 +947,14 @@ namespace WSFVisualDebugInternal
 		Canvas->DrawItem(BgTile);
 
 		DrawDebugText(Canvas, ActiveList, FVector2D(22.0f, 58.0f), 9, FLinearColor(0.45f, 1.0f, 0.65f, 1.0f));
+	}
+}
+
+void FWSFBattleVisualDebugger::DrawNightIllumination(UCanvas* Canvas, const FWSFBattleSimulation& Sim, FWSFSquadId Selected)
+{
+	if (Canvas)
+	{
+		WSFVisualDebugInternal::DrawLayerF5_NightIllumination(Canvas, Selected, Sim);
 	}
 }
 
@@ -1101,13 +980,18 @@ void FWSFBattleVisualDebugger::DrawActiveLayers(
 	const float ClampedAlpha = FMath::Clamp(InterpAlpha, 0.0f, 1.0f);
 	const float PulseAlpha = 0.5f + 0.5f * FMath::Sin(static_cast<float>(FApp::GetCurrentTime()) * 9.5f);
 
+	bool bPendingFlow = false;
+	bool bMarchFlow = false;
 	if (BattlePC->IsDebugLayerEnabled(EWSFBattleDebugLayerFlags::F3_FlowFieldAndCliffs))
 	{
-		DrawLayerF3_FlowFieldAndCliffs(Canvas, BattlePC, Sim);
+		const WSFSandboxNavigation::FFlowView View(Sim, BattlePC->GetSelectedSquadId());
+		bPendingFlow = View.bPending;
+		bMarchFlow = View.March != nullptr;
+		DrawLayerF3_FlowFieldAndCliffs(Canvas, View);
 	}
 	if (BattlePC->IsDebugLayerEnabled(EWSFBattleDebugLayerFlags::F5_NightIllumination))
 	{
-		DrawLayerF5_NightIllumination(Canvas, BattlePC, Sim, ClampedAlpha);
+		DrawNightIllumination(Canvas, Sim, BattlePC->GetSelectedSquadId());
 	}
 	if (BattlePC->IsDebugLayerEnabled(EWSFBattleDebugLayerFlags::F2_FormationAndSlots))
 	{
@@ -1122,5 +1006,5 @@ void FWSFBattleVisualDebugger::DrawActiveLayers(
 		DrawLayerF4_BallisticsAndSight(Canvas, BattlePC, Sim, ClampedAlpha);
 	}
 
-	DrawActiveLayersLegendBadge(Canvas, ActiveMask);
+	DrawActiveLayersLegendBadge(Canvas, ActiveMask, bPendingFlow, bMarchFlow);
 }

@@ -16,12 +16,17 @@ void FWSFBattleField25D::Initialize(
 	FVector2f InOrigin2D,
 	const FWSFBattleCell& DefaultCell)
 {
-	GridWidth = FMath::Max(0, InGridWidth);
-	GridHeight = FMath::Max(0, InGridHeight);
+	const int32 TotalCells = WSFGridDimensions::CheckedBattleCellCount(InGridWidth, InGridHeight);
+	if (TotalCells == 0)
+	{
+		Reset();
+		return;
+	}
+	GridWidth = InGridWidth;
+	GridHeight = InGridHeight;
 	CellSize = FMath::Max(1.0f, InCellSize);
 	Origin2D = InOrigin2D;
 
-	const int32 TotalCells = GridWidth * GridHeight;
 	Cells.Init(DefaultCell, TotalCells);
 }
 

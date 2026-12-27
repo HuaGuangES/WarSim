@@ -1,4 +1,4 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright WarSim Team. All Rights Reserved.
 
 using UnrealBuildTool;
 
@@ -7,32 +7,14 @@ public class WarSim : ModuleRules
 	public WarSim(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
-	
-		PublicDependencyModuleNames.AddRange(new string[]
+		// 空白宿主只提供工程入口。开发测试使用公开仿真接口，运行时不引入演示模式和测试界面。
+		PrivateDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine" });
+		if (Target.bBuildEditor || Target.Configuration != UnrealTargetConfiguration.Shipping)
 		{
-			"Core",
-			"CoreUObject",
-			"Engine",
-			"InputCore",
-			"EnhancedInput",
-			"GameplayTags",
-			"WSFCore",
-			"WSFSpatial",
-			"WSFEnvironment",
-			"WSFUnit",
-			"WSFBattle",
-			"WSFBattleView",
-			"WSFSandbox"
-		});
-
-		PrivateDependencyModuleNames.AddRange(new string[] {  });
-
-		// Uncomment if you are using Slate UI
-		// PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore" });
-		
-		// Uncomment if you are using online features
-		// PrivateDependencyModuleNames.Add("OnlineSubsystem");
-
-		// To include OnlineSubsystemSteam, add it to the plugins section in your uproject file with the Enabled attribute set to true
+			PrivateDependencyModuleNames.AddRange(new[]
+			{
+				"GameplayTags", "WSFCore", "WSFSpatial", "WSFEnvironment", "WSFUnit", "WSFBattle", "WSFCampaign"
+			});
+		}
 	}
 }

@@ -1,6 +1,15 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Tags/WSFUnitTags.h"
+#include "Determinism/WSFFloatDeterminism.h"
+
+WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
+
+
+namespace WSFTags::Status
+{
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Empowered, "WSF.Status.Empowered", "技能属性强化");
+}
 
 namespace WSFTags::MoveType
 {
@@ -8,6 +17,20 @@ namespace WSFTags::MoveType
 	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Cavalry,  "WSF.MoveType.Cavalry",  "骑乘战马移动介质：开阔地高速高冲量，深水与泥沼严重受限，可踏冰过河");
 	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Aquatic,  "WSF.MoveType.Aquatic",  "两栖/水军移动介质：深水畅行无涉水惩罚");
 	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Siege,    "WSF.MoveType.Siege",    "重型攻城器械移动介质：大体积低转向，受斜坡与窄口通行半径严格约束");
+}
+
+namespace WSFTags::Capability
+{
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Move, "WSF.Capability.Movement.Move", "主动移动");
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Turn, "WSF.Capability.Movement.Turn", "转向");
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Target, "WSF.Capability.Targeting.Select", "选择目标");
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Follow, "WSF.Capability.Movement.Follow", "跟随与返回阵型槽位");
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Melee, "WSF.Capability.Combat.Melee", "近战攻击");
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Ranged, "WSF.Capability.Combat.Ranged", "远程攻击");
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(MovingFire, "WSF.Capability.Combat.MovingFire", "移动射击，需同时具备远程攻击能力");
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Charge, "WSF.Capability.Movement.Charge", "冲锋接敌");
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Brace, "WSF.Capability.Defense.Brace", "驻定架枪");
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Shield, "WSF.Capability.Defense.RaiseShield", "举盾防御");
 }
 
 namespace WSFTags::Troop
@@ -43,3 +66,5 @@ namespace WSFTags::Attr::Hero
 	UE_DEFINE_GAMEPLAY_TAG_COMMENT(Armor,        "WSF.Attr.Hero.Armor",        "护甲减伤属性");
 	UE_DEFINE_GAMEPLAY_TAG_COMMENT(MoveSpeed,    "WSF.Attr.Hero.MoveSpeed",    "基础移动速度（cm/s）");
 }
+
+WSF_PRAGMA_END_DETERMINISTIC_FLOAT
