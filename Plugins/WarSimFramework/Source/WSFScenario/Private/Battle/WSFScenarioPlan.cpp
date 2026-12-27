@@ -404,6 +404,16 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		}
 	}
 	// 模板和剧本共享技能标识。相同标识指向不同资源时拒绝歧义。
+	return Plan.ResolveHeroes(Preset.Get(), Error);
+}
+
+bool FWSFScenarioPlan::ResolveHeroes(const UWSFBattleScenarioAsset* Preset, FString& Error)
+{
+	if (!Preset || (!Context.ParticipatingHeroes.IsEmpty() && !Preset->HeroTable))
+	{
+		Error = TEXT("参战武将缺少配置表");
+		return false;
+	}
 	auto RememberSkill = [&](UWSFSkillDataAsset* Asset)
 	{
 		const FPrimaryAssetId Id = Asset ? Asset->GetPrimaryAssetId() : FPrimaryAssetId();
@@ -412,7 +422,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 			Error = FString::Printf(TEXT("技能引用为空或标识冲突，%s"), *GetPathNameSafe(Asset));
 			return false;
 		}
-		Plan.Retain(Asset);
+		Retain(Asset);
 		Context.ResolvedSkills.Add(Id, Asset);
 		return true;
 	};
@@ -430,8 +440,8 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		{
 			return false;
 		}
-		Plan.Retain(Row->VisualAsset.Get());
-		Plan.Heroes.Add(Hero.HeroRowName, *Row);
+		Retain(Row->VisualAsset.Get());
+		Heroes.Add(Hero.HeroRowName, *Row);
 		for (const auto& Skill : Row->InitialSkills)
 		{
 			if (!Skill.IsNull() && !RememberSkill(Skill.LoadSynchronous()))
@@ -456,7 +466,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 						*Hero.HeroRowName.ToString(), *Id.ToString());
 					return false;
 				}
-				Plan.Retain(Asset);
+				Retain(Asset);
 				Context.ResolvedSkills.Add(Id, Asset);
 			}
 		}

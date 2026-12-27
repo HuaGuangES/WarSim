@@ -341,14 +341,29 @@ namespace WSFMarchTests
 				FHitResult Hit;
 				FVector2D Screen;
 				FIntPoint Pick;
-				// 堤顶是零宽棱线，投影到像素后可能落在背坡。取同格朝向镜头的可见坡面，
-				// 中心的真实高度另用垂直射线独立验证。
-				const FVector2f Visible = Trial == 2 ? FVector2f(0, 120) : Center;
-				Test.TestTrue(TEXT("地表、动态地面碰撞和拾取指向同一隆起"),
+				// 软笔刷的峰顶和直堤的棱线都没有宽度。用垂直射线严格验证中心高度，
+				// 另在同格朝镜头的坡面验证像素拾取，避免像素取整把测试点移到背坡。
+				Test.TestTrue(TEXT("格心高程与动态地面碰撞一致"),
 					Field.GetCell(Ford).BaseHeight == Height
 					&& World->LineTraceSingleByChannel(Hit, FVector(0,100,1600), FVector(0,100,-300), ECC_Visibility)
-					&& FMath::Abs(Hit.ImpactPoint.Z - Height) < 2
-					&& Player->ProjectWorldLocationToScreen(FVector(Visible.X,Visible.Y,Field.SampleGroundHeight(Visible)), Screen)
+					&& FMath::Abs(Hit.ImpactPoint.Z - Height) < 2);
+				if (Trial == 1)
+				{
+					FIntPoint PeakCell = FIntPoint::NoneValue;
+					FVector2D PeakScreen = FVector2D::ZeroVector;
+					if (!Test.TestTrue(TEXT("峰顶在投影范围内"),
+						Player->ProjectWorldLocationToScreen(FVector(0,100,Height), PeakScreen))) { return true; }
+					const bool bPicked = Player->ResolveCell(PeakScreen, PeakCell);
+					// UE 反投影截断到整数像素。峰顶在两条扫描线之间时，至少一条必须命中原格。
+					FIntPoint Neighbor;
+					Test.TestTrue(TEXT("包围峰顶的两行像素中至少一行拾取到隆起"),
+						(bPicked && PeakCell == Ford) || (Player->ResolveCell(PeakScreen + FVector2D(0, 1), Neighbor) && Neighbor == Ford));
+					Test.AddInfo(FString::Printf(TEXT("河床 | 峰顶投影 %.3f %.3f 命中 %d 落格 %d/%d 格心 %d/%d"),
+						PeakScreen.X, PeakScreen.Y, bPicked, PeakCell.X, PeakCell.Y, Ford.X, Ford.Y));
+				}
+				const FVector2f Visible = Trial ? FVector2f(0, 120) : Center;
+				Test.TestTrue(TEXT("同格可见地表投影拾取回原格"),
+					Player->ProjectWorldLocationToScreen(FVector(Visible.X,Visible.Y,Field.SampleGroundHeight(Visible)), Screen)
 					&& Player->ResolveCell(Screen, Pick) && Pick == Ford);
 				FWSFNavTerrainCostProfile Costs;
 				const auto Body = Sim.GetSquadMovementBody(Scene->GetPrimarySquad(), Costs);

@@ -91,7 +91,7 @@ void AWSFCampaignPawn::AddBlock(int32 Layer, FVector Center, FVector Size, float
 
 bool AWSFCampaignPawn::InitializeCampaign(FWSFCampaignState Scenario, FWSFFactionId Player)
 {
-	if (!Player.IsValid() || !Simulation.Initialize(MoveTemp(Scenario)))
+	if (!Player.IsValid() || !Simulation->Initialize(MoveTemp(Scenario)))
 	{
 		return false;
 	}
@@ -102,12 +102,19 @@ bool AWSFCampaignPawn::InitializeCampaign(FWSFCampaignState Scenario, FWSFFactio
 
 bool AWSFCampaignPawn::RestoreCampaign(TConstArrayView<uint8> Bytes)
 {
-	if (!bReady || !Simulation.Load(Bytes))
+	if (!bReady || !Simulation->Load(Bytes))
 	{
 		return false;
 	}
 	ResetView();
 	return true;
+}
+
+void AWSFCampaignPawn::AttachCampaign(TSharedRef<FWSFCampaignSimulation> Session, FWSFFactionId Player)
+{
+	Simulation = MoveTemp(Session);
+	PlayerFaction = Player;
+	ResetView();
 }
 
 void AWSFCampaignPawn::ResetView()
@@ -118,7 +125,7 @@ void AWSFCampaignPawn::ResetView()
 	NotifiedSerial = 0;
 	VisualPhase = 1.0f;
 	FBox2f Bounds(ForceInit);
-	for (const auto& Node : Simulation.GetState().Graph.GetNodes())
+	for (const auto& Node : Simulation->GetState().Graph.GetNodes())
 	{
 		Bounds += Node.MapPos2D;
 	}
@@ -145,10 +152,10 @@ FVector2f AWSFCampaignPawn::RoadPoint(const FWSFCampaignGraph& Graph, const FWSF
 
 FVector2f AWSFCampaignPawn::GetArmyPosition(const FWSFCampaignArmy& Army) const
 {
-	const auto& Graph = Simulation.GetState().Graph;
+	const auto& Graph = Simulation->GetState().Graph;
 	if (VisualPhase < 1.0f)
 	{
-		for (const auto& Leg : Simulation.GetRecentLegs())
+		for (const auto& Leg : Simulation->GetRecentLegs())
 		{
 			if (Leg.Army == Army.Id && VisualPhase >= Leg.BeginTime && VisualPhase < Leg.EndTime)
 			{
@@ -161,7 +168,7 @@ FVector2f AWSFCampaignPawn::GetArmyPosition(const FWSFCampaignArmy& Army) const
 	{
 		return RoadPoint(Graph, *Road, Road->NodeA == Army.Station.ToGraphNodeId() ? Army.Progress : 1.0f - Army.Progress);
 	}
-	return Simulation.GetMapPosition(Army);
+	return Simulation->GetMapPosition(Army);
 }
 
 FIntPoint AWSFCampaignPawn::LocalToCell(FVector2f Local, const FWSFCityGrid2D& Grid)
@@ -178,8 +185,8 @@ void AWSFCampaignPawn::RefreshScene()
 	{
 		Batch->ClearInstances();
 	}
-	const auto& State = Simulation.GetState();
-	if (const auto* City = Simulation.FindCity(OpenCity))
+	const auto& State = Simulation->GetState();
+	if (const auto* City = Simulation->FindCity(OpenCity))
 	{
 		const auto& Grid = City->Grid;
 		for (int32 Y = 0; Y < Grid.GridHeight; ++Y)
@@ -207,7 +214,7 @@ void AWSFCampaignPawn::RefreshScene()
 	{
 		Bounds += Node.MapPos2D;
 		const int32 Layer = Node.OwnerGroupId == INDEX_NONE ? Neutral : Node.OwnerGroupId == PlayerFaction.Value ? Friendly : Foreign;
-		const float Radius = Simulation.FindCity(FWSFSettlementId::FromGraphNodeId(Node.NodeId)) ? 86.0f : 40.0f;
+		const float Radius = Simulation->FindCity(FWSFSettlementId::FromGraphNodeId(Node.NodeId)) ? 86.0f : 40.0f;
 		AddBlock(Layer, FVector(Node.MapPos2D.X, Node.MapPos2D.Y, 25), FVector(Radius, Radius, 50));
 	}
 	const auto Center = Bounds.GetCenter();
@@ -258,7 +265,7 @@ void AWSFCampaignPawn::UpdateArmies()
 			Batch->AddInstance(Transform);
 		}
 	};
-	for (const auto& Army : Simulation.GetState().Armies)
+	for (const auto& Army : Simulation->GetState().Armies)
 	{
 		if (Army.Soldiers <= 0)
 		{
@@ -294,13 +301,13 @@ bool AWSFCampaignPawn::PreviewBuilding(FIntPoint CellIndex, int32 QuarterTurns)
 	MapBatches[Valid]->ClearInstances();
 	MapBatches[Invalid]->ClearInstances();
 	BuildCheck = EWSFBuildCheck::Invalid;
-	const auto* City = Simulation.FindCity(OpenCity);
+	const auto* City = Simulation->FindCity(OpenCity);
 	if (!City || !City->Grid.IsValidCell(Hover.X, Hover.Y) || !Blueprints.IsValidIndex(BlueprintIndex))
 	{
 		return false;
 	}
 	const auto& Spec = Blueprints[BlueprintIndex];
-	BuildCheck = Simulation.CheckBuild(OpenCity, Spec, Hover, Rotation);
+	BuildCheck = Simulation->CheckBuild(OpenCity, Spec, Hover, Rotation);
 	const bool bMayPlace = BuildCheck == EWSFBuildCheck::Allowed;
 	const FIntPoint Size = FWSFCityGrid2D::GetRotatedFootprintSize(Spec.Size, Rotation);
 	if (Size.X > 0 && Size.Y > 0)

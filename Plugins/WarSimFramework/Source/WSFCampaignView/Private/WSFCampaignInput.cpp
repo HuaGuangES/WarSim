@@ -68,10 +68,10 @@ void AWSFCampaignPawn::Tick(float DeltaSeconds)
 	{
 		return;
 	}
-	const int32 Steps = Simulation.Advance(DeltaSeconds);
-	if (Simulation.HasEncounter())
+	const int32 Steps = Simulation->Advance(DeltaSeconds);
+	if (Simulation->HasEncounter())
 	{
-		const int64 Serial = Simulation.GetState().Encounter.Serial;
+		const int64 Serial = Simulation->GetState().Encounter.Serial;
 		// 接敌立即收起城建并显示接触位置。宿主稍后绑定时仍能收到本次交接。
 		if (Steps > 0 || OpenCity.IsValid())
 		{
@@ -89,13 +89,13 @@ void AWSFCampaignPawn::Tick(float DeltaSeconds)
 	if (Steps > 0)
 	{
 		VisualPhase = 0;
-		if (OpenCity.IsValid() && Simulation.GetState().Graph.FindNode(OpenCity.ToGraphNodeId())->OwnerGroupId != PlayerFaction.Value)
+		if (OpenCity.IsValid() && Simulation->GetState().Graph.FindNode(OpenCity.ToGraphNodeId())->OwnerGroupId != PlayerFaction.Value)
 		{
 			LeaveCity();
 		}
 		RefreshScene();
 	}
-	const auto& Clock = Simulation.GetState().Clock;
+	const auto& Clock = Simulation->GetState().Clock;
 	if (VisualPhase < 1.0f && !Clock.IsPaused())
 	{
 		VisualPhase = FMath::Min(1.0f, VisualPhase + DeltaSeconds * Clock.GetTimeScale() / FMath::Min(0.75f, Clock.SecondsPerPhase));
@@ -116,7 +116,7 @@ void AWSFCampaignPawn::Tick(float DeltaSeconds)
 		Focus += Pan.GetSafeNormal() * Zoom * DeltaSeconds * 0.6f;
 		UpdateCamera();
 	}
-	if (const auto* City = Simulation.FindCity(OpenCity))
+	if (const auto* City = Simulation->FindCity(OpenCity))
 	{
 		FVector2f Local;
 		const FIntPoint Cell = CursorLocal(Local) ? LocalToCell(Local, City->Grid) : FIntPoint(-1, -1);
@@ -135,7 +135,7 @@ void AWSFCampaignPawn::UpdateCamera()
 
 void AWSFCampaignPawn::ZoomIn()
 {
-	if (!Simulation.HasEncounter())
+	if (!Simulation->HasEncounter())
 	{
 		Zoom = FMath::Max(250.0f, Zoom / 1.15f);
 		UpdateCamera();
@@ -144,7 +144,7 @@ void AWSFCampaignPawn::ZoomIn()
 
 void AWSFCampaignPawn::ZoomOut()
 {
-	if (!Simulation.HasEncounter())
+	if (!Simulation->HasEncounter())
 	{
 		Zoom = FMath::Min(1000000.0f, Zoom * 1.15f);
 		UpdateCamera();
@@ -153,9 +153,9 @@ void AWSFCampaignPawn::ZoomOut()
 
 void AWSFCampaignPawn::Pause()
 {
-	if (!Simulation.HasEncounter())
+	if (!Simulation->HasEncounter())
 	{
-		Simulation.SetPaused(!Simulation.GetState().Clock.IsPaused());
+		Simulation->SetPaused(!Simulation->GetState().Clock.IsPaused());
 	}
 }
 
@@ -182,7 +182,7 @@ FWSFSettlementId AWSFCampaignPawn::PickNode(FVector2f Local) const
 {
 	FWSFSettlementId Pick;
 	float Best = FMath::Square(64.0f);
-	for (const auto& Node : Simulation.GetState().Graph.GetNodes())
+	for (const auto& Node : Simulation->GetState().Graph.GetNodes())
 	{
 		const float Dist = FVector2f::DistSquared(Node.MapPos2D, Local);
 		if (Dist < Best)
@@ -196,8 +196,8 @@ FWSFSettlementId AWSFCampaignPawn::PickNode(FVector2f Local) const
 
 bool AWSFCampaignPawn::SelectArmy(FWSFArmyId Id)
 {
-	const auto* Army = Simulation.FindArmy(Id);
-	if (!Army || Army->Faction != PlayerFaction || !Army->Soldiers || Simulation.HasEncounter() || OpenCity.IsValid())
+	const auto* Army = Simulation->FindArmy(Id);
+	if (!Army || Army->Faction != PlayerFaction || !Army->Soldiers || Simulation->HasEncounter() || OpenCity.IsValid())
 	{
 		return false;
 	}
@@ -208,18 +208,18 @@ bool AWSFCampaignPawn::SelectArmy(FWSFArmyId Id)
 
 bool AWSFCampaignPawn::OrderMarch(FWSFSettlementId City)
 {
-	const bool bAccepted = !OpenCity.IsValid() && Selection.IsValid() && Simulation.March(Selection, City);
+	const bool bAccepted = !OpenCity.IsValid() && Selection.IsValid() && Simulation->March(Selection, City);
 	OnMarchOrder(bAccepted, City);
 	return bAccepted;
 }
 
 bool AWSFCampaignPawn::StepCampaign()
 {
-	if (!bReady || !Simulation.StepPhase()) { return false; }
+	if (!bReady || !Simulation->StepPhase()) { return false; }
 	VisualPhase = 1;
 	// 与实时推进一致，接敌或据点易主后立即关闭内政，不能继续向失去的城池下令。
-	if (OpenCity.IsValid() && (Simulation.HasEncounter() ||
-		Simulation.GetState().Graph.FindNode(OpenCity.ToGraphNodeId())->OwnerGroupId != PlayerFaction.Value))
+	if (OpenCity.IsValid() && (Simulation->HasEncounter() ||
+		Simulation->GetState().Graph.FindNode(OpenCity.ToGraphNodeId())->OwnerGroupId != PlayerFaction.Value))
 	{
 		LeaveCity();
 		return true;
@@ -230,22 +230,22 @@ bool AWSFCampaignPawn::StepCampaign()
 
 bool AWSFCampaignPawn::SetRoadCost(int32 EdgeId, float Cost)
 {
-	if (!bReady || OpenCity.IsValid() || !Simulation.SetRoadCost(EdgeId, Cost)) { return false; }
+	if (!bReady || OpenCity.IsValid() || !Simulation->SetRoadCost(EdgeId, Cost)) { return false; }
 	RefreshScene();
 	return true;
 }
 
 bool AWSFCampaignPawn::SetControl(FWSFSettlementId Site, int32 Group)
 {
-	if (!bReady || OpenCity.IsValid() || !Simulation.SetControl(Site, Group)) { return false; }
+	if (!bReady || OpenCity.IsValid() || !Simulation->SetControl(Site, Group)) { return false; }
 	RefreshScene();
 	return true;
 }
 
 bool AWSFCampaignPawn::EnterCity(FWSFSettlementId Id)
 {
-	const auto* City = Simulation.FindCity(Id);
-	if (!City || Simulation.HasEncounter() || Simulation.GetState().Graph.FindNode(Id.ToGraphNodeId())->OwnerGroupId != PlayerFaction.Value)
+	const auto* City = Simulation->FindCity(Id);
+	if (!City || Simulation->HasEncounter() || Simulation->GetState().Graph.FindNode(Id.ToGraphNodeId())->OwnerGroupId != PlayerFaction.Value)
 	{
 		return false;
 	}
@@ -255,7 +255,7 @@ bool AWSFCampaignPawn::EnterCity(FWSFSettlementId Id)
 		MapZoom = Zoom;
 	}
 	OpenCity = Id;
-	Simulation.ObserveCity(Id);
+	Simulation->ObserveCity(Id);
 	Selection.Invalidate();
 	Hover = FIntPoint(-1, -1);
 	Rotation = BlueprintIndex = 0;
@@ -271,7 +271,7 @@ void AWSFCampaignPawn::LeaveCity()
 	if (OpenCity.IsValid())
 	{
 		OpenCity.Invalidate();
-		Simulation.ObserveCity({});
+		Simulation->ObserveCity({});
 		Focus = MapFocus;
 		Zoom = MapZoom;
 		UpdateCamera();
@@ -282,7 +282,7 @@ void AWSFCampaignPawn::LeaveCity()
 bool AWSFCampaignPawn::PlaceBuilding()
 {
 	if (!Blueprints.IsValidIndex(BlueprintIndex)
-		|| Simulation.Build(OpenCity, Blueprints[BlueprintIndex], Hover, Rotation) == INDEX_NONE)
+		|| Simulation->Build(OpenCity, Blueprints[BlueprintIndex], Hover, Rotation) == INDEX_NONE)
 	{
 		return false;
 	}
@@ -292,9 +292,9 @@ bool AWSFCampaignPawn::PlaceBuilding()
 
 bool AWSFCampaignPawn::RemoveBuilding(FIntPoint Cell)
 {
-	const auto* City = Simulation.FindCity(OpenCity);
+	const auto* City = Simulation->FindCity(OpenCity);
 	if (!City || !City->Grid.IsValidCell(Cell.X, Cell.Y)
-		|| !Simulation.Demolish(OpenCity, City->Grid.GetBuildingAtCell(Cell.X, Cell.Y)))
+		|| !Simulation->Demolish(OpenCity, City->Grid.GetBuildingAtCell(Cell.X, Cell.Y)))
 	{
 		return false;
 	}
@@ -322,11 +322,11 @@ void AWSFCampaignPawn::NextPlan()
 void AWSFCampaignPawn::Primary()
 {
 	FVector2f Local;
-	if (!bReady || Simulation.HasEncounter() || !CursorLocal(Local))
+	if (!bReady || Simulation->HasEncounter() || !CursorLocal(Local))
 	{
 		return;
 	}
-	if (const auto* City = Simulation.FindCity(OpenCity))
+	if (const auto* City = Simulation->FindCity(OpenCity))
 	{
 		if (PreviewBuilding(LocalToCell(Local, City->Grid), Rotation))
 		{
@@ -340,7 +340,7 @@ void AWSFCampaignPawn::Primary()
 	const auto Id = PickNode(Local);
 	FWSFArmyId First;
 	bool bAfterSelected = false;
-	for (const auto& Army : Simulation.GetState().Armies)
+	for (const auto& Army : Simulation->GetState().Armies)
 	{
 		if (Army.Faction != PlayerFaction || Army.Soldiers <= 0)
 		{
@@ -377,11 +377,11 @@ void AWSFCampaignPawn::Primary()
 void AWSFCampaignPawn::Secondary()
 {
 	FVector2f Local;
-	if (!bReady || Simulation.HasEncounter() || !CursorLocal(Local))
+	if (!bReady || Simulation->HasEncounter() || !CursorLocal(Local))
 	{
 		return;
 	}
-	if (const auto* City = Simulation.FindCity(OpenCity))
+	if (const auto* City = Simulation->FindCity(OpenCity))
 	{
 		RemoveBuilding(LocalToCell(Local, City->Grid));
 	}
@@ -393,7 +393,7 @@ void AWSFCampaignPawn::Secondary()
 
 bool AWSFCampaignPawn::SubmitBattle(int64 Serial, const FWSFBattleResult& Result)
 {
-	if (!Simulation.ResolveBattle(Serial, Result))
+	if (!Simulation->ResolveBattle(Serial, Result))
 	{
 		return false;
 	}
@@ -405,10 +405,10 @@ bool AWSFCampaignPawn::SubmitBattle(int64 Serial, const FWSFBattleResult& Result
 
 FString AWSFCampaignPawn::GetStatus() const
 {
-	const auto& Clock = Simulation.GetState().Clock;
+	const auto& Clock = Simulation->GetState().Clock;
 	FString Text = FString::Printf(TEXT("%d 年 %d 月 %d 日   时段 %d / %d   %s"), Clock.Year, Clock.Month, Clock.Day,
 		Clock.PhaseOfDay + 1, Clock.PhasesPerDay, Clock.IsPaused() ? TEXT("暂停") : TEXT("推进中"));
-	if (const auto* City = Simulation.FindCity(OpenCity))
+	if (const auto* City = Simulation->FindCity(OpenCity))
 	{
 		Text += FString::Printf(TEXT("    粮食 %d    建材 %d"), City->Grain, City->Materials);
 		if (Blueprints.IsValidIndex(BlueprintIndex))
@@ -417,7 +417,7 @@ FString AWSFCampaignPawn::GetStatus() const
 			Text += FString::Printf(TEXT("    %s  建材 %d  工期 %d"), *Plan.Type.ToString(), Plan.Cost, Plan.Phases);
 		}
 	}
-	else if (const auto* Army = Simulation.FindArmy(Selection))
+	else if (const auto* Army = Simulation->FindArmy(Selection))
 	{
 		Text += FString::Printf(TEXT("    军团 %d    兵力 %d    军粮 %d"), Army->Id.Value, Army->Soldiers, Army->Grain);
 	}

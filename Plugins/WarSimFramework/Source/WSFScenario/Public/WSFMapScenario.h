@@ -21,4 +21,8 @@ public:
 	/** 地图完成 BeginPlay 后才能查询。未就绪时由调用者保留退出路径。 */
 	virtual bool IsMapReady() const = 0;
 	virtual FString DescribeMap() const = 0;
+	/** 世界开始时只读查询合法交接所属的原始地图。未匹配会话时返回空，不消费交接。 */
+	static FString IncomingOrigin(UWorld& World);
+	/** 入口正在切图时拒绝另一份目录跳转。 */
+	virtual bool IsMapLeaving() const { return false; }
 };

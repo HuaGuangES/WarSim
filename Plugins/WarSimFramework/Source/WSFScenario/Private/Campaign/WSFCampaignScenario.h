@@ -4,7 +4,9 @@
 
 #include "CoreMinimal.h"
 #include "WSFCampaignPawn.h"
+#include "WSFBattleContracts.h"
 #include "WSFMapScenario.h"
+#include "Campaign/WSFEncounterRoster.h"
 #include "WSFCampaignScenario.generated.h"
 
 /** 据点只补充空间节点缺少的开局经济数据。名称用于地图标注，不参与路径和归属判断。 */
@@ -68,6 +70,28 @@ struct FWSFCampaignScenarioSettings
 	UPROPERTY(EditAnywhere, Category = "WSF|Campaign")
 	FWSFSettlementId StartingCity;
 
+	/** 配置后允许在遭遇冻结时进入战场。军团的行名只在此表解析，未配置仍停在战略层。 */
+	UPROPERTY(EditAnywhere, Category = "WSF|Campaign")
+	TSoftObjectPtr<class UDataTable> EncounterTroops;
+
+	/** 非空时以独立世界承载战场。空值保留同世界切换，战略地图无需依赖沙盒。 */
+	UPROPERTY(EditAnywhere, Category = "WSF|Campaign")
+	TSoftObjectPtr<UWorld> EncounterMap;
+
+	/** 战场入口只能接收游戏实例的单次交接，不能自行初始化一局战略。 */
+	UPROPERTY(EditAnywhere, Category = "WSF|Campaign")
+	bool bEncounterStage = false;
+
+	/** 战场复用正式剧本中的场地、规则、武将表和技能引用。时辰与参战者来自战略快照。 */
+	UPROPERTY(EditAnywhere, Category = "WSF|Campaign")
+	TSoftObjectPtr<class UWSFBattleScenarioAsset> EncounterPreset;
+
+	UPROPERTY(EditAnywhere, Category = "WSF|Campaign")
+	TArray<FWSFEncounterDetachment> Detachments;
+
+	UPROPERTY(EditAnywhere, Category = "WSF|Campaign", meta = (ClampMin = "0"))
+	int32 BattleExperience = 0;
+
 	/** 当前剧本的建筑目录。留空时沿用战略视图原有的模板。 */
 	UPROPERTY(EditAnywhere, Category = "WSF|Campaign", meta = (TitleProperty = "Type"))
 	TArray<FWSFConstructionSpec> Plans;
@@ -82,9 +106,13 @@ class AWSFCampaignScenario : public AWSFCampaignPawn, public IWSFMapScenario
 public:
 	AWSFCampaignScenario();
 	virtual bool IsMapReady() const override { return GetPlayerFaction().IsValid(); }
+	virtual bool IsMapLeaving() const override { return bLeaving; }
 	virtual FString DescribeMap() const override { return Settings.Title; }
 #if WITH_DEV_AUTOMATION_TESTS
 	/** 仅供离屏验收读取绘制工作量，不在正式构建中采样。 */
+	/** 仅用于向真实完成回调注入上一世界的迟到通知。 */
+	uint64 GetJourneyId() const { return JourneyId; }
+	void DeliverOldResult(const FWSFBattleResult& Report, uint64 Trip, uint64 Revision) { FinishEncounter(Report, Trip, Revision); }
 	int32 GetPinCount() const { return Pins.Num(); }
 	int32 LayoutPasses = 0;
 	int32 DrawPasses = 0;
@@ -106,15 +134,41 @@ private:
 
 	bool LoadOpening();
 	void RestartOpening();
+	bool ResumeJourney();
+	void TravelCampaign(const FString& Target, const FString& Message);
+	void CancelEncounter();
+	void ConfigureCityLabels();
+	bool bLeaving = false;
+	FString ReturnMap;
+	FDelegateHandle TravelFailure;
+	uint64 JourneyId = 0;
 	void DrawStatus(class AHUD* HUD, class UCanvas* Canvas);
 	void DrawCityStatus(class AHUD* HUD, class UCanvas* Canvas, const FWSFCampaignCity& City);
 	FString SettlementName(FWSFSettlementId Id) const;
+	/** 只回收本入口创建的战局与表现。遭遇序号校验战略状态，版本号校验世界战局。 */
+	uint64 BattleRevision = 0;
+	int64 EncounterSerial = 0;
+	TArray<TWeakObjectPtr<AActor>> BattleActors;
+	class UWSFBattleWorldSubsystem* OwnedBattle() const;
+	void ConfirmEncounter();
+	void FinishEncounter(const FWSFBattleResult& Report, uint64 ExpectedJourney, uint64 ExpectedBattle);
+	void CloseEncounter();
+	void AdvanceOrder();
+	void HoldOrder();
+	void ChangeSpeed();
+	void DeployNorth();
+	void DeploySouth();
+	void MoveDeployment(float Delta);
+	FWSFEncounterRoster Roster;
+	void NextDetachment();
+	FWSFSquadId PlayerSquad;
+	FVector2f Deployment = FVector2f::ZeroVector;
 	void SingleStep();
 	void ToggleRoad();
 	void CycleOwner();
 	void SaveCheckpoint();
 	void LoadCheckpoint();
-	/** 单一场景实例私有的试验槽。Home 可回到开局进行对照，离开世界后自动释放。 */
+	/** 剧本私有试验槽。随正式往返传递，重新从目录进入时清空。 */
 	TArray<uint8> Checkpoint;
 	FWSFArmyId SavedSelection;
 	FWSFSettlementId SavedCity;

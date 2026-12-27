@@ -125,6 +125,8 @@ class UWSFExperimentSession : public UGameInstanceSubsystem
 	FString Selected;
 	TMap<FString, FWSFExperimentDraft> Drafts;
 	FString PendingMap;
+	/** 只有从目录明确进入的地图，才可在其内部往返期间继续显示返回栏。 */
+	FString ActiveRoot;
 	FWSFExperimentPreset Requested;
 	int32 RequestedSeed = 0;
 	bool bMapDefaults = false;
@@ -136,7 +138,7 @@ public:
 	{
 		OutDrafts = Drafts.Num();
 		SIZE_T Bytes = sizeof(*this) + Drafts.GetAllocatedSize() + Home.GetAllocatedSize()
-			+ Selected.GetAllocatedSize() + PendingMap.GetAllocatedSize() + Requested.Label.GetAllocatedSize();
+			+ Selected.GetAllocatedSize() + ActiveRoot.GetAllocatedSize() + PendingMap.GetAllocatedSize() + Requested.Label.GetAllocatedSize();
 		for (const auto& Item : Drafts)
 		{
 			Bytes += Item.Key.GetAllocatedSize() + Item.Value.Seed.GetAllocatedSize();

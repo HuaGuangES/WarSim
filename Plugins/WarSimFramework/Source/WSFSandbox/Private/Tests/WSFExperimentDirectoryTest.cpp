@@ -199,7 +199,9 @@ namespace WSFExperimentTest
 					: !bHome && Visit == 2 ? TEXT("DirectorySkills.png") : nullptr;
 				if (View->UsesMapDefaults())
 				{
-					Name = Expected == TEXT("/WarSimFramework/Examples/Maps/L_08_City") ? TEXT("DirectoryCity.png") : TEXT("DirectoryCampaign.png");
+					if (Expected.EndsWith(TEXT("L_08_City"))) { Name = TEXT("DirectoryCity.png"); }
+					else if (Expected.EndsWith(TEXT("L_10_Conquest"))) { Name = TEXT("DirectoryConquest.png"); }
+					else { Name = TEXT("DirectoryCampaign.png"); }
 				}
 				if (Name) { FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / Name, true, false); }
 			}

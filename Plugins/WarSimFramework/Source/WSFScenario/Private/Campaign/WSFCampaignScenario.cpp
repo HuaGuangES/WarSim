@@ -13,6 +13,7 @@
 #include "TimerManager.h"
 #include "SceneView.h"
 #include "WSFScenarioModule.h"
+#include "WSFBattleWorldSubsystem.h"
 
 AWSFCampaignScenario::AWSFCampaignScenario()
 {
@@ -54,6 +55,7 @@ bool AWSFCampaignScenario::LoadOpening()
 	}
 	// 其余引用、通行代价、军粮和编制交给正式初始化校验。失败时旧场景不变。
 	Initial.Armies = Settings.Armies;
+	Initial.BattleExperience = Settings.BattleExperience;
 	if (Settings.StartingCity.IsValid())
 	{
 		const auto* Node = Initial.Graph.FindNode(Settings.StartingCity.ToGraphNodeId());
@@ -69,6 +71,12 @@ bool AWSFCampaignScenario::LoadOpening()
 	{
 		return false;
 	}
+	ConfigureCityLabels();
+	return !Settings.StartingCity.IsValid() || EnterCity(Settings.StartingCity);
+}
+
+void AWSFCampaignScenario::ConfigureCityLabels()
+{
 	Names.Reset();
 	if (!Settings.Plans.IsEmpty()) { Blueprints = Settings.Plans; }
 	PreviewPhase = INDEX_NONE;
@@ -80,11 +88,13 @@ bool AWSFCampaignScenario::LoadOpening()
 			Names.Add(FWSFSettlementId::FromGraphNodeId(Site.Node.NodeId), Site.Label);
 		}
 	}
-	return !Settings.StartingCity.IsValid() || EnterCity(Settings.StartingCity);
 }
 
 void AWSFCampaignScenario::RestartOpening()
 {
+	if (bLeaving) { return; }
+	if (Settings.bEncounterStage) { CancelEncounter(); return; }
+	if (BattleRevision) { CloseEncounter(); }
 	if (!LoadOpening())
 	{
 		UE_LOG(LogWSFScenario, Error, TEXT("战略初态无效，请检查据点、道路及军团配置 %s"), *GetPathName());
@@ -94,7 +104,7 @@ void AWSFCampaignScenario::RestartOpening()
 void AWSFCampaignScenario::BeginPlay()
 {
 	Super::BeginPlay();
-	RestartOpening();
+	if (!ResumeJourney() && !Settings.bEncounterStage) { RestartOpening(); }
 	AHUD::OnHUDPostRender.AddUObject(this, &AWSFCampaignScenario::DrawStatus);
 	// 等同一关卡中的自动相机完成注册，仅在本地玩家持有该入口时交还交互镜头。
 	GetWorldTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]()
@@ -109,13 +119,15 @@ void AWSFCampaignScenario::BeginPlay()
 			{
 				View->PostProcessSettings = Camera->GetCameraComponent()->PostProcessSettings;
 			}
-			PC->SetViewTarget(this);
+			if (!BattleRevision) { PC->SetViewTarget(this); }
 		}
 	}));
 }
 
 void AWSFCampaignScenario::EndPlay(const EEndPlayReason::Type Reason)
 {
+	if (GEngine && TravelFailure.IsValid()) { GEngine->OnTravelFailure().Remove(TravelFailure); }
+	CloseEncounter();
 	AHUD::OnHUDPostRender.RemoveAll(this);
 	Super::EndPlay(Reason);
 }
@@ -123,6 +135,14 @@ void AWSFCampaignScenario::EndPlay(const EEndPlayReason::Type Reason)
 void AWSFCampaignScenario::SetupPlayerInputComponent(UInputComponent* Input)
 {
 	Super::SetupPlayerInputComponent(Input);
+	Input->BindKey(EKeys::End, IE_Pressed, this, &AWSFCampaignScenario::CancelEncounter);
+	Input->BindKey(EKeys::Enter, IE_Pressed, this, &AWSFCampaignScenario::ConfirmEncounter);
+	Input->BindKey(EKeys::N, IE_Pressed, this, &AWSFCampaignScenario::NextDetachment);
+	Input->BindKey(EKeys::Up, IE_Pressed, this, &AWSFCampaignScenario::DeployNorth);
+	Input->BindKey(EKeys::Down, IE_Pressed, this, &AWSFCampaignScenario::DeploySouth);
+	Input->BindKey(EKeys::One, IE_Pressed, this, &AWSFCampaignScenario::AdvanceOrder);
+	Input->BindKey(EKeys::Two, IE_Pressed, this, &AWSFCampaignScenario::HoldOrder);
+	Input->BindKey(EKeys::Three, IE_Pressed, this, &AWSFCampaignScenario::ChangeSpeed);
 	Input->BindKey(EKeys::Home, IE_Pressed, this, &AWSFCampaignScenario::RestartOpening);
 	Input->BindKey(EKeys::Period, IE_Pressed, this, &AWSFCampaignScenario::SingleStep);
 	Input->BindKey(EKeys::B, IE_Pressed, this, &AWSFCampaignScenario::ToggleRoad);
@@ -145,6 +165,37 @@ void AWSFCampaignScenario::DrawStatus(AHUD* HUD, UCanvas* Canvas)
 	auto* PC = Cast<APlayerController>(GetController());
 	if (!PC || !HUD || HUD->GetOwningPlayerController() != PC || !Canvas || !GEngine)
 	{
+		return;
+	}
+	if (auto* Battle = OwnedBattle())
+	{
+		const auto& Tactical = Battle->GetSimulation();
+		const auto& Teams = Tactical.GetSquads();
+		const float Scale = FMath::Clamp(Canvas->ClipX / 1280.f, .65f, 2.f);
+		HUD->DrawRect(FLinearColor(.009f,.025f,.042f,.94f), 0, 0, Canvas->ClipX, 76*Scale);
+		if (!Teams.IsEmpty())
+		{
+			// 编制和兵力按所属阵营汇总，费用仅随军团数增长。
+			int32 Alive[2] = {}, Counts[2] = {};
+			for (const auto& Team : Teams)
+			{
+				const int32 Side = Team.FactionId == Teams[0].FactionId ? 0 : 1;
+				Alive[Side] += Team.AliveCount;
+				Counts[Side] += Team.InitialCount;
+			}
+			HUD->DrawText(FString::Printf(TEXT("遭遇 #%lld    战略冻结于第 %lld 段    左军 %d / %d    右军 %d / %d    %.0fx"),
+				EncounterSerial, GetSimulation().GetState().Clock.TotalElapsedPhases, Alive[0], Counts[0],
+				Alive[1], Counts[1], Battle->GetUserBattleTimeScale()),
+				FLinearColor(1,.73f,.26f), 22*Scale, 12*Scale, GEngine->GetMediumFont(), Scale);
+		}
+		if (!Notice.IsEmpty() && GetWorld()->GetTimeSeconds() < NoticeUntil)
+		{
+			HUD->DrawText(Notice, FLinearColor::Yellow, 22*Scale, 80*Scale, GEngine->GetMediumFont(), Scale);
+		}
+		HUD->DrawText(Tactical.GetPhase() == EWSFBattlePhase::PreBattleDeployment
+			? FString::Printf(TEXT("布阵    本方军团 #%d    N 切换    ↑ / ↓ 移动    Enter 开战    End 取消返回"), PlayerSquad.Value)
+			: TEXT("1 冲锋    2 结阵    3 切换四倍速    结算后返回    End 取消返回"),
+			FLinearColor::White, 22*Scale, 43*Scale, GEngine->GetMediumFont(), Scale);
 		return;
 	}
 	const auto& Sim = GetSimulation();
@@ -275,7 +326,8 @@ void AWSFCampaignScenario::DrawStatus(AHUD* HUD, UCanvas* Canvas)
 	}
 	if (GetWorld()->GetTimeSeconds() < NoticeUntil) { Report = Notice + TEXT("      ") + Report; }
 	Label(Report, 22*S, 69*S, Sky);
-	Label(bContact ? TEXT("接敌冻结    F7 读回试验存档    Home 重新开始") :
+	Label(bContact ? (Settings.EncounterTroops.IsNull() ? TEXT("接敌冻结    F7 读回试验存档    Home 重新开始")
+		: TEXT("接敌冻结    Enter 进入布阵    F7 读回试验存档    Home 重新开始")) :
 		TEXT("左键 选军    右键 下令    空格 暂停    . 单步    道路 B 开闭    据点 O 换旗    F6 存 / F7 读    Home 重开"),
 		22*S, H - 32*S, Sky);
 #if WITH_DEV_AUTOMATION_TESTS

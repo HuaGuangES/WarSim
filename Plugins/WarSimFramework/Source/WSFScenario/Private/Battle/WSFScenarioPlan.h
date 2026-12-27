@@ -52,6 +52,8 @@ struct FWSFScenarioPlan
 	TArray<FWSFScenarioGateState> Gates;
 	TArray<FWSFObstacleId> GateHandles;
 
+	/** 地图预设与战略交接共用装备技能校验和软引用保活。 */
+	bool ResolveHeroes(const UWSFBattleScenarioAsset* Preset, FString& Error);
 	bool AddBarrier(AWSFScenarioBarrier& Actor, const FWSFBattleField25D& Field, float FirstWidth, FString& Error);
 	bool Deploy(FWSFBattleSimulation& Sim, FString& Error, int32* BlockedUnit = nullptr);
 	bool Preview(const UWSFBattleScenarioAsset& Preset, FString& Error, bool bFitRoster = false);

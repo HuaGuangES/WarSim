@@ -185,6 +185,8 @@ public:
 
 private:
 	friend class AWSFBattleScenario;
+	friend struct FWSFScenarioPlan;
+	friend class AWSFCampaignScenario;
 
 	/** 运行时只解析本局实际部署的表现，编辑器预检再检查候选列表，避免每次重开加载整表。 */
 	TArray<FName> CollectTroopNames() const;

@@ -1,0 +1,265 @@
+L-10 战略战术往返 · UE 5.9 Development · D3D12 离屏 · 1600×900 · 串行
+B、C 首轮均只有 Conquest 失败。B 修复返回后 PIE 包名前缀，C 调整示例编队与将领间距并开启严格布阵。B2、C2 重跑定向功能集。下列首轮会战数据只取独立通过的 GrandBattle 系列。
+DCheck 检查目录进入、战场重试、取消、返回与旧世界回收。DRecovery 追加目标世界缺少接收者的自动恢复。
+D-TP_Blank 首轮仅 WaterTerrain 的地表碰撞与拾取联合断言失败，日志中隆起高度和垂直碰撞均为 150 cm。原样单测 WaterRetry 通过，全量 D2 再现。D3 将中心碰撞、可见坡面以及峰顶相邻像素行的拾取拆开检查。TP_Blank 峰顶在 55.958，截断后第 55 行命中相邻格，第 56 行命中原格。仅修改自动化测试。
+D 全量执行 WarSim.M1+WarSim.M2+WarSim.M3+WarSim.Interactive。战略往返测 60 对 48。1600 人性能取独立会战，不含切图；编制转换另测每方 1、2、17、800 人。
+逻辑步与实速帧间隔分开统计。实速 0 至 4 对应常速、二倍、暂停、慢速、四倍。单次结果不能证明性能提升。
+
+【B-WarSim.log】 33/34
+Fail WarSim.Interactive.Conquest
+Success WarSim.Interactive.GrandBattle
+Success WarSim.Interactive.GrandBattleDecision
+Success WarSim.Interactive.GrandBattleVariants
+Success WarSim.M1.Campaign.Encounter
+Success WarSim.M1.Campaign.Growth
+Success WarSim.M1.PluginPurityAndDeterminismAudit
+会战计时 | 0 | 逻辑步 1753 样本 P95 10.255 P99 15.633 峰值 23.688 ms 超时 0
+会战计时 | 1 | 逻辑步 1881 样本 P95 10.808 P99 16.940 峰值 20.462 ms 超时 0
+会战实速 | 0 | 240 帧 4.251 秒 128 步 P99 帧间隔 28.890 游戏线程 24.471 GPU 9.622 群体同步 0.591 ms 每帧步数 1
+会战实速 | 1 | 240 帧 5.118 秒 307 步 P99 帧间隔 34.629 游戏线程 30.332 GPU 12.414 群体同步 0.561 ms 每帧步数 2
+会战实速 | 2 | 240 帧 3.661 秒 0 步 P99 帧间隔 19.670 游戏线程 19.316 GPU 8.357 群体同步 0.442 ms 每帧步数 0
+会战实速 | 3 | 240 帧 3.596 秒 10 步 P99 帧间隔 18.716 游戏线程 18.888 GPU 6.998 群体同步 0.459 ms 每帧步数 1
+会战实速 | 4 | 240 帧 6.757 秒 812 步 P99 帧间隔 50.983 游戏线程 46.262 GPU 12.191 群体同步 0.521 ms 每帧步数 6
+会战变体 | 0 | 种子 109 编制 1600 步 900 减员 263/260
+会战变体 | 1 | 种子 109 编制 1600 步 900 减员 186/193
+会战变体 | 2 | 种子 239 编制 256 步 1621 减员 105/128
+
+【B2-WarSim.log】 31/31
+Success WarSim.Interactive.Conquest
+Success WarSim.M1.Campaign.Encounter
+Success WarSim.M1.Campaign.Growth
+Success WarSim.M1.PluginPurityAndDeterminismAudit
+战略往返 | 遭遇 1 战略段 8 战斗步 607 幸存 25 / 0
+
+【C-WarSim.log】 34/35
+Fail WarSim.Interactive.Conquest
+Success WarSim.Interactive.GrandBattle
+Success WarSim.Interactive.GrandBattleDecision
+Success WarSim.Interactive.GrandBattleVariants
+Success WarSim.M1.Campaign.Encounter
+Success WarSim.M1.Campaign.Growth
+Success WarSim.M1.PluginPurityAndDeterminismAudit
+Success WarSim.M3.Examples.EncounterRoster
+会战计时 | 0 | 逻辑步 1753 样本 P95 11.077 P99 13.942 峰值 19.622 ms 超时 0
+会战计时 | 1 | 逻辑步 1881 样本 P95 10.217 P99 14.191 峰值 19.468 ms 超时 0
+会战实速 | 0 | 240 帧 4.619 秒 138 步 P99 帧间隔 33.281 游戏线程 26.742 GPU 9.908 群体同步 0.556 ms 每帧步数 1
+会战实速 | 1 | 240 帧 5.417 秒 326 步 P99 帧间隔 36.332 游戏线程 30.719 GPU 11.385 群体同步 0.592 ms 每帧步数 2
+会战实速 | 2 | 240 帧 3.710 秒 0 步 P99 帧间隔 19.819 游戏线程 19.212 GPU 6.994 群体同步 0.437 ms 每帧步数 0
+会战实速 | 3 | 240 帧 3.762 秒 11 步 P99 帧间隔 20.160 游戏线程 20.275 GPU 8.538 群体同步 0.498 ms 每帧步数 1
+会战实速 | 4 | 240 帧 6.815 秒 819 步 P99 帧间隔 54.654 游戏线程 52.037 GPU 12.307 群体同步 0.490 ms 每帧步数 7
+会战变体 | 0 | 种子 109 编制 1600 步 900 减员 263/260
+会战变体 | 1 | 种子 109 编制 1600 步 900 减员 186/193
+会战变体 | 2 | 种子 239 编制 256 步 1621 减员 105/128
+
+【C2-WarSim.log】 32/32
+Success WarSim.Interactive.Conquest
+Success WarSim.M1.Campaign.Encounter
+Success WarSim.M1.Campaign.Growth
+Success WarSim.M1.PluginPurityAndDeterminismAudit
+Success WarSim.M3.Examples.EncounterRoster
+战略往返 | 遭遇 1 战略段 8 战斗步 721 幸存 0 / 20
+
+【DCheck-WarSim.log】 5/5
+Success WarSim.Interactive.Conquest
+Success WarSim.Interactive.DirectoryTrip
+Success WarSim.Interactive.ExperimentDirectory
+Success WarSim.Interactive.ExperimentDirectoryInput
+Success WarSim.M3.Examples.EncounterRoster
+战略往返 | 遭遇 1 战略段 8 战斗步 721 幸存 0 / 20
+目录负载 | 返回 0 次 GC 后 | 旧对象 0/0 旧面板 0/0 草稿 1 会话 774 B 进程驻留 4203.4 MiB
+目录负载 | 返回 9 次 GC 后 | 旧对象 0/120 旧面板 0/21 草稿 6 会话 2324 B 进程驻留 4234.0 MiB
+目录往返 | /WarSimFramework/Examples/Maps/L_10_Conquest | 战略战术往返 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_10_Conquest | 战略战术往返 | 重试 1
+目录负载 | 返回 19 次 GC 后 | 旧对象 0/267 旧面板 0/48 草稿 10 会话 2718 B 进程驻留 4325.0 MiB
+目录负载 | 进场 19 次 均值 63.6 峰值 98.0 ms
+目录负载 | 重试 10 次 均值 55.2 峰值 95.2 ms
+目录负载 | 返回 19 次 均值 61.6 峰值 88.8 ms
+
+【DRecovery-WarSim.log】 1/1
+Success WarSim.Interactive.Conquest
+战略往返 | 遭遇 1 战略段 8 战斗步 721 幸存 0 / 20
+
+【D-WarSim.log】 400/400
+Success WarSim.Interactive.Conquest
+Success WarSim.Interactive.DirectoryTrip
+Success WarSim.Interactive.ExperimentDirectory
+Success WarSim.Interactive.ExperimentDirectoryInput
+Success WarSim.Interactive.GrandBattle
+Success WarSim.Interactive.GrandBattleDecision
+Success WarSim.Interactive.GrandBattleVariants
+Success WarSim.Interactive.WaterTerrain
+Success WarSim.M1.Campaign.Encounter
+Success WarSim.M1.Campaign.Growth
+Success WarSim.M1.PluginPurityAndDeterminismAudit
+Success WarSim.M3.Examples.EncounterRoster
+战略往返 | 遭遇 1 战略段 8 战斗步 721 幸存 0 / 20
+目录负载 | 返回 0 次 GC 后 | 旧对象 0/0 旧面板 0/0 草稿 1 会话 774 B 进程驻留 4124.7 MiB
+目录负载 | 返回 9 次 GC 后 | 旧对象 0/120 旧面板 0/21 草稿 6 会话 2324 B 进程驻留 4149.1 MiB
+目录往返 | /WarSimFramework/Examples/Maps/L_10_Conquest | 战略战术往返 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_10_Conquest | 战略战术往返 | 重试 1
+目录负载 | 返回 19 次 GC 后 | 旧对象 0/267 旧面板 0/48 草稿 10 会话 2718 B 进程驻留 4219.6 MiB
+目录负载 | 进场 19 次 均值 113.7 峰值 207.6 ms
+目录负载 | 重试 10 次 均值 98.2 峰值 181.7 ms
+目录负载 | 返回 19 次 均值 105.8 峰值 134.1 ms
+会战计时 | 0 | 逻辑步 1753 样本 P95 11.454 P99 15.034 峰值 19.532 ms 超时 0
+会战计时 | 1 | 逻辑步 1881 样本 P95 11.373 P99 14.736 峰值 20.342 ms 超时 0
+会战实速 | 0 | 240 帧 4.604 秒 138 步 P99 帧间隔 34.201 游戏线程 32.353 GPU 6.870 群体同步 0.534 ms 每帧步数 1
+会战实速 | 1 | 240 帧 5.829 秒 349 步 P99 帧间隔 41.601 游戏线程 39.010 GPU 7.947 群体同步 0.721 ms 每帧步数 3
+会战实速 | 2 | 240 帧 4.007 秒 0 步 P99 帧间隔 21.285 游戏线程 21.269 GPU 6.481 群体同步 0.593 ms 每帧步数 0
+会战实速 | 3 | 240 帧 4.016 秒 12 步 P99 帧间隔 22.428 游戏线程 21.169 GPU 6.222 群体同步 0.577 ms 每帧步数 1
+会战实速 | 4 | 240 帧 7.271 秒 874 步 P99 帧间隔 57.846 游戏线程 53.141 GPU 8.948 群体同步 0.593 ms 每帧步数 7
+会战变体 | 0 | 种子 109 编制 1600 步 900 减员 263/260
+会战变体 | 1 | 种子 109 编制 1600 步 900 减员 186/193
+会战变体 | 2 | 种子 239 编制 256 步 1621 减员 105/128
+河床 | 组 0 高程 0 碰撞 0.0 水柱 48459.997 渡口 214.05 深水格 210 变化 0 下游东减西 -0.00
+河床 | 组 1 高程 150 碰撞 150.0 水柱 48460.003 渡口 64.45 深水格 210 变化 4 下游东减西 -0.00
+河床 | 组 2 高程 300 碰撞 300.0 水柱 48460.000 渡口 0.01 深水格 179 变化 47 下游东减西 847.25
+
+【D-TP_Blank.log】 296/297
+Success WarSim.Interactive.Conquest
+Success WarSim.Interactive.DirectoryTrip
+Success WarSim.Interactive.ExperimentDirectory
+Success WarSim.Interactive.ExperimentDirectoryInput
+Success WarSim.Interactive.GrandBattle
+Success WarSim.Interactive.GrandBattleDecision
+Success WarSim.Interactive.GrandBattleVariants
+Fail WarSim.Interactive.WaterTerrain
+Success WarSim.M1.Campaign.Encounter
+Success WarSim.M1.Campaign.Growth
+Success WarSim.M3.Examples.EncounterRoster
+战略往返 | 遭遇 1 战略段 8 战斗步 721 幸存 0 / 20
+目录负载 | 返回 0 次 GC 后 | 旧对象 0/0 旧面板 0/0 草稿 1 会话 774 B 进程驻留 3996.7 MiB
+目录负载 | 返回 9 次 GC 后 | 旧对象 0/120 旧面板 0/21 草稿 6 会话 2324 B 进程驻留 4011.0 MiB
+目录往返 | /WarSimFramework/Examples/Maps/L_10_Conquest | 战略战术往返 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_10_Conquest | 战略战术往返 | 重试 1
+目录负载 | 返回 19 次 GC 后 | 旧对象 0/267 旧面板 0/48 草稿 10 会话 2718 B 进程驻留 4001.9 MiB
+目录负载 | 进场 19 次 均值 108.4 峰值 183.0 ms
+目录负载 | 重试 10 次 均值 91.4 峰值 156.3 ms
+目录负载 | 返回 19 次 均值 105.1 峰值 124.1 ms
+会战计时 | 0 | 逻辑步 1753 样本 P95 12.531 P99 15.992 峰值 19.707 ms 超时 0
+会战计时 | 1 | 逻辑步 1881 样本 P95 12.233 P99 16.698 峰值 20.780 ms 超时 0
+会战实速 | 0 | 240 帧 4.491 秒 135 步 P99 帧间隔 34.502 游戏线程 28.272 GPU 7.514 群体同步 0.546 ms 每帧步数 1
+会战实速 | 1 | 240 帧 5.695 秒 341 步 P99 帧间隔 43.506 游戏线程 38.986 GPU 8.219 群体同步 0.686 ms 每帧步数 2
+会战实速 | 2 | 240 帧 3.909 秒 0 步 P99 帧间隔 22.292 游戏线程 22.305 GPU 6.149 群体同步 0.457 ms 每帧步数 0
+会战实速 | 3 | 240 帧 3.794 秒 11 步 P99 帧间隔 20.345 游戏线程 20.337 GPU 6.278 群体同步 0.504 ms 每帧步数 1
+会战实速 | 4 | 240 帧 7.238 秒 870 步 P99 帧间隔 59.818 游戏线程 55.810 GPU 8.882 群体同步 0.611 ms 每帧步数 7
+会战变体 | 0 | 种子 109 编制 1600 步 900 减员 263/260
+会战变体 | 1 | 种子 109 编制 1600 步 900 减员 186/193
+会战变体 | 2 | 种子 239 编制 256 步 1621 减员 105/128
+河床 | 组 0 高程 0 碰撞 0.0 水柱 48459.997 渡口 214.05 深水格 210 变化 0 下游东减西 -0.00
+河床 | 组 1 高程 150 碰撞 150.0 水柱 48460.003 渡口 64.45 深水格 210 变化 4 下游东减西 -0.00
+河床 | 组 2 高程 300 碰撞 300.0 水柱 48460.000 渡口 0.01 深水格 179 变化 47 下游东减西 847.25
+
+【WaterRetry-TP_Blank.log】 1/1
+Success WarSim.Interactive.WaterTerrain
+河床 | 组 0 高程 0 碰撞 0.0 水柱 48459.997 渡口 214.05 深水格 210 变化 0 下游东减西 -0.00
+河床 | 组 1 高程 150 碰撞 150.0 水柱 48460.003 渡口 64.45 深水格 210 变化 4 下游东减西 -0.00
+河床 | 组 2 高程 300 碰撞 300.0 水柱 48460.000 渡口 0.01 深水格 179 变化 47 下游东减西 847.25
+
+【D2-TP_Blank.log】 296/297
+Success WarSim.Interactive.Conquest
+Success WarSim.Interactive.DirectoryTrip
+Success WarSim.Interactive.ExperimentDirectory
+Success WarSim.Interactive.ExperimentDirectoryInput
+Success WarSim.Interactive.GrandBattle
+Success WarSim.Interactive.GrandBattleDecision
+Success WarSim.Interactive.GrandBattleVariants
+Fail WarSim.Interactive.WaterTerrain
+Success WarSim.M1.Campaign.Encounter
+Success WarSim.M1.Campaign.Growth
+Success WarSim.M3.Examples.EncounterRoster
+战略往返 | 遭遇 1 战略段 8 战斗步 721 幸存 0 / 20
+目录负载 | 返回 0 次 GC 后 | 旧对象 0/0 旧面板 0/0 草稿 1 会话 774 B 进程驻留 3895.0 MiB
+目录负载 | 返回 9 次 GC 后 | 旧对象 0/120 旧面板 0/21 草稿 6 会话 2324 B 进程驻留 3918.1 MiB
+目录往返 | /WarSimFramework/Examples/Maps/L_10_Conquest | 战略战术往返 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_10_Conquest | 战略战术往返 | 重试 1
+目录负载 | 返回 19 次 GC 后 | 旧对象 0/267 旧面板 0/48 草稿 10 会话 2718 B 进程驻留 3919.7 MiB
+目录负载 | 进场 19 次 均值 62.8 峰值 100.3 ms
+目录负载 | 重试 10 次 均值 52.7 峰值 83.6 ms
+目录负载 | 返回 19 次 均值 57.8 峰值 66.9 ms
+会战计时 | 0 | 逻辑步 1753 样本 P95 5.265 P99 6.923 峰值 8.013 ms 超时 0
+会战计时 | 1 | 逻辑步 1881 样本 P95 5.086 P99 6.923 峰值 8.250 ms 超时 0
+会战实速 | 0 | 240 帧 2.212 秒 66 步 P99 帧间隔 14.752 游戏线程 12.282 GPU 5.724 群体同步 0.269 ms 每帧步数 1
+会战实速 | 1 | 240 帧 2.379 秒 143 步 P99 帧间隔 15.228 游戏线程 13.293 GPU 4.236 群体同步 0.276 ms 每帧步数 1
+会战实速 | 2 | 240 帧 2.079 秒 0 步 P99 帧间隔 10.596 游戏线程 10.623 GPU 4.096 群体同步 0.240 ms 每帧步数 0
+会战实速 | 3 | 240 帧 2.088 秒 6 步 P99 帧间隔 11.067 游戏线程 10.884 GPU 3.927 群体同步 0.262 ms 每帧步数 1
+会战实速 | 4 | 240 帧 3.153 秒 379 步 P99 帧间隔 19.131 游戏线程 17.400 GPU 4.190 群体同步 0.308 ms 每帧步数 2
+会战变体 | 0 | 种子 109 编制 1600 步 900 减员 263/260
+会战变体 | 1 | 种子 109 编制 1600 步 900 减员 186/193
+会战变体 | 2 | 种子 239 编制 256 步 1621 减员 105/128
+河床 | 组 0 高程 0 碰撞 0.0 水柱 48459.997 渡口 214.05 深水格 210 变化 0 下游东减西 -0.00
+河床 | 组 1 高程 150 碰撞 150.0 水柱 48460.003 渡口 64.45 深水格 210 变化 4 下游东减西 -0.00
+河床 | 组 2 高程 300 碰撞 300.0 水柱 48460.000 渡口 0.01 深水格 179 变化 47 下游东减西 847.25
+
+【D3-TP_Blank.log】 297/297
+Success WarSim.Interactive.Conquest
+Success WarSim.Interactive.DirectoryTrip
+Success WarSim.Interactive.ExperimentDirectory
+Success WarSim.Interactive.ExperimentDirectoryInput
+Success WarSim.Interactive.GrandBattle
+Success WarSim.Interactive.GrandBattleDecision
+Success WarSim.Interactive.GrandBattleVariants
+Success WarSim.Interactive.WaterTerrain
+Success WarSim.M1.Campaign.Encounter
+Success WarSim.M1.Campaign.Growth
+Success WarSim.M3.Examples.EncounterRoster
+战略往返 | 遭遇 1 战略段 8 战斗步 721 幸存 0 / 20
+目录负载 | 返回 0 次 GC 后 | 旧对象 0/0 旧面板 0/0 草稿 1 会话 774 B 进程驻留 3900.2 MiB
+目录负载 | 返回 9 次 GC 后 | 旧对象 0/120 旧面板 0/21 草稿 6 会话 2324 B 进程驻留 3907.6 MiB
+目录往返 | /WarSimFramework/Examples/Maps/L_10_Conquest | 战略战术往返 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_10_Conquest | 战略战术往返 | 重试 1
+目录负载 | 返回 19 次 GC 后 | 旧对象 0/267 旧面板 0/48 草稿 10 会话 2718 B 进程驻留 3902.2 MiB
+目录负载 | 进场 19 次 均值 61.7 峰值 94.4 ms
+目录负载 | 重试 10 次 均值 53.5 峰值 81.6 ms
+目录负载 | 返回 19 次 均值 54.6 峰值 60.9 ms
+会战计时 | 0 | 逻辑步 1753 样本 P95 5.134 P99 6.884 峰值 7.703 ms 超时 0
+会战计时 | 1 | 逻辑步 1881 样本 P95 5.122 P99 6.727 峰值 7.792 ms 超时 0
+会战实速 | 0 | 240 帧 2.184 秒 65 步 P99 帧间隔 14.875 游戏线程 12.575 GPU 7.422 群体同步 0.256 ms 每帧步数 1
+会战实速 | 1 | 240 帧 2.387 秒 143 步 P99 帧间隔 15.850 游戏线程 13.180 GPU 4.053 群体同步 0.262 ms 每帧步数 1
+会战实速 | 2 | 240 帧 2.061 秒 0 步 P99 帧间隔 10.672 游戏线程 10.423 GPU 4.043 群体同步 0.224 ms 每帧步数 0
+会战实速 | 3 | 240 帧 2.093 秒 6 步 P99 帧间隔 10.973 游戏线程 10.859 GPU 4.094 群体同步 0.325 ms 每帧步数 1
+会战实速 | 4 | 240 帧 3.105 秒 373 步 P99 帧间隔 19.859 游戏线程 17.441 GPU 4.059 群体同步 0.305 ms 每帧步数 2
+会战变体 | 0 | 种子 109 编制 1600 步 900 减员 263/260
+会战变体 | 1 | 种子 109 编制 1600 步 900 减员 186/193
+会战变体 | 2 | 种子 239 编制 256 步 1621 减员 105/128
+河床 | 组 0 高程 0 碰撞 0.0 水柱 48459.997 渡口 214.05 深水格 210 变化 0 下游东减西 -0.00
+河床 | 峰顶投影 566.842 55.958 命中 1 落格 22/13 格心 22/14
+河床 | 组 1 高程 150 碰撞 150.0 水柱 48460.003 渡口 64.45 深水格 210 变化 4 下游东减西 -0.00
+河床 | 组 2 高程 300 碰撞 300.0 水柱 48460.000 渡口 0.01 深水格 179 变化 47 下游东减西 847.25
+
+【D3-WarSim.log】 400/400
+Success WarSim.Interactive.Conquest
+Success WarSim.Interactive.DirectoryTrip
+Success WarSim.Interactive.ExperimentDirectory
+Success WarSim.Interactive.ExperimentDirectoryInput
+Success WarSim.Interactive.GrandBattle
+Success WarSim.Interactive.GrandBattleDecision
+Success WarSim.Interactive.GrandBattleVariants
+Success WarSim.Interactive.WaterTerrain
+Success WarSim.M1.Campaign.Encounter
+Success WarSim.M1.Campaign.Growth
+Success WarSim.M1.PluginPurityAndDeterminismAudit
+Success WarSim.M3.Examples.EncounterRoster
+战略往返 | 遭遇 1 战略段 8 战斗步 721 幸存 0 / 20
+目录负载 | 返回 0 次 GC 后 | 旧对象 0/0 旧面板 0/0 草稿 1 会话 774 B 进程驻留 4119.2 MiB
+目录负载 | 返回 9 次 GC 后 | 旧对象 0/120 旧面板 0/21 草稿 6 会话 2324 B 进程驻留 4139.4 MiB
+目录往返 | /WarSimFramework/Examples/Maps/L_10_Conquest | 战略战术往返 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_10_Conquest | 战略战术往返 | 重试 1
+目录负载 | 返回 19 次 GC 后 | 旧对象 0/267 旧面板 0/48 草稿 10 会话 2718 B 进程驻留 4205.1 MiB
+目录负载 | 进场 19 次 均值 60.8 峰值 97.2 ms
+目录负载 | 重试 10 次 均值 54.5 峰值 104.6 ms
+目录负载 | 返回 19 次 均值 58.6 峰值 82.6 ms
+会战计时 | 0 | 逻辑步 1753 样本 P95 5.140 P99 6.856 峰值 7.874 ms 超时 0
+会战计时 | 1 | 逻辑步 1881 样本 P95 5.108 P99 6.681 峰值 8.183 ms 超时 0
+会战实速 | 0 | 240 帧 2.292 秒 69 步 P99 帧间隔 15.010 游戏线程 13.107 GPU 6.074 群体同步 0.264 ms 每帧步数 1
+会战实速 | 1 | 240 帧 2.636 秒 158 步 P99 帧间隔 16.928 游戏线程 14.578 GPU 5.267 群体同步 0.291 ms 每帧步数 1
+会战实速 | 2 | 240 帧 2.165 秒 0 步 P99 帧间隔 11.370 游戏线程 10.864 GPU 4.955 群体同步 0.232 ms 每帧步数 0
+会战实速 | 3 | 240 帧 2.165 秒 7 步 P99 帧间隔 11.834 游戏线程 11.939 GPU 5.139 群体同步 0.381 ms 每帧步数 1
+会战实速 | 4 | 240 帧 3.235 秒 389 步 P99 帧间隔 19.977 游戏线程 18.055 GPU 5.214 群体同步 0.319 ms 每帧步数 2
+会战变体 | 0 | 种子 109 编制 1600 步 900 减员 263/260
+会战变体 | 1 | 种子 109 编制 1600 步 900 减员 186/193
+会战变体 | 2 | 种子 239 编制 256 步 1621 减员 105/128
+河床 | 组 0 高程 0 碰撞 0.0 水柱 48459.997 渡口 214.05 深水格 210 变化 0 下游东减西 -0.00
+河床 | 峰顶投影 674.613 149.477 命中 1 落格 22/14 格心 22/14
+河床 | 组 1 高程 150 碰撞 150.0 水柱 48460.003 渡口 64.45 深水格 210 变化 4 下游东减西 -0.00
+河床 | 组 2 高程 300 碰撞 300.0 水柱 48460.000 渡口 0.01 深水格 179 变化 47 下游东减西 847.25

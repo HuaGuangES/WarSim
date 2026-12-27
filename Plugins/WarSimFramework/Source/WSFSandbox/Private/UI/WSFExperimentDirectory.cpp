@@ -76,7 +76,9 @@ void UWSFExperimentWorld::OnWorldBeginPlay(UWorld& World)
 	// 一次性消费请求。即使外部切换去了别的地图，下一次直接进入也不能应用旧参数。
 	const bool bRequested = !State->PendingMap.IsEmpty() && State->PendingMap == Here;
 	State->PendingMap.Reset();
-	if (bRequested)
+	const bool bInternal = !State->ActiveRoot.IsEmpty() && State->ActiveRoot == IWSFMapScenario::IncomingOrigin(World);
+	if (!bInternal) { State->ActiveRoot = bRequested && State->bMapDefaults ? Here : FString(); }
+	if (bRequested || bInternal)
 	{
 		Prepare(*State);
 	}
@@ -360,7 +362,7 @@ bool UWSFExperimentWorld::Enter()
 bool UWSFExperimentWorld::Retry()
 {
 	auto* State = Session();
-	if (bLeaving || Menu.IsValid() || !Panel || !State || State->Selected != WSFExperiment::Package(*GetWorld())) { return false; }
+	if (bLeaving || Menu.IsValid() || !Panel || !State || (State->Selected != WSFExperiment::Package(*GetWorld()) && State->Selected != State->ActiveRoot)) { return false; }
 	// 重载关卡可以同时重置关口、视口和战局，重复使用原始请求，不从战中快照反推配置。
 	return !bFailed && Travel(State->Selected, true);
 }
@@ -373,6 +375,9 @@ bool UWSFExperimentWorld::Return()
 
 bool UWSFExperimentWorld::Travel(const FString& Map, bool bApply)
 {
+	const auto* PC = GetWorld()->GetFirstPlayerController();
+	const auto* Scene = PC ? Cast<IWSFMapScenario>(PC->GetPawn()) : nullptr;
+	if (Scene && Scene->IsMapLeaving()) { return false; }
 	FString Filename;
 	if (!FPackageName::IsValidLongPackageName(Map) || !FPackageName::DoesPackageExist(Map, &Filename)
 		|| !Filename.EndsWith(FPackageName::GetMapPackageExtension()))

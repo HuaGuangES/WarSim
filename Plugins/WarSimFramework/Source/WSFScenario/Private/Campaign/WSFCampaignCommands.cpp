@@ -51,6 +51,7 @@ void AWSFCampaignScenario::SaveCheckpoint()
 
 void AWSFCampaignScenario::LoadCheckpoint()
 {
+	if (BattleRevision || bLeaving || Settings.bEncounterStage) { return; }
 	if (Checkpoint.IsEmpty()) { Notify(TEXT("当前地图尚无试验存档")); return; }
 	// 正式恢复接口先完整校验候选状态，再替换仿真和视图。失败不重置选军与时钟。
 	if (!RestoreCampaign(Checkpoint)) { Notify(TEXT("读档失败，保留当前进度")); return; }

@@ -41,7 +41,8 @@ def showcase():
             {**entry("08_City", "城建与内政", "左键开工，Tab 换建筑，R 旋转，右键拆除。按句号单步，比较相邻与分散布局。F6 存、F7 读。"), "bMapDefaults": True},
             entry("09_GrandBattle", "千人会战", "双方各八百人。比较直接推进与先守八秒再推进，查看渡口、侧翼和各团损失。", [
                 {"label": "正午", "hour": 12}, {"label": "子夜", "hour": 0}]),
+            {**entry("10_Conquest", "战略战术往返", "西仓建田，退格回图，选军进攻东关。接敌按回车进入布阵，再按回车开战。End 取消返回。"), "bMapDefaults": True},
         ],
-        "upcoming": "尚未开放    10 战略战术往返",
+        "upcoming": "战略与战术实验    01 — 10",
     }
     return board

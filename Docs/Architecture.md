@@ -9,7 +9,7 @@
 沿用现有 11 个模块。以下变更列入 0.3.0 评审，保留旧调用入口。分段验收和跨宿主记录见[重构验收](Examples/RefactorStages.txt)。
 
 - **R0 同图重开**　已有战局时，[场景](../Plugins/WarSimFramework/Source/WSFScenario/Private/Battle/WSFBattleScenario.cpp)先在临时仿真中验证整套部署。重叠、越界等预检失败保留原会话、暂停与表现。只有编制调整才允许在原位置附近尝试平移。该保护范围止于部署预检，未承诺接管后表现资源创建失败可自动复原。
-- **R1 结算通知**　[世界子系统](../Plugins/WarSimFramework/Source/WSFBattle/Private/WSFBattleWorldSubsystem.cpp)进入自然结算时冻结战报。阶段与末步回调不能同步换局，结束请求按原会话延后。完成事件交付一次，监听器可在此时开新局。主动提前取消仍无战报。战略遭遇到战术会话的映射及跨世界回写留在 [S7](ScenarioRefactor.md)。
+- **R1 结算通知**　[世界子系统](../Plugins/WarSimFramework/Source/WSFBattle/Private/WSFBattleWorldSubsystem.cpp)进入自然结算时冻结战报。阶段与末步回调不能同步换局，结束请求按原会话延后。完成事件交付一次，监听器可在此时开新局。主动提前取消仍无战报。战略遭遇到战术会话的映射及跨世界回写见 [S7](ScenarioRefactor.md)。
 - **R2 能力与物理**　[标签解析](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleSimulationInternal.h)区分原生层级和兼容用的精确叶名。旧表若靠名称片段获得效果，须改用受支持的标签或显式字段。初次装配和增援时解析军团物理特征，运行中改表需重新装配。骑乘属性与冲锋授权分别判断。
 - **R3 冷却**　[计时实现](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleSimulation.cpp)保留秒数接口和步内执行顺序。标准 30 Hz 下，普攻、技能、硬直和军令按起始时长减去已过整数步数除以 30，首个达到时长的逻辑步归零。非标准步长按实际秒数推进。独立步进拒绝非正数、非有限数和超过 60 秒的单次输入。冷却余量参与校验，跨版本复演应重新记录指纹。
 - **R4 导航与索引**　[空间索引](../Plugins/WarSimFramework/Source/WSFSpatial/Public/SpatialHash/WSFSpatialHash2D.h)新增活动掩码入口，保留原单位下标和遍历顺序。[在线批量寻路](../Plugins/WarSimFramework/Source/WSFSpatial/Public/Navigation/WSFTacticalPathfinder25D.h)按原顺序接收依赖前次结果的请求。同一批只借用只读地形、障碍和代价视图，阶段、通行组或半径变化时开始新批。仅可见性变化时复核目标，实际地形与通行代价变化仍触发失效。
@@ -157,11 +157,15 @@
 
 箭头从调用方向依赖模块。图中省略部分对底层模块的重复连线。以各模块的构建声明为准。[WSFScenario 的构建声明](../Plugins/WarSimFramework/Source/WSFScenario/WSFScenario.Build.cs)公开依赖 Core、Spatial、Environment、Unit 和 Battle，私有依赖两个 View、Campaign 和 InputCore。
 
-**战略场景入口（L-07）**　[可摆放的战略场景](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignScenario.h)直接组合空间节点、道路、开局库存和军团，复用战略 Pawn 的输入与唯一仿真。重开时重新装配并通过正式初始化校验，失败保留原会话。InputCore 私有依赖用于本地输入。跨世界会话、切入战斗及战报回写留给 [S7](ScenarioRefactor.md)。
+**战略场景入口（L-07）**　[可摆放的战略场景](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignScenario.h)直接组合空间节点、道路、开局库存和军团，复用战略 Pawn 的输入与唯一仿真。重开时重新装配并通过正式初始化校验，失败保留原会话。InputCore 私有依赖用于本地输入。跨世界会话、切入战斗及战报回写见 [S7](ScenarioRefactor.md)。
 
 **战略命令边界**　[战略仿真](../Plugins/WarSimFramework/Source/WSFCampaign/Public/WSFCampaignSimulation.h)增加暂停单步、修改空闲道路基础代价、变更无驻军据点归属、路线预览、当期粮食转移回执。沿用强类型句柄及图节点归属组，零代价封路。禁止修改军团当前占用的道路，避免封锁造成除零、途中瞬移或非法存档。预览从下一节点起算，实际到站重新寻路。补给先于当期行军，从当前边的出发点沿友方控制链验算粮道。真实到账时记录来源和数量，未到账仍消耗随军存粮。回执与行军插值轨迹一样只在内存中保留，初始化、读档或新时段清空。存档版本仍为 2，既有调用无需改参数，使用插件二进制的宿主须重新编译。
 
 [战略视图](../Plugins/WarSimFramework/Source/WSFCampaignView/Public/WSFCampaignPawn.h)只转发命令并刷新实例批次。场景通过实际投影拾取道路和据点，按键命中时才遍历曲线路段。预计路线随时段、选军、目标和路况变化刷新，不在镜头平移缩放时重复执行 A*。复用这些接口时不得在表现层另算粮源或接敌时间。
+
+**战略遭遇与世界切换（L-10）**　战略 Pawn 和[交接服务](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignJourney.cpp)交替持有同一份战略模拟器。仅切图期间由 GameInstance 子系统持有在途数据，包括出征试验槽、选中军团、城池与原地图包名。世界启动时校验目标包和一次性序号，再消费交接。没有接收者或装配失败时退回原图。沙盒只读查询本次交接来源，正式场景不依赖沙盒。
+
+[入战与回写](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignEncounter.cpp)复用战略快照的阵营、将领、兵力、种子和时辰。场地、规则、武将模板及兵种表可配。[编制转换](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFEncounterRoster.cpp)仅在入战与结算执行，按来源兵种匹配多个分队，按权重守恒分兵，未匹配时保留原队。回写检查交接序号、战局版本和战略遭遇序号，分队人数完整且编号唯一才合并到原军团。未配置战术地图时仍可在本世界布阵。07 不配置入战兵种表，保持接敌冻结。
 
 **城建入口**　[战略场景配置](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignScenario.h)允许据点指定初始建材和禁建格，场景可选开局城市与建筑方案。方案为空时保留既有默认值。开局仅进入己方有效城市，遭遇待处理时留在战略层。城内单步与连续推进共用战略时钟，遭遇或失去控制权时退出城建。[城建状态栏](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCityStatus.cpp)读取预览与施工队列，沿用既有网格、经济结算和 v2 存档格式。
 

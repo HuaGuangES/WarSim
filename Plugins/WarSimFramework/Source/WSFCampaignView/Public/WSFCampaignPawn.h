@@ -32,7 +32,7 @@ public:
 	/** 切换剧本或读档后清空失效选择。失败时原场景与选中对象不变。 */
 	bool InitializeCampaign(FWSFCampaignState Scenario, FWSFFactionId Player);
 	bool RestoreCampaign(TConstArrayView<uint8> Bytes);
-	const FWSFCampaignSimulation& GetSimulation() const { return Simulation; }
+	const FWSFCampaignSimulation& GetSimulation() const { return *Simulation; }
 	FWSFFactionId GetPlayerFaction() const { return PlayerFaction; }
 
 	/** 只在尚未处理的新遭遇触发一次，回调中可通过 GetSimulation 准备入战快照。 */
@@ -66,6 +66,9 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+	/** 剧本可以将已初始化的会话交给下一世界。仅在游戏线程使用，不持有任何场景表现对象。 */
+	TSharedRef<FWSFCampaignSimulation> ShareCampaign() const { return Simulation; }
+	void AttachCampaign(TSharedRef<FWSFCampaignSimulation> Session, FWSFFactionId Player);
 	/** 将鼠标投影到地图局部平面，供上层交互复用相同的坐标系和命中半径。 */
 	bool CursorLocal(FVector2f& Local, float Height = 0.0f) const;
 	FWSFSettlementId PickNode(FVector2f Local) const;
@@ -89,7 +92,7 @@ private:
 	UPROPERTY()
 	TObjectPtr<UMaterialInterface> Material;
 
-	FWSFCampaignSimulation Simulation;
+	TSharedRef<FWSFCampaignSimulation> Simulation = MakeShared<FWSFCampaignSimulation>();
 	uint64 MapRevision = 0;
 	FWSFFactionId PlayerFaction;
 	FWSFSettlementId OpenCity;
