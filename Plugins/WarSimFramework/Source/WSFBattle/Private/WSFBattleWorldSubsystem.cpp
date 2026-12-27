@@ -263,7 +263,13 @@ bool UWSFBattleWorldSubsystem::AdvanceOneStep()
 	const uint64 Revision = SessionRevision;
 	const EWSFBattlePhase Before = Simulation.GetPhase();
 	++StepAccumulator.CurrentTickIndex;
+#if WITH_DEV_AUTOMATION_TESTS
+	const double StepBegin = FPlatformTime::Seconds();
+#endif
 	Simulation.AdvanceFixedTick(StepAccumulator.FixedDeltaSeconds);
+#if WITH_DEV_AUTOMATION_TESTS
+	Simulation.TestProbe.LastWorldStepMs = (FPlatformTime::Seconds() - StepBegin) * 1000;
+#endif
 	FlushPendingEnd();
 	if (Revision != SessionRevision)
 	{

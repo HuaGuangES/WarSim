@@ -438,6 +438,8 @@ private:
 	TArray<FWSFBarrierSegment25D> Barriers;
 	TArray<int32> BarrierCellOffsets;
 	TArray<int32> BarrierCellIndices;
+	// 流场批量读取已同步的桶范围，避免为每条邻边重复判断几何版本。具体碰撞仍走本类。
+	friend class FWSFFlowField25D;
 	TArray<int32> ShapeCellOffsets;
 	TArray<FWSFObstacleId> ShapeCellHandles;
 	TArray<int32> InteractionPrefixSum;

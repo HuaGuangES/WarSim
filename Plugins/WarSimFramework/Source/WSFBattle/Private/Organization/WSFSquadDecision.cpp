@@ -276,6 +276,16 @@ void FWSFBattleSimulation::UpdateSquadDecision(FTacticalSquad& Member, FTactical
 		Member.LastDecisionFrame = TacticalFrame;
 	}
 	auto& Facts = State.Facts;
+	// 军团观察同一批单位，近战能力由当前武器、换装、授权和溃退状态共同决定。
+	// 这些输入在本轮观察期间不变。按需在第一次采样时生成，跳过采样的帧不扫描全军。
+	if (bActive && DecisionMeleeReach.IsEmpty())
+	{
+		DecisionMeleeReach.SetNumUninitialized(Units.NumUnits, EAllowShrinking::No);
+		for (int32 I = 0; I < Units.NumUnits; ++I)
+		{
+			DecisionMeleeReach[I] = Units.bAlive[I] ? MeleeReach(I) : 0.f;
+		}
+	}
 	const auto PreviousSight = Facts.Situation;
 	Facts = {};
 	const float Search = FMath::Max3(1250.0f, Profile.SafeDistance, FMath::Max(Squad.SoldierDefaults.AttackRange, Squad.MaxWeaponRange) * 1.25f);
@@ -350,7 +360,7 @@ void FWSFBattleSimulation::UpdateSquadDecision(FTacticalSquad& Member, FTactical
 		FVector2f Away = FVector2f::ZeroVector;
 		float Clearance = MAX_flt;
 		int32 Contact = INDEX_NONE;
-		const float OwnReach = MeleeReach(Unit);
+		const float OwnReach = DecisionMeleeReach[Unit];
 		float ClosestThreat = MAX_flt;
 		float Nearest = MAX_flt;
 		for (const int32 Other : QueryNeighborScratch)
@@ -366,7 +376,7 @@ void FWSFBattleSimulation::UpdateSquadDecision(FTacticalSquad& Member, FTactical
 			}
 			const FVector2f Delta = Units.Pos2D[Other] - Origin;
 			const float Distance = Delta.SizeSquared();
-			const float EnemyReach = MeleeReach(Other);
+			const float EnemyReach = DecisionMeleeReach[Other];
 			const bool bPressed = InMeleeRange(Other, Unit, Distance, EnemyReach);
 			const bool bMelee = bPressed || InMeleeRange(Unit, Other, Distance, OwnReach);
 			// 仅距离缩短不能证明骑兵正冲向本成员。将运动射线投影到两圆盘的接触带，

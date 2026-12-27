@@ -72,6 +72,7 @@ void FWSFFlowField25D::Reset()
 	CellHeapPositions.Reset();
 	ScratchSingleCellCosts.Reset();
 	ScratchFootprintCosts.Reset();
+	ScratchShapeNeighbors.Reset();
 }
 
 float FWSFFlowField25D::EvaluateCellBaseCostMultiplier(
@@ -297,6 +298,30 @@ void FWSFFlowField25D::GenerateFlowField(
 
 	// 校验两个相邻 KxK 足迹锚点 FromAnchor -> ToAnchor 之间是否可物理平滑推移（无悬崖跳变且无跨格缝三维形状阻挡）
 	const bool bHasShapes = CostParams.ObstacleField && CostParams.ObstacleField->HasActiveShapeLayers(CostParams.ObstacleBlockingLayerMask);
+	// 半径不超过半格时，相邻格心间任意直线的形状查询最多覆盖起点周围九格。
+	// 逐行桶偏移单调，相等即整段为空。只排除空桶，绝不由格心可站立推断跨格可达。
+	// 大体型、复合足迹和未同步的场继续使用完整扫掠。每个方向持有独立工作区。
+	const uint8* NearShape = nullptr;
+	if (bHasShapes && ClearanceK == 1 && CostParams.ObstacleField->IsSynchronizedWithField(Field)
+		&& CostParams.ObstacleProbeRadius <= 0.5f * CostParams.ObstacleField->CellSize)
+	{
+		const int32* Offsets = CostParams.ObstacleField->ShapeCellOffsets.GetData();
+		ScratchShapeNeighbors.SetNumUninitialized(NumCells, EAllowShrinking::No);
+		for (int32 Y = 0; Y < GridHeight; ++Y)
+		{
+			const int32 Row = Y * GridWidth;
+			const int32 Above = FMath::Max(0, Row - GridWidth);
+			const int32 Below = FMath::Min(NumCells - GridWidth, Row + GridWidth);
+			for (int32 X = 0; X < GridWidth; ++X)
+			{
+				const int32 L = FMath::Max(0, X - 1);
+				const int32 R = FMath::Min(GridWidth, X + 2);
+				ScratchShapeNeighbors[Row + X] = Offsets[Row + L] != Offsets[Row + R]
+					|| Offsets[Above + L] != Offsets[Above + R] || Offsets[Below + L] != Offsets[Below + R];
+			}
+		}
+		NearShape = ScratchShapeNeighbors.GetData();
+	}
 	auto CanStepFootprint = [&](int32 FromFX, int32 FromFY, int32 ToFX, int32 ToFY) -> bool
 	{
 		if (ClearanceK == 1)
@@ -307,7 +332,7 @@ void FWSFFlowField25D::GenerateFlowField(
 			{
 				return false;
 			}
-			if (bHasShapes
+			if (bHasShapes && (!NearShape || NearShape[FromFY * GridWidth + FromFX])
 				&& CostParams.ObstacleField->IsCellStepBlockedByShapes(
 					Field,
 					FromFX,

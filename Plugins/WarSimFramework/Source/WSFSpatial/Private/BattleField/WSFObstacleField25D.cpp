@@ -944,16 +944,21 @@ bool FWSFObstacleField25D::IsFree(
 		return false;
 	}
 
-	const float GroundZ = Field.SampleGroundHeight(WorldPos2D);
-	const bool bInfiniteHeight = (BodySpec.BodyHeight <= 0.0f);
-	const float AgentBottomZ = GroundZ + BodySpec.BottomClearance;
-	const float AgentTopZ = GroundZ + FMath::Max(BodySpec.BottomClearance, BodySpec.BodyHeight);
-
-	if (ExtraCandidateShape
-		&& DoesShapeBlockDisc25D(*ExtraCandidateShape, WorldPos2D, SafeRadius, AgentBottomZ, AgentTopZ, bInfiniteHeight, BodySpec.BlockingLayerMask))
+	// 高程仅参与三维形状检测。空桶、坡边和禁行地表只需二维判定，
+	// 同一圆盘首次遇到形状时才采样，并复用结果。临时预放的形状也走相同路径。
+	bool bSampled = false;
+	float GroundZ = 0;
+	auto HitsShape = [&](const FWSFObstacleShape25D& Shape)
 	{
-		return false;
-	}
+		if (!bSampled)
+		{
+			GroundZ = Field.SampleGroundHeight(WorldPos2D);
+			bSampled = true;
+		}
+		return DoesShapeBlockDisc25D(Shape, WorldPos2D, SafeRadius, GroundZ + BodySpec.BottomClearance,
+			GroundZ + FMath::Max(BodySpec.BottomClearance, BodySpec.BodyHeight), BodySpec.BodyHeight <= 0.f, BodySpec.BlockingLayerMask);
+	};
+	if (ExtraCandidateShape && HitsShape(*ExtraCandidateShape)) { return false; }
 
 	if (!IsSynchronizedWithField(Field))
 	{
@@ -1012,7 +1017,7 @@ bool FWSFObstacleField25D::IsFree(
 			for (int32 Cursor = ShapeCellOffsets[CellIdx]; Cursor < ShapeCellOffsets[CellIdx + 1]; ++Cursor)
 			{
 				const FWSFObstacleShape25D* ShapePtr = Obstacles.TryGet(ShapeCellHandles[Cursor]);
-				if (ShapePtr && DoesShapeBlockDisc25D(*ShapePtr, WorldPos2D, SafeRadius, AgentBottomZ, AgentTopZ, bInfiniteHeight, BodySpec.BlockingLayerMask))
+				if (ShapePtr && HitsShape(*ShapePtr))
 				{
 					return false;
 				}
@@ -1053,8 +1058,30 @@ bool FWSFObstacleField25D::IsCorridorClear(
 
 	const float InvCell = 1.0f / Field.CellSize;
 
-	float MinGroundZ = FMath::Min(Field.SampleGroundHeight(Start2D), Field.SampleGroundHeight(End2D));
-	float MaxGroundZ = FMath::Max(Field.SampleGroundHeight(Start2D), Field.SampleGroundHeight(End2D));
+	// 与下方窄相检测使用相同的桶区间。只有走局部桶且矩形无形状时才能跳过高度采样。
+	// 全表回退、未提交的候选障碍和不同步的空间索引不得根据局部桶排除碰撞。
+	const bool bIndexed = IsSynchronizedWithField(Field);
+	const int32 X0 = FMath::Clamp(FMath::FloorToInt((FMath::Min(Start2D.X, End2D.X) - SafeRadius - Origin2D.X) * InvCell), 0, Field.GridWidth - 1);
+	const int32 X1 = FMath::Clamp(FMath::FloorToInt((FMath::Max(Start2D.X, End2D.X) + SafeRadius - Origin2D.X) * InvCell), 0, Field.GridWidth - 1);
+	const int32 Y0 = FMath::Clamp(FMath::FloorToInt((FMath::Min(Start2D.Y, End2D.Y) - SafeRadius - Origin2D.Y) * InvCell), 0, Field.GridHeight - 1);
+	const int32 Y1 = FMath::Clamp(FMath::FloorToInt((FMath::Max(Start2D.Y, End2D.Y) + SafeRadius - Origin2D.Y) * InvCell), 0, Field.GridHeight - 1);
+
+	const int64 BoxCells = static_cast<int64>(X1 - X0 + 1) * static_cast<int64>(Y1 - Y0 + 1);
+
+	const bool bUseBins = BoxCells < static_cast<int64>(FMath::Max(1, Obstacles.NumAlive()) * 4);
+	bool bNeedHeight = ExtraCandidateShape != nullptr || (bIndexed && !bUseBins && Obstacles.NumAlive() > 0);
+	if (bIndexed && bUseBins && !bNeedHeight)
+	{
+		for (int32 Y = Y0; Y <= Y1; ++Y)
+		{
+			const int32 Row = Y * GridWidth;
+			if (ShapeCellOffsets[Row + X0] != ShapeCellOffsets[Row + X1 + 1]) { bNeedHeight = true; break; }
+		}
+	}
+	const float StartHeight = bNeedHeight ? Field.SampleGroundHeight(Start2D) : 0.f;
+	const float EndHeight = bNeedHeight ? Field.SampleGroundHeight(End2D) : 0.f;
+	float MinGroundZ = FMath::Min(StartHeight, EndHeight);
+	float MaxGroundZ = FMath::Max(StartHeight, EndHeight);
 
 	const float TotalDist = FMath::Sqrt(DistSq);
 	const int32 NumSamples = FMath::Max(1, FMath::CeilToInt(TotalDist / (0.5f * Field.CellSize)));
@@ -1066,7 +1093,7 @@ bool FWSFObstacleField25D::IsCorridorClear(
 	{
 		const float Alpha = static_cast<float>(Step) / static_cast<float>(NumSamples);
 		const FVector2f ProbePos = Start2D + Delta * Alpha;
-		const float ProbeGroundZ = Field.SampleGroundHeight(ProbePos);
+		const float ProbeGroundZ = bNeedHeight ? Field.SampleGroundHeight(ProbePos) : 0.f;
 		MinGroundZ = FMath::Min(MinGroundZ, ProbeGroundZ);
 		MaxGroundZ = FMath::Max(MaxGroundZ, ProbeGroundZ);
 
@@ -1107,17 +1134,7 @@ bool FWSFObstacleField25D::IsCorridorClear(
 		return false;
 	}
 
-	if (!IsSynchronizedWithField(Field))
-	{
-		return true;
-	}
-
-	const int32 X0 = FMath::Clamp(FMath::FloorToInt((FMath::Min(Start2D.X, End2D.X) - SafeRadius - Origin2D.X) * InvCell), 0, GridWidth - 1);
-	const int32 X1 = FMath::Clamp(FMath::FloorToInt((FMath::Max(Start2D.X, End2D.X) + SafeRadius - Origin2D.X) * InvCell), 0, GridWidth - 1);
-	const int32 Y0 = FMath::Clamp(FMath::FloorToInt((FMath::Min(Start2D.Y, End2D.Y) - SafeRadius - Origin2D.Y) * InvCell), 0, GridHeight - 1);
-	const int32 Y1 = FMath::Clamp(FMath::FloorToInt((FMath::Max(Start2D.Y, End2D.Y) + SafeRadius - Origin2D.Y) * InvCell), 0, GridHeight - 1);
-
-	const int64 BoxCells = static_cast<int64>(X1 - X0 + 1) * static_cast<int64>(Y1 - Y0 + 1);
+	if (!bIndexed) { return true; }
 
 	if (BoxCells < static_cast<int64>(Barriers.Num()))
 	{
@@ -1185,7 +1202,8 @@ bool FWSFObstacleField25D::IsCorridorClear(
 		}
 	}
 
-	if (BoxCells < static_cast<int64>(FMath::Max(1, Obstacles.NumAlive()) * 4))
+	if (!bNeedHeight) { return true; }
+	if (bUseBins)
 	{
 		for (int32 Y = Y0; Y <= Y1; ++Y)
 		{

@@ -186,6 +186,111 @@ namespace WSFGrandDecisionTests
 		TArray<double> Intervals, CPU, GPU, Sync, Batch;
 	};
 
+	/** 通过 -WSFStepWindow 让实速对照覆盖完全相同的战斗区间。预热期间只走固定步，
+	 *  在末步回调立即暂停，避免四倍速的尾批越过右边界。墙钟值只写入测试报告。 */
+	class FWindow final : public IAutomationLatentCommand
+	{
+	public:
+		explicit FWindow(FAutomationTestBase& InTest) : Test(InTest) {}
+		~FWindow()
+		{
+			if (Owner.IsValid()) { Owner->OnBattleStep.Remove(Handle); }
+			if (Stats.IsValid() && Stats->GetWorld() && Stats->GetWorld()->GetGameViewport()
+				&& Stats->GetWorld()->GetGameViewport()->IsStatEnabled(TEXT("Unit"))) { Stats->ConsoleCommand(TEXT("stat unit")); }
+		}
+
+		bool Update() override
+		{
+			if (Last == GFrameCounter) { return false; }
+			Last = GFrameCounter;
+			auto* World = AutomationCommon::GetAnyGameWorld();
+			auto* Scene = World ? AWSFBattleScenario::Find(World) : nullptr;
+			auto* View = World ? World->GetGameViewport() : nullptr;
+			auto* PC = World ? World->GetFirstPlayerController() : nullptr;
+			if (!Scene || !Scene->IsReady() || !View || !PC || !Scene->GetCrowd()) { Test.AddError(TEXT("固定窗口缺少战场")); return true; }
+			auto& Battle = *Scene->GetBattle();
+			const int32 Speed = 1 << (Run % 3);
+			if (Warm == 0)
+			{
+				if (!Run && !View->IsStatEnabled(TEXT("Unit")))
+				{
+					Stats = PC;
+					PC->ConsoleCommand(TEXT("stat unit"));
+				}
+				Scene->Preset = DuplicateObject(Scene->Preset.Get(), Scene);
+				Scene->Preset->Environment.FixedTimeOfDayNormalized = Run < 3 ? .5f : 0.f;
+				if (!Scene->RestartScenario({}) || !Battle.BeginCombatPhase()) { Test.AddError(TEXT("固定窗口开战失败")); return true; }
+				Battle.SetBattlePaused(true);
+			}
+			if (Warm < 120)
+			{
+				for (int32 I = 0; I < 10; ++I)
+				{
+					if (!Battle.StepPausedBattle()) { Test.AddError(TEXT("预热失败")); return true; }
+					++Warm;
+				}
+				return false;
+			}
+			const double Now = FPlatformTime::Seconds();
+			if (!Handle.IsValid())
+			{
+				Owner = &Battle;
+				Start = Previous = Now;
+				Steps.Reserve(300);
+				Handle = Battle.OnBattleStep.AddLambda([this, &Battle]()
+				{
+					Steps.Add(Battle.GetSimulation().TestProbe.LastWorldStepMs);
+					if (Steps.Num() == 300) { Battle.SetBattlePaused(true); }
+				});
+				Battle.SetBattleTimeScale(float(Speed));
+				Battle.SetBattlePaused(false);
+				return false;
+			}
+			if (Now - Start > 60 || Owner.Get() != &Battle) { Test.AddError(TEXT("窗口超时或战场被替换")); return true; }
+			Frames.Add(1000 * (Now - Previous));
+			Previous = Now;
+			Sync.Add(Scene->GetCrowd()->GetLastSyncMs());
+			Batch.Add(Steps.Num() - Recorded);
+			Recorded = Steps.Num();
+			if (const auto* Unit = View->GetStatUnitData())
+			{
+				if (Unit->RawGameThreadTime > 0) { CPU.Add(Unit->RawGameThreadTime); }
+				if (Unit->RawGPUFrameTime[0] > 0) { GPU.Add(Unit->RawGPUFrameTime[0]); }
+			}
+			if (Recorded < 300) { return false; }
+			Battle.OnBattleStep.Remove(Handle);
+			Handle.Reset();
+			Test.TestTrue(TEXT("严格覆盖第 121～420 步"), Recorded == 300 && Battle.GetStepAccumulator().CurrentTickIndex == 420);
+			auto Describe = [](TArray<double>& Data)
+			{
+				if (Data.IsEmpty()) { return FString(TEXT("NA")); }
+				Data.Sort();
+				int32 Slow = 0;
+				for (double Value : Data) { Slow += Value > 1000.0 / 30; }
+				const auto Result = FString::Printf(TEXT("%.3f/%.3f/%d"), Data[(99 * Data.Num() - 1) / 100], Data.Last(), Slow);
+				Data.Reset();
+				return Result;
+			};
+			const int32 Count = Frames.Num();
+			Batch.Sort();
+			Test.AddInfo(FString::Printf(TEXT("固定窗口 | %s %dx | 121-420 | 帧 %d | 步 %s 帧 %s CPU %s GPU %s 同步 %s 批次峰值 %.0f"),
+				Run < 3 ? TEXT("昼") : TEXT("夜"), Speed, Count, *Describe(Steps), *Describe(Frames),
+				*Describe(CPU), *Describe(GPU), *Describe(Sync), Batch.Last()));
+			Batch.Reset();
+			Recorded = Warm = 0;
+			return ++Run == 6;
+		}
+	private:
+		FAutomationTestBase& Test;
+		TWeakObjectPtr<UWSFBattleWorldSubsystem> Owner;
+		TWeakObjectPtr<APlayerController> Stats;
+		FDelegateHandle Handle;
+		uint64 Last = MAX_uint64;
+		int32 Run = 0, Warm = 0, Recorded = 0;
+		double Start = 0, Previous = 0;
+		TArray<double> Steps, Frames, CPU, GPU, Sync, Batch;
+	};
+
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDecisionTest, "WarSim.Interactive.GrandBattleDecision",
 		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext
 		| EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::ProductFilter)
@@ -196,7 +301,11 @@ namespace WSFGrandDecisionTests
 		if (!Map || !AutomationOpenMap(Map->GetOutermost()->GetName(), true)) { return false; }
 		auto& Framework = FAutomationTestFramework::Get();
 		Framework.EnqueueLatentCommand(MakeShared<FDecision>(*this));
-		Framework.EnqueueLatentCommand(MakeShared<FClock>(*this));
+		if (FParse::Param(FCommandLine::Get(), TEXT("WSFStepWindow")))
+		{
+			Framework.EnqueueLatentCommand(MakeShared<FWindow>(*this));
+		}
+		else { Framework.EnqueueLatentCommand(MakeShared<FClock>(*this)); }
 		return true;
 	}
 }

@@ -444,7 +444,7 @@ O 在中立和剧本已有势力间循环，有驻军的据点不能直接换旗
 
 [第八秒接战](Examples/GrandBattlePlates.png) · [结算战报](Examples/GrandBattleReport.png) · [分阶段验证](Examples/GrandBattleStages.txt) · [A 阶段基线](Examples/GrandBattleA.txt) · [剧本](../Plugins/WarSimFramework/Content/Examples/Data/DA_Scenario_09_GrandBattle.uasset) · [布局](../Tools/Art/grand_battle_layout.py) · [交互测试](../Plugins/WarSimFramework/Source/WSFSandbox/Private/Tests/WSFGrandBattlePlayTest.cpp) · [决策与实速测试](../Plugins/WarSimFramework/Source/WSFSandbox/Private/Tests/WSFGrandBattleDecisionTest.cpp)
 
-复验使用 `WarSim.Interactive.GrandBattle`。在开发版中附加 `-WSFMeasureUnit` 采集视口线程与 GPU 时间，单独一轮用 `-WSFGrandCapture` 保存截图。独立预览可用 `python Tools/Art/preview.py --map GrandBattle`。生产使用现有基础资产和 `-Stage=Scenario -Layout=09_GrandBattle`。
+复验使用 `WarSim.Interactive.GrandBattle`。固定步窗口、三次重复对照和后排换边见[千人战性能与行为复验](BattleWindows.md)。在开发版中附加 `-WSFMeasureUnit` 采集视口线程与 GPU 时间，单独一轮用 `-WSFGrandCapture` 保存截图。独立预览可用 `python Tools/Art/preview.py --map GrandBattle`。生产使用现有基础资产和 `-Stage=Scenario -Layout=09_GrandBattle`。
 
 ## 10 战略战术往返
 

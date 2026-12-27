@@ -4,6 +4,8 @@
 
 #include "Tests/WSFMarchTestScene.h"
 #include "AssetCompilingManager.h"
+#include "Engine/DataTable.h"
+#include "Data/WSFTroopTypes.h"
 #include "Engine/GameViewportClient.h"
 #include "Tests/AutomationCommon.h"
 #include "UI/WSFBattleSandboxHUD.h"
@@ -342,6 +344,120 @@ namespace WSFGrandBattleTests
 		int32 Mode = 0, Step = 0;
 	};
 
+	/** 可选长测。两军先固守再同时推进，每个种子将整套编制交换左右，避免把出生侧当成兵种优势。
+	 * 响应以军团阵心平均前移半米为准。首击按普通攻击冷却启动记录，追击另计。 */
+	class FTempo final : public IAutomationLatentCommand
+	{
+	public:
+		explicit FTempo(FAutomationTestBase& InTest) : Test(InTest) {}
+		bool Update() override
+		{
+			auto* Scene = AWSFBattleScenario::Find(AutomationCommon::GetAnyGameWorld());
+			if (!Scene || !Scene->IsReady()) { Test.AddError(TEXT("节奏样本未就绪")); return true; }
+			auto& Battle = *Scene->GetBattle();
+			auto& Sim = Battle.GetSimulation();
+			const int32 Seeds[] = {109, 239, 613};
+			const int32 Seed = Seeds[(Run / 2) % UE_ARRAY_COUNT(Seeds)];
+			const bool bDurable = Run >= 2 * UE_ARRAY_COUNT(Seeds);
+			const bool bSwap = Run % 2 != 0;
+			if (!Step)
+			{
+				Scene->Preset = DuplicateObject(Scene->Preset.Get(), Scene);
+				Scene->Preset->RandomSeed = Seed;
+				// 后半组只改变士兵耐久。复制临时表一次，不修改共享兵种资产或战斗规则。
+				if (bDurable && Run == 2 * UE_ARRAY_COUNT(Seeds))
+				{
+					auto* Table = DuplicateObject(Scene->Preset->TroopTable.Get(), Scene->Preset.Get());
+					Scene->Preset->TroopTable = Table;
+					for (const FName Name : Table->GetRowNames())
+					{
+						auto* Row = Table->FindRow<FWSFTroopTableRow>(Name, TEXT("Tempo"));
+						if (!Row) { Test.AddError(TEXT("节奏样本缺少兵种")); return true; }
+						Row->MaxHealth *= 1.5f;
+					}
+				}
+				FWSFScenarioOptions Options;
+				// 只替换同占地后排。前排和两翼保留原部署，主将与地形保持一致。
+				for (int32 Id : {5, 6, 13, 14})
+				{
+					Options.SquadTroops.Add(Id, (Id <= 8) != bSwap ? FName(TEXT("Infantry")) : FName(TEXT("Archer")));
+				}
+				if (!Test.TestTrue(TEXT("换边重开"), Scene->RestartScenario(Options))) { return true; }
+				Battle.SetBattlePaused(true);
+				Sim.SetOpponentAIDirector(nullptr);
+				if (!Battle.BeginCombatPhase() || !Order(Sim, EWSFMacroCommandType::HoldAndBrace))
+				{
+					Test.AddError(TEXT("未接受开场固守"));
+					return true;
+				}
+				const auto& Units = Sim.GetUnits();
+				Cooldowns.Reset();
+				for (int32 U = 0; U < Units.NumUnits; ++U) { Cooldowns.Add(Units.AttackCooldown[U]); }
+				First = Pursuit = Reply[0] = Reply[1] = 0;
+			}
+			for (int32 I = 0; I < 15 && Sim.GetPhase() != EWSFBattlePhase::Settlement; ++I)
+			{
+				if (Step == Release)
+				{
+					if (!Order(Sim, EWSFMacroCommandType::AdvanceAndEngage)) { Test.AddError(TEXT("改令未受理")); return true; }
+					for (int32 Side = 0; Side < 2; ++Side) { Base[Side] = Front(Sim, Side); }
+				}
+				Pursuit += Sim.GetPhase() == EWSFBattlePhase::Pursuit;
+				if (!Battle.StepPausedBattle() || ++Step > 3600) { Test.AddError(TEXT("节奏样本未正常结算")); return true; }
+				if (!First)
+				{
+					const auto& Units = Sim.GetUnits();
+					for (int32 U = 0; U < Cooldowns.Num(); ++U)
+					{
+						if (Units.AttackCooldown[U] > Cooldowns[U]) { First = Step; break; }
+						Cooldowns[U] = Units.AttackCooldown[U];
+					}
+				}
+				if (Step > Release)
+				{
+					for (int32 Side = 0; Side < 2; ++Side)
+					{
+						if (!Reply[Side] && Front(Sim, Side) >= Base[Side] + 50.f) { Reply[Side] = Step - Release; }
+					}
+				}
+			}
+			if (Sim.GetPhase() != EWSFBattlePhase::Settlement) { return false; }
+			const auto& Result = Sim.GetSettlementResult();
+			int32 Total = 0;
+			for (const auto& Row : Result.SquadOutcomes) { Total += Row.SurvivingCount + Row.KilledCount + Row.CapturedCount; }
+			Test.TestTrue(TEXT("双方响应推进、发生普攻、战报守恒"), Reply[0] && Reply[1] && First && Total == 1600 && Result.SquadOutcomes.Num() == 16);
+			Test.AddInfo(FString::Printf(TEXT("节奏换边 | 耐久 %.1f 种子 %d 步兵后排%s | 改令响应 %d/%d 步 首击 %.2f 正战 %.2f 追击 %.2f 总计 %.2f 秒 胜方 %d"),
+				bDurable ? 1.5 : 1., Seed, bSwap ? TEXT("右") : TEXT("左"), Reply[0], Reply[1], First / 30., Result.ElapsedBattleSeconds,
+				Pursuit / 30., Step / 30., Result.WinnerFactionId.GetIndex()));
+			Step = 0;
+			return ++Run == 4 * UE_ARRAY_COUNT(Seeds);
+		}
+	private:
+		static bool Order(FWSFBattleSimulation& Sim, EWSFMacroCommandType Command)
+		{
+			return Sim.IssueMacroCommand(Sim.GetLeftFactionId(), Command) && Sim.IssueMacroCommand(Sim.GetRightFactionId(), Command);
+		}
+		static float Front(const FWSFBattleSimulation& Sim, int32 Side)
+		{
+			float Sum = 0;
+			int32 Count = 0;
+			for (const auto& Squad : Sim.GetSquads())
+			{
+				if ((Squad.FactionId == Sim.GetLeftFactionId()) == (Side == 0))
+				{
+					Sum += Side ? -Squad.AnchorPos2D.X : Squad.AnchorPos2D.X;
+					++Count;
+				}
+			}
+			return Sum / FMath::Max(1, Count);
+		}
+		static constexpr int32 Release = 120;
+		FAutomationTestBase& Test;
+		TArray<float> Cooldowns;
+		int32 Run = 0, Step = 0, First = 0, Pursuit = 0, Reply[2] = {};
+		float Base[2] = {};
+	};
+
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGrandVariants, "WarSim.Interactive.GrandBattleVariants",
 		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext
 		| EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::ProductFilter)
@@ -351,6 +467,10 @@ namespace WSFGrandBattleTests
 		const auto* Map = WSFMarchTests::FindMap(TEXT("WSF.GrandBattle"), AWSFBattleSandboxMode::StaticClass());
 		if (!Map || !AutomationOpenMap(Map->GetOutermost()->GetName(), true)) { return false; }
 		FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FVariants>(*this));
+		if (FParse::Param(FCommandLine::Get(), TEXT("WSFTempo")))
+		{
+			FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FTempo>(*this));
+		}
 		return true;
 	}
 

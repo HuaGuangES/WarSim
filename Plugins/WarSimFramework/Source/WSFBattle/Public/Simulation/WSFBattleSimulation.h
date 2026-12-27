@@ -660,6 +660,7 @@ public:
 		int64 FlowPairs = 0;
 		int64 FlowDirections = 0;
 		// 仅测试侧累计游戏线程的墙钟时间，绝不作为仿真输入。
+		double LastWorldStepMs = 0;
 		double FollowSeconds = 0, FlowSeconds = 0, MarchSeconds = 0, EscapeSeconds = 0, PushSeconds = 0, CombatSeconds = 0;
 		int64 ReformSteps = 0;
 		int64 SupportAssignments = 0;
@@ -1337,7 +1338,7 @@ private:
 
 	void EvaluateTactics(int32 Index, const FTacticalSquad& Member, const FTacticalGroup& Group, bool bCombat);
 	int32 FindTacticalTarget(int32 Index, FVector2f Origin, float Range, int32 Protect, bool bCheckContact = false,
-		int32 Previous = INDEX_NONE);
+		int32 Previous = INDEX_NONE, bool bTargetOnly = false);
 	void ConstrainTacticalMovement(int32 Index, FVector2f& Direction, float& Speed);
 	void ApplyTacticalMovement(int32 Index, FVector2f& Direction, float& Speed, bool& bBrace);
 	bool IsTacticalUnit(int32 Index) const;
@@ -1627,6 +1628,8 @@ private:
 
 	/** 近邻查询共用的临时索引数组，下一次查询会覆盖结果。 */
 	TArray<int32> QueryNeighborScratch;
+	/** 只在同一轮军团感知中共享近战触及距离，武器、能力或军令更新后不得沿用。 */
+	TArray<float> DecisionMeleeReach;
 	/** 首次破冰后按战局复用，不为无破冰弹体的帧分配内存。 */
 	TArray<FIntPoint> ShatteredIceCellsScratch;
 

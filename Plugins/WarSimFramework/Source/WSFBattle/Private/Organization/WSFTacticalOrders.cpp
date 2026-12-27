@@ -95,17 +95,8 @@ bool FWSFBattleSimulation::HasEnemyContact(FWSFSquadId Id, float Distance)
 	});
 }
 
-int32 FWSFBattleSimulation::FindTacticalTarget(int32 Index, FVector2f Origin, float Range, int32 Protect, bool bCheckContact, int32 Previous)
+int32 FWSFBattleSimulation::FindTacticalTarget(int32 Index, FVector2f Origin, float Range, int32 Protect, bool bCheckContact, int32 Previous, bool bTargetOnly)
 {
-	QueryNeighborScratch.Reset();
-#if WITH_DEV_AUTOMATION_TESTS
-	const int32 OldCapacity = QueryNeighborScratch.Max();
-#endif
-	SpatialHash.QueryRadius(Origin, Range, Units.Pos2D, QueryNeighborScratch, Index);
-#if WITH_DEV_AUTOMATION_TESTS
-	TestProbe.NeighborVisits += QueryNeighborScratch.Num();
-	TestProbe.ScratchGrowth += QueryNeighborScratch.Max() > OldCapacity;
-#endif
 	int32 Best = INDEX_NONE;
 	float BestDistance = MAX_FLT;
 	bool bAttacking = false;
@@ -115,6 +106,39 @@ int32 FWSFBattleSimulation::FindTacticalTarget(int32 Index, FVector2f Origin, fl
 		&& (Squads[Owner].TrajectoryType != EWSFProjectileTrajectory::None
 			|| Squads[Owner].AttackModes.ContainsByPredicate([](const FWSFAttackMode& Mode)
 				{ return Mode.Trajectory != EWSFProjectileTrajectory::None; }));
+	// 普通索敌按距离决胜。上次的目标仍合法时，比它更远的候选不可能胜出。
+	// 只缩小宽相范围，包含旧目标本身和所有同距者。护卫优先级、接触试探仍查询整个圆。
+	float QueryRange = Range;
+	bool bSightVerified = false;
+	// 队伍观察还会读取完整邻域聚合接触与压力，只有独占结果的个人查询才允许裁剪。
+	if (bTargetOnly && !bCheckContact && Protect == INDEX_NONE && Units.bAlive.IsValidIndex(Previous)
+		&& Units.bAlive[Previous] && Units.FactionId[Previous] != Units.FactionId[Index])
+	{
+		const int32 OldSquad = Units.SquadIndex[Previous];
+		const bool bVisible = Squads.IsValidIndex(OldSquad) ? Squads[OldSquad].bVisibleToEnemy
+			: Heroes[Units.HeroRuntimeIndex[Previous]].bVisibleToEnemy;
+		const float Upper = FVector2f::Distance(Origin, Units.Pos2D[Previous]) + 1.0f;
+		if (bVisible && Upper < Range && (!bNeedsSight || HasUnitSight(Index, Previous)))
+		{
+			QueryRange = Upper;
+			bSightVerified = bNeedsSight;
+		}
+	}
+	QueryNeighborScratch.Reset();
+#if WITH_DEV_AUTOMATION_TESTS
+	const int32 OldCapacity = QueryNeighborScratch.Max();
+#endif
+	SpatialHash.QueryRadius(Origin, QueryRange, Units.Pos2D, QueryNeighborScratch, Index);
+	// 旧目标还须真实存在于本轮索引中。若桶已失效或坐标边界发生舍入，重新走完整查询。
+	if (QueryRange < Range && !QueryNeighborScratch.Contains(Previous))
+	{
+		QueryNeighborScratch.Reset();
+		SpatialHash.QueryRadius(Origin, Range, Units.Pos2D, QueryNeighborScratch, Index);
+	}
+#if WITH_DEV_AUTOMATION_TESTS
+	TestProbe.NeighborVisits += QueryNeighborScratch.Num();
+	TestProbe.ScratchGrowth += QueryNeighborScratch.Max() > OldCapacity;
+#endif
 	// 先复核和上次相同的候选，为其余人提供距离上界。在过门时同一侧往往有几十名较远成员，
 	// 不能按分桶顺序越找越近、逐人验射线。仍按原始优先级、距离和编号比较，邻居数组保留原序。
 	const bool bSeed = bNeedsSight && Previous != INDEX_NONE && QueryNeighborScratch.Contains(Previous);
@@ -156,7 +180,7 @@ int32 FWSFBattleSimulation::FindTacticalTarget(int32 Index, FVector2f Origin, fl
 		{
 			// 只有能替代当前目标的候选才需要精确射线。已经贴身的敌人仍可使人感知到近战压力，
 			// 但这类感知不能授权隔烟发射，出手时还要用移动后的坐标复核视线。
-			if (bNeedsSight && !HasUnitSight(Index, Other)
+			if (bNeedsSight && !(Other == Previous && bSightVerified) && !HasUnitSight(Index, Other)
 				&& ((!InMeleeRange(Other, Index, DistSq, MeleeReach(Other))
 					&& !InMeleeRange(Index, Other, DistSq, MeleeReach(Index)))
 					|| !ObstacleField.CanInteractLocally(BattleField, Origin, Units.Pos2D[Other])))
@@ -197,7 +221,7 @@ void FWSFBattleSimulation::EvaluateTactics(int32 Index, const FTacticalSquad& Me
 		Target = bShared ? (Agent.bSupporting ? Agent.SupportTarget
 			: Agent.CoverTarget != INDEX_NONE ? Agent.CoverTarget : Agent.LocalTarget)
 			: FindTacticalTarget(Index, Position, FMath::Max(1250.0f, FMath::Max(Units.AttackRange[Index], Squad.MaxWeaponRange) * 1.25f),
-				INDEX_NONE, false, Agent.Target);
+				INDEX_NONE, false, Agent.Target, /*bTargetOnly=*/true);
 		// 先接受明确的护卫、自卫与掩护任务。其余成员沿用本次军团采样时已经核实过的目标。
 		if (bTeam)
 		{
@@ -819,6 +843,7 @@ void FWSFBattleSimulation::ResolveBlockedSlots(const FWSFSquadRuntime& Squad, co
 void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TArrayView<FWSFSquadMarch> Marches)
 {
 	FollowGroup = INDEX_NONE;
+	DecisionMeleeReach.Reset();
 	// 暂停下的配置变化也需要立即提供可读快照，但不能偷走一个逻辑帧或推进路径游标。
 	const bool bAdvance = FixedDt > 0.0f;
 	TacticalFrame += bAdvance ? 1 : 0;
@@ -1461,7 +1486,11 @@ void FWSFBattleSimulation::ConstrainTacticalMovement(int32 Index, FVector2f& Dir
 		&& Agent.TargetDistance > Agent.AttackRange
 		&& FVector2f::DistSquared(Units.Pos2D[Agent.Target], Agent.Slot)
 			> FMath::Square(Rules.Limit + Agent.AttackRange + Units.Radius[Index] + Units.Radius[Agent.Target]);
-	const bool bRecover = (Distance >= Rules.Limit && !bPursue) || (Distance > Rules.FreeRadius
+	// 敌人已离开个人追击圈，成员可能恰停在自由圈与归队释放圈之间。
+	// 连续半秒无法推进后消化这段偏移，沿既有归队路径收拢。目标仍可观察，
+	// 不增加全队追击距离。贴身交战、无法跟随或退路不安全仍由下方的保护条件裁决。
+	const bool bStranded = bBeyond && Agent.StalledFrames >= 15 && Distance > Rules.ReleaseRadius;
+	const bool bRecover = bStranded || (Distance >= Rules.Limit && !bPursue) || (Distance > Rules.FreeRadius
 		&& (bBeyond || (Agent.bFallingBack && !Agent.bAvoiding) || !bThreat));
 	const bool bInMelee = bThreat && bPursue && Agent.Intent.Attack == EWSFBehaviorAttack::Melee
 		&& ToEnemy.SizeSquared() <= FMath::Square(Units.Radius[Index] + Units.Radius[Agent.Target] + Agent.AttackRange)

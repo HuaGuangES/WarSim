@@ -761,6 +761,8 @@ namespace WSFMarchTests
 		TestTrue(TEXT("侧移后仍能重新组织接战"), Probe.LastMelee > 2801);
 		TestTrue(TEXT("最后一次改令后仍能接敌，个人无进展不再持续三秒"), Probe.LastMelee > Orders[UE_ARRAY_COUNT(Orders) - 1].Frame
 			&& Probe.Study.Worst < 90);
+		// 无法追上时应在一秒内重新组织，不能只靠换敌清空个人停滞计数。
+		TestTrue(TEXT("追击受限后恢复移动或重新投入交战"), Probe.Study.Worst < 30 && Probe.Stalled < 15);
 		TestTrue(TEXT("贴身压力打断正常发射，双方不再长时间原地互打"), Probe.CloseShots == 0 && Probe.Longest < 240);
 		return true;
 	}
