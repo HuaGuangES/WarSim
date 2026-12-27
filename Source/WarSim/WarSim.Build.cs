@@ -27,7 +27,15 @@ public class WarSim : ModuleRules
 			"WSFSandbox"
 		});
 
-		PrivateDependencyModuleNames.AddRange(new string[] {  });
+		// 独立包性能验收通过正式剧本接口重开同一个昼夜场景。
+		if (Target.Type == TargetType.Game && Target.Configuration != UnrealTargetConfiguration.Shipping)
+		{
+			PrivateDependencyModuleNames.Add("WSFScenario");
+		}
+		if (Target.bBuildEditor)
+		{
+			PrivateDependencyModuleNames.AddRange(new string[] { "UnrealEd", "Json", "JsonUtilities" });
+		}
 
 		// Uncomment if you are using Slate UI
 		// PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore" });

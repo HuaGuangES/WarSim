@@ -1,0 +1,247 @@
+{
+  "title": "两关连征",
+  "openingHint": "西仓兴建农田，出西关，再攻东关。右键下令后查看预计接敌时间。",
+  "player": {
+    "value": 1
+  },
+  "secondsPerPhase": 1.5,
+  "bStartPaused": true,
+  "settlements": [
+    {
+      "label": "西仓",
+      "grain": 0,
+      "node": {
+        "nodeId": {
+          "value": 1
+        },
+        "ownerGroupId": 1,
+        "mapPos2D": {
+          "x": -1100,
+          "y": 0
+        },
+        "bBlocksForeignGroupTransit": true
+      },
+      "materials": 48,
+      "gridSize": {
+        "x": 12,
+        "y": 6
+      },
+      "blockedCells": [
+        {
+          "x": 0,
+          "y": 0
+        },
+        {
+          "x": 1,
+          "y": 0
+        },
+        {
+          "x": 0,
+          "y": 1
+        },
+        {
+          "x": 6,
+          "y": 0
+        },
+        {
+          "x": 6,
+          "y": 1
+        },
+        {
+          "x": 10,
+          "y": 4
+        },
+        {
+          "x": 10,
+          "y": 5
+        },
+        {
+          "x": 11,
+          "y": 5
+        }
+      ]
+    },
+    {
+      "label": "西关",
+      "grain": 0,
+      "node": {
+        "nodeId": {
+          "value": 2
+        },
+        "ownerGroupId": 2,
+        "mapPos2D": {
+          "x": 0,
+          "y": 0
+        },
+        "bBlocksForeignGroupTransit": true
+      }
+    },
+    {
+      "label": "东关",
+      "grain": 0,
+      "node": {
+        "nodeId": {
+          "value": 3
+        },
+        "ownerGroupId": 3,
+        "mapPos2D": {
+          "x": 1100,
+          "y": 0
+        },
+        "bBlocksForeignGroupTransit": true
+      }
+    }
+  ],
+  "roads": [
+    {
+      "edgeId": 1,
+      "nodeA": {
+        "value": 1
+      },
+      "nodeB": {
+        "value": 2
+      },
+      "baseCostMultiplier": 1
+    },
+    {
+      "edgeId": 2,
+      "nodeA": {
+        "value": 2
+      },
+      "nodeB": {
+        "value": 3
+      },
+      "baseCostMultiplier": 1
+    }
+  ],
+  "armies": [
+    {
+      "id": {
+        "value": 1
+      },
+      "faction": {
+        "value": 1
+      },
+      "troopRow": "Infantry",
+      "soldiers": 84,
+      "station": {
+        "value": 1
+      },
+      "destination": {
+        "value": -1
+      },
+      "speed": 550,
+      "grain": 0,
+      "grainCapacity": 2,
+      "rations": 2,
+      "heroes": [
+        {
+          "heroId": {
+            "value": 1
+          },
+          "heroRowName": "Commander",
+          "factionId": {
+            "value": 1
+          },
+          "experience": 80
+        }
+      ]
+    },
+    {
+      "id": {
+        "value": 2
+      },
+      "faction": {
+        "value": 2
+      },
+      "troopRow": "Guard",
+      "soldiers": 32,
+      "station": {
+        "value": 2
+      },
+      "destination": {
+        "value": -1
+      },
+      "speed": 550,
+      "grain": 0,
+      "grainCapacity": 2,
+      "rations": 2,
+      "heroes": [
+        {
+          "heroId": {
+            "value": 2
+          },
+          "heroRowName": "Commander",
+          "factionId": {
+            "value": 2
+          },
+          "experience": 0
+        }
+      ]
+    },
+    {
+      "id": {
+        "value": 3
+      },
+      "faction": {
+        "value": 3
+      },
+      "troopRow": "Guard",
+      "soldiers": 32,
+      "station": {
+        "value": 3
+      },
+      "destination": {
+        "value": -1
+      },
+      "speed": 550,
+      "grain": 0,
+      "grainCapacity": 2,
+      "rations": 2,
+      "heroes": [
+        {
+          "heroId": {
+            "value": 3
+          },
+          "heroRowName": "Commander",
+          "factionId": {
+            "value": 3
+          },
+          "experience": 0
+        }
+      ]
+    }
+  ],
+  "encounterMap": "/WarSimFramework/Examples/Maps/L_Encounter.L_Encounter",
+  "battleExperience": 20,
+  "startingCity": {
+    "value": 1
+  },
+  "plans": [
+    {
+      "type": "农田",
+      "size": {
+        "x": 2,
+        "y": 2
+      },
+      "cost": 12,
+      "phases": 2,
+      "grain": 4,
+      "materials": 0,
+      "neighborBonus": 2
+    },
+    {
+      "type": "工坊",
+      "size": {
+        "x": 2,
+        "y": 1
+      },
+      "cost": 18,
+      "phases": 2,
+      "grain": 0,
+      "materials": 3,
+      "neighborBonus": 0
+    }
+  ],
+  "encounterTroops": "/WarSimFramework/Examples/Data/Tactics/DT_TacticalTroops.DT_TacticalTroops"
+}
