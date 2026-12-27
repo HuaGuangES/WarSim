@@ -11,7 +11,7 @@
 
 1. **插件与宿主分离**：
    - **`Plugins/WarSimFramework`**（C++ 前缀 **`WSF`**）：面向系列单机 SLG 的**题材无关（Genre-Agnostic）通用技术底座插件**。**严禁出现任何 `/Game/` 硬编码资产路径或具体历史题材专属命名**。
-   - **`Source/WarSim`**：宿主验证工程与可玩垂直切片 Demo（当前承载三国演义风味千人夜战/火攻/决堤演示与 M1+M2 自动化测试套件）。
+   - **`Source/WarSim`**：空白宿主与独立自动化测试。主干使用引擎 Entry 和 GameModeBase，不引入项目地图、演示专属代码、资产生成脚本或目录界面。完整验证工程留在本地归档分支 `archive/0.3.0-demo`。
 2. **精神续作调性（《三国群英传 2 / 3》游玩感受延续 + 现代次世代补完）**：
    - **不是复刻旧数值，而是延续游玩爽感**：单局战斗干脆利落（**60~120 秒，默认 90 秒**决出胜负）。
    - **少量关键决策 + 自走（严禁 RTS 局部微操）**：玩家扮演主帅，单局战前负责**布阵、军师技**；单局战中仅下达**宏观行军/结阵指令与释放武将技**（瞄准时触发 `0.1x` 战术子弹时间），士兵索敌、推挤、接战完全自走，不搞星际式拉扯散兵微操。
@@ -42,7 +42,7 @@
 8. **`WSFCampaignView`**：纯净运行时战略大地图与 2D 城建 3D 表现层。
 9. **`WSFSandbox`**：开发调优专用沙盒 HUD、实时变天/刷兵/改规则抽屉，以及 **`F1 ~ F5` 战场可视化透视调试器**（`FWSFBattleVisualDebugger`）。
 10. **`WSFEditor`**（`Editor` 模块）：3D 技能时间轴编辑器与配表资产校验工具、战术场地编辑与场景预检。
-11. **`WSFScenario`**（Runtime 模块）：通用场景预设、摆放对象、战局装配、蓝图操作和事件。战略战术交接按 S7 推进。正式层不依赖 Sandbox 或 Editor。已有功能的验证关卡由插件内的资产、编辑器和蓝图搭建，不新增专属 C++。详见 [Docs/ScenarioRefactor.md](Docs/ScenarioRefactor.md)。
+11. **`WSFScenario`**（Runtime 模块）：通用场景预设、摆放对象、战局装配、蓝图操作和事件。复用战略遭遇、编制转换与战报回写。正式层不依赖 Sandbox 或 Editor。新测试采用内存数据与临时世界，项目内容由使用插件的宿主自行组织。
 
 ---
 
@@ -64,7 +64,7 @@
    - 纯 C++ 仿真核心（如 `FWSFBattleSimulation`）持有的运行时或配置 `UObject` 指针（`UWSFBattleRuleConfig`、`UWSFTerrainProfile`、`UWSFElementReactionMatrix`、`UWSFSkillDataAsset` 等）必须通过 `FGCObject::AddReferencedObjects` 显式上报引用，防止 60s 周期 GC 在 90s 单局中途回收导致野指针崩溃。
 4. **命令行编译与无头自动化测试**：
    - **Windows PowerShell 5.1 环境**：命令拼接用 `;`（禁用 `&&`）。引擎路径可从本机关联或环境变量定位（如 `Build.bat WarSimEditor Win64 Development -Project="<工程路径>\WarSim.uproject" -WaitMutex -NoHotReloadFromIDE`）。
-   - **自动化测试命令**：`UnrealEditor-Cmd.exe "<工程路径>\WarSim.uproject" -NullRHI -Unattended -NoSplash -NoSound -NoPause -TestExit="Automation Test Queue Empty" -ExecCmds="Automation RunTests WarSim.M1+WarSim.M2;Quit"`，跑完检查 `Saved/Logs/WarSim.log` 中所有用例均为 `Result={Success}`。
+   - **自动化测试命令**：`UnrealEditor-Cmd.exe "<工程路径>\WarSim.uproject" -NullRHI -Unattended -NoSplash -NoSound -NoPause -TestExit="Automation Test Queue Empty" -ExecCmds="Automation RunTests WarSim.M1+WarSim.M2;Quit"`，跑完检查 `Saved/Logs/WarSim.log` 中所有用例均为 `Result={Success}`。依赖真实视口的用例与千人战验证使用 D3D12 离屏运行，另见 [S-01 验证](Docs/S01.md)。
    - **防止 INI 脏改动污染提交**：`UnrealEditor-Cmd.exe` 退出时经常往 `Config/DefaultEngine.ini` 自动刷入大量默认渲染器与 Android 配置；若本次未主动修改 `DefaultEngine.ini`，提交 Git 前先检查并还原非预期的 INI 刷写。
 5. **仿真层跨架构浮点确定性红线（静态审计单测 `WarSim.M1.PluginPurityAndDeterminismAudit` 强制门禁）**：
    - 在 6 个纯数据/仿真模块（`WSFCore` / `WSFSpatial` / `WSFEnvironment` / `WSFUnit` / `WSFBattle` / `WSFCampaign`）中，`.cpp` 实现须包裹在 `WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT` / `WSF_PRAGMA_END_DETERMINISTIC_FLOAT` 作用域内以禁用隐式 FMA。
@@ -72,4 +72,4 @@
      - 禁用 `FMath::Sin / Cos / SinCos / Tan / Asin / Acos / Atan / Atan2 / Exp / Loge / Log2 / Pow / Fmod` $\rightarrow$ 一律改用 **`WSFFloatMath::SinCosRad / SinRad / CosRad / Atan2Rad / WrapAnglePi / ExpDecayFactor`**；
      - 禁用 `FMath::InvSqrtEst` 与 `FMath::InvSqrt` $\rightarrow$ 改用精确 `1.0f / FMath::Sqrt(...)`；
      - 禁用 `FMath::Rand / FRand / RandRange / FRandRange / VRand` 与 `FRandomStream` $\rightarrow$ 一律改用 **`FWSFDeterministicRng`**。
-   - 自动化测试 `WarSim.M1.PluginPurityAndDeterminismAudit` 已覆盖上述 6 个仿真模块的确定性检查，并扫描插件源码中的 `/Game/` 路径污染。审计覆盖与封板状态分开记录。2026-12-16，WarSimFramework 0.2.0 全部 10 个模块正式封板。2026-12-27，0.3.0 的 11 个模块与 00～10 范例在 UE 5.9 Win64 Development 完成功能封板，详见 [Docs/ReleaseCandidate.md](Docs/ReleaseCandidate.md)。模块职责、公开接口和数据契约变更须单独评审，缺陷修复及必要优化须补充对应测试并通过全量回归。
+   - 自动化测试 `WarSim.M1.PluginPurityAndDeterminismAudit` 已覆盖上述 6 个仿真模块的确定性检查，并扫描插件源码中的 `/Game/` 路径污染。审计覆盖与封板状态分开记录。2026-12-16，WarSimFramework 0.2.0 全部 10 个模块正式封板。0.3.0 主干保留 11 个模块，验收边界见 [Docs/S01.md](Docs/S01.md)。模块职责、公开接口和数据契约变更须单独评审，缺陷修复及必要优化须补充对应测试并通过全量回归。
