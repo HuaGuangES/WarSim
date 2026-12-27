@@ -5,6 +5,7 @@
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
+#include "TimerManager.h"
 #include "WSFMapPackage.h"
 #include "WSFBattleWorldSubsystem.h"
 
