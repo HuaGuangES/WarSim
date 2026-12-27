@@ -1,0 +1,28 @@
+P1-D · 2026-12-27 · Win64 Development 功能候选
+工作区 WarSimEditor 编译成功。引擎、主工程、插件模块构建编号一致。
+插件源码 456 个文件。清单按相对路径排序，文本换行统一为 LF。清单 SHA-256
+f0e8c0b1a847b41b1bb02f9431e60fcf1347858d32d909b53cfb503219b33e23
+源码包逐文件核对 456/456。游戏包解压核对 41 个归档文件，另附打开 00 的启动命令。两个 ZIP 的 CRC 与 SHA-256 校验通过。
+
+e36117c985ffabcf39aa09a32086e278bf4955a96a77f3b31789610311d3b13d  WSF-0.3.0-RC-Source.zip
+5e07d4c986914525e642e75bd61949b25bc3ab9d27ed713707b903bf8792a894  WSF-0.3.0-RC-Win64-Development.zip
+
+独立解压目录，由顶层 TP_Blank.exe 发起，Win64 D3D12 离屏 1600×900。
+Display: Test Completed. Result={Success} Name={Conquest} Path={WarSim.Interactive.Conquest}
+战略往返 | 遭遇 1 战略段 8 战斗步 721 幸存 0 / 20
+Display: Test Completed. Result={Success} Name={ExperimentDirectory} Path={WarSim.Interactive.ExperimentDirectory}
+目录负载 | 返回 0 次 GC 后 | 旧对象 0/0 旧面板 0/0 草稿 1 会话 768 B 进程驻留 1201.1 MiB
+目录计步 | 重试 0 接管前 0 手动 477 合计 477
+目录计步 | 重试 0 接管前 0 手动 438 合计 438
+目录计步 | 重试 1 接管前 0 手动 438 合计 438
+目录负载 | 返回 9 次 GC 后 | 旧对象 0/120 旧面板 0/21 草稿 6 会话 2464 B 进程驻留 1208.6 MiB
+目录开战 | 夜间 0 人数 1602 步数 30 重试 0
+目录开战 | 夜间 1 人数 1602 步数 30 重试 0
+目录开战 | 夜间 1 人数 1602 步数 30 重试 1
+目录负载 | 返回 19 次 GC 后 | 旧对象 0/267 旧面板 0/48 草稿 10 会话 2880 B 进程驻留 1224.0 MiB
+目录负载 | 进场 19 次 均值 79.6 峰值 132.5 ms
+目录负载 | 重试 10 次 均值 66.9 峰值 99.7 ms
+目录负载 | 返回 19 次 均值 63.3 峰值 74.0 ms
+Display: Test Completed. Result={Success} Name={DirectoryMaps} Path={WarSim.M2.Sandbox.DirectoryMaps}
+TEST COMPLETE. EXIT CODE: 0
+交付检查脚本拒绝两份真实失败记录和五组不完整记录。

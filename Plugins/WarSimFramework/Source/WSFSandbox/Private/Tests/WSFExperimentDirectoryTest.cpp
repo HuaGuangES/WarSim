@@ -1,8 +1,10 @@
 // Copyright WarSim Team. All Rights Reserved.
 
-#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS
 
+#if WITH_EDITOR
 #include "AssetCompilingManager.h"
+#endif
 #include "Battle/WSFBattleScenario.h"
 #include "Engine/GameInstance.h"
 #include "Engine/DirectionalLight.h"
@@ -15,6 +17,7 @@
 #include "Tests/AutomationCommon.h"
 #include "UI/WSFExperimentDirectory.h"
 #include "WSFMapScenario.h"
+#include "WSFMapPackage.h"
 #include "GameFramework/Pawn.h"
 #include "UnrealClient.h"
 #include "WSFBattleWorldSubsystem.h"
@@ -98,10 +101,18 @@ namespace WSFExperimentTest
 	}
 
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMapIdentity, "WarSim.M2.Sandbox.DirectoryMaps",
-		EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext
+		| EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
 
 	bool FMapIdentity::RunTest(const FString&)
 	{
+		// 同一组正反例必须在编辑器散装包和独立游戏的 IoStore 容器中都成立。
+		TestTrue(TEXT("实际地图可进入"), WSFMapPackage::CanTravelTo(GoldenMaps[0]));
+		const FString Rules(TEXT("/WarSimFramework/Battle/DA_BattleRules"));
+		TestTrue(TEXT("反例资产已随包交付"), FPackageName::DoesPackageExist(Rules));
+		TestFalse(TEXT("普通资产不能作为地图"), WSFMapPackage::CanTravelTo(Rules));
+		TestFalse(TEXT("未挂载的目标不能进入"), WSFMapPackage::CanTravelTo(TEXT("/WarSimFramework/Examples/Maps/MissingTarget")));
+		TestFalse(TEXT("拒绝短名称"), WSFMapPackage::CanTravelTo(TEXT("MissingTarget")));
 		FWSFExperimentList List;
 		auto Append = [&](const FString& Package, int32 Count)
 		{
@@ -167,7 +178,9 @@ namespace WSFExperimentTest
 				Test.TestEqual(TEXT("前向着色只能选中一个最高优先级方向光"), Winners, 1);
 				if (bHome && Visit == 0)
 				{
+#if WITH_EDITOR
 					FAssetCompilingManager::Get().FinishAllCompilation();
+#endif
 					FString Error;
 					const auto& List = View->Directory()->Settings;
 					const int32 CityEntry = List.FindPackage(TEXT("/WarSimFramework/Examples/Maps/L_08_City"));
@@ -299,6 +312,24 @@ namespace WSFExperimentTest
 				case 9:
 					Test.TestTrue(TEXT("昼夜会战均保留双方完整编制与两位主将"), Sim.GetEnvironment().IsNightBattle() == bSecond
 						&& Sim.GetSquads().Num() == 16 && Sim.GetHeroes().Num() == 2 && Sim.GetUnits().NumUnits == 1602);
+					// 从实际目录选择的初态开战，验证烘焙版也能按逻辑步运行。只在自动化中推进一秒，
+					// 重试仍检查初态，借此排除上次会战的时间和昼夜状态残留。
+					{
+						auto& Battle = *Scene->GetBattle();
+						// 世界可在视口就绪前推进布阵逻辑，正战计时才是重试后必须归零的值。
+						const int64 StartTick = Battle.GetStepAccumulator().CurrentTickIndex;
+						if (!Test.TestTrue(TEXT("会战从布阵开始"), Sim.GetElapsedCombatSeconds() == 0.f
+							&& Sim.GetPhase() == EWSFBattlePhase::PreBattleDeployment && Battle.BeginCombatPhase())) { return true; }
+						for (int32 Step = 0; Step < 30; ++Step)
+						{
+							if (!Battle.StepPausedBattle()) { Test.AddError(TEXT("会战开战后无法推进")); return true; }
+						}
+						Test.TestTrue(TEXT("会战推进一秒且时辰不变"), Battle.GetStepAccumulator().CurrentTickIndex - StartTick == 30
+							&& FMath::IsNearlyEqual(Sim.GetElapsedCombatSeconds(), 1.f, 1.e-4f)
+							&& Sim.GetPhase() == EWSFBattlePhase::CombatActive && Sim.GetEnvironment().IsNightBattle() == bSecond);
+						Test.AddInfo(FString::Printf(TEXT("目录开战 | 夜间 %d 人数 %d 步数 30 重试 %d"),
+							int32(Sim.GetEnvironment().IsNightBattle()), Sim.GetUnits().NumUnits, int32(bRetry)));
+					}
 					break;
 				case 6:
 					Test.TestTrue(TEXT("武将模板及装备随预设切换"), Sim.GetHeroes().Num() == 1
@@ -313,10 +344,24 @@ namespace WSFExperimentTest
 						&& Scene->GetGates().Num() == 2 && Scene->GetGates()[0].bClosed == (Visit == 1))) { return true; }
 					auto* Battle = Scene->GetBattle();
 					const auto& Units = Battle->GetSimulation().GetUnits();
+					// 新世界首帧可能早于自动化接管。以世界逻辑步为准，另列自动和手动部分，
+					// 避免把切图时长或视口帧率差异当成行军路径改变。
+					const int64 BeforePause = Battle->GetStepAccumulator().CurrentTickIndex;
 					int32 Steps = 0;
 					while (Steps < 900 && Units.Pos2D[0].X < 0 && Battle->StepPausedBattle()) { ++Steps; }
-					Test.AddInfo(FString::Printf(TEXT("目录选路 | 种子 %d 中门关闭 %d 步数 %d 首员 X %.1f Y %.1f"),
-						Seed, Visit, Steps, Units.Pos2D[0].X, Units.Pos2D[0].Y));
+					const int64 Arrival = Battle->GetStepAccumulator().CurrentTickIndex;
+					Test.TestEqual(TEXT("接管前后步数合计"), Arrival, BeforePause + Steps);
+					Test.AddInfo(FString::Printf(TEXT("目录选路 | 种子 %d 中门关闭 %d 步数 %lld 首员 X %.1f Y %.1f"),
+						Seed, Visit, Arrival, Units.Pos2D[0].X, Units.Pos2D[0].Y));
+					Test.AddInfo(FString::Printf(TEXT("目录计步 | 重试 %d 接管前 %lld 手动 %d 合计 %lld"),
+						int32(bRetry), BeforePause, Steps, Arrival));
+					if (bRetry)
+					{
+						Test.TestTrue(TEXT("相同预设重试在同一步到达同一落点"),
+							Arrival == PreviousArrival && Units.Pos2D[0] == PreviousPosition);
+					}
+					PreviousArrival = Arrival;
+					PreviousPosition = Units.Pos2D[0];
 					Test.TestTrue(TEXT("开门直行，闭门绕北"), Units.Pos2D[0].X >= 0
 						&& FMath::Abs(Units.Pos2D[0].Y - (Visit ? -1700.f : 0.f)) <= 250.f);
 				}
@@ -398,13 +443,16 @@ namespace WSFExperimentTest
 		TWeakObjectPtr<UWSFExperimentWorld> Previous;
 		TWeakObjectPtr<UGameInstance> Instance;
 		FString Expected;
+		int64 PreviousArrival = 0;
+		FVector2f PreviousPosition = FVector2f::ZeroVector;
 		int32 Visit = 0, Wait = 0, Frame = 0;
 		bool bHome = true;
 		bool bRetry = false;
 	};
 
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDirectoryTest, "WarSim.Interactive.ExperimentDirectory",
-		EAutomationTestFlags::EditorContext | EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::ProductFilter)
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext
+		| EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::ProductFilter)
 
 	bool FDirectoryTest::RunTest(const FString&)
 	{

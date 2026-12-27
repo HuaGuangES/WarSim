@@ -11,6 +11,7 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "WSFMapScenario.h"
+#include "WSFMapPackage.h"
 #include "GameFramework/HUD.h"
 #include "Kismet/GameplayStatics.h"
 #include "Widgets/Input/SEditableTextBox.h"
@@ -378,9 +379,7 @@ bool UWSFExperimentWorld::Travel(const FString& Map, bool bApply)
 	const auto* PC = GetWorld()->GetFirstPlayerController();
 	const auto* Scene = PC ? Cast<IWSFMapScenario>(PC->GetPawn()) : nullptr;
 	if (Scene && Scene->IsMapLeaving()) { return false; }
-	FString Filename;
-	if (!FPackageName::IsValidLongPackageName(Map) || !FPackageName::DoesPackageExist(Map, &Filename)
-		|| !Filename.EndsWith(FPackageName::GetMapPackageExtension()))
+	if (!WSFMapPackage::CanTravelTo(Map))
 	{
 		Feedback = TEXT("目标地图缺失或不是关卡资源");
 		return false;

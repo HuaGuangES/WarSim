@@ -1,0 +1,88 @@
+P1-B · 2026-12-27 · UE 5.9 Win64 Development · TP_Blank · D3D12 离屏 1600×900
+候选由 b63769a 加 P1 切图修复与自动化组成，模板代码与项目设置保留。插件清单 SHA-256
+f0e8c0b1a847b41b1bb02f9431e60fcf1347858d32d909b53cfb503219b33e23
+
+首次独立包 0/2，目录和遭遇均拒绝 IoStore 地图。修复后 2/3，夜战重试校验错误地要求布阵阶段的世界步数为零。
+最终游戏与编辑器构建成功。烘焙、归档、读容器、游戏进程均以 0 退出。下列内容为最终日志摘录。
+LogInit: Display: Success - 0 error(s), 3 warning(s)
+BUILD SUCCESSFUL
+AutomationTool exiting with ExitCode=0 (Success)
+
+实际导出包 167/167，地图 16/16，含两段独立动作。下列路径相对于插件 Content。
+Examples/Maps/L_00_Showcase.umap
+Examples/Maps/L_01_Navigation.umap
+Examples/Maps/L_02_Formation.umap
+Examples/Maps/L_03_Combat.umap
+Examples/Maps/L_04_Hydrology.umap
+Examples/Maps/L_05_Environment.umap
+Examples/Maps/L_06_Skills.umap
+Examples/Maps/L_07_Campaign.umap
+Examples/Maps/L_08_City.umap
+Examples/Maps/L_09_GrandBattle.umap
+Examples/Maps/L_10_Conquest.umap
+Examples/Maps/L_Battle.umap
+Examples/Maps/L_Campaign.umap
+Examples/Maps/L_City.umap
+Examples/Maps/L_Elements.umap
+Examples/Maps/L_Encounter.umap
+Units/Animations/A_Charge.uasset
+Units/Animations/A_March.uasset
+
+独立游戏测试
+Display: Test Completed. Result={Success} Name={Conquest} Path={WarSim.Interactive.Conquest}
+战略往返 | 遭遇 1 战略段 8 战斗步 721 幸存 0 / 20
+Display: Test Completed. Result={Success} Name={ExperimentDirectory} Path={WarSim.Interactive.ExperimentDirectory}
+目录负载 | 返回 0 次 GC 后 | 旧对象 0/0 旧面板 0/0 草稿 1 会话 768 B 进程驻留 1972.3 MiB
+目录往返 | /WarSimFramework/Examples/Maps/L_01_Navigation | 开局  ·  种子 901  ·  步兵  ·  中门开启 | 重试 0
+目录选路 | 种子 901 中门关闭 0 步数 477 首员 X 0.7 Y -154.5
+目录计步 | 重试 0 接管前 0 手动 477 合计 477
+目录往返 | /WarSimFramework/Examples/Maps/L_01_Navigation | 开局  ·  种子 901  ·  步兵  ·  中门关闭 | 重试 0
+目录选路 | 种子 901 中门关闭 1 步数 438 首员 X 3.0 Y -1494.4
+目录计步 | 重试 0 接管前 0 手动 438 合计 438
+目录往返 | /WarSimFramework/Examples/Maps/L_01_Navigation | 开局  ·  种子 901  ·  步兵  ·  中门关闭 | 重试 1
+目录选路 | 种子 901 中门关闭 1 步数 438 首员 X 3.0 Y -1494.4
+目录计步 | 重试 1 接管前 0 手动 438 合计 438
+目录往返 | /WarSimFramework/Examples/Maps/L_06_Skills | 开局  ·  种子 106  ·  统领 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_02_Formation | 开局  ·  种子 102  ·  主队 18 人 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_03_Combat | 开局  ·  种子 103  ·  平射 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_04_Hydrology | 开局  ·  种子 104  ·  步兵 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_05_Environment | 开局  ·  种子 105  ·  12:00 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_02_Formation | 开局  ·  种子 102  ·  主队 9 人 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_02_Formation | 开局  ·  种子 102  ·  主队 9 人 | 重试 1
+目录往返 | /WarSimFramework/Examples/Maps/L_03_Combat | 开局  ·  种子 103  ·  抛射 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_03_Combat | 开局  ·  种子 103  ·  抛射 | 重试 1
+目录负载 | 返回 9 次 GC 后 | 旧对象 0/120 旧面板 0/21 草稿 6 会话 2464 B 进程驻留 1782.5 MiB
+目录往返 | /WarSimFramework/Examples/Maps/L_04_Hydrology | 开局  ·  种子 104  ·  骑兵 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_04_Hydrology | 开局  ·  种子 104  ·  骑兵 | 重试 1
+目录往返 | /WarSimFramework/Examples/Maps/L_05_Environment | 开局  ·  种子 105  ·  00:00 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_05_Environment | 开局  ·  种子 105  ·  00:00 | 重试 1
+目录往返 | /WarSimFramework/Examples/Maps/L_06_Skills | 开局  ·  种子 106  ·  工师 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_06_Skills | 开局  ·  种子 106  ·  工师 | 重试 1
+目录往返 | /WarSimFramework/Examples/Maps/L_01_Navigation | 开局  ·  种子 901  ·  骑兵  ·  中门开启 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_01_Navigation | 开局  ·  种子 901  ·  骑兵  ·  中门关闭 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_09_GrandBattle | 开局  ·  种子 109  ·  12:00 | 重试 0
+目录开战 | 夜间 0 人数 1602 步数 30 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_09_GrandBattle | 开局  ·  种子 109  ·  00:00 | 重试 0
+目录开战 | 夜间 1 人数 1602 步数 30 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_09_GrandBattle | 开局  ·  种子 109  ·  00:00 | 重试 1
+目录开战 | 夜间 1 人数 1602 步数 30 重试 1
+目录往返 | /WarSimFramework/Examples/Maps/L_07_Campaign | 战略行军与补给 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_07_Campaign | 战略行军与补给 | 重试 1
+目录往返 | /WarSimFramework/Examples/Maps/L_08_City | 城建与内政 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_08_City | 城建与内政 | 重试 1
+目录往返 | /WarSimFramework/Examples/Maps/L_10_Conquest | 战略战术往返 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_10_Conquest | 战略战术往返 | 重试 1
+目录负载 | 返回 19 次 GC 后 | 旧对象 0/267 旧面板 0/48 草稿 10 会话 2880 B 进程驻留 1781.2 MiB
+目录负载 | 进场 19 次 均值 70.0 峰值 132.8 ms
+目录负载 | 重试 10 次 均值 60.8 峰值 99.1 ms
+目录负载 | 返回 19 次 均值 58.8 峰值 68.6 ms
+Display: Test Completed. Result={Success} Name={DirectoryMaps} Path={WarSim.M2.Sandbox.DirectoryMaps}
+TEST COMPLETE. EXIT CODE: 0
+
+归档关键文件 SHA-256
+670a6184ddae49b5ac99e25cd328e05337eb364c8a713c4fac273a8e6eaca31f  Binaries/Win64/TP_Blank.exe
+0c0571668cc3e2a088803129b208b4a9c733d50d525e20c033d0c6babe69fbca  Content/Paks/global.ucas
+1cd288f8c729473f358169e386fe880e2a77ffc48eba2eae4738d7902d1082ab  Content/Paks/global.utoc
+43f2ae12767dab596b8254207feb03b730f7407e9d331bebe3630f7432bdcb25  Content/Paks/TP_Blank-Windows.pak
+0b5c2f4b8584338d4d896fb48c4658b7700cb869db3cc811085fd651dbf283a2  Content/Paks/TP_Blank-Windows.ucas
+07bec8df704e79a05cfbc0b22d8ebbce8006e7a9fe524be020ea812dd789dab6  Content/Paks/TP_Blank-Windows.utoc

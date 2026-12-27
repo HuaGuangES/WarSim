@@ -5,7 +5,7 @@
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
-#include "Misc/PackageName.h"
+#include "WSFMapPackage.h"
 #include "WSFBattleWorldSubsystem.h"
 
 void UWSFCampaignJourney::Initialize(FSubsystemCollectionBase& Collection)
@@ -52,9 +52,7 @@ void AWSFCampaignScenario::TravelCampaign(const FString& Target, const FString& 
 	if (bLeaving) { return; }
 	auto* Journey = GetGameInstance()->GetSubsystem<UWSFCampaignJourney>();
 	const FString Here = UWorld::RemovePIEPrefix(GetWorld()->GetOutermost()->GetName());
-	FString Filename;
-	if (!Journey || Target == Here || !FPackageName::IsValidLongPackageName(Target) ||
-		!FPackageName::DoesPackageExist(Target, &Filename) || !Filename.EndsWith(FPackageName::GetMapPackageExtension()))
+	if (!Journey || Target == Here || !WSFMapPackage::CanTravelTo(Target))
 	{
 		Notify(TEXT("目标地图不可用，保留当前进度"));
 		return;

@@ -1,0 +1,130 @@
+P1-A · 2026-12-27 · b63769a · TP_Blank · UE 5.9 Win64 Development Editor · D3D12 1600×900 离屏
+插件 455 文件，Source 286、Content 168、描述文件 1。TP_BlankEditor 编译通过。TP_Blank 只做 -SkipBuild 预检。
+游戏目标 UHT 清单 · WSFBattle, WSFBattleView, WSFCampaign, WSFCampaignView, WSFCore, WSFEnvironment, WSFSandbox, WSFScenario, WSFSpatial, WSFUnit
+编辑器目标 UHT 清单 · WSFBattle, WSFBattleView, WSFCampaign, WSFCampaignView, WSFCore, WSFEditor, WSFEnvironment, WSFSandbox, WSFScenario, WSFSpatial, WSFUnit
+资产注册表 · WSFPackageDependencies packages=167 counts={'game_hard': 464, 'game_soft': 50, 'editor_hard': 96, 'editor_soft': 19} reachable=137 maps=12/16 errors=0
+从目录沿游戏引用可达的地图
+/WarSimFramework/Examples/Maps/L_00_Showcase
+/WarSimFramework/Examples/Maps/L_01_Navigation
+/WarSimFramework/Examples/Maps/L_02_Formation
+/WarSimFramework/Examples/Maps/L_03_Combat
+/WarSimFramework/Examples/Maps/L_04_Hydrology
+/WarSimFramework/Examples/Maps/L_05_Environment
+/WarSimFramework/Examples/Maps/L_06_Skills
+/WarSimFramework/Examples/Maps/L_07_Campaign
+/WarSimFramework/Examples/Maps/L_08_City
+/WarSimFramework/Examples/Maps/L_09_GrandBattle
+/WarSimFramework/Examples/Maps/L_10_Conquest
+/WarSimFramework/Examples/Maps/L_Encounter
+独立地图
+/WarSimFramework/Examples/Maps/L_Battle
+/WarSimFramework/Examples/Maps/L_Campaign
+/WarSimFramework/Examples/Maps/L_City
+/WarSimFramework/Examples/Maps/L_Elements
+
+定向测试 67/67 · Counter({'M2': 46, 'M1': 17, 'Interactive': 4})
+WarSim.Interactive.Conquest
+WarSim.Interactive.DirectoryTrip
+WarSim.Interactive.ExperimentDirectory
+WarSim.Interactive.ExperimentDirectoryInput
+WarSim.M1.Campaign.Archive
+WarSim.M1.Campaign.ArchiveScale
+WarSim.M1.Campaign.CityReceipt
+WarSim.M1.Campaign.CityScale
+WarSim.M1.Campaign.Competition
+WarSim.M1.Campaign.Conditions
+WarSim.M1.Campaign.Construction
+WarSim.M1.Campaign.Encounter
+WarSim.M1.Campaign.Growth
+WarSim.M1.Campaign.HandleIdentity
+WarSim.M1.Campaign.March
+WarSim.M1.Campaign.MarchScale
+WarSim.M1.Campaign.Replay
+WarSim.M1.Campaign.Supply
+WarSim.M1.Spatial.ActiveHash
+WarSim.M1.Spatial.FlowNeighbors
+WarSim.M1.Spatial.RouteBatch
+WarSim.M2.Editor.AssetRegistration
+WarSim.M2.Editor.BrokenReferences
+WarSim.M2.Editor.FieldBrush
+WarSim.M2.Editor.Formation
+WarSim.M2.Editor.NativeValidation
+WarSim.M2.Editor.Panel
+WarSim.M2.Editor.PhaseCompatibility
+WarSim.M2.Editor.PreviewArea
+WarSim.M2.Editor.PreviewWindow
+WarSim.M2.Editor.RehearsalIsolation
+WarSim.M2.Editor.RehearsalPhase
+WarSim.M2.Editor.RuleBounds
+WarSim.M2.Editor.ScenarioCheck
+WarSim.M2.Editor.ScenarioVisual
+WarSim.M2.Editor.SharedReferences
+WarSim.M2.Editor.SkillRoundTrip
+WarSim.M2.Editor.TableReadOnly
+WarSim.M2.Editor.TimelineHistory
+WarSim.M2.Editor.TimelineOrder
+WarSim.M2.Editor.TimelineRuler
+WarSim.M2.Editor.TimelineToolkit
+WarSim.M2.Editor.TrackFields
+WarSim.M2.Editor.TrackWindow
+WarSim.M2.Sandbox.DirectoryMaps
+WarSim.M2.Scenario.ActivePreset
+WarSim.M2.Scenario.AutomaticContact
+WarSim.M2.Scenario.Blueprint
+WarSim.M2.Scenario.CandidateVisual
+WarSim.M2.Scenario.Composition
+WarSim.M2.Scenario.Controller
+WarSim.M2.Scenario.Deployment
+WarSim.M2.Scenario.Hero
+WarSim.M2.Scenario.InspectionLights
+WarSim.M2.Scenario.Lifetime
+WarSim.M2.Scenario.MarchRadius
+WarSim.M2.Scenario.Notifications
+WarSim.M2.Scenario.Ownership
+WarSim.M2.Scenario.Passing
+WarSim.M2.Scenario.RosterSlope
+WarSim.M2.Scenario.SessionBoundary
+WarSim.M2.Scenario.SquadOverrides
+WarSim.M2.Scenario.TacticalControl
+WarSim.M2.Scenario.TacticalValidation
+WarSim.M2.Scenario.TerrainCost
+WarSim.M2.Scenario.TroopBehavior
+WarSim.M2.Scenario.WaterRegions
+
+目录往返与回收
+目录负载 | 返回 0 次 GC 后 | 旧对象 0/0 旧面板 0/0 草稿 1 会话 774 B 进程驻留 4918.3 MiB
+目录往返 | /WarSimFramework/Examples/Maps/L_01_Navigation | 开局  ·  种子 901  ·  步兵  ·  中门开启 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_01_Navigation | 开局  ·  种子 901  ·  步兵  ·  中门关闭 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_01_Navigation | 开局  ·  种子 901  ·  步兵  ·  中门关闭 | 重试 1
+目录往返 | /WarSimFramework/Examples/Maps/L_06_Skills | 开局  ·  种子 106  ·  统领 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_02_Formation | 开局  ·  种子 102  ·  主队 18 人 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_03_Combat | 开局  ·  种子 103  ·  平射 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_04_Hydrology | 开局  ·  种子 104  ·  步兵 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_05_Environment | 开局  ·  种子 105  ·  12:00 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_02_Formation | 开局  ·  种子 102  ·  主队 9 人 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_02_Formation | 开局  ·  种子 102  ·  主队 9 人 | 重试 1
+目录往返 | /WarSimFramework/Examples/Maps/L_03_Combat | 开局  ·  种子 103  ·  抛射 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_03_Combat | 开局  ·  种子 103  ·  抛射 | 重试 1
+目录负载 | 返回 9 次 GC 后 | 旧对象 0/120 旧面板 0/21 草稿 6 会话 2324 B 进程驻留 4842.1 MiB
+目录往返 | /WarSimFramework/Examples/Maps/L_04_Hydrology | 开局  ·  种子 104  ·  骑兵 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_04_Hydrology | 开局  ·  种子 104  ·  骑兵 | 重试 1
+目录往返 | /WarSimFramework/Examples/Maps/L_05_Environment | 开局  ·  种子 105  ·  00:00 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_05_Environment | 开局  ·  种子 105  ·  00:00 | 重试 1
+目录往返 | /WarSimFramework/Examples/Maps/L_06_Skills | 开局  ·  种子 106  ·  工师 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_06_Skills | 开局  ·  种子 106  ·  工师 | 重试 1
+目录往返 | /WarSimFramework/Examples/Maps/L_01_Navigation | 开局  ·  种子 901  ·  骑兵  ·  中门开启 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_01_Navigation | 开局  ·  种子 901  ·  骑兵  ·  中门关闭 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_09_GrandBattle | 开局  ·  种子 109  ·  12:00 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_09_GrandBattle | 开局  ·  种子 109  ·  00:00 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_09_GrandBattle | 开局  ·  种子 109  ·  00:00 | 重试 1
+目录往返 | /WarSimFramework/Examples/Maps/L_07_Campaign | 战略行军与补给 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_07_Campaign | 战略行军与补给 | 重试 1
+目录往返 | /WarSimFramework/Examples/Maps/L_08_City | 城建与内政 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_08_City | 城建与内政 | 重试 1
+目录往返 | /WarSimFramework/Examples/Maps/L_10_Conquest | 战略战术往返 | 重试 0
+目录往返 | /WarSimFramework/Examples/Maps/L_10_Conquest | 战略战术往返 | 重试 1
+目录负载 | 返回 19 次 GC 后 | 旧对象 0/267 旧面板 0/48 草稿 10 会话 2718 B 进程驻留 4812.4 MiB
+目录负载 | 进场 19 次 均值 112.5 峰值 192.2 ms
+目录负载 | 重试 10 次 均值 91.0 峰值 154.4 ms
+目录负载 | 返回 19 次 均值 103.1 峰值 123.9 ms
+TEST COMPLETE. EXIT CODE: 0

@@ -1,12 +1,12 @@
-# WarSimFramework (WSF) 系列单机 SLG 通用底座插件架构设计方案（0.2.0 封板基线与 0.3.0 范例）
+# WarSimFramework (WSF) 系列单机 SLG 通用底座插件架构设计方案（0.3.0 封板基线）
 
-> 2026-12-16，0.2.0 的 10 个模块正式封板。冻结模块职责、公开接口和数据契约。缺陷修复和必要优化须补充对应测试并通过全量回归，架构及兼容性变更须单独评审。
+> 2026-12-27，WarSimFramework 0.3.0 的 11 个模块与 00～10 范例正式功能封板。沿用 0.2.0 的变更规则，交付范围与例外见[封板验收](ReleaseCandidate.md)。冻结模块职责、公开接口和数据契约。缺陷修复和必要优化须补充对应测试并通过全量回归，架构及兼容性变更须单独评审。
 
 ## 0.3.0 范例与生产管线
 
 ### R0～R5 运行契约与兼容性
 
-沿用现有 11 个模块。以下变更列入 0.3.0 评审，保留旧调用入口。分段验收和跨宿主记录见[重构验收](Examples/RefactorStages.txt)。
+沿用现有 11 个模块。以下变更纳入 0.3.0 封板基线，保留旧调用入口。分段验收和跨宿主记录见[重构验收](Examples/RefactorStages.txt)。
 
 - **R0 同图重开**　已有战局时，[场景](../Plugins/WarSimFramework/Source/WSFScenario/Private/Battle/WSFBattleScenario.cpp)先在临时仿真中验证整套部署。重叠、越界等预检失败保留原会话、暂停与表现。只有编制调整才允许在原位置附近尝试平移。该保护范围止于部署预检，未承诺接管后表现资源创建失败可自动复原。
 - **R1 结算通知**　[世界子系统](../Plugins/WarSimFramework/Source/WSFBattle/Private/WSFBattleWorldSubsystem.cpp)进入自然结算时冻结战报。阶段与末步回调不能同步换局，结束请求按原会话延后。完成事件交付一次，监听器可在此时开新局。主动提前取消仍无战报。战略遭遇到战术会话的映射及跨世界回写见 [S7](ScenarioRefactor.md)。
@@ -38,6 +38,7 @@
 [实验目录](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/WSFExperimentDirectory.h)是可摆放的沙盒对象。每项只软引用一张地图，配置说明、默认种子与可用的开局组合。[布局](../Tools/Art/showcase_layout.py)经[地图生成器](../Plugins/WarSimFramework/Source/WSFEditor/Private/Examples/WSFExampleMaps.cpp)导入，编辑器私有依赖 UE 的 `JsonUtilities`。导入器通过 `settingsActor` 和可编辑的 `Settings` 结构装配配置，无需链接沙盒或按关卡名分支。
 
 - [会话与切图](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/WSFExperimentDirectory.cpp)限定在本地单机。游戏实例只保存目录包名、各目标地图的配置草稿及一次性请求。路径移除 PIE 前缀后按完整包名核对。切换世界即消费请求，直接启动不注入条件。
+- [切图前置校验](../Plugins/WarSimFramework/Source/WSFScenario/Internal/WSFMapPackage.h)由目录与战略遭遇共用。确认包已挂载且存在后，散装包检查地图扩展名，IoStore 无扩展名时从资产注册表核实主资产为世界。只在跳转请求时执行，不预加载地图，不向仿真模块引入资源依赖。
 - 世界子系统在场景启动前复制临时剧本，按需覆盖种子、主队兵种、人数、弹道、时辰、指定编号的武将模板和当前世界指定关口的开闭。未指定的条件沿用地图。换将时清除原装备覆盖，按新模板装配。蓄水区坝口必须关闭开局。正式场景仍负责装配和校验。启动后从战局读取开局信息，原条件重试使用缓存的请求重载地图。
 - [视口面板](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/WSFExperimentPanel.cpp)只在目录和装配失败时接管输入，正常开局保留关卡自身的操作。切图前检查地图包并拦截重复请求，旅行失败时清空待处理请求并解锁。世界结束时解除监听、移除面板和文本框引用，返回目录不保存战局。无需宿主注册输入或配置默认地图，没有目录逻辑步回调。跨图耗时采集、主动 GC 和引用追踪仅用于自动化验收。
 

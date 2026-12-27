@@ -2,7 +2,7 @@
 
 #include "Misc/AutomationTest.h"
 
-#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS
 #include "Campaign/WSFCampaignScenario.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -263,7 +263,8 @@ namespace WSFConquestTests
 	};
 
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FConquest, "WarSim.Interactive.Conquest",
-		EAutomationTestFlags::EditorContext | EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::ProductFilter)
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext
+		| EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::ProductFilter)
 
 	bool FConquest::RunTest(const FString&)
 	{
