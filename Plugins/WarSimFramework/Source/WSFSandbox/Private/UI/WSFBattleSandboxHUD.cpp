@@ -5,11 +5,13 @@
 #include "BattleField/WSFBattleField25D.h"
 #include "Camera/WSFBattlePawn.h"
 #include "Camera/WSFBattlePlayerController.h"
+#include "Components/InputComponent.h"
 #include "Debug/WSFBattleVisualDebugger.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
+#include "InputCoreTypes.h"
 #include "Misc/App.h"
 #include "Simulation/WSFBattleRoster.h"
 #include "Simulation/WSFBattleSimulation.h"
@@ -29,13 +31,14 @@ AWSFBattleSandboxHUD::AWSFBattleSandboxHUD()
 {
 	PrimaryActorTick.bCanEverTick = true;
 	PrimaryActorTick.bTickEvenWhenPaused = true;
+	DebugInput = CreateDefaultSubobject<UInputComponent>(TEXT("SandboxDebugInput"));
 }
 
 void AWSFBattleSandboxHUD::BeginPlay()
 {
 	Super::BeginPlay();
 
-	EnsureRestartDelegateForwarding(Cast<AWSFBattlePlayerController>(GetOwningPlayerController()));
+	SetBoundController(Cast<AWSFBattlePlayerController>(GetOwningPlayerController()));
 
 	if (auto* Viewport = GetWorld()->GetGameViewport(); Viewport && !TacticalOverlayWidget.IsValid())
 	{
@@ -55,7 +58,7 @@ void AWSFBattleSandboxHUD::BeginPlay()
 
 void AWSFBattleSandboxHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	UnbindRestartDelegateForwarding();
+	SetBoundController(nullptr);
 
 	if (ViewportWeakContainer.IsValid())
 	{
@@ -71,34 +74,63 @@ void AWSFBattleSandboxHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	Super::EndPlay(EndPlayReason);
 }
 
-void AWSFBattleSandboxHUD::EnsureRestartDelegateForwarding(AWSFBattlePlayerController* BattlePC)
+void AWSFBattleSandboxHUD::SetOwner(AActor* NewOwner)
 {
-	if (!BattlePC)
+	Super::SetOwner(NewOwner);
+	// AHUD 在初始化时缓存控制器。运行中转交 HUD 时立即同步，不能等下一次绘制才释放旧玩家的热键。
+	PlayerOwner = Cast<APlayerController>(GetOwner());
+	if (HasActorBegunPlay())
+	{
+		SetBoundController(Cast<AWSFBattlePlayerController>(GetOwningPlayerController()));
+	}
+}
+
+void AWSFBattleSandboxHUD::SetBoundController(AWSFBattlePlayerController* BattlePC)
+{
+	AWSFBattlePlayerController* Previous = BoundBattlePC.Get();
+	if (Previous == BattlePC && !BoundBattlePC.IsStale())
 	{
 		return;
 	}
 
-	if (BoundBattlePC.Get() == BattlePC && BoundRestartDelegateHandle.IsValid())
+	if (Previous)
+	{
+		Previous->PopInputComponent(DebugInput);
+		Previous->OnRequestRestartScenario.Remove(BoundRestartDelegateHandle);
+	}
+	// 旧玩家可能已随世界销毁。即使弱引用已失效，也要丢弃旧委托，避免下一位玩家重复响应。
+	for (FInputKeyBinding& Binding : DebugInput->KeyBindings)
+	{
+		Binding.KeyDelegate.Unbind();
+	}
+	DebugInput->KeyBindings.Reset();
+	BoundRestartDelegateHandle.Reset();
+	BoundBattlePC.Reset();
+	if (!IsValid(BattlePC))
 	{
 		return;
 	}
 
-	UnbindRestartDelegateForwarding();
 	BoundBattlePC = BattlePC;
+	// UE 的普通按键绑定也匹配带修饰键的输入。IE_Pressed 只限制图层切换时机，
+	// bConsumeInput 则让低优先级组件收不到这个键的按下、松开和组合键事件。
+	auto BindLayer = [this, BattlePC](FKey Key, EWSFBattleDebugLayerFlags Layer)
+	{
+		auto& Binding = DebugInput->KeyBindings.Emplace_GetRef(FInputChord(Key), IE_Pressed);
+		Binding.bExecuteWhenPaused = true;
+		Binding.bConsumeInput = true;
+		Binding.KeyDelegate.GetDelegateForManualSet().BindUObject(BattlePC, &AWSFBattlePlayerController::ToggleDebugLayer, Layer);
+	};
+	BindLayer(EKeys::F1, EWSFBattleDebugLayerFlags::F1_CollisionAndMass);
+	BindLayer(EKeys::F2, EWSFBattleDebugLayerFlags::F2_FormationAndSlots);
+	BindLayer(EKeys::F3, EWSFBattleDebugLayerFlags::F3_FlowFieldAndCliffs);
+	BindLayer(EKeys::F4, EWSFBattleDebugLayerFlags::F4_BallisticsAndSight);
+	BindLayer(EKeys::F5, EWSFBattleDebugLayerFlags::F5_NightIllumination);
+	BattlePC->PushInputComponent(DebugInput);
 	BoundRestartDelegateHandle = BattlePC->OnRequestRestartScenario.AddWeakLambda(this, [this]()
 	{
 		OnRequestRestartScenario.Broadcast();
 	});
-}
-
-void AWSFBattleSandboxHUD::UnbindRestartDelegateForwarding()
-{
-	if (BoundBattlePC.IsValid() && BoundRestartDelegateHandle.IsValid())
-	{
-		BoundBattlePC->OnRequestRestartScenario.Remove(BoundRestartDelegateHandle);
-	}
-	BoundRestartDelegateHandle.Reset();
-	BoundBattlePC.Reset();
 }
 
 bool AWSFBattleSandboxHUD::IsSandboxDrawerOpen() const
@@ -199,7 +231,7 @@ void AWSFBattleSandboxHUD::DrawHUD()
 	HudAnimTimeSeconds += static_cast<float>(FApp::GetDeltaTime());
 
 	AWSFBattlePlayerController* BattlePC = Cast<AWSFBattlePlayerController>(GetOwningPlayerController());
-	EnsureRestartDelegateForwarding(BattlePC);
+	SetBoundController(BattlePC);
 
 	UWorld* CurrentWorld = GetWorld();
 	UWSFBattleWorldSubsystem* BattleSubsystem = CurrentWorld ? CurrentWorld->GetSubsystem<UWSFBattleWorldSubsystem>() : nullptr;

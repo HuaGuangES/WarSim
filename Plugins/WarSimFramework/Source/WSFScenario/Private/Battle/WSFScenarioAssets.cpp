@@ -149,7 +149,7 @@ bool UWSFBattleFieldAsset::ValidateField(FString& OutError) const
 	return true;
 }
 
-bool UWSFBattleScenarioAsset::ValidateReferences(FString& OutError) const
+bool UWSFBattleScenarioAsset::ValidateFieldInputs(FString& OutError) const
 {
 	if (!FieldAsset)
 	{
@@ -159,20 +159,6 @@ bool UWSFBattleScenarioAsset::ValidateReferences(FString& OutError) const
 	if (!FieldAsset->ValidateField(OutError))
 	{
 		return false;
-	}
-	if (!InspectionLightCells.IsEmpty())
-	{
-		const auto& Field = FieldAsset->Field;
-		TBitArray<> Used(false, Field.GetNumCells());
-		for (const FIntPoint Cell : InspectionLightCells)
-		{
-			if (!Field.IsValidCell(Cell) || Used[Field.GetCellIndex(Cell.X, Cell.Y)])
-			{
-				OutError = FString::Printf(TEXT("照明对照格 (%d, %d) 越界或重复"), Cell.X, Cell.Y);
-				return false;
-			}
-			Used[Field.GetCellIndex(Cell.X, Cell.Y)] = true;
-		}
 	}
 	// 同一格只允许一个初始来源，避免资产顺序影响水量。没有水区的旧剧本不分配标记。
 	if (!WaterRegions.IsEmpty())
@@ -204,6 +190,31 @@ bool UWSFBattleScenarioAsset::ValidateReferences(FString& OutError) const
 			}
 		}
 	}
+	return true;
+}
+
+// 完整预检在场地校验之后调用。对照格没有参与正式装配，不应阻止宿主运行或重开。
+bool UWSFBattleScenarioAsset::ValidateInspectionLights(FString& OutError) const
+{
+	if (!InspectionLightCells.IsEmpty())
+	{
+		const auto& Field = FieldAsset->Field;
+		TBitArray<> Used(false, Field.GetNumCells());
+		for (const FIntPoint Cell : InspectionLightCells)
+		{
+			if (!Field.IsValidCell(Cell) || Used[Field.GetCellIndex(Cell.X, Cell.Y)])
+			{
+				OutError = FString::Printf(TEXT("照明对照格 (%d, %d) 越界或重复"), Cell.X, Cell.Y);
+				return false;
+			}
+			Used[Field.GetCellIndex(Cell.X, Cell.Y)] = true;
+		}
+	}
+	return true;
+}
+
+bool UWSFBattleScenarioAsset::ValidateRosterReferences(FString& OutError) const
+{
 	if (CostPaletteIndex != INDEX_NONE && !FieldAsset->Palette.IsValidIndex(CostPaletteIndex))
 	{
 		OutError = TEXT("代价覆盖的地表索引超出范围");
@@ -360,7 +371,9 @@ bool UWSFBattleScenarioAsset::ValidatePreset(FString& OutError) const
 {
 	// 独立剧本没有摆放对象，不能断言主军团是否入组。已填写的行为仍须与兵种能力匹配。
 	TSet<int32> GroupedSquads;
-	if (!ValidateReferences(OutError) || !ValidateCandidates({}, false, OutError) || !ValidateTactics(GroupedSquads, OutError))
+	if (!ValidateFieldInputs(OutError) || !ValidateInspectionLights(OutError)
+		|| !ValidateRosterReferences(OutError) || !ValidateCandidates({}, false, OutError)
+		|| !ValidateTactics(GroupedSquads, OutError))
 	{
 		return false;
 	}

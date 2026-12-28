@@ -151,6 +151,59 @@ TArray<FName> AWSFBattleScenario::GetTroopNames() const
 	return Source ? Source->CollectTroopNames() : TArray<FName>();
 }
 
+bool FWSFScenarioPlan::BindField(const UWSFBattleScenarioAsset& Preset, FString& Error)
+{
+	if (!Preset.ValidateFieldInputs(Error))
+	{
+		return false;
+	}
+
+	// 明确提供了场地的两种入口都按原始位置预检，拒绝用裁剪掩盖越界。
+	Context.bStrictDeployment = true;
+	Context.Environment = Preset.Environment;
+	Context.RuleConfigOverride = Preset.Rules;
+	Context.TerrainPalette = Preset.FieldAsset->Palette;
+	WaterRegions = Preset.WaterRegions;
+	return true;
+}
+
+bool FWSFScenarioPlan::ValidateDamGates(FString& Error) const
+{
+	for (const auto& Region : WaterRegions)
+	{
+		if (!Region.DamGate.IsNone() && !Gates.ContainsByPredicate([&](const auto& Gate)
+			{ return Gate.Key == Region.DamGate && Gate.bClosed; }))
+		{
+			Error = FString::Printf(TEXT("坝口 %s 需要同名且初始关闭的门"), *Region.DamGate.ToString());
+			return false;
+		}
+	}
+	return true;
+}
+
+bool FWSFScenarioPlan::PrepareEncounterField(const UWSFBattleScenarioAsset& Preset, FString& Error)
+{
+	// 战略层已经锁定时辰。预设只补充风、天气及昼夜窗口，不能修改出征名单、阵营或随机序列。
+	const float CampaignTime = Context.Environment.FixedTimeOfDayNormalized;
+	if (!BindField(Preset, Error))
+	{
+		return false;
+	}
+	Context.Environment.FixedTimeOfDayNormalized = CampaignTime;
+	if (!ValidateDamGates(Error))
+	{
+		return false;
+	}
+
+	// 战略入口不读取场景摆放物，也不替军团下令。保留名单顺序供 Deploy 核对实际入场数。
+	Deployments.Reset(Context.ParticipatingSquads.Num());
+	for (const auto& Squad : Context.ParticipatingSquads)
+	{
+		Deployments.AddDefaulted_GetRef().Squad = Squad.SquadId;
+	}
+	return true;
+}
+
 bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScenarioPlan& Plan, FString& Error) const
 {
 	if (!Preset || !GetWorld())
@@ -158,7 +211,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		Error = TEXT("缺少战术预设或运行世界");
 		return false;
 	}
-	if (!Preset->ValidateReferences(Error))
+	if (!Plan.BindField(*Preset, Error) || !Preset->ValidateRosterReferences(Error))
 	{
 		return false;
 	}
@@ -189,8 +242,6 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 	Context.LeftSideFactionId = FWSFFactionId(1);
 	Context.RightSideFactionId = FWSFFactionId(2);
 	Context.RandomSeed = Preset->RandomSeed;
-	// 关卡的摆放坐标即部署契约，不能通过裁剪士兵位置来掩盖越界或重叠。
-	Context.bStrictDeployment = true;
 	Context.bUnlimitedCombat = Preset->bUnlimitedCombat;
 	Context.bDisableScatter = Settings.bDisableScatter;
 	if (Settings.TrajectoryOverride > EWSFProjectileTrajectory::ParabolicArc)
@@ -198,9 +249,6 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		Error = TEXT("弹道类型无效");
 		return false;
 	}
-	Context.Environment = Preset->Environment;
-	Context.RuleConfigOverride = Preset->Rules;
-	Context.TerrainPalette = Preset->FieldAsset->Palette;
 	Context.ParticipatingHeroes = Preset->Heroes;
 	const auto& Field = Preset->FieldAsset->Field;
 
@@ -237,15 +285,9 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		}
 	}
 	// 坝口依赖实际摆放对象，在预检阶段核对全部引用，不能等到玩家操作后才发现无门可开。
-	Plan.WaterRegions = Preset->WaterRegions;
-	for (const auto& Region : Plan.WaterRegions)
+	if (!Plan.ValidateDamGates(Error))
 	{
-		if (!Region.DamGate.IsNone() && !Plan.Gates.ContainsByPredicate([&](const auto& Gate)
-			{ return Gate.Key == Region.DamGate && Gate.bClosed; }))
-		{
-			Error = FString::Printf(TEXT("坝口 %s 需要同名且初始关闭的门"), *Region.DamGate.ToString());
-			return false;
-		}
+		return false;
 	}
 	if (Plan.Gates.IsEmpty() && Settings.GateWidth > 0)
 	{
@@ -494,8 +536,14 @@ bool FWSFScenarioPlan::Deploy(FWSFBattleSimulation& Sim, FString& Error, int32* 
 				for (int32 X = Region.First.X; X <= Region.Last.X; ++X)
 				{
 					const int32 Index = Grid.GetCellIndex(X, Y);
-					if (Region.DamGate.IsNone()) { Env.SetWaterDepth(Index, Region.Depth); }
-					else { Env.GetCellElementMutable(Index).bWaterDamBarrier = true; }
+					if (Region.DamGate.IsNone())
+					{
+						Env.SetWaterDepth(Index, Region.Depth);
+					}
+					else
+					{
+						Env.GetCellElementMutable(Index).bWaterDamBarrier = true;
+					}
 				}
 			}
 		}
@@ -593,6 +641,7 @@ bool FWSFScenarioPlan::Preview(const UWSFBattleScenarioAsset& Preset, FString& E
 bool AWSFBattleScenario::ValidateScenario(FString& OutError) const
 {
 	FWSFScenarioPlan Plan;
-	return Assemble(Options, Plan, OutError) && Preset->ValidateCandidates(Options, Plan.bPrimaryGrouped, OutError)
+	return Assemble(Options, Plan, OutError) && Preset->ValidateInspectionLights(OutError)
+		&& Preset->ValidateCandidates(Options, Plan.bPrimaryGrouped, OutError)
 		&& Plan.Preview(*Preset, OutError);
 }

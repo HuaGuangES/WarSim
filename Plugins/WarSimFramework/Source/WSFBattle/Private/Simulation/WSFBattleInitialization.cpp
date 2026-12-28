@@ -141,7 +141,7 @@ bool FWSFBattleSimulation::InitializeBattle(
 	BeginBattleSession(InContext, InField, InReactionMatrix, Plan.ExpectedTotalUnits);
 	DeployInitialSquads(InContext, InTroopTable, Plan);
 	DeployInitialHeroes(InContext, InHeroTable, Plan);
-	IndexInitialUnits(Plan.ExpectedTotalUnits);
+	IndexInitialUnits(Plan.ExpectedTotalUnits, InContext.bStrictDeployment);
 	return true;
 }
 
@@ -264,9 +264,70 @@ void FWSFBattleSimulation::DeployInitialSquads(const FWSFBattleInitContext& InCo
 	}
 }
 
-void FWSFBattleSimulation::IndexInitialUnits(int32 ExpectedTotalUnits)
+void FWSFBattleSimulation::ResolveInitialHeroOverlaps()
+{
+	// 军团槽位来自宿主，武将坐标则由战局推导。只处理推导出来的重叠，不移动任何士兵。
+	for (const FWSFHeroBattleRuntime& Hero : Heroes)
+	{
+		const int32 Unit = Hero.UnitSoAIndex;
+		const float Radius = Units.Radius[Unit];
+		const FVector2f Origin = Units.Pos2D[Unit];
+		const auto OverlapsUnit = [&](FVector2f Point)
+		{
+			QueryNeighborScratch.Reset();
+			SpatialHash.QueryOverlappingDiscs(Point, Radius, Units.Pos2D, Units.Radius, QueryNeighborScratch, Unit);
+			// 与最终重叠诊断一致，恰好相切的两个圆盘允许共存。
+			return QueryNeighborScratch.ContainsByPredicate([&](int32 Other)
+			{
+				return FVector2f::DistSquared(Point, Units.Pos2D[Other]) < FMath::Square(Radius + Units.Radius[Other]);
+			});
+		};
+		if (!OverlapsUnit(Origin))
+		{
+			continue;
+		}
+
+		// 沿用武将入场的八格搜索范围。按距离择近，同距保留先访问的行、列。
+		// 找不到空位时保留原坐标，交给后续部署检查报错，不能取消整局的重叠校验。
+		FWSFNavTerrainCostProfile Costs;
+		const auto Body = GetMovementBody(Unit, Costs);
+		const FIntPoint Center = BattleField.WorldToCell(Origin);
+		float BestDistanceSq = MAX_flt;
+		FVector2f Best = Origin;
+		for (int32 Y = Center.Y - 8; Y <= Center.Y + 8; ++Y)
+		{
+			for (int32 X = Center.X - 8; X <= Center.X + 8; ++X)
+			{
+				if (!BattleField.IsValidCell(X, Y))
+				{
+					continue;
+				}
+				const FVector2f Point = BattleField.CellToWorldCenter(X, Y);
+				const float DistanceSq = FVector2f::DistSquared(Point, Origin);
+				if (DistanceSq < BestDistanceSq && !OverlapsUnit(Point) && ObstacleField.IsFree(BattleField, Point, Body))
+				{
+					Best = Point;
+					BestDistanceSq = DistanceSq;
+				}
+			}
+		}
+		if (BestDistanceSq < MAX_flt)
+		{
+			Units.Pos2D[Unit] = Best;
+			Units.PrevPos2D[Unit] = Best;
+			// 后续武将必须看到已选定的位置。只在开局实际移动后重建。
+			SpatialHash.RebuildWithActiveRadii(Units.Pos2D, Units.Radius, Units.bAlive);
+		}
+	}
+}
+
+void FWSFBattleSimulation::IndexInitialUnits(int32 ExpectedTotalUnits, bool bStrictDeployment)
 {
 	SpatialHash.RebuildWithActiveRadii(Units.Pos2D, Units.Radius, Units.bAlive);
+	if (bStrictDeployment)
+	{
+		ResolveInitialHeroOverlaps();
+	}
 	// 初始快照可能来自旧存档。保留宿主指定的坐标，用已有空间哈希逐对诊断，包含武将。
 	InitialOverlapCount = 0;
 	for (int32 Index = 0; Index < Units.NumUnits; ++Index)

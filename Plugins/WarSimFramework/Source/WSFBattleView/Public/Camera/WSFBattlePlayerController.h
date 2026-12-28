@@ -109,7 +109,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle|Control")
 	void RequestRestartScenario();
 
-	// 切换战场调试图层。
+	/** 切换图层标记，传入 None 清空。宿主可自行调用，F1 到 F5 的默认绑定由沙盒 HUD 管理。 */
 	UFUNCTION(BlueprintCallable, Category = "WSF|Battle|Debug")
 	void ToggleDebugLayer(EWSFBattleDebugLayerFlags LayerFlag);
 
@@ -138,12 +138,6 @@ private:
 	void HandleSpeed2x() { ApplyBattleTimeScale(2.0f); }
 	void HandleSpeed4x() { ApplyBattleTimeScale(4.0f); }
 	void HandleFocusNextHero();
-
-	void HandleToggleDebugF1() { ToggleDebugLayer(EWSFBattleDebugLayerFlags::F1_CollisionAndMass); }
-	void HandleToggleDebugF2() { ToggleDebugLayer(EWSFBattleDebugLayerFlags::F2_FormationAndSlots); }
-	void HandleToggleDebugF3() { ToggleDebugLayer(EWSFBattleDebugLayerFlags::F3_FlowFieldAndCliffs); }
-	void HandleToggleDebugF4() { ToggleDebugLayer(EWSFBattleDebugLayerFlags::F4_BallisticsAndSight); }
-	void HandleToggleDebugF5() { ToggleDebugLayer(EWSFBattleDebugLayerFlags::F5_NightIllumination); }
 
 	bool ProjectCursorOntoHorizontalPlane(float PlaneZ, FVector& OutHitPoint) const;
 	UWSFBattleWorldSubsystem* GetBattleSubsystem() const;

@@ -2,6 +2,18 @@
 
 当前维护遵循[重构计划与人工维护规范](Refactoring.md)。已实现边界以正文及构建声明为准，计划中的变更在对应阶段验证后更新。
 
+### 场地、指令与开发工具（维护轮 R6）
+
+| 决策 | 来源与校验 |
+| --- | --- |
+| 战场输入 | [装配计划](../Plugins/WarSimFramework/Source/WSFScenario/Private/Battle/WSFScenarioPlan.cpp)统一读取场地、地表、环境、规则和水区。先检查配置，再按实际兵种与队形部署。写入初始水深和场景障碍后检查净空，通过才发布战局。显式预检仍检查观察用灯格，运行开局忽略这些工具数据 |
+| 战略遭遇 | [遭遇入口](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignEncounter.cpp)保留战略时刻、随机种子、参战者与真实兵种表。当前入口不采集地图摆放物，引用坝门的水区无法匹配初始关闭的门时拒绝装配。仅在主动留空预设且无随军武将时使用默认平原。失败保留原遭遇 |
+| 武将出生 | [初始化](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleInitialization.cpp)在严格模式下检查自动生成的武将坐标。与单位重叠时，在横纵各八格内按距离、行、列选可用格心。军团槽位保持不动。落位后仍须通过整场的障碍、地表和单位净空检查 |
+| 沙盒军令 | [调试面板](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/SWSFBattleTacticalCommands.cpp)的开战、变阵与军令走唯一就绪的场景入口，沿用校验、冷却和通知。没有场景时保留直接操作独立战局的路径。有多个入口、未就绪或正在换局时拒绝提交。同步通知返回后检查会话版本 |
+| 调试输入 | [沙盒 HUD](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/WSFBattleSandboxHUD.cpp)挂载期间在默认控制器之前消费 F1～F5 整键，包含带修饰键的组合和松开事件。只在按下时切换，卸载后恢复宿主输入。正式控制器保留图层接口，不再默认绑定这五个键 |
+
+[插件声明](../Plugins/WarSimFramework/WarSimFramework.uplugin)保留 11 个模块。Win64 Development 游戏含 10 个运行时模块，Shipping 排除 WSFSandbox，仅含 9 个正式运行时模块。宿主若曾在正式目标中引用沙盒，须同时移除构建依赖、默认模式或 HUD 配置和硬资产引用。开发工具应只在需要它的目标中启用。
+
 ### 公共战斗接口（维护轮 R5）
 
 现有 [战斗契约](../Plugins/WarSimFramework/Source/WSFBattle/Public/WSFBattleContracts.h) 和 [仿真入口](../Plugins/WarSimFramework/Source/WSFBattle/Public/Simulation/WSFBattleSimulation.h) 继续汇总原有类型。拆分保持模块、类型名、枚举编号和反射字段。使用源码的宿主更新插件后应重新编译。只需要一种数据时，推荐直接引用下表中的头文件。
@@ -52,7 +64,7 @@
 
 **战略遭遇与世界切换**　战略 Pawn 和[交接服务](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignJourney.cpp)交替持有同一份战略模拟器。仅切图期间由 GameInstance 子系统持有在途数据，包括选中军团、城池与原地图包名。世界启动时校验目标包和一次性序号，再消费交接。没有接收者或装配失败时退回原图。
 
-[入战与回写](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignEncounter.cpp)复用战略快照的阵营、将领、兵力、种子和时辰。场地、规则、武将模板及兵种表可配。[编制转换](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFEncounterRoster.cpp)仅在入战与结算执行，按来源兵种匹配多个分队，按权重守恒分兵，未匹配时保留原队。回写检查交接序号、战局版本和战略遭遇序号，分队人数完整且编号唯一才合并到原军团。未配置战术地图时仍可在本世界布阵。07 不配置入战兵种表，保持接敌冻结。
+[入战与回写](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignEncounter.cpp)复用战略快照的阵营、将领、兵力、种子和时辰。场地、规则、武将模板及兵种表可配。[编制转换](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFEncounterRoster.cpp)仅在入战与结算执行，按来源兵种匹配多个分队，按权重守恒分兵，未匹配时保留原队。回写检查交接序号、战局版本和战略遭遇序号，分队人数完整且编号唯一才合并到原军团。未配置战术地图时仍可在本世界布阵。未指定入战兵种表时保留遭遇，等待宿主处理。
 
 **城建入口**　[战略场景配置](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignScenario.h)允许据点指定初始建材和禁建格，场景可选开局城市与建筑方案。方案为空时保留既有默认值。开局仅进入己方有效城市，遭遇待处理时留在战略层。城内单步与连续推进共用战略时钟，遭遇或失去控制权时退出城建。[城建状态栏](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCityStatus.cpp)读取预览与施工队列，沿用既有网格、经济结算和 v2 存档格式。
 
@@ -77,7 +89,7 @@ flowchart TD
     end
 
     subgraph SimLayer["玩法纯数据模拟层"]
-        WSFBattle["5. WSFBattle (6大子系统: Formation / Kinematics / Combat / Skills / AI / Simulation)"]
+        WSFBattle["5. WSFBattle (Simulation / Formation / Organization / Behavior / Kinematics / Combat / Skills / AI)"]
         WSFCampaign["6. WSFCampaign (时段行军 / 粮道城建 / 遭遇与战报 / 存读档)"]
     end
 
@@ -216,7 +228,7 @@ flowchart TD
 | [编组与阵型](../Plugins/WarSimFramework/Source/WSFBattle/Public/Organization/WSFGroupDefinition.h) | 保留同兵种军团，外层用编组描述多个军团的相对位置。领袖可选军团内的在场成员或独立武将。领袖角色不新增结算单位。编组配置军团、领袖和阵型。行为从兵种读取，换帅和变阵沿用原模式 |
 | [规则求值](../Plugins/WarSimFramework/Source/WSFBattle/Public/Behavior/WSFBehaviorProfile.h) | 共享资产描述规则，成员各自保存命中规则和起始帧。过滤器、优先级、最短持续帧、打断和能力门禁共同给出移动、朝向、选敌和战斗意图。动态禁用优先于持续时间 |
 | [战术执行](../Plugins/WarSimFramework/Source/WSFBattle/Private/Organization/WSFTacticalOrders.cpp) | 在布阵和交战共用 30 Hz 逻辑步内刷新槽位，通常每三帧按单位下标错开决策。领袖变化、授权变化、失去目标等情况使旧决策失效。直达受阻时优先沿用现有行军路线，必要时共享寻路器并缓存路点。运动学和战斗负责最终裁剪、推挤、射程、视野、弹道与伤害 |
-| [接敌与冲击](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFUnitCollision.cpp) | 近战优先保留已接敌者的实际位置，后到者按稳定索引选择可用接触点。领袖转身攻击时保持行军阵型朝向。冲锋须以有效速度主动跑过自身直径，首次接触敌人即消耗冲势。上次接触的敌人阵亡或双方拉开至近战范围以外一个身位后，可以重新助跑。行为规则和实际执行动作分别记录 |
+| [接敌位置](../Plugins/WarSimFramework/Source/WSFBattle/Private/Organization/WSFTacticalIntent.cpp)、[移动朝向](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFUnitMovement.cpp)与[冲击](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFUnitCollision.cpp) | 近战优先保留已接敌者的实际位置，后到者按稳定索引选择可用接触点。领袖转身攻击时保持行军阵型朝向。冲锋须以有效速度主动跑过自身直径，首次接触敌人即消耗冲势。上次接触的敌人阵亡或双方拉开至近战范围以外一个身位后，可以重新助跑。行为规则和实际执行动作分别记录 |
 | [场景入口](../Plugins/WarSimFramework/Source/WSFScenario/Public/Battle/WSFBattleScenario.h) | 编组在军团、武将、地形和障碍全部就绪后统一校验，随后下达初始行军令。蓝图可变阵、换帅和调整能力，行为模式仅供查询。正式场景、沙盒和自动化共用入口 |
 | [编辑器预览](../Plugins/WarSimFramework/Source/WSFEditor/Private/Scenario/WSFFormationDetails.cpp) | 直接调用运行时阵型生成器，允许旋转预览、模拟减员和编辑自定义槽位。校验器分别检查行为、阵型、编组以及剧本引用 |
 
@@ -240,12 +252,12 @@ flowchart TD
 
 #### 战斗管线
 
-- **`Rules/`（`WSFBattleContracts.h`）**：`UWSFBattleRuleConfig` 可热调软规则资产与单局输入/输出契约。
-- **`Formation/`** 负责方阵、锋矢和疏阵的槽位排布。战前拖动军团或切换阵型时，先按实际碰撞半径逐兵校验候选位置，全部合法后才提交。战中变阵由单位逐步归位。增援、部署和变阵均检查队内槽距。初始快照保留宿主布局，`GetInitialOverlapCount()` 统计初始化时相交的单位对。战前提交新位置后立即刷新光照和视野。
+- [战斗契约](../Plugins/WarSimFramework/Source/WSFBattle/Public/WSFBattleContracts.h)声明 `UWSFBattleRuleConfig` 与开局参数，并汇总军令与战报。
+- **`Formation/`** 负责方阵、锋矢和疏阵的槽位排布。战前拖动军团或切换阵型时，先按实际碰撞半径逐兵校验候选位置，全部合法后才提交。战中变阵由单位逐步归位。增援、部署和变阵均检查队内槽距。严格部署保留军团槽位，自动生成的武将可在重叠时另选位置，`GetInitialOverlapCount()` 统计初始化时相交的单位对。战前提交新位置后立即刷新光照和视野。
 - **`Kinematics/`** 按移动标签、最大爬坡高差与实际碰撞半径分组复用双向流场。兵种坡角默认值 -1 沿用 150cm 高差，地表抓地力默认 1，非正通行代价禁止进入。推挤按双层空间哈希检索相交圆盘，隔障交互使用 `CanInteractLocally`，常规位移经 `ClipMotion` 裁剪。动态造障按单位顺序预留逃逸出口，任一单位无合法落点时取消本次放置。
   - 地表变化导致当前位置禁行时，使用 `PlanEscapeToTargetField` 搜索合法落点。临时通行范围限于已重叠的禁行地表和不超过当前圆盘覆盖最大水深的液态深水，保留水工设施、几何障碍和坡度限制。每帧按移速向出口移动，无出口时停留。
   - 零半径走廊用 DDA 逐格检查静态与动态禁行，穿过公共顶点时同时检查两侧格子。正半径实体按扫掠胶囊体检查禁行格。
-- **[战斗结算](../Plugins/WarSimFramework/Source/WSFBattle/Private/Combat/WSFProjectileSimulation.cpp)** 在每个逻辑步比较弹道障碍、地表和敌人躯干的最早接触。地表按格心和格边分段，检查双线性高度与射线之间的最小净空。平射另查阻挡材质，抛射上升段也检查实体，下落段检查单位和水面。普通抛射初速度按固定步重力积分反解。比较受击防区、生命和按初始编制归一化的士气变化。
+- **[弹道模拟](../Plugins/WarSimFramework/Source/WSFBattle/Private/Combat/WSFProjectileSimulation.cpp)** 在每个逻辑步比较弹道障碍、地表和敌人躯干的最早接触。地表按格心和格边分段，检查双线性高度与射线之间的最小净空。平射另查阻挡材质，抛射上升段也检查实体，下落段检查单位和水面。普通抛射初速度按固定步重力积分反解。比较受击防区、生命和按初始编制归一化的士气变化。
   - 远程索敌按最大高差加成和顺风加成计算候选范围。精确筛选、冷却期目标保留与只读射程查询共用双方所在格的相对高差，只有抛射计算正向风力投影。整体平移地形高程不会改变射程。
   - 平射、下落接触、落地单体和范围效果统一用 `QueryOverlappingDiscs` 获取候选。查询只提供效果自身包络，空间哈希按目标实际半径扩展，后续几何判定沿用同一接触余量。
 - **`Skills/`**：战前军师技与战中武将技统一多轨时间轴执行器（受击覆盖率封顶士气震慑、环境联动、原机位顿帧压暗）。
@@ -253,7 +265,7 @@ flowchart TD
   - 默认军令、方阵索敌与流场目标共享军团和武将的可见性。目标出现或消失时使流场失效，下一次移动前重建。无可见目标时保持军令，进军部队沿战场纵深搜索。
 - **`Simulation/`** 协调帧管线和单局结算。鸣金后单位向己方边界移动，越线后退出在场集合。`bAlive` 表示在场且存活，`bWithdrawn` 表示已经撤出。军团 `AliveCount` 统计在场士兵，`GetTotalAliveSoldiers` 和战后生还人数包含已撤出士兵。撤出的武将不参与俘获判定。
 - **世界子系统** 先用时钟副本计算每个渲染帧的可执行步数，再按实际执行步数提交逻辑帧号。顿帧按真实时间消耗，结束后只用剩余时间推进仿真，进入结算立即停止。
-  - 每局独立持有规则。传入的规则资产作为模板复制，局内调参随重开复位。暂停、常规倍率、手动减速和技能瞄准分别记录，两种减速均解除后自动恢复常规倍率。阶段切换或施法资格失效时由控制器取消瞄准。
+  - [世界子系统](../Plugins/WarSimFramework/Source/WSFBattle/Private/WSFBattleWorldSubsystem.cpp)复制传入的规则模板，局内调参随重开复位。直接调用仿真初始化会持有传入对象，若要局内独立修改，调用方应传入副本。暂停、常规倍率、手动减速和技能瞄准分别记录，两种减速均解除后自动恢复常规倍率。阶段切换或施法资格失效时由控制器取消瞄准。
 
 ### 3.5 `WSFBattleView` 与 `WSFSandbox`（纯净表现 vs F1~F5 透视调试沙盒）
 - **`WSFBattleView`**：内置 `UDynamicMesh` 动态地形水体渲染、`IWSFSoldierRenderBackend` 可插拔士兵渲染后端接口（内置分批 `UInstancedStaticMeshComponent`，可与 VAT 士兵和 `ACharacter` 武将混合绘制）、锁定水平偏航角（`Yaw = -90°`）的宽幅横轴镜头与 `0.1x` 子弹时间瞄准控制器。
@@ -283,7 +295,7 @@ flowchart TD
 
 ## 4. 场景与战术运行契约
 
-### R0～R5 运行契约与兼容性
+### 0.3.0 封板时的运行契约与兼容性（历史编号 R0～R5）
 
 沿用现有 11 个模块。以下变更纳入 0.3.0 封板基线，保留旧调用入口。
 

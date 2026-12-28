@@ -17,6 +17,7 @@
 class AWSFBattleCrowdRendererActor;
 class AWSFBattlePlayerController;
 class AWSFBattleSandboxHUD;
+class AWSFBattleScenario;
 class SHorizontalBox;
 class SScrollBox;
 class SVerticalBox;
@@ -45,11 +46,15 @@ public:
 private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend struct FWSFSandboxTestScene;
+	friend class FWSFSandboxCommandsTest;
 #endif
 
 	/** 结算后的沙盒只保留观察与重开。直接调用回调时同样检查会话阶段。 */
 	UWSFBattleWorldSubsystem* GetEditableSubsystem() const;
 	bool CanEditBattle() const { return GetEditableSubsystem() != nullptr; }
+
+	/** 仅军令、开战与变阵使用。返回空指针时拒绝提交，成功且无场景时才允许直调独立战局。 */
+	UWSFBattleWorldSubsystem* ResolveCommandTarget(AWSFBattleScenario*& OutScenario) const;
 
 	// 各区域独立构建，战局阶段决定显示内容。
 	TSharedRef<SWidget> BuildTopStatusStrip();

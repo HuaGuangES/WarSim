@@ -1,7 +1,9 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "UI/SWSFBattleTacticalOverlay.h"
+#include "Battle/WSFBattleScenario.h"
 #include "Camera/WSFBattlePlayerController.h"
+#include "EngineUtils.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "UI/WSFBattleSandboxHUD.h"
 #include "WSFBattleWorldSubsystem.h"
@@ -62,45 +64,88 @@ FReply SWSFBattleTacticalOverlay::OnClickBulletTimeToggle()
 	return FReply::Handled();
 }
 
+UWSFBattleWorldSubsystem* SWSFBattleTacticalOverlay::ResolveCommandTarget(AWSFBattleScenario*& OutScenario) const
+{
+	OutScenario = nullptr;
+	UWSFBattleWorldSubsystem* Sub = GetEditableSubsystem();
+	if (!Sub)
+	{
+		return nullptr;
+	}
+
+	// 场景查找接口在没有入口或有多个入口时都返回空。只在点击时区分两者，
+	// 防止重复入口、装配中的场景或旧局遗留的入口被误判为允许直调的独立战局。
+	TActorIterator<AWSFBattleScenario> It(Sub->GetWorld());
+	if (!It)
+	{
+		return Sub;
+	}
+	AWSFBattleScenario* Scenario = *It;
+	++It;
+	if (It || !Scenario->IsReady())
+	{
+		return nullptr;
+	}
+	OutScenario = Scenario;
+	return Sub;
+}
+
 FReply SWSFBattleTacticalOverlay::OnClickSetFormation(EWSFFormationType FormationType)
 {
-	UWSFBattleWorldSubsystem* Sub = GetEditableSubsystem();
-	AWSFBattlePlayerController* PC = GetBattlePlayerController();
-	if (Sub && PC && PC->GetSelectedSquadId().IsValid())
+	const auto* PC = GetBattlePlayerController();
+	if (!PC || !PC->GetSelectedSquadId().IsValid())
 	{
-		Sub->GetSimulation().SetSquadFormation(PC->GetSelectedSquadId(), FormationType);
+		return FReply::Handled();
+	}
+	const FWSFSquadId Squad = PC->GetSelectedSquadId();
+	AWSFBattleScenario* Scenario;
+	if (auto* Sub = ResolveCommandTarget(Scenario))
+	{
+		if (Scenario)
+		{
+			Scenario->SetFormation(Squad, FormationType);
+		}
+		else
+		{
+			Sub->GetSimulation().SetSquadFormation(Squad, FormationType);
+		}
 	}
 	return FReply::Handled();
 }
 
 FReply SWSFBattleTacticalOverlay::OnClickStartCombat()
 {
-	if (!CanEditBattle())
+	AWSFBattleScenario* Scenario;
+	if (auto* Sub = ResolveCommandTarget(Scenario))
 	{
-		return FReply::Handled();
-	}
-	if (AWSFBattlePlayerController* PC = GetBattlePlayerController())
-	{
-		if (PC->IsSkillAiming())
+		// 交战阶段通知会让控制器退出瞄准。场景只在原局仍有效时解除暂停。
+		// 通知期间可能已重开，即使返回失败也不能再次向子系统提交或修改新局状态。
+		if (Scenario)
 		{
-			PC->CancelSkillAiming();
+			Scenario->BeginCombat();
 		}
-	}
-	if (UWSFBattleWorldSubsystem* Sub = GetEditableSubsystem())
-	{
-		Sub->BeginCombatPhase();
+		else
+		{
+			Sub->BeginCombatPhase();
+		}
 	}
 	return FReply::Handled();
 }
 
 FReply SWSFBattleTacticalOverlay::OnClickMacroCommand(EWSFMacroCommandType CommandType)
 {
-	if (UWSFBattleWorldSubsystem* Sub = GetEditableSubsystem())
+	AWSFBattleScenario* Scenario;
+	if (auto* Sub = ResolveCommandTarget(Scenario))
 	{
-		if (Sub->IsBattleActive())
+		auto& Sim = Sub->GetSimulation();
+		const FWSFFactionId Side = Sim.GetLeftFactionId();
+		if (Scenario)
 		{
-			FWSFBattleSimulation& Sim = Sub->GetSimulation();
-			Sim.IssueMacroCommand(Sim.GetLeftFactionId(), CommandType, /*bIgnoreCooldown=*/false);
+			Scenario->IssueCommand(Side, CommandType);
+		}
+		else
+		{
+			Sim.IssueMacroCommand(Side, CommandType);
 		}
 	}
 	return FReply::Handled();

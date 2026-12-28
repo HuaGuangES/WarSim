@@ -208,7 +208,8 @@ struct WSFBATTLE_API FWSFBattleInitContext
 	UPROPERTY(Transient)
 	TMap<FPrimaryAssetId, TObjectPtr<UWSFSkillDataAsset>> ResolvedSkills;
 
-	/** 按原始锚点检查所有军团槽位的边界净空，禁止逐兵内缩。场景障碍装配后再检查通行与重叠。 */
+	/** 军团按原始锚点检查槽位边界，禁止逐兵内缩。自动生成的武将若与单位重叠，
+	 *  可在附近另选空位。场景障碍和水区装配后仍须检查通行与重叠。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Init")
 	bool bStrictDeployment = false;
 

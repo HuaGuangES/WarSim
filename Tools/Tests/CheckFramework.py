@@ -15,6 +15,11 @@ def audit():
     builds = {path.stem.split(".")[0]: path for path in SOURCE.rglob("*.Build.cs")}
     if set(modules) != set(builds) or len(modules) != len(manifest["Modules"]):
         issues.append("插件模块与构建文件不一致")
+    # 沙盒含开发包离屏窗口用例，须保留 Development 并在 Shipping 排除。
+    sandbox = next((item for item in manifest["Modules"] if item["Name"] == "WSFSandbox"), {})
+    excluded = sandbox.get("TargetConfigurationDenyList", [])
+    if sandbox.get("Type") != "Runtime" or "Shipping" not in excluded or "Development" in excluded:
+        issues.append("沙盒应保留开发包入口并从 Shipping 排除")
     for name, path in builds.items():
         if path != SOURCE / name / (name + ".Build.cs"):
             issues.append(f"{name} 未处于插件 Source 的直接子目录")

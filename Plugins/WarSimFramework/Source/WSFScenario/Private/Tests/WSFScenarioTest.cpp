@@ -65,6 +65,43 @@ namespace WSFScenarioTests
 		}
 	};
 
+	/** 对照格只受工具预检约束。正式场地仍须校验水区，失败时保持已有会话。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInspectionIsolation, "WarSim.M2.Scenario.InspectionIsolation", Flags)
+
+	bool FInspectionIsolation::RunTest(const FString&)
+	{
+		FScene Scene;
+		auto& Entry = *Scene.Entry;
+		auto& Preset = *Entry.Preset;
+		FString Error;
+		Preset.InspectionLightCells = { FIntPoint(-1, 0) };
+		TestTrue(TEXT("显式预检定位越界对照格"), !Preset.ValidatePreset(Error) && Error.Contains(TEXT("照明对照格")));
+		if (!TestTrue(TEXT("越界对照格不阻止正式开局"), Entry.RestartScenario({})))
+		{
+			return false;
+		}
+
+		const FIntPoint Cell(2, 3);
+		Preset.InspectionLightCells = { Cell, Cell };
+		TestFalse(TEXT("场景预检拒绝重复对照格"), Entry.ValidateScenario(Error));
+		if (!TestTrue(TEXT("重复对照格不阻止正式重开"), Entry.RestartScenario({})))
+		{
+			return false;
+		}
+
+		const auto* Battle = Entry.GetBattle();
+		const uint64 Revision = Battle->GetSessionRevision();
+		TestFalse(TEXT("正式战局没有点亮对照格"), Battle->GetSimulation().GetCellElement(Cell).bStaticLightSource);
+		auto& Water = Preset.WaterRegions.AddDefaulted_GetRef();
+		Water.First = Cell;
+		Water.Last = Cell;
+		Water.Depth = -1.0f;
+		TestFalse(TEXT("正式输入仍拒绝负水深"), Entry.RestartScenario({}));
+		TestTrue(TEXT("水区校验失败保留已启动的会话"),
+			Entry.IsReady() && Battle->GetSessionRevision() == Revision && Entry.LastMessage.Contains(TEXT("水区")));
+		return true;
+	}
+
 	/** 检查光源格的资产边界。没有沙盒时，调试预设不得改变正式场景的照明。 */
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInspectionLights, "WarSim.M2.Scenario.InspectionLights", Flags)
 
@@ -447,6 +484,46 @@ namespace WSFScenarioTests
 		TestTrue(TEXT("中途切换的处理函数和选择保持不变"), Player->OnSubmitScenarioMarch.GetHandle() == NewHandler
 			&& Player->GetSelectedSquadId() == FWSFSquadId(92));
 		return true;
+	}
+
+	/** 撤退在提交时取消行军。暂停期间必须立即通报变化，不能等下一次逻辑步补发。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FScenarioMacroCommands, "WarSim.M2.Scenario.MacroCommands", Flags)
+
+	bool FScenarioMacroCommands::RunTest(const FString&)
+	{
+		FScene Scene;
+		auto& Entry = *Scene.Entry;
+		Scene.Spawn->InitialTarget = NAME_None;
+		if (!TestTrue(TEXT("进入交战阶段"), Entry.RestartScenario({}) && Entry.BeginCombat()))
+		{
+			return false;
+		}
+		auto* Battle = Entry.GetBattle();
+		Battle->SetBattlePaused(true);
+		const auto Squad = Entry.GetPrimarySquad();
+		if (!TestTrue(TEXT("暂停时已下达行军指令"), Entry.RequestMarch(Squad, FVector2D(-350, 0))
+			&& Entry.GetMarchProgress(Squad).Status == EWSFMarchStatus::Marching))
+		{
+			return false;
+		}
+
+		auto* Observer = NewObject<UWSFScenarioTestObserver>(&Entry);
+		Observer->Listen(Entry);
+		const auto& Sim = Battle->GetSimulation();
+		const auto Side = Sim.GetLeftFactionId();
+		const int32 Before = Entry.Revision;
+		TestTrue(TEXT("撤退只提交一次并立即通知行军结束"), Entry.IssueCommand(Side, EWSFMacroCommandType::SoundRetreat)
+			&& Entry.Revision == Before + 1 && Battle->IsBattlePaused()
+			&& Entry.GetMarchProgress(Squad).Status == EWSFMarchStatus::Idle
+			&& Observer->Statuses.Num() == 1 && Observer->Statuses[0] == EWSFMarchStatus::Idle
+			&& Observer->Rejections.IsEmpty());
+
+		TestTrue(TEXT("冷却中仅通知一次拒绝，不改军令、修订号或行军状态"),
+			!Entry.IssueCommand(Side, EWSFMacroCommandType::AdvanceAndEngage)
+			&& Observer->Rejections.Num() == 1 && Observer->Rejections[0] == Entry.LastMessage
+			&& Sim.GetFactionMacroCommand(Side) == EWSFMacroCommandType::SoundRetreat
+			&& Entry.Revision == Before + 1 && Observer->Statuses.Num() == 1);
+		return !HasAnyErrors();
 	}
 
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FScenarioNotifications, "WarSim.M2.Scenario.Notifications", Flags)

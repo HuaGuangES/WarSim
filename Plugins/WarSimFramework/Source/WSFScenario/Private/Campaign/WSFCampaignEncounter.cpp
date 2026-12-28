@@ -11,6 +11,7 @@
 #include "Camera/WSFBattlePawn.h"
 #include "Data/WSFTroopTypes.h"
 #include "Engine/DataTable.h"
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Rendering/WSFBattleCrowdRendererActor.h"
@@ -67,17 +68,29 @@ UWSFBattleWorldSubsystem* AWSFCampaignScenario::OwnedBattle() const
 
 void AWSFCampaignScenario::ConfirmEncounter()
 {
-	if (bLeaving) { return; }
+	if (bLeaving)
+	{
+		return;
+	}
 	if (auto* Active = OwnedBattle())
 	{
-		if (Active->GetSimulation().GetPhase() == EWSFBattlePhase::PreBattleDeployment && Active->BeginCombatPhase())
+		// 开战通知会同步执行宿主逻辑。回调中可能取消并重开，旧命令不能解除新局的暂停。
+		const uint64 ExpectedRevision = BattleRevision;
+		if (Active->GetSimulation().GetPhase() == EWSFBattlePhase::PreBattleDeployment
+			&& Active->BeginCombatPhase() && !bLeaving && BattleRevision == ExpectedRevision && OwnedBattle() == Active)
 		{
 			Active->SetBattlePaused(false);
 		}
 		return;
 	}
-	if (!GetSimulation().HasEncounter() || Settings.EncounterTroops.IsNull()) { return; }
-	if (BattleRevision) { CloseEncounter(); }
+	if (!GetSimulation().HasEncounter() || Settings.EncounterTroops.IsNull())
+	{
+		return;
+	}
+	if (BattleRevision)
+	{
+		CloseEncounter();
+	}
 	if (!Settings.bEncounterStage && !Settings.EncounterMap.IsNull())
 	{
 		// PIE 返回后软引用可能已带上一次世界的前缀。出发前还原磁盘包名。
@@ -86,12 +99,18 @@ void AWSFCampaignScenario::ConfirmEncounter()
 	}
 	auto* PC = Cast<APlayerController>(GetController());
 	auto* Battle = GetWorld()->GetSubsystem<UWSFBattleWorldSubsystem>();
-	if (!PC || !Battle || Battle->IsBattleActive()) { Notify(TEXT("当前战场不可用")); return; }
+	if (!PC || !Battle || Battle->IsBattleActive())
+	{
+		Notify(TEXT("当前战场不可用"));
+		return;
+	}
 
-	// 战场参数由正式资产给出。保留战略时刻、地形与实际出征名单，不读取预设中的演示军团。
+	// 先按战略快照展开分队。此时只写本次候选名单，场地或部署失败时不发布战报映射。
+	const int64 PendingSerial = GetSimulation().GetState().Encounter.Serial;
+	FWSFEncounterRoster CandidateRoster;
 	FWSFScenarioPlan Plan;
 	auto& Context = Plan.Context;
-	if (!GetSimulation().PrepareBattle(Context) || !Roster.Expand(Context, Settings.Detachments, GetPlayerFaction()))
+	if (!GetSimulation().PrepareBattle(Context) || !CandidateRoster.Expand(Context, Settings.Detachments, GetPlayerFaction()))
 	{
 		Notify(TEXT("出征编制无效，保留遭遇"));
 		return;
@@ -100,20 +119,24 @@ void AWSFCampaignScenario::ConfirmEncounter()
 	Plan.Retain(Preset);
 	FWSFBattleField25D Plain;
 	FString Error;
+	TFunction<bool(FWSFBattleSimulation&)> PrepareDeployment;
 	if (Preset)
 	{
-		if (!Preset->FieldAsset || !Preset->FieldAsset->ValidateField(Error) || !Plan.ResolveHeroes(Preset, Error))
+		if (!Plan.PrepareEncounterField(*Preset, Error) || !Plan.ResolveHeroes(Preset, Error))
 		{
 			UE_LOG(LogWSFScenario, Warning, TEXT("遭遇战装配失败 %s"), *Error);
 			Notify(TEXT("战场或武将配置无效，保留遭遇"));
 			return;
 		}
-		Context.bStrictDeployment = true;
-		Context.TerrainPalette = Preset->FieldAsset->Palette;
-		Context.RuleConfigOverride = Preset->Rules;
+		// 世界子系统在首次阶段通知前同步调用。先写入初始水深，再校验实际兵种的出生净空。
+		PrepareDeployment = [&Plan, &Error](FWSFBattleSimulation& BattleSim)
+		{
+			return Plan.Deploy(BattleSim, Error);
+		};
 	}
 	else
 	{
+		// 仅主动留空且没有随军武将时沿用默认平原。加载失败不能静默跳过作者指定的场地。
 		if (!Settings.EncounterPreset.IsNull() || !Context.ParticipatingHeroes.IsEmpty())
 		{
 			Notify(TEXT("缺少战场或武将配置，保留遭遇"));
@@ -128,25 +151,34 @@ void AWSFCampaignScenario::ConfirmEncounter()
 		Notify(TEXT("兵种配置无效，保留遭遇"));
 		return;
 	}
-	PlayerSquad.Invalidate();
-	for (const auto& Squad : Context.ParticipatingSquads)
-	{
-		if (Squad.FactionId == GetPlayerFaction())
-		{
-			PlayerSquad = Squad.SquadId;
-			Deployment = Squad.DeployOffset2D;
-			break;
-		}
-	}
+
 	const uint64 Expected = Battle->GetSessionRevision() + 1;
-	if (!Battle->StartNewBattleSession(Context, Field, Plan.Troops, Plan.Heroes, Preset ? Preset->ReactionMatrix.Get() : nullptr) || Battle->GetSessionRevision() != Expected || !Battle->IsBattleActive())
+	if (!Battle->StartNewBattleSession(Context, Field, Plan.Troops, Plan.Heroes,
+			Preset ? Preset->ReactionMatrix.Get() : nullptr, MoveTemp(PrepareDeployment))
+		|| Battle->GetSessionRevision() != Expected || !Battle->IsBattleActive())
 	{
+		if (!Error.IsEmpty())
+		{
+			UE_LOG(LogWSFScenario, Warning, TEXT("遭遇部署失败 %s"), *Error);
+		}
 		Notify(TEXT("战场初始化失败，保留遭遇"));
 		return;
 	}
+	// 首次阶段通知可触发宿主切换。若原遭遇已经失效，只结束刚创建的这一版战局。
+	const EWSFBattlePhase Phase = Battle->GetSimulation().GetPhase();
+	if (bLeaving || !GetSimulation().HasEncounter() || GetSimulation().GetState().Encounter.Serial != PendingSerial
+		|| Phase == EWSFBattlePhase::None || Phase == EWSFBattlePhase::Settlement)
+	{
+		Battle->RequestEndBattleSession(Expected);
+		return;
+	}
 	BattleRevision = Expected;
-	EncounterSerial = GetSimulation().GetState().Encounter.Serial;
-	Battle->SetBattlePaused(true);
+	EncounterSerial = PendingSerial;
+	// 若宿主已在首次通知中开战，保留它设定的暂停状态。
+	if (Phase == EWSFBattlePhase::PreBattleDeployment)
+	{
+		Battle->SetBattlePaused(true);
+	}
 	auto* Ground = GetWorld()->SpawnActor<AWSFDynamicBattleTerrainActor>();
 	auto* Crowd = GetWorld()->SpawnActor<AWSFBattleCrowdRendererActor>();
 	auto* CameraPawn = GetWorld()->SpawnActor<AWSFBattlePawn>();
@@ -172,6 +204,16 @@ void AWSFCampaignScenario::ConfirmEncounter()
 		CloseEncounter();
 		Notify(TEXT("战场表现装配失败，保留遭遇"));
 		return;
+	}
+	Roster = MoveTemp(CandidateRoster);
+	for (const auto& Squad : Context.ParticipatingSquads)
+	{
+		if (Squad.FactionId == GetPlayerFaction())
+		{
+			PlayerSquad = Squad.SquadId;
+			Deployment = Squad.DeployOffset2D;
+			break;
+		}
 	}
 	if (const auto* Source = FindComponentByClass<UCameraComponent>())
 	{
@@ -244,14 +286,35 @@ void AWSFCampaignScenario::ChangeSpeed()
 void AWSFCampaignScenario::FinishEncounter(const FWSFBattleResult& Report, uint64 ExpectedJourney, uint64 ExpectedBattle)
 {
 	// 重试、取消或读档后，遭遇序号可以再次出现，旧世界的战局版本也可能从同一数字开始。
-	if (ExpectedJourney != JourneyId || ExpectedBattle != BattleRevision || !OwnedBattle() || bLeaving) { return; }
-	if (Settings.bEncounterStage && JourneyId != GetGameInstance()->GetSubsystem<UWSFCampaignJourney>()->Revision) { return; }
+	if (ExpectedJourney != JourneyId || ExpectedBattle != BattleRevision || !OwnedBattle() || bLeaving)
+	{
+		return;
+	}
+	if (Settings.bEncounterStage)
+	{
+		// 场景退出期间可能已经释放跨地图会话，失去来源后不能提交旧战报。
+		auto* Instance = GetGameInstance();
+		const auto* Journey = Instance ? Instance->GetSubsystem<UWSFCampaignJourney>() : nullptr;
+		if (!Journey || JourneyId != Journey->Revision)
+		{
+			return;
+		}
+	}
 	FWSFBattleResult Merged;
 	const bool bAccepted = Roster.Merge(Report, Merged) && SubmitBattle(EncounterSerial, Merged);
+	if (!bAccepted)
+	{
+		// 取消入口根据持有的战局版本决定是否通知宿主，不能提前清空版本。
+		CancelEncounter();
+		return;
+	}
 	CloseEncounter();
-	if (!bAccepted) { CancelEncounter(); return; }
-	const FString Outcome = !Report.WinnerFactionId.IsValid() ? TEXT("平局") :
-		Report.WinnerFactionId == GetPlayerFaction() ? TEXT("胜利") : TEXT("失利");
+
+	FString Outcome = TEXT("平局");
+	if (Report.WinnerFactionId.IsValid())
+	{
+		Outcome = Report.WinnerFactionId == GetPlayerFaction() ? TEXT("胜利") : TEXT("失利");
+	}
 	const FString Summary = FString::Printf(TEXT("%s    两军幸存 %d / %d    已返回战略地图"), *Outcome,
 		Merged.SquadOutcomes[0].SurvivingCount, Merged.SquadOutcomes[1].SurvivingCount);
 	if (ReturnMap.IsEmpty()) { Notify(Summary); }
@@ -264,6 +327,9 @@ void AWSFCampaignScenario::CloseEncounter()
 	const uint64 Previous = BattleRevision;
 	BattleRevision = 0;
 	EncounterSerial = 0;
+	Roster = {};
+	PlayerSquad.Invalidate();
+	Deployment = FVector2f::ZeroVector;
 	if (auto* PC = Cast<APlayerController>(GetController())) { PC->SetViewTarget(this); }
 	SetActorHiddenInGame(false);
 	for (const auto& Actor : BattleActors)

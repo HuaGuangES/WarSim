@@ -54,6 +54,13 @@ struct FWSFScenarioPlan
 	TArray<FWSFScenarioGateState> Gates;
 	TArray<FWSFObstacleId> GateHandles;
 
+	/** 读取正式场地输入，不读取摆放对象、剧本参战名单或调试字段。 */
+	bool BindField(const UWSFBattleScenarioAsset& Preset, FString& Error);
+	/** 必须在收集完当前入口提供的障碍之后检查。没有门的入口不能静默生成永久拦水坝。 */
+	bool ValidateDamGates(FString& Error) const;
+	/** 战略入口已准备好名单、句柄、随机种子和时辰。仅追加场地条件与每队的部署核对项。 */
+	bool PrepareEncounterField(const UWSFBattleScenarioAsset& Preset, FString& Error);
+
 	/** 地图预设与战略交接共用装备技能校验和软引用保活。 */
 	bool ResolveHeroes(const UWSFBattleScenarioAsset* Preset, FString& Error);
 	/** 按已展开的战略编制解析独立兵种表。预设只提供场地约束和表现策略，失败时不发布部分兵种。 */

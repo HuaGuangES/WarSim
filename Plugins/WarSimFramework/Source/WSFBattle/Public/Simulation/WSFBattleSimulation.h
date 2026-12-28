@@ -858,7 +858,8 @@ private:
 	void DeployInitialHeroes(const FWSFBattleInitContext& InContext,
 		const TMap<FName, FWSFHeroTableRow>& InHeroTable, const FInitialDeployment& Plan);
 	FVector2f FindInitialHeroPosition(FWSFHeroBattleRuntime& HeroRuntime, bool bIsLeftHero, int32 OrdinalOnSide, float HeroRadius);
-	void IndexInitialUnits(int32 ExpectedTotalUnits);
+	void IndexInitialUnits(int32 ExpectedTotalUnits, bool bStrictDeployment);
+	void ResolveInitialHeroOverlaps();
 
 	/** 同一兵种使用相同碰撞半径，整队提交前还须检查候选槽位之间的距离。 */
 	static bool HasSlotOverlap(const TArray<FVector2f>& Positions, float Radius);

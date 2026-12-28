@@ -15,10 +15,13 @@
 class SWSFBattleTacticalOverlay;
 class SWidget;
 class FWSFBattleSimulation;
+class UInputComponent;
 
 /**
  * 沙盒界面由投影到屏幕的战场标记和 Slate 操作面板组成。
  * 画布负责名牌、瞄准范围、风向盘、公告与调试层。
+ * 挂载期间优先于默认控制器处理 F1 到 F5，包含带修饰键的组合和松开事件。
+ * 按下时切换一次图层。卸载后宿主的原有按键绑定恢复响应。
  * 世界销毁或控制器更换时解除旧绑定，避免多次响应重开请求。
  */
 UCLASS(BlueprintType)
@@ -31,6 +34,7 @@ public:
 
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void SetOwner(AActor* NewOwner) override;
 	virtual void DrawHUD() override;
 
 	/** 查询抽屉是否展开，供其他画布元素避让。 */
@@ -44,11 +48,8 @@ public:
 	FOnWSFRequestRestartScenario OnRequestRestartScenario;
 
 private:
-	/** 控制器变化时重新绑定重开请求。 */
-	void EnsureRestartDelegateForwarding(AWSFBattlePlayerController* BattlePC);
-
-	/** 解除当前控制器上的重开委托。 */
-	void UnbindRestartDelegateForwarding();
+	/** 控制器变化时一起迁移重开委托和调试输入。清空所有者或结束游戏时传入空指针。 */
+	void SetBoundController(AWSFBattlePlayerController* BattlePC);
 
 	/** 根据本局表现反馈绘制环境压暗效果。 */
 	void DrawEnvironmentDimmingVignette(const FWSFBattleSimulation& Simulation, const AWSFBattlePlayerController* BattlePC);
@@ -98,7 +99,11 @@ private:
 	/** 只在原世界实际挂载的视口拆除，避免多 PIE 和切图期间访问其他视口。 */
 	TWeakObjectPtr<class UGameViewportClient> OverlayViewport;
 
-	/** 当前转发重开请求的控制器。 */
+	/** 独立组件只承载沙盒快捷键，拆除时不改写控制器和宿主蓝图的任何输入绑定。 */
+	UPROPERTY(Transient)
+	TObjectPtr<UInputComponent> DebugInput;
+
+	/** 当前接收调试输入并转发重开请求的控制器。 */
 	TWeakObjectPtr<AWSFBattlePlayerController> BoundBattlePC;
 
 	/** 用于成对移除重开绑定的委托句柄。 */

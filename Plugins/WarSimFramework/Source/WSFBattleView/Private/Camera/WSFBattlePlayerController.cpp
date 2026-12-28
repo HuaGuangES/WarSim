@@ -80,27 +80,6 @@ void AWSFBattlePlayerController::SetupInputComponent()
 	InputComponent->BindKey(EKeys::Tab, IE_Pressed, this, &AWSFBattlePlayerController::HandleFocusNextHero).bExecuteWhenPaused = true;
 	InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &AWSFBattlePlayerController::CancelSkillAiming).bExecuteWhenPaused = true;
 
-	// 调试热键只切换图层标记，具体绘制由沙盒负责。
-	FInputKeyBinding& BindF1 = InputComponent->BindKey(EKeys::F1, IE_Pressed, this, &AWSFBattlePlayerController::HandleToggleDebugF1);
-	BindF1.bExecuteWhenPaused = true;
-	BindF1.bConsumeInput = true;
-
-	FInputKeyBinding& BindF2 = InputComponent->BindKey(EKeys::F2, IE_Pressed, this, &AWSFBattlePlayerController::HandleToggleDebugF2);
-	BindF2.bExecuteWhenPaused = true;
-	BindF2.bConsumeInput = true;
-
-	FInputKeyBinding& BindF3 = InputComponent->BindKey(EKeys::F3, IE_Pressed, this, &AWSFBattlePlayerController::HandleToggleDebugF3);
-	BindF3.bExecuteWhenPaused = true;
-	BindF3.bConsumeInput = true;
-
-	FInputKeyBinding& BindF4 = InputComponent->BindKey(EKeys::F4, IE_Pressed, this, &AWSFBattlePlayerController::HandleToggleDebugF4);
-	BindF4.bExecuteWhenPaused = true;
-	BindF4.bConsumeInput = true;
-
-	FInputKeyBinding& BindF5 = InputComponent->BindKey(EKeys::F5, IE_Pressed, this, &AWSFBattlePlayerController::HandleToggleDebugF5);
-	BindF5.bExecuteWhenPaused = true;
-	BindF5.bConsumeInput = true;
-
 	InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &AWSFBattlePlayerController::HandleLeftMousePressed).bExecuteWhenPaused = true;
 	InputComponent->BindKey(EKeys::RightMouseButton, IE_Pressed, this, &AWSFBattlePlayerController::HandleRightMousePressed).bExecuteWhenPaused = true;
 	InputComponent->BindKey(EKeys::RightMouseButton, IE_Released, this, &AWSFBattlePlayerController::HandleRightMouseReleased).bExecuteWhenPaused = true;

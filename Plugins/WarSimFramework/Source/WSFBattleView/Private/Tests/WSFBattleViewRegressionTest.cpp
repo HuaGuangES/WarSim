@@ -491,6 +491,44 @@ bool FWSFViewScenarioMarchTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewDefaultInputTest,
+	"WarSim.M2.BattleView.DefaultInput", WSFBattleViewTests::Flags)
+
+bool FWSFViewDefaultInputTest::RunTest(const FString&)
+{
+	WSFBattleViewTests::FScene Scene;
+	auto* PC = Scene.World->SpawnActor<AWSFBattlePlayerController>();
+	PC->PlayerInput = NewObject<UPlayerInput>(PC);
+	PC->SetupInputComponent();
+	const auto* Input = PC->FindComponentByClass<UInputComponent>();
+	if (!TestNotNull(TEXT("默认控制器创建输入组件"), Input))
+	{
+		return false;
+	}
+
+	auto HasKey = [Input](FKey Key)
+	{
+		return Input->KeyBindings.ContainsByPredicate([Key](const FInputKeyBinding& Binding)
+		{
+			return Binding.Chord.Key == Key;
+		});
+	};
+	for (const FKey& Key : {EKeys::F1, EKeys::F2, EKeys::F3, EKeys::F4, EKeys::F5})
+	{
+		TestFalse(FString::Printf(TEXT("默认控制器不占用 %s"), *Key.ToString()), HasKey(Key));
+	}
+	TestTrue(TEXT("保留战斗、选将和鼠标操作"), HasKey(EKeys::SpaceBar) && HasKey(EKeys::One)
+		&& HasKey(EKeys::Two) && HasKey(EKeys::Three) && HasKey(EKeys::Tab) && HasKey(EKeys::Escape)
+		&& HasKey(EKeys::LeftMouseButton) && HasKey(EKeys::RightMouseButton) && HasKey(EKeys::MiddleMouseButton));
+
+	// 旧蓝图和自定义 UI 仍能直接控制图层标记，不要求引入沙盒模块。
+	PC->ToggleDebugLayer(EWSFBattleDebugLayerFlags::F1_CollisionAndMass);
+	TestTrue(TEXT("宿主仍可独立开启图层"), PC->IsDebugLayerEnabled(EWSFBattleDebugLayerFlags::F1_CollisionAndMass));
+	PC->ToggleDebugLayer(EWSFBattleDebugLayerFlags::None);
+	TestTrue(TEXT("仍可一次清空所有图层"), PC->GetActiveDebugLayerMask() == 0);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewAimMissTest,
 	"WarSim.M2.BattleView.AimMiss", WSFBattleViewTests::Flags)
 

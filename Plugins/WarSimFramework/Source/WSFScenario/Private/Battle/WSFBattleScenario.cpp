@@ -99,6 +99,13 @@ AWSFBattleScenario::FNotification& AWSFBattleScenario::EnqueueNotification(ENoti
 
 bool AWSFBattleScenario::CanApplyCommand()
 {
+	// 创建表现对象时，场景已持有新会话，供失败清理使用。此时生成回调不得下令，
+	// 也不广播拒绝事件，以免回调再次进入尚未装配完的场景。OnReady 在换局保护结束后才派发。
+	if (bChangingSession)
+	{
+		return false;
+	}
+
 	// 只限制同一串回调里的递归下令，单步同时变化的军团数量不受限制。先拒绝再修改，避免漏发已生效的状态。
 	constexpr int32 MaxCallbackDepth = 64;
 	return DispatchDepth < MaxCallbackDepth || Reject(TEXT("场景回调连续下令过多，请检查事件是否循环触发"));

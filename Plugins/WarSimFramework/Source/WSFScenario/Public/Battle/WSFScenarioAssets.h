@@ -149,7 +149,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Inspection")
 	bool bCombatInspection = false;
 
-	/** 供沙盒对照照明的固定光源格。默认熄灭，调试工具可成组切换，正式战局不自动点亮。 */
+	/** 供开发工具对照照明的格号。完整预检检查边界与重复项，运行时不读取，也不自动点亮。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Inspection")
 	TArray<FIntPoint> InspectionLightCells;
 
@@ -190,7 +190,11 @@ private:
 
 	/** 运行时只解析本局实际部署的表现，编辑器预检再检查候选列表，避免每次重开加载整表。 */
 	TArray<FName> CollectTroopNames() const;
-	bool ValidateReferences(FString& OutError) const;
+	/** 两种名单共用场地与初始水区的检查，不依赖兵种来源或调试选项。 */
+	bool ValidateFieldInputs(FString& OutError) const;
+	/** 以下两项均以场地已通过检查为前提。对照格只在显式预检时检查。 */
+	bool ValidateInspectionLights(FString& OutError) const;
+	bool ValidateRosterReferences(FString& OutError) const;
 	bool ValidateTactics(TSet<int32>& GroupedSquads, FString& OutError) const;
 	bool ValidateCandidates(const FWSFScenarioOptions& Settings, bool bPrimaryGrouped, FString& OutError) const;
 	/** 战略遭遇可以单独提供兵种表。错误路径始终指向实际读取的表，不要求预设也配置相同的名单。 */

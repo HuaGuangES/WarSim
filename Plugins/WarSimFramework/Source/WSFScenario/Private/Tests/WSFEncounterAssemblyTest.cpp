@@ -4,10 +4,19 @@
 
 #include "AI/WSFBattleAIDirector.h"
 #include "Battle/WSFScenarioPlan.h"
+#include "Campaign/WSFCampaignScenario.h"
 #include "Campaign/WSFEncounterRoster.h"
+#include "Components/InputComponent.h"
 #include "Engine/DataTable.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
+#include "InputCoreTypes.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
 #include "Simulation/WSFBattleSimulation.h"
+#include "Terrain/WSFTerrainProfile.h"
+#include "WSFBattleWorldSubsystem.h"
 #include "WSFCampaignSimulation.h"
 
 /** 无关卡的战略遭遇装配。以实际兵种表、玩家阵营和战略句柄验证战术输入及战报回写。 */
@@ -101,6 +110,218 @@ namespace WSFEncounterAssemblyTests
 		return State;
 	}
 
+	/** 刻意不提供预设兵种表，避免用完整剧本校验替代战略场地校验。 */
+	static UWSFBattleScenarioAsset* MakeFieldPreset()
+	{
+		auto* Preset = NewObject<UWSFBattleScenarioAsset>();
+		Preset->FieldAsset = NewObject<UWSFBattleFieldAsset>(Preset);
+		Preset->FieldAsset->Field.Initialize(40, 24, 100, FVector2f(-2000, -1200));
+		Preset->FieldAsset->Palette.Add(NewObject<UWSFTerrainProfile>(Preset));
+		Preset->bAllowFallbackVisuals = true;
+		Preset->Environment.FixedTimeOfDayNormalized = 0.5f;
+		Preset->Environment.WindDirection = FVector2f(0, -1);
+		Preset->Environment.WindStrength = 0.75f;
+		Preset->Rules = NewObject<UWSFBattleRuleConfig>(Preset);
+		Preset->Rules->MaxBattleDurationSeconds = 53.0f;
+		Preset->RandomSeed = 654;
+		return Preset;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEncounterFieldInputs, "WarSim.M2.Scenario.EncounterFieldInputs", Flags)
+
+	bool FEncounterFieldInputs::RunTest(const FString&)
+	{
+		const FWSFFactionId Player(8, 4);
+		FWSFCampaignSimulation Campaign;
+		FWSFScenarioPlan Plan;
+		FWSFEncounterRoster Roster;
+		auto& Context = Plan.Context;
+		if (!TestTrue(TEXT("准备带随军武将的战略交接"),
+			Campaign.Initialize(MakeEncounter(FWSFArmyId(7, 6), FWSFArmyId(1, 2), Player, FWSFFactionId(3, 2)))
+			&& Campaign.PrepareBattle(Context) && Roster.Expand(Context, {}, Player)))
+		{
+			return false;
+		}
+
+		const int32 CampaignSeed = Context.RandomSeed;
+		const float CampaignTime = Context.Environment.FixedTimeOfDayNormalized;
+		auto* Preset = MakeFieldPreset();
+		Plan.Retain(Preset);
+		Preset->HeroTable = NewObject<UDataTable>(Preset);
+		Preset->HeroTable->RowStruct = FWSFHeroTableRow::StaticStruct();
+		Preset->HeroTable->AddRow(TEXT("Leader"), FWSFHeroTableRow());
+		Preset->Heroes.AddDefaulted_GetRef().HeroRowName = TEXT("NotInCampaign");
+		FString Error;
+		auto& Region = Preset->WaterRegions.AddDefaulted_GetRef();
+		Region.First = FIntPoint(2, 3);
+		Region.Last = FIntPoint(40, 4);
+		Region.Depth = 120;
+		TestTrue(TEXT("战略入口拒绝越界水区"), !Plan.PrepareEncounterField(*Preset, Error) && Error.Contains(TEXT("水区")));
+		Region.Last.X = 4;
+		Region.Depth = -1;
+		TestFalse(TEXT("负水深不能截断为干地"), Plan.PrepareEncounterField(*Preset, Error));
+		Region.Depth = 0;
+		Region.DamGate = TEXT("NoSuchGate");
+		TestTrue(TEXT("战略入口无对应的门时拒绝坝口并报告标识"),
+			!Plan.PrepareEncounterField(*Preset, Error) && Error.Contains(TEXT("NoSuchGate")));
+		Region.DamGate = NAME_None;
+		Region.Depth = 120;
+		if (!TestTrue(TEXT("场地不要求预设的参战名单或兵种表"),
+			Plan.PrepareEncounterField(*Preset, Error) && Plan.ResolveHeroes(Preset, Error)))
+		{
+			AddError(Error);
+			return false;
+		}
+		TestTrue(TEXT("保留战略种子、时辰和两军身份"),
+			Context.RandomSeed == CampaignSeed && Context.Environment.FixedTimeOfDayNormalized == CampaignTime
+			&& Context.LeftSideFactionId == Player && Context.RightSideFactionId == FWSFFactionId(3, 2));
+		TestTrue(TEXT("仅解析实际随军武将"), Context.ParticipatingHeroes.Num() == 2
+			&& Context.ParticipatingHeroes[0].HeroId == FWSFHeroId(20, 4)
+			&& Plan.Heroes.Num() == 1 && Plan.Heroes.Contains(TEXT("Leader")));
+		TestTrue(TEXT("严格核对展开后的军团，保留世代且不添加预设行军命令"),
+			Context.bStrictDeployment && Plan.Deployments.Num() == 2
+			&& Plan.Deployments[0].Squad == FWSFSquadId(7, 6) && !Plan.Deployments[0].Goal
+			&& Plan.Deployments[1].Squad == FWSFSquadId(1, 2) && !Plan.Deployments[1].Goal);
+		return true;
+	}
+
+	/** 通过战略入口的真实绑定确认和取消，覆盖预检之后、首次阶段通知之前的部署回调。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEncounterFieldSession, "WarSim.M2.Scenario.EncounterFieldSession", Flags)
+
+	bool FEncounterFieldSession::RunTest(const FString&)
+	{
+		auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+		GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+		ON_SCOPE_EXIT
+		{
+			GEngine->DestroyWorldContext(World);
+			World->DestroyWorld(false);
+		};
+		auto* Entry = World->SpawnActor<AWSFCampaignScenario>();
+		auto* Controller = World->SpawnActor<APlayerController>();
+		auto* Battle = World->GetSubsystem<UWSFBattleWorldSubsystem>();
+		const FWSFFactionId Player(8, 4);
+		auto State = MakeEncounter(FWSFArmyId(7, 6), FWSFArmyId(1, 2), Player, FWSFFactionId(3, 2));
+		for (auto& Army : State.Armies)
+		{
+			Army.Heroes.Reset();
+			Army.Soldiers = 1;
+		}
+		if (!TestTrue(TEXT("临时世界中的战略入口已接敌"), Entry && Controller && Battle
+			&& Entry->InitializeCampaign(MoveTemp(State), Player) && Entry->GetSimulation().HasEncounter()))
+		{
+			return false;
+		}
+		Controller->Possess(Entry);
+		auto* Input = NewObject<UInputComponent>(Entry);
+		Entry->SetupPlayerInputComponent(Input);
+		auto Press = [Input](FKey Key)
+		{
+			for (const FInputKeyBinding& Binding : Input->KeyBindings)
+			{
+				if (Binding.Chord.Key == Key && Binding.KeyEvent == IE_Pressed)
+				{
+					Binding.KeyDelegate.Execute(Key);
+					return true;
+				}
+			}
+			return false;
+		};
+
+		TStrongObjectPtr<UWSFBattleScenarioAsset> Preset(MakeFieldPreset());
+		Entry->Settings.EncounterPreset = Preset.Get();
+		TStrongObjectPtr<UDataTable> Table(NewObject<UDataTable>());
+		Table->RowStruct = FWSFTroopTableRow::StaticStruct();
+		Table->AddRow(TEXT("Home"), FWSFTroopTableRow());
+		Table->AddRow(TEXT("Away"), FWSFTroopTableRow());
+		Entry->Settings.EncounterTroops = Table.Get();
+		const auto& Campaign = Entry->GetSimulation();
+		const auto Serial = Campaign.GetState().Encounter.Serial;
+		const auto Revision = Battle->GetSessionRevision();
+		int32 Notifications = 0;
+		const auto Listener = Battle->OnBattlePhaseChanged.AddLambda([&Notifications](EWSFBattlePhase)
+		{
+			++Notifications;
+		});
+		ON_SCOPE_EXIT
+		{
+			Battle->OnBattlePhaseChanged.Remove(Listener);
+		};
+
+		// 深水完全覆盖左军阵心。水区自身合法，必须由绑定实际兵种后的出生净空校验拒绝。
+		auto& Pool = Preset->WaterRegions.AddDefaulted_GetRef();
+		Pool.First = FIntPoint(12, 10);
+		Pool.Last = FIntPoint(16, 14);
+		Pool.Depth = 180;
+		AddExpectedMessage(TEXT("遭遇部署失败"), ELogVerbosity::Warning);
+		if (!TestTrue(TEXT("拒绝部署时不发布会话、不发送阶段通知"), Press(EKeys::Enter)
+			&& !Battle->IsBattleActive() && Battle->GetSessionRevision() == Revision && Notifications == 0
+			&& Battle->GetSimulation().GetSquads().IsEmpty()))
+		{
+			return false;
+		}
+		TestTrue(TEXT("部署失败仍等待原遭遇，未扣减战略兵力"), Campaign.HasEncounter()
+			&& Campaign.GetState().Encounter.Serial == Serial && Campaign.GetState().Armies[0].Soldiers == 1);
+
+		Pool.First = FIntPoint(2, 3);
+		Pool.Last = FIntPoint(4, 4);
+		if (!TestTrue(TEXT("移开水区后同一遭遇可以重试"), Press(EKeys::Enter) && Battle->IsBattleActive()
+			&& Battle->GetSessionRevision() == Revision + 1 && Notifications == 1))
+		{
+			return false;
+		}
+		const auto& Sim = Battle->GetSimulation();
+		const auto& Field = Sim.GetBattleField();
+		const auto& Env = Sim.GetEnvironmentSimulator();
+		TestTrue(TEXT("使用预设的地表、规则和风场，时辰由战略锁定"),
+			Field.GridWidth == 40 && Field.GridHeight == 24 && Sim.GetTerrainPalette() == Preset->FieldAsset->Palette
+			&& Sim.GetRuleConfig() && Sim.GetRuleConfig()->MaxBattleDurationSeconds == 53.0f
+			&& Sim.GetEnvironment().WindDirection == FVector2f(0, -1) && Sim.GetEnvironment().WindStrength == 0.75f
+			&& Sim.GetEnvironment().FixedTimeOfDayNormalized == Campaign.GetState().Clock.GetNormalizedTimeOfDay());
+		TestTrue(TEXT("部署前写入实际水深，包含末格且不残留失败时的水区"),
+			Env.GetWaterDepth(Field, 4, 4) == 180 && Env.GetWaterDepth(Field, 5, 4) == 0
+			&& Env.GetWaterDepth(Field, 14, 12) == 0);
+		TestTrue(TEXT("取消战局不结算遭遇"), Press(EKeys::End) && !Battle->IsBattleActive() && Campaign.HasEncounter());
+
+		// 宿主可以在部署通知内立即开战，战略入口恢复执行时须保留宿主选择。
+		const auto StartImmediately = Battle->OnBattlePhaseChanged.AddLambda([Battle](EWSFBattlePhase Phase)
+		{
+			if (Phase == EWSFBattlePhase::PreBattleDeployment)
+			{
+				Battle->SetBattlePaused(false);
+				Battle->BeginCombatPhase();
+			}
+		});
+		Press(EKeys::Enter);
+		Battle->OnBattlePhaseChanged.Remove(StartImmediately);
+		TestTrue(TEXT("首次通知中已开战，战略入口不再强制暂停"),
+			Sim.GetPhase() == EWSFBattlePhase::CombatActive && !Battle->IsBattlePaused());
+		Press(EKeys::End);
+
+		Entry->Settings.EncounterPreset.Reset();
+		TestTrue(TEXT("明确不指定预设且无随军武将时保留默认平原入口"), Press(EKeys::Enter)
+			&& Battle->IsBattleActive() && Sim.GetBattleField().GridWidth == 48 && Sim.GetBattleField().GridHeight == 32
+			&& Sim.GetSquads().Num() == 2 && Env.GetWaterDepth(Sim.GetBattleField(), 4, 4) == 0);
+
+		// 战场子系统对象跨局复用。旧开战指令必须核对版本，单看对象地址无法发现换局。
+		const uint64 PreviousRevision = Battle->GetSessionRevision();
+		const auto Retry = Battle->OnBattlePhaseChanged.AddLambda([&Press](EWSFBattlePhase Phase)
+		{
+			if (Phase == EWSFBattlePhase::CombatActive)
+			{
+				Press(EKeys::End);
+				Press(EKeys::Enter);
+			}
+		});
+		Press(EKeys::Enter);
+		Battle->OnBattlePhaseChanged.Remove(Retry);
+		TestTrue(TEXT("开战通知中重开，旧命令不解除新局的部署暂停"),
+			Battle->GetSessionRevision() > PreviousRevision && Sim.GetPhase() == EWSFBattlePhase::PreBattleDeployment
+			&& Battle->IsBattlePaused());
+		Press(EKeys::End);
+		return true;
+	}
+
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEncounterPlayerSide, "WarSim.M2.Scenario.EncounterPlayerSide", Flags)
 
 	bool FEncounterPlayerSide::RunTest(const FString&)
@@ -190,6 +411,94 @@ namespace WSFEncounterAssemblyTests
 				&& Campaign.FindArmy(PlayerArmy)->Soldiers == 6 && Campaign.FindArmy(EnemyArmy)->Soldiers == 0);
 		}
 		return true;
+	}
+
+	/** 45 人默认方阵恰好九列五排。首排中央位于阵心前方 220 厘米，与首位随军武将的候选点重合。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEncounterHeroClearance, "WarSim.M2.Scenario.EncounterHeroClearance", Flags)
+
+	bool FEncounterHeroClearance::RunTest(const FString&)
+	{
+		const FWSFFactionId Player(8, 4);
+		auto State = MakeEncounter(FWSFArmyId(1, 6), FWSFArmyId(7, 2), Player, FWSFFactionId(3, 2));
+		for (auto& Army : State.Armies)
+		{
+			Army.Soldiers = 45;
+		}
+		FWSFCampaignSimulation Campaign;
+		FWSFEncounterRoster Roster;
+		FWSFScenarioPlan Plan;
+		auto& Context = Plan.Context;
+		if (!TestTrue(TEXT("双方各一支完整方阵和一名随军武将"), Campaign.Initialize(MoveTemp(State))
+			&& Campaign.PrepareBattle(Context) && Roster.Expand(Context, {}, Player)
+			&& Context.ParticipatingSquads.Num() == 2 && Context.ParticipatingHeroes.Num() == 2))
+		{
+			return false;
+		}
+
+		// 阵心相隔 24 米，四周留足空地。隔离武将与本方首排的冲突，不涉及两军相撞或越界。
+		Context.ParticipatingSquads[0].DeployOffset2D = FVector2f(-1200, 0);
+		Context.ParticipatingSquads[1].DeployOffset2D = FVector2f(1200, 0);
+		auto* Preset = MakeFieldPreset();
+		Plan.Retain(Preset);
+		Preset->FieldAsset->Field.Initialize(64, 40, 100, FVector2f(-3200, -2000));
+		Preset->HeroTable = NewObject<UDataTable>(Preset);
+		Preset->HeroTable->RowStruct = FWSFHeroTableRow::StaticStruct();
+		Preset->HeroTable->AddRow(TEXT("Leader"), FWSFHeroTableRow());
+		auto* Troops = NewObject<UDataTable>(Preset);
+		Troops->RowStruct = FWSFTroopTableRow::StaticStruct();
+		Troops->AddRow(TEXT("Home"), FWSFTroopTableRow());
+		Troops->AddRow(TEXT("Away"), FWSFTroopTableRow());
+
+		FString Error;
+		FWSFBattleSimulation Sim;
+		if (!Plan.PrepareEncounterField(*Preset, Error) || !Plan.ResolveHeroes(Preset, Error)
+			|| !Plan.ResolveEncounterTroops(Troops, Preset, Error)
+			|| !Sim.InitializeBattle(Context, Preset->FieldAsset->Field, Plan.Troops, Plan.Heroes, Preset->ReactionMatrix)
+			|| !Plan.Deploy(Sim, Error))
+		{
+			AddError(TEXT("平地遭遇应能为随军武将找到空位，") + Error);
+			return false;
+		}
+
+		const auto& Units = Sim.GetUnits();
+		if (!TestTrue(TEXT("完整保留两军兵力和武将"), Sim.GetSquads().Num() == 2
+			&& Sim.GetHeroes().Num() == 2 && Units.NumUnits == 92))
+		{
+			return false;
+		}
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			const auto& Squad = Sim.GetSquads()[Side];
+			const auto Anchor = Context.ParticipatingSquads[Side].DeployOffset2D;
+			const auto Front = Anchor + FVector2f(Side == 0 ? 220.0f : -220.0f, 0);
+			TestTrue(TEXT("阵心和首排中央士兵保持在原定位置"), Squad.AnchorPos2D == Anchor
+				&& Squad.MemberUnitIndices.Num() == 45 && Squad.MemberUnitIndices.ContainsByPredicate([&](int32 Index)
+				{
+					return FVector2f::DistSquared(Units.Pos2D[Index], Front) < 0.01f;
+				}));
+		}
+
+		// 直接复核落点，防止仅跳过重叠计数检查却仍让武将与士兵共享坐标。
+		for (const auto& Hero : Sim.GetHeroes())
+		{
+			const int32 Index = Hero.UnitSoAIndex;
+			if (!TestTrue(TEXT("武将落点位于当前场地内"), Index >= 0 && Index < Units.NumUnits
+				&& !Units.Pos2D[Index].ContainsNaN()
+				&& Sim.GetBattleField().IsValidCell(Sim.GetBattleField().WorldToCell(Units.Pos2D[Index]))))
+			{
+				return false;
+			}
+			for (int32 Other = 0; Other < Units.NumUnits; ++Other)
+			{
+				if (Other != Index && FVector2f::DistSquared(Units.Pos2D[Index], Units.Pos2D[Other])
+					< FMath::Square(Units.Radius[Index] + Units.Radius[Other]))
+				{
+					AddError(FString::Printf(TEXT("随军武将 %d 仍与单位 %d 重叠"), Hero.HeroId.GetIndex(), Other));
+					return false;
+				}
+			}
+		}
+		return !HasAnyErrors();
 	}
 }
 

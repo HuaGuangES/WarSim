@@ -149,11 +149,18 @@ bool AWSFBattleScenario::SetOpponentManualControl(bool bManual)
 
 bool AWSFBattleScenario::IssueCommand(FWSFFactionId Side, EWSFMacroCommandType Command)
 {
+	if (!CanApplyCommand())
+	{
+		return false;
+	}
 	if (!IsReady() || !GetBattle()->GetSimulation().IssueMacroCommand(Side, Command))
 	{
 		return Reject(TEXT("请检查阵营、战局阶段和军令冷却"));
 	}
+	++Revision;
 	LastMessage = TEXT("军令已下达");
+	// 撤退会立即取消本方行军。暂停时也要同步状态，回调只能看到已提交的军令与修订号。
+	ObserveMarches(false);
 	return true;
 }
 
