@@ -136,9 +136,6 @@ public:
 	void AppendChecksum(FWSFChecksum& Checksum) const;
 
 private:
-	static constexpr int32 HeapPosNotVisited = INDEX_NONE;
-	static constexpr int32 HeapPosClosed = -2;
-
 	int32 GridWidth = 0;
 	int32 GridHeight = 0;
 	int32 ActiveClearanceCells = 1;
@@ -151,12 +148,6 @@ private:
 	TArray<float> ScratchFootprintCosts;
 	// 当前建场期间，单格锚点周围是否可能触及形状。只保留容量，不跨次复用判定。
 	TArray<uint8> ScratchShapeNeighbors;
-
-private:
-	void HeapPushOrDecreaseKey(int32 CellIndex);
-	int32 HeapPopMin();
-	void HeapSiftUp(int32 HeapSlot);
-	void HeapSiftDown(int32 HeapSlot);
 
 	static float EvaluateCellBaseCostMultiplier(
 		const FWSFBattleField25D& Field,

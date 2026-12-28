@@ -5,6 +5,7 @@
 #include "BattleField/WSFObstacleField25D.h"
 #include "Determinism/WSFFloatDeterminism.h"
 #include "HAL/UnrealMemory.h"
+#include "Navigation/WSFIndexedCellHeap.h"
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
@@ -21,17 +22,6 @@ namespace WSFFlowFieldInternal
 		Probe.MaxClimbHeightDelta = Params.MaxClimbHeightDelta;
 		Probe.TerrainCostProfile = &Params.TerrainCosts;
 		return Probe;
-	}
-
-	/**
-	 * 二叉堆严格全序比较：优先按积分代价升序；当积分代价完全相等时，严格按网格线性下标 CellIndex 升序决胜，
-	 * 彻底消除堆元素交换历史引起的跨帧/跨端平局弹出顺序差异。
-	 */
-	FORCEINLINE bool IsCellLowerCost(const float* RESTRICT CostData, int32 CellA, int32 CellB)
-	{
-		const float CostA = CostData[CellA];
-		const float CostB = CostData[CellB];
-		return (CostA != CostB) ? (CostA < CostB) : (CellA < CellB);
 	}
 
 	/** 严格 IEEE-754 确定性二维向量归一化（禁用依赖平台近似指令的 FMath::InvSqrt）。 */
@@ -203,16 +193,11 @@ void FWSFFlowField25D::GenerateFlowField(
 
 	IntegrationCost.SetNumUninitialized(NumCells, EAllowShrinking::No);
 	FlowVectors.SetNumUninitialized(NumCells, EAllowShrinking::No);
-	CellHeapPositions.SetNumUninitialized(NumCells, EAllowShrinking::No);
 	ScratchSingleCellCosts.SetNumUninitialized(NumCells, EAllowShrinking::No);
-	OpenHeapCellIndices.Reset();
-	OpenHeapCellIndices.Reserve(NumCells);
-
-	static_assert(HeapPosNotVisited == -1, "Memset 0xFF assumes HeapPosNotVisited == -1");
-	FMemory::Memset(CellHeapPositions.GetData(), 0xFF, sizeof(int32) * static_cast<SIZE_T>(NumCells));
 	FMemory::Memzero(FlowVectors.GetData(), sizeof(FVector2f) * static_cast<SIZE_T>(NumCells));
 
 	float* RESTRICT CostData = IntegrationCost.GetData();
+	WSFNavigation::FFlowCellHeap OpenSet(OpenHeapCellIndices, CellHeapPositions, NumCells, {CostData});
 	for (int32 Index = 0; Index < NumCells; ++Index)
 	{
 		CostData[Index] = UnreachableCost;
@@ -415,7 +400,7 @@ void FWSFFlowField25D::GenerateFlowField(
 		if (CostData[AnchorIndex] > 0.0f)
 		{
 			CostData[AnchorIndex] = 0.0f;
-			HeapPushOrDecreaseKey(AnchorIndex);
+			OpenSet.PushOrDecrease(AnchorIndex);
 		}
 		return true;
 	};
@@ -456,15 +441,13 @@ void FWSFFlowField25D::GenerateFlowField(
 	};
 
 	const float InvCellSize = 1.0f / Field.CellSize;
-	int32* RESTRICT HeapPosData = CellHeapPositions.GetData();
 	const int32 MaxAnchorX = GridWidth - ClearanceK;
 	const int32 MaxAnchorY = GridHeight - ClearanceK;
 
 	// 第四阶段：从目标种子向外执行 8 邻域确定性反向 Dijkstra 波前传播
-	while (OpenHeapCellIndices.Num() > 0)
+	while (!OpenSet.IsEmpty())
 	{
-		const int32 CurrIndex = HeapPopMin();
-		HeapPosData[CurrIndex] = HeapPosClosed;
+		const int32 CurrIndex = OpenSet.PopMin();
 
 		const float CurrCost = CostData[CurrIndex];
 		const int32 CurrX = CurrIndex % GridWidth;
@@ -485,7 +468,7 @@ void FWSFFlowField25D::GenerateFlowField(
 			}
 
 			const int32 NeighborIndex = NY * GridWidth + NX;
-			if (HeapPosData[NeighborIndex] == HeapPosClosed)
+			if (OpenSet.IsClosed(NeighborIndex))
 			{
 				continue;
 			}
@@ -546,7 +529,7 @@ void FWSFFlowField25D::GenerateFlowField(
 			if (CandidateCost < CostData[NeighborIndex])
 			{
 				CostData[NeighborIndex] = CandidateCost;
-				HeapPushOrDecreaseKey(NeighborIndex);
+				OpenSet.PushOrDecrease(NeighborIndex);
 			}
 		}
 	}
@@ -850,112 +833,6 @@ void FWSFFlowField25D::AppendChecksum(FWSFChecksum& Checksum) const
 	{
 		Checksum.AddVector2f(Flow);
 	}
-}
-
-void FWSFFlowField25D::HeapPushOrDecreaseKey(int32 CellIndex)
-{
-	const int32 ExistingSlot = CellHeapPositions[CellIndex];
-	if (ExistingSlot >= 0)
-	{
-		HeapSiftUp(ExistingSlot);
-	}
-	else
-	{
-		const int32 NewSlot = OpenHeapCellIndices.Add(CellIndex);
-		CellHeapPositions[CellIndex] = NewSlot;
-		HeapSiftUp(NewSlot);
-	}
-}
-
-int32 FWSFFlowField25D::HeapPopMin()
-{
-	checkSlow(OpenHeapCellIndices.Num() > 0);
-
-	const int32 MinCellIndex = OpenHeapCellIndices[0];
-	const int32 LastSlot = OpenHeapCellIndices.Num() - 1;
-
-	if (LastSlot > 0)
-	{
-		const int32 MovedCellIndex = OpenHeapCellIndices[LastSlot];
-		OpenHeapCellIndices[0] = MovedCellIndex;
-		CellHeapPositions[MovedCellIndex] = 0;
-		OpenHeapCellIndices.Pop(EAllowShrinking::No);
-		HeapSiftDown(0);
-	}
-	else
-	{
-		OpenHeapCellIndices.Pop(EAllowShrinking::No);
-	}
-
-	CellHeapPositions[MinCellIndex] = HeapPosClosed;
-	return MinCellIndex;
-}
-
-void FWSFFlowField25D::HeapSiftUp(int32 HeapSlot)
-{
-	int32* RESTRICT HeapData = OpenHeapCellIndices.GetData();
-	int32* RESTRICT PosData = CellHeapPositions.GetData();
-	const float* RESTRICT CostData = IntegrationCost.GetData();
-
-	const int32 MovingCell = HeapData[HeapSlot];
-
-	int32 CurrentSlot = HeapSlot;
-	while (CurrentSlot > 0)
-	{
-		const int32 ParentSlot = (CurrentSlot - 1) >> 1;
-		const int32 ParentCell = HeapData[ParentSlot];
-		if (!WSFFlowFieldInternal::IsCellLowerCost(CostData, MovingCell, ParentCell))
-		{
-			break;
-		}
-
-		HeapData[CurrentSlot] = ParentCell;
-		PosData[ParentCell] = CurrentSlot;
-		CurrentSlot = ParentSlot;
-	}
-
-	HeapData[CurrentSlot] = MovingCell;
-	PosData[MovingCell] = CurrentSlot;
-}
-
-void FWSFFlowField25D::HeapSiftDown(int32 HeapSlot)
-{
-	const int32 HeapCount = OpenHeapCellIndices.Num();
-	int32* RESTRICT HeapData = OpenHeapCellIndices.GetData();
-	int32* RESTRICT PosData = CellHeapPositions.GetData();
-	const float* RESTRICT CostData = IntegrationCost.GetData();
-
-	const int32 MovingCell = HeapData[HeapSlot];
-
-	int32 CurrentSlot = HeapSlot;
-	for (;;)
-	{
-		const int32 LeftChild = (CurrentSlot << 1) + 1;
-		if (LeftChild >= HeapCount)
-		{
-			break;
-		}
-
-		int32 BestChild = LeftChild;
-		const int32 RightChild = LeftChild + 1;
-		if (RightChild < HeapCount && WSFFlowFieldInternal::IsCellLowerCost(CostData, HeapData[RightChild], HeapData[LeftChild]))
-		{
-			BestChild = RightChild;
-		}
-
-		const int32 BestChildCell = HeapData[BestChild];
-		if (!WSFFlowFieldInternal::IsCellLowerCost(CostData, BestChildCell, MovingCell))
-		{
-			break;
-		}
-
-		HeapData[CurrentSlot] = BestChildCell;
-		PosData[BestChildCell] = CurrentSlot;
-		CurrentSlot = BestChild;
-	}
-
-	HeapData[CurrentSlot] = MovingCell;
-	PosData[MovingCell] = CurrentSlot;
 }
 
 WSF_PRAGMA_END_DETERMINISTIC_FLOAT

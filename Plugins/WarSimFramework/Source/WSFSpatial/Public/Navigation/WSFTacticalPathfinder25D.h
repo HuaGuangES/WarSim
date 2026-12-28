@@ -193,9 +193,6 @@ private:
 		TArray<uint8> CellCenterFree;
 	};
 
-	static constexpr int32 HeapPosNotVisited = INDEX_NONE;
-	static constexpr int32 HeapPosClosed = -2;
-
 	uint64 CacheAccessCounter = 0;
 	TArray<FClearanceCacheSlot> ClearanceCache;
 
@@ -219,12 +216,6 @@ private:
 		const FWSFBattleField25D& Field,
 		const FWSFObstacleField25D& ObstacleField,
 		const FWSFMovementBodySpec& GeometryOnlySpec);
-
-	void HeapPushOrDecrease(int32 CellIndex);
-	int32 HeapPopMin();
-	void HeapSiftUp(int32 Slot);
-	void HeapSiftDown(int32 Slot);
-	bool IsNodeLowerPriority(int32 CellA, int32 CellB) const;
 
 	static float EvaluateChordIntegratedCost(
 		const FWSFBattleField25D& Field,

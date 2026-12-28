@@ -223,6 +223,104 @@ bool FWSFViewBackendResetTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewBackendSwitchTest,
+	"WarSim.M2.BattleView.BackendSwitch", WSFBattleViewTests::Flags)
+
+bool FWSFViewBackendSwitchTest::RunTest(const FString&)
+{
+	// 两类宿主都复用默认组件。一类只重置自身，另一类在回调中主动清理实例。
+	struct FBackend final : IWSFSoldierRenderBackend
+	{
+		TWeakObjectPtr<AWSFBattleCrowdRendererActor> Owner;
+		int32 Resets = 0;
+		int32 Initializations = 0;
+		bool bClearInstances = false;
+		bool bStartedEmpty = true;
+
+		virtual void InitializeBackend(AActor* Actor) override
+		{
+			Owner = CastChecked<AWSFBattleCrowdRendererActor>(Actor);
+			++Initializations;
+			bStartedEmpty = bStartedEmpty && Owner->LeftHeroISM->GetInstanceCount() == 0;
+		}
+
+		virtual void SyncBattleFrame(const FWSFBattleSimulation& Sim, float Alpha, float DeltaSeconds) override
+		{
+			Owner->SyncBuiltinISMFrame(Sim, Alpha, DeltaSeconds);
+		}
+
+		virtual void ResetBackend() override
+		{
+			++Resets;
+			if (bClearInstances && Owner.IsValid())
+			{
+				Owner->ClearAllISMs();
+			}
+		}
+	};
+
+	WSFBattleViewTests::FScene Scene;
+	if (!TestTrue(TEXT("后端切换前开局"), Scene.Reset()))
+	{
+		return false;
+	}
+	auto* Crowd = Scene.Spawn<AWSFBattleCrowdRendererActor>();
+	auto* HeroBatch = Crowd->LeftHeroISM.Get();
+	auto Original = Crowd->GetRenderBackend();
+	if (!TestTrue(TEXT("开局获得默认组件和内置后端"), HeroBatch && Original.IsValid()))
+	{
+		return false;
+	}
+	Crowd->Tick(0.01f);
+	TestEqual(TEXT("切换前内置后端已提交实例"), HeroBatch->GetInstanceCount(), 1);
+
+	TSharedPtr<FBackend> External = MakeShared<FBackend>();
+	uint32 Before = Crowd->GetBuiltinClearCount();
+	Crowd->SetRenderBackend(External);
+	TestEqual(TEXT("内置后端退场只清理一次"), Crowd->GetBuiltinClearCount(), Before + 1u);
+	TestTrue(TEXT("外部后端在旧实例清空后初始化"), External->bStartedEmpty && External->Initializations == 1);
+	Crowd->Tick(0.01f);
+	Original->ResetBackend();
+	TestEqual(TEXT("已退场的内置后端不能清除现役实例"), HeroBatch->GetInstanceCount(), 1);
+
+	Before = Crowd->GetBuiltinClearCount();
+	Crowd->SetRenderBackend(External);
+	TestTrue(TEXT("重复安装同一后端仍按先重置再初始化处理"),
+		External->Resets == 1 && External->Initializations == 2 && External->bStartedEmpty);
+	TestEqual(TEXT("宿主未清理时由表现对象补齐一次"), Crowd->GetBuiltinClearCount(), Before + 1u);
+
+	External->bClearInstances = true;
+	Crowd->Tick(0.01f);
+	Before = Crowd->GetBuiltinClearCount();
+	Scene.Sub->EndBattleSession();
+	Crowd->Tick(0.01f);
+	Crowd->Tick(0.01f);
+	TestEqual(TEXT("连续空闲帧只通知宿主一次"), External->Resets, 2);
+	TestEqual(TEXT("宿主已主动清空时不重复清理"), Crowd->GetBuiltinClearCount(), Before + 1u);
+	if (!TestTrue(TEXT("空闲后重新开局"), Scene.Reset()))
+	{
+		return false;
+	}
+	TestEqual(TEXT("新会话仍在首帧前重置后端"), External->Resets, 3);
+	Crowd->Tick(0.01f);
+	Before = Crowd->GetBuiltinClearCount();
+	Crowd->SetRenderBackend(nullptr);
+	auto Restored = Crowd->GetRenderBackend();
+	if (!TestTrue(TEXT("外部退场一次并恢复内置后端"), External->Resets == 4 && Restored.IsValid()
+		&& Restored.Get() != External.Get() && Crowd->GetBuiltinClearCount() == Before + 1u && HeroBatch->GetInstanceCount() == 0))
+	{
+		return false;
+	}
+	Crowd->Tick(0.01f);
+	Restored->ResetBackend();
+	Restored->ResetBackend();
+	TestEqual(TEXT("重复重置后无残留实例"), HeroBatch->GetInstanceCount(), 0);
+	Crowd->Tick(0.01f);
+	TestTrue(TEXT("重复重置不销毁默认组件，下一帧仍可显示"), Crowd->LeftHeroISM.Get() == HeroBatch
+		&& HeroBatch->GetInstanceCount() == 1);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewHeroTorchTest,
 	"WarSim.M2.BattleView.HeroTorch", WSFBattleViewTests::Flags)
 

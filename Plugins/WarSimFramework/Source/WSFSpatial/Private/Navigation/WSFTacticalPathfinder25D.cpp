@@ -3,7 +3,7 @@
 #include "Navigation/WSFTacticalPathfinder25D.h"
 
 #include "Determinism/WSFFloatDeterminism.h"
-#include "HAL/UnrealMemory.h"
+#include "Navigation/WSFIndexedCellHeap.h"
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
@@ -355,14 +355,11 @@ bool FWSFTacticalPathfinder25D::PlanRouteInternal(const FWSFBattleField25D& Fiel
 	FScoreBuffer.SetNumUninitialized(NumCells, EAllowShrinking::No);
 	HScoreBuffer.SetNumUninitialized(NumCells, EAllowShrinking::No);
 	ParentCellBuffer.SetNumUninitialized(NumCells, EAllowShrinking::No);
-	CellHeapPosBuffer.SetNumUninitialized(NumCells, EAllowShrinking::No);
-	OpenHeapCells.Reset();
-	OpenHeapCells.Reserve(NumCells);
 
 	// 堆位置是本次查询有效性的唯一标记。起点和邻居均在首次入堆前写完 G、H、F 和父格，
 	// 未访问格按不可达计分，避免每个成员都清空另外四张全图缓冲。
-	static_assert(HeapPosNotVisited == -1, "Memset 0xFF requires HeapPosNotVisited == -1");
-	FMemory::Memset(CellHeapPosBuffer.GetData(), 0xFF, sizeof(int32) * static_cast<SIZE_T>(NumCells));
+	WSFNavigation::FTacticalCellHeap OpenSet(OpenHeapCells, CellHeapPosBuffer, NumCells,
+		{FScoreBuffer.GetData(), HScoreBuffer.GetData()});
 
 	auto EvalOctileHeuristic = [&](FVector2f Pos) -> float
 	{
@@ -400,7 +397,7 @@ bool FWSFTacticalPathfinder25D::PlanRouteInternal(const FWSFBattleField25D& Fiel
 			HScoreBuffer[Idx] = EvalOctileHeuristic(CellPos);
 			FScoreBuffer[Idx] = AttachCost + HScoreBuffer[Idx];
 			ParentCellBuffer[Idx] = INDEX_NONE;
-			HeapPushOrDecrease(Idx);
+			OpenSet.PushOrDecrease(Idx);
 			++AttachedSeedCount;
 		}
 	}
@@ -436,15 +433,15 @@ bool FWSFTacticalPathfinder25D::PlanRouteInternal(const FWSFBattleField25D& Fiel
 
 	int32 ExpandedCount = 0;
 
-	while (OpenHeapCells.Num() > 0)
+	while (!OpenSet.IsEmpty())
 	{
-		const int32 TopPeek = OpenHeapCells[0];
+		const int32 TopPeek = OpenSet.PeekMin();
 		if (FScoreBuffer[TopPeek] >= BestGoalCost)
 		{
 			break;
 		}
 
-		const int32 CurrIdx = HeapPopMin();
+		const int32 CurrIdx = OpenSet.PopMin();
 		++ExpandedCount;
 
 		const int32 CurrX = CurrIdx % Width;
@@ -481,7 +478,7 @@ bool FWSFTacticalPathfinder25D::PlanRouteInternal(const FWSFBattleField25D& Fiel
 			}
 
 			const int32 NextIdx = NY * Width + NX;
-			if (CellHeapPosBuffer[NextIdx] == HeapPosClosed || !FreeData[NextIdx])
+			if (OpenSet.IsClosed(NextIdx) || !FreeData[NextIdx])
 			{
 				continue;
 			}
@@ -525,7 +522,7 @@ bool FWSFTacticalPathfinder25D::PlanRouteInternal(const FWSFBattleField25D& Fiel
 			const float StepCost = StepWorldDist * (0.5f * (CurrMult + NextMult) + SlopePenalty);
 			const float CandidateG = CurrG + StepCost;
 
-			const float PreviousG = CellHeapPosBuffer[NextIdx] == HeapPosNotVisited
+			const float PreviousG = OpenSet.IsUnvisited(NextIdx)
 				? WSFTacticalPathInternal::UnreachableCost : GScoreBuffer[NextIdx];
 			if (CandidateG < PreviousG)
 			{
@@ -554,7 +551,7 @@ bool FWSFTacticalPathfinder25D::PlanRouteInternal(const FWSFBattleField25D& Fiel
 				HScoreBuffer[NextIdx] = H;
 				FScoreBuffer[NextIdx] = CandidateG + H;
 				ParentCellBuffer[NextIdx] = CurrIdx;
-				HeapPushOrDecrease(NextIdx);
+				OpenSet.PushOrDecrease(NextIdx);
 			}
 		}
 	}
@@ -804,9 +801,6 @@ EWSFEscapeOutcome FWSFTacticalPathfinder25D::PlanEscapeInternal(
 	FScoreBuffer.SetNumUninitialized(NumCells, EAllowShrinking::No);
 	HScoreBuffer.SetNumUninitialized(NumCells, EAllowShrinking::No);
 	ParentCellBuffer.SetNumUninitialized(NumCells, EAllowShrinking::No);
-	CellHeapPosBuffer.SetNumUninitialized(NumCells, EAllowShrinking::No);
-	OpenHeapCells.Reset();
-	OpenHeapCells.Reserve(NumCells);
 
 	for (int32 Idx = 0; Idx < NumCells; ++Idx)
 	{
@@ -815,7 +809,8 @@ EWSFEscapeOutcome FWSFTacticalPathfinder25D::PlanEscapeInternal(
 		HScoreBuffer[Idx] = 0.0f;
 		ParentCellBuffer[Idx] = INDEX_NONE;
 	}
-	FMemory::Memset(CellHeapPosBuffer.GetData(), 0xFF, sizeof(int32) * static_cast<SIZE_T>(NumCells));
+	WSFNavigation::FTacticalCellHeap OpenSet(OpenHeapCells, CellHeapPosBuffer, NumCells,
+		{FScoreBuffer.GetData(), HScoreBuffer.GetData()});
 
 	const int32 StartCellX = FMath::Clamp(FMath::FloorToInt((Start2D.X - Field.Origin2D.X) * InvCell), 0, Width - 1);
 	const int32 StartCellY = FMath::Clamp(FMath::FloorToInt((Start2D.Y - Field.Origin2D.Y) * InvCell), 0, Height - 1);
@@ -832,12 +827,12 @@ EWSFEscapeOutcome FWSFTacticalPathfinder25D::PlanEscapeInternal(
 				const float Dist = FMath::Sqrt((CellPos - Start2D).SizeSquared());
 				GScoreBuffer[Idx] = Dist;
 				FScoreBuffer[Idx] = Dist;
-				HeapPushOrDecrease(Idx);
+				OpenSet.PushOrDecrease(Idx);
 			}
 		}
 	}
 
-	if (OpenHeapCells.IsEmpty())
+	if (OpenSet.IsEmpty())
 	{
 		OutEscapePlan.Outcome = EWSFEscapeOutcome::InvalidStart;
 		return OutEscapePlan.Outcome;
@@ -848,9 +843,9 @@ EWSFEscapeOutcome FWSFTacticalPathfinder25D::PlanEscapeInternal(
 
 	int32 ExpandedCount = 0;
 
-	while (OpenHeapCells.Num() > 0)
+	while (!OpenSet.IsEmpty())
 	{
-		const int32 CurrIdx = HeapPopMin();
+		const int32 CurrIdx = OpenSet.PopMin();
 		++ExpandedCount;
 
 		const int32 CurrX = CurrIdx % Width;
@@ -906,7 +901,7 @@ EWSFEscapeOutcome FWSFTacticalPathfinder25D::PlanEscapeInternal(
 			}
 
 			const int32 NextIdx = NY * Width + NX;
-			if (CellHeapPosBuffer[NextIdx] == HeapPosClosed)
+			if (OpenSet.IsClosed(NextIdx))
 			{
 				continue;
 			}
@@ -920,7 +915,7 @@ EWSFEscapeOutcome FWSFTacticalPathfinder25D::PlanEscapeInternal(
 				GScoreBuffer[NextIdx] = NextDist;
 				FScoreBuffer[NextIdx] = NextDist;
 				ParentCellBuffer[NextIdx] = CurrIdx;
-				HeapPushOrDecrease(NextIdx);
+				OpenSet.PushOrDecrease(NextIdx);
 			}
 		}
 	}
@@ -930,120 +925,6 @@ EWSFEscapeOutcome FWSFTacticalPathfinder25D::PlanEscapeInternal(
 		? EWSFEscapeOutcome::AllExitsOccupied
 		: EWSFEscapeOutcome::TrappedByTerrain;
 	return OutEscapePlan.Outcome;
-}
-
-bool FWSFTacticalPathfinder25D::IsNodeLowerPriority(int32 CellA, int32 CellB) const
-{
-	const float FA = FScoreBuffer[CellA];
-	const float FB = FScoreBuffer[CellB];
-	if (FA != FB)
-	{
-		return FA < FB;
-	}
-	const float HA = HScoreBuffer[CellA];
-	const float HB = HScoreBuffer[CellB];
-	if (HA != HB)
-	{
-		return HA < HB;
-	}
-	return CellA < CellB;
-}
-
-void FWSFTacticalPathfinder25D::HeapPushOrDecrease(int32 CellIndex)
-{
-	const int32 ExistingSlot = CellHeapPosBuffer[CellIndex];
-	if (ExistingSlot >= 0)
-	{
-		HeapSiftUp(ExistingSlot);
-	}
-	else
-	{
-		const int32 NewSlot = OpenHeapCells.Add(CellIndex);
-		CellHeapPosBuffer[CellIndex] = NewSlot;
-		HeapSiftUp(NewSlot);
-	}
-}
-
-int32 FWSFTacticalPathfinder25D::HeapPopMin()
-{
-	checkSlow(OpenHeapCells.Num() > 0);
-	const int32 MinCell = OpenHeapCells[0];
-	const int32 LastSlot = OpenHeapCells.Num() - 1;
-
-	if (LastSlot > 0)
-	{
-		const int32 MovedCell = OpenHeapCells[LastSlot];
-		OpenHeapCells[0] = MovedCell;
-		CellHeapPosBuffer[MovedCell] = 0;
-		OpenHeapCells.Pop(EAllowShrinking::No);
-		HeapSiftDown(0);
-	}
-	else
-	{
-		OpenHeapCells.Pop(EAllowShrinking::No);
-	}
-
-	CellHeapPosBuffer[MinCell] = HeapPosClosed;
-	return MinCell;
-}
-
-void FWSFTacticalPathfinder25D::HeapSiftUp(int32 Slot)
-{
-	int32* RESTRICT HeapData = OpenHeapCells.GetData();
-	int32* RESTRICT PosData = CellHeapPosBuffer.GetData();
-	const int32 MovingCell = HeapData[Slot];
-
-	int32 CurrSlot = Slot;
-	while (CurrSlot > 0)
-	{
-		const int32 ParentSlot = (CurrSlot - 1) >> 1;
-		const int32 ParentCell = HeapData[ParentSlot];
-		if (!IsNodeLowerPriority(MovingCell, ParentCell))
-		{
-			break;
-		}
-		HeapData[CurrSlot] = ParentCell;
-		PosData[ParentCell] = CurrSlot;
-		CurrSlot = ParentSlot;
-	}
-
-	HeapData[CurrSlot] = MovingCell;
-	PosData[MovingCell] = CurrSlot;
-}
-
-void FWSFTacticalPathfinder25D::HeapSiftDown(int32 Slot)
-{
-	const int32 Count = OpenHeapCells.Num();
-	int32* RESTRICT HeapData = OpenHeapCells.GetData();
-	int32* RESTRICT PosData = CellHeapPosBuffer.GetData();
-	const int32 MovingCell = HeapData[Slot];
-
-	int32 CurrSlot = Slot;
-	for (;;)
-	{
-		const int32 Left = (CurrSlot << 1) + 1;
-		if (Left >= Count)
-		{
-			break;
-		}
-		int32 BestChild = Left;
-		const int32 Right = Left + 1;
-		if (Right < Count && IsNodeLowerPriority(HeapData[Right], HeapData[Left]))
-		{
-			BestChild = Right;
-		}
-		const int32 BestChildCell = HeapData[BestChild];
-		if (!IsNodeLowerPriority(BestChildCell, MovingCell))
-		{
-			break;
-		}
-		HeapData[CurrSlot] = BestChildCell;
-		PosData[BestChildCell] = CurrSlot;
-		CurrSlot = BestChild;
-	}
-
-	HeapData[CurrSlot] = MovingCell;
-	PosData[MovingCell] = CurrSlot;
 }
 
 WSF_PRAGMA_END_DETERMINISTIC_FLOAT

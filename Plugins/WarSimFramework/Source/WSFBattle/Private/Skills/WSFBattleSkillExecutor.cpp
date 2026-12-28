@@ -458,7 +458,6 @@ void FWSFBattleSimulation::ExecuteSkillHitboxKey(const FWSFActiveSkillExecution&
 	ScaledDamage = FMath::Max(0.0f, ScaledDamage);
 
 	const uint8 ElementIdx = FWSFElementalSurfaceSolver::ResolveElementTagToIndex(Key.ElementTagToApply);
-	const float HeroFallenShock = ActiveRuleConfig ? ActiveRuleConfig->HeroFallenArmyMoraleShock : 24.0f;
 
 	int32 NumHit = 0;
 	TMap<int32, int32> HitCountBySquad;
@@ -520,31 +519,10 @@ void FWSFBattleSimulation::ExecuteSkillHitboxKey(const FWSFActiveSkillExecution&
 			}
 		}
 
-		if (Units.bAlive[UnitIdx] && Units.Health[UnitIdx] <= 0.0f)
+		// 先兑现命中附带的地表反应，再补交直接伤害造成的阵亡。技能不奖励普攻怒气或军团击杀。
+		if (Units.Health[UnitIdx] <= 0.0f)
 		{
-			Units.Health[UnitIdx] = 0.0f;
-			Units.bAlive[UnitIdx] = 0;
-			Units.Vel2D[UnitIdx] = FVector2f::ZeroVector;
-			Units.AnimState[UnitIdx] = EWSFUnitAnimState::Dead;
-			Units.LastTargetUnitIndex[UnitIdx] = INDEX_NONE;
-
-			if (Squads.IsValidIndex(SqIdx))
-			{
-				const float InvInitialSize = 1.0f / static_cast<float>(FMath::Max(10, Squads[SqIdx].InitialCount));
-				Squads[SqIdx].AliveCount = FMath::Max(0, Squads[SqIdx].AliveCount - 1);
-				Squads[SqIdx].CurrentMorale = FMath::Max(0.0f, Squads[SqIdx].CurrentMorale - 58.0f * InvInitialSize);
-			}
-			else if (Units.bIsHero[UnitIdx] != 0)
-			{
-				const FWSFFactionId FallenFaction = Units.FactionId[UnitIdx];
-				for (FWSFSquadRuntime& AlliedSquad : Squads)
-				{
-					if (AlliedSquad.FactionId == FallenFaction && AlliedSquad.AliveCount > 0)
-					{
-						AlliedSquad.CurrentMorale = FMath::Max(0.0f, AlliedSquad.CurrentMorale - HeroFallenShock);
-					}
-				}
-			}
+			ResolveUnitDeath(UnitIdx, 1.0f);
 		}
 	}
 

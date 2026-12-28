@@ -285,27 +285,10 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		? Environment.WindDirection.GetSafeNormal()
 		: FVector2f::ZeroVector;
 
-	auto GrantCombatRage = [this](FWSFFactionId SideFaction, float RageAmount)
-	{
-		if (RageAmount <= 0.0f)
-		{
-			return;
-		}
-		for (FWSFHeroBattleRuntime& Hero : Heroes)
-		{
-			if (Hero.FactionId == SideFaction
-				&& Units.bAlive.IsValidIndex(Hero.UnitSoAIndex)
-				&& Units.bAlive[Hero.UnitSoAIndex])
-			{
-				Hero.CurrentRage = FMath::Min(Hero.MaxRage, Hero.CurrentRage + RageAmount);
-			}
-		}
-	};
-
 	// 同一射手可同时有多枚在途投射物，只有当前观察序号的结算能写入记录。
 	bool bObservedImpact = false;
 	auto ApplyCombatDamageToUnit =
-		[this, FlankDamage, RearDamage, FlankShock, RearShock, SurroundStaggerMax, &GrantCombatRage, &bObservedImpact](
+		[this, FlankDamage, RearDamage, FlankShock, RearShock, SurroundStaggerMax, &bObservedImpact](
 		int32 AttackerIdx,
 		FWSFFactionId AttackerFaction,
 		FVector2f AttackSourcePos,
@@ -430,15 +413,8 @@ void FWSFBattleSimulation::StepUnitCombatAndProjectiles(float FixedDt)
 		if (Units.Health[TargetIdx] <= 0.0f)
 		{
 			// 防区可以免除额外冲击，阵亡本身仍按至少一倍的基础损失结算。
-			ResolveUnitDeath(TargetIdx, FMath::Max(1.0f, MoraleShockMult));
-			if (bEnemyHit && AttackerIdx != INDEX_NONE)
-			{
-				const int32 AttackerSqIdx = Units.SquadIndex[AttackerIdx];
-				if (Squads.IsValidIndex(AttackerSqIdx))
-				{
-					Squads[AttackerSqIdx].KillCount += 1;
-				}
-			}
+			const int32 CreditedSquad = bEnemyHit && AttackerIdx != INDEX_NONE ? Units.SquadIndex[AttackerIdx] : INDEX_NONE;
+			ResolveUnitDeath(TargetIdx, FMath::Max(1.0f, MoraleShockMult), CreditedSquad);
 		}
 		if (CombatTrace.Source != INDEX_NONE && CombatTrace.Source == AttackerIdx
 			&& (!bIsRangedHit || bObservedImpact) && CombatTrace.Victim == INDEX_NONE)

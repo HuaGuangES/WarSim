@@ -1531,7 +1531,6 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 	SpatialHash.RebuildWithActiveRadii(Units.Pos2D, Units.Radius, Units.bAlive);
 
 	// 4. 逐对处理圆盘推挤，按质量、冲锋动量和架盾状态分配冲量。
-	const float HeroFallenShock = ActiveRuleConfig ? ActiveRuleConfig->HeroFallenArmyMoraleShock : 24.0f;
 	const float GlobalBracingScale = ActiveRuleConfig ? FMath::Max(0.25f, ActiveRuleConfig->GlobalBracingMassScale) : 1.0f;
 
 	auto ComputeUnitEffectiveMass = [this, GlobalBracingScale](
@@ -1585,24 +1584,7 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 		return Units.BaseMass[Idx] * BracingMult * FormationMult;
 	};
 
-	auto GrantRageToSide = [this](FWSFFactionId SideFaction, float RageDelta)
-	{
-		if (RageDelta <= 0.0f)
-		{
-			return;
-		}
-		for (FWSFHeroBattleRuntime& Hero : Heroes)
-		{
-			if (Hero.FactionId == SideFaction
-				&& Units.bAlive.IsValidIndex(Hero.UnitSoAIndex)
-				&& Units.bAlive[Hero.UnitSoAIndex])
-			{
-				Hero.CurrentRage = FMath::Min(Hero.MaxRage, Hero.CurrentRage + RageDelta);
-			}
-		}
-	};
-
-	auto ApplyCollisionImpactDamage = [this, HeroFallenShock, &GrantRageToSide](
+	auto ApplyCollisionImpactDamage = [this](
 		int32 AttackerIdx, int32 VictimIdx, float RawDamage)
 	{
 		if (!Units.bAlive[VictimIdx] || RawDamage <= 0.0f)
@@ -1616,41 +1598,13 @@ void FWSFBattleSimulation::StepUnitMovementAndSC2Collision(float FixedDt, TConst
 		Units.Health[VictimIdx] -= FinalDmg;
 		Units.HitFlashTimer[VictimIdx] = 0.16f;
 
-		GrantRageToSide(Units.FactionId[AttackerIdx], FinalDmg * 0.03f);
-		GrantRageToSide(Units.FactionId[VictimIdx], FinalDmg * 0.035f);
+		// 冲撞仅在敌对单位间结算，沿用独立的攻守怒气系数。阵亡前仍可获得本次受击怒气。
+		GrantCombatRage(Units.FactionId[AttackerIdx], FinalDmg * 0.03f);
+		GrantCombatRage(Units.FactionId[VictimIdx], FinalDmg * 0.035f);
 
 		if (Units.Health[VictimIdx] <= 0.0f)
 		{
-			Units.Health[VictimIdx] = 0.0f;
-			Units.bAlive[VictimIdx] = 0;
-			Units.Vel2D[VictimIdx] = FVector2f::ZeroVector;
-			Units.AnimState[VictimIdx] = EWSFUnitAnimState::Dead;
-			Units.LastTargetUnitIndex[VictimIdx] = INDEX_NONE;
-
-			const int32 AttackerSq = Units.SquadIndex[AttackerIdx];
-			if (Squads.IsValidIndex(AttackerSq))
-			{
-				Squads[AttackerSq].KillCount += 1;
-			}
-
-			const int32 VictimSq = Units.SquadIndex[VictimIdx];
-			if (Squads.IsValidIndex(VictimSq))
-			{
-				const float InvInitialSize = 1.0f / static_cast<float>(FMath::Max(10, Squads[VictimSq].InitialCount));
-				Squads[VictimSq].AliveCount = FMath::Max(0, Squads[VictimSq].AliveCount - 1);
-				Squads[VictimSq].CurrentMorale = FMath::Max(0.0f, Squads[VictimSq].CurrentMorale - 58.0f * InvInitialSize);
-			}
-			else if (Units.bIsHero[VictimIdx] != 0)
-			{
-				const FWSFFactionId FallenFaction = Units.FactionId[VictimIdx];
-				for (FWSFSquadRuntime& AlliedSquad : Squads)
-				{
-					if (AlliedSquad.FactionId == FallenFaction && AlliedSquad.AliveCount > 0)
-					{
-						AlliedSquad.CurrentMorale = FMath::Max(0.0f, AlliedSquad.CurrentMorale - HeroFallenShock);
-					}
-				}
-			}
+			ResolveUnitDeath(VictimIdx, 1.0f, Units.SquadIndex[AttackerIdx]);
 		}
 	};
 

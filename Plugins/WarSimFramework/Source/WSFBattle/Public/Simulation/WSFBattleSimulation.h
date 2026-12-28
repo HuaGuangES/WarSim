@@ -1392,11 +1392,17 @@ private:
 	/** 将环境反应按格关联到受影响的在场单位。 */
 	void ResolveReactionEvents();
 
-	/** 向单位及所在军团结算环境伤害与士气损失。 */
 	/** 初次部署、整队召唤和原队补员共用的入场初始化。槽号只在存活成员之间连续。 */
 	void SpawnSoldier(int32 SquadIndex, int32 Slot, FVector2f Position);
 	bool FindReinforcementPositions(const FWSFSquadRuntime& Squad, int32 Count, TArray<FVector2f>& Positions);
-	void ResolveUnitDeath(int32 UnitIdx, float MoraleShockMult);
+
+	/** 按当前存活名单逐将增加怒气。来源负责按实际扣血量换算，并在提交阵亡前调用。 */
+	void GrantCombatRage(FWSFFactionId Faction, float RageAmount);
+
+	/** 同一单位只提交一次阵亡。来源指定应记击杀的军团下标，默认不记击杀。 */
+	void ResolveUnitDeath(int32 UnitIdx, float MoraleShockMult, int32 CreditedSquadIndex = INDEX_NONE);
+
+	/** 向单位及所在军团结算环境伤害与士气损失。 */
 	void ApplyEnvironmentImpact(int32 UnitIdx, float Damage, float MoraleLoss);
 
 	uint64 VisibilityRevision = 0;

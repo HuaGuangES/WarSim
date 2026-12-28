@@ -86,9 +86,11 @@ namespace
 
 		virtual void ResetBackend() override
 		{
-			if (OwnerCrowdActor.IsValid())
+			// 宿主可能暂存旧后端。换装完成后再次重置旧引用，不得清掉现役后端的新实例。
+			auto* Owner = OwnerCrowdActor.Get();
+			if (Owner && Owner->GetRenderBackend().Get() == this)
 			{
-				OwnerCrowdActor->ClearAllISMs();
+				Owner->ClearAllISMs();
 			}
 		}
 
@@ -179,10 +181,8 @@ void AWSFBattleCrowdRendererActor::BeginPlay()
 			if (Phase == EWSFBattlePhase::PreBattleDeployment)
 			{
 				// 重开不会经过空闲帧。后端必须在新局复用单位编号之前释放旧实例和动作。
-				if (ActiveRenderBackend.IsValid())
-				{
-					ActiveRenderBackend->ResetBackend();
-				}
+				bResetWhileIdle = false;
+				ResetRenderState();
 			}
 		});
 	}
@@ -221,12 +221,7 @@ void AWSFBattleCrowdRendererActor::EndPlay(const EEndPlayReason::Type EndPlayRea
 		Subsystem->GetSimulation().OnSkillAnimation.RemoveAll(this);
 		Subsystem->OnBattlePhaseChanged.RemoveAll(this);
 	}
-	if (ActiveRenderBackend.IsValid())
-	{
-		ActiveRenderBackend->ResetBackend();
-	}
-	// 所属对象销毁期间后端弱引用可能已失效，主动清理独立生成的表现角色。
-	ResetMixedVisuals();
+	ResetRenderState();
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -239,14 +234,25 @@ void AWSFBattleCrowdRendererActor::EnsureDefaultRenderBackend()
 	}
 }
 
-void AWSFBattleCrowdRendererActor::SetRenderBackend(TSharedPtr<IWSFSoldierRenderBackend> NewBackend)
+void AWSFBattleCrowdRendererActor::ResetRenderState()
 {
+	// 内置后端和部分宿主后端会主动清空实例。退场时弱引用可能已经失效，
+	// 也可能只有宿主自己的资源被清理。按本次回调是否真正清理判断，避免依赖后端类型。
+	const uint32 BeforeReset = BuiltinClearCount;
 	if (ActiveRenderBackend.IsValid())
 	{
 		ActiveRenderBackend->ResetBackend();
 	}
-	ClearAllISMs();
+	if (BuiltinClearCount == BeforeReset)
+	{
+		ClearAllISMs();
+	}
+}
 
+void AWSFBattleCrowdRendererActor::SetRenderBackend(TSharedPtr<IWSFSoldierRenderBackend> NewBackend)
+{
+	ResetRenderState();
+	bResetWhileIdle = false;
 	ActiveRenderBackend = MoveTemp(NewBackend);
 	if (ActiveRenderBackend.IsValid())
 	{
@@ -430,6 +436,7 @@ void AWSFBattleCrowdRendererActor::SyncISMTransforms(
 
 void AWSFBattleCrowdRendererActor::ClearAllISMs()
 {
+	++BuiltinClearCount;
 	ResetMixedVisuals();
 	SkillPoses.Reset();
 	SquadStyles.Reset();
@@ -464,13 +471,15 @@ void AWSFBattleCrowdRendererActor::Tick(float DeltaTime)
 	UWSFBattleWorldSubsystem* BattleSubsystem = CurrentWorld ? CurrentWorld->GetSubsystem<UWSFBattleWorldSubsystem>() : nullptr;
 	if (!BattleSubsystem || !BattleSubsystem->IsBattleActive())
 	{
-		if (ActiveRenderBackend.IsValid())
+		if (!bResetWhileIdle)
 		{
-			ActiveRenderBackend->ResetBackend();
+			bResetWhileIdle = true;
+			ResetRenderState();
 		}
 		return;
 	}
 
+	bResetWhileIdle = false;
 	const FWSFBattleSimulation& Sim = BattleSubsystem->GetSimulation();
 	const float InterpAlpha = FMath::Clamp(BattleSubsystem->GetRenderInterpolationAlpha(), 0.0f, 1.0f);
 

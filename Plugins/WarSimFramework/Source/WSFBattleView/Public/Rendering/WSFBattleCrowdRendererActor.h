@@ -37,7 +37,7 @@ public:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaTime) override;
 
-	/** 运行时更换表现后端，传入空指针恢复内置实现。 */
+	/** 先重置旧后端和本局绑定，再初始化传入的后端。重复传入同一后端仍重新初始化，空指针恢复内置实现。 */
 	void SetRenderBackend(TSharedPtr<IWSFSoldierRenderBackend> NewBackend);
 	TSharedPtr<IWSFSoldierRenderBackend> GetRenderBackend() const { return ActiveRenderBackend; }
 
@@ -55,10 +55,12 @@ public:
 	void PlayBuiltinSkillAnimation(const FWSFHeroId& HeroId, float PlayRate);
 	void PlayCharacterSection(FWSFHeroId Id, const FWSFSkillAnimTrackKey& Key);
 	void SyncBuiltinISMFrame(const FWSFBattleSimulation& Simulation, float InterpAlpha, float DeltaSeconds);
+	/** 只释放表现对象持有的本局实例、临时组件和角色，默认子对象仍可复用。不会反向调用后端。 */
 	void ClearAllISMs();
 #if WITH_DEV_AUTOMATION_TESTS
 	double GetLastSyncMs() const { return LastSyncMs; }
 	int32 GetLastVisibilityQueries() const { return LastVisibilityQueries; }
+	uint32 GetBuiltinClearCount() const { return BuiltinClearCount; }
 #endif
 
 public:
@@ -140,6 +142,8 @@ private:
 
 	UInstancedStaticMeshComponent* CreateCrowdISM(const FName& ComponentName, UStaticMesh* MeshAsset, bool bCastDynamicShadow);
 	void EnsureDefaultRenderBackend();
+	/** 后端先释放自己的资源。若其未代为释放表现对象的实例，则由对象自身补齐。 */
+	void ResetRenderState();
 	void InitializeDynamicMaterials();
 	UMaterialInstanceDynamic* ApplyTintedMaterial(UInstancedStaticMeshComponent* TargetISM, const FLinearColor& ColorTint);
 	void SyncISMTransforms(UInstancedStaticMeshComponent* TargetISM, const TArray<FTransform>& DesiredTransforms);
@@ -156,6 +160,10 @@ private:
 	TArray<TObjectPtr<UMaterialInstanceDynamic>> ManagedMIDs;
 
 	TSharedPtr<IWSFSoldierRenderBackend> ActiveRenderBackend;
+	/** 仅比较一次同步回调前后的清理次数，兼容自行调用 ClearAllISMs 的外部后端。 */
+	uint32 BuiltinClearCount = 0;
+	/** 连续空闲帧只通知后端一次。换局、换后端和退场仍是各自独立的生命周期事件。 */
+	bool bResetWhileIdle = false;
 	/** 内置实例网格无骨骼段落，只保留最近一次施放的起点和速率，驱动短促前倾。 */
 	struct FSkillPose
 	{
