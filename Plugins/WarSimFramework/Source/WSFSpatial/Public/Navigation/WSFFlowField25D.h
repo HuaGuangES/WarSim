@@ -136,6 +136,9 @@ public:
 	void AppendChecksum(FWSFChecksum& Checksum) const;
 
 private:
+	/** 单次建场工作区，定义留在私有编译单元，不改变流场对象的持久布局。 */
+	struct FGeneration;
+
 	int32 GridWidth = 0;
 	int32 GridHeight = 0;
 	int32 ActiveClearanceCells = 1;

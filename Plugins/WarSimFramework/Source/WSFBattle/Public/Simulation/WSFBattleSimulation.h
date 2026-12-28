@@ -1297,8 +1297,25 @@ private:
 	bool UpdateMarchPassage(FWSFSquadMarch& March, const FWSFMovementBodySpec& Body);
 	FVector2f FollowWaypoint(int32 Unit, FVector2f Goal, FVector2f Fallback, float Contact = 0.0f);
 	void UpdateTacticalOrders(float FixedDt, bool bCombat, TArrayView<FWSFSquadMarch> Marches = {});
+
+	/** 先冻结编组朝向，再逐军团生成槽位、采样决策并更新执行状态。 */
+	struct FTacticalGroupFrame;
+	struct FTacticalSlotFrame;
+	void UpdateMemberOrders(FTacticalGroup& Group, FTacticalSquad& Member, const FTacticalGroupFrame& Frame,
+		TArrayView<FWSFSquadMarch> Marches, float& Pace);
+	void PublishTacticalSlots(FTacticalGroup& Group, FTacticalSquad& Member, const FTacticalGroupFrame& Frame,
+		FTacticalSlotFrame& Slots, const FWSFMovementBodySpec& Body);
+	void ApplyMemberOrders(FTacticalGroup& Group, FTacticalSquad& Member, const FTacticalGroupFrame& Frame,
+		const FTacticalSlotFrame& Slots, const FWSFMovementBodySpec& Body, float& Pace);
 	/** 槽位更新后、单兵求值前统一采集。只在正式逻辑步推进阶段。 */
 	void UpdateSquadDecision(FTacticalSquad& Member, FTacticalGroup& Group, bool bAdvance, bool bActive);
+
+	/** 接触点只在本轮采样和支援分配间借用，不跨固定步缓存。 */
+	struct FSquadContactSample;
+	void SampleSquadContacts(FTacticalSquad& Member, FTacticalGroup& Group,
+		bool bAdvance, bool bReset, FSquadContactSample& Sample);
+	void AssignSquadSupport(FTacticalSquad& Member, TConstArrayView<int32> Contacts,
+		bool bStationary, bool bResetMemory, bool bKeep);
 	/** 非负值为军团，-1 表示未指定，独立武将的序号从 -2 向下编码，增援不改变已有键。 */
 	int32 TacticalEnemyKey(int32 Target) const
 	{
@@ -1363,6 +1380,17 @@ private:
 	/** 仅在释放或成功替换战局时清空观测。局内切换观察对象时仍须区分尚在飞行的弹丸。 */
 	void ResetSessionObservations();
 
+	/** 预检通过后才允许替换旧局。准备数据只在开局调用栈内有效。 */
+	struct FInitialDeployment;
+	void BeginBattleSession(const FWSFBattleInitContext& InContext, const FWSFBattleField25D& InField,
+		const UWSFElementReactionMatrix* InReactionMatrix, int32 ExpectedTotalUnits);
+	void DeployInitialSquads(const FWSFBattleInitContext& InContext,
+		const TMap<FName, FWSFTroopTableRow>& InTroopTable, FInitialDeployment& Plan);
+	void DeployInitialHeroes(const FWSFBattleInitContext& InContext,
+		const TMap<FName, FWSFHeroTableRow>& InHeroTable, const FInitialDeployment& Plan);
+	FVector2f FindInitialHeroPosition(FWSFHeroBattleRuntime& HeroRuntime, bool bIsLeftHero, int32 OrdinalOnSide, float HeroRadius);
+	void IndexInitialUnits(int32 ExpectedTotalUnits);
+
 	/** 同一兵种使用相同碰撞半径，整队提交前还须检查候选槽位之间的距离。 */
 	static bool HasSlotOverlap(const TArray<FVector2f>& Positions, float Radius);
 
@@ -1426,9 +1454,40 @@ private:
 
 	/** 重算军团重心与士气，再按军令确定目标锚点。 */
 	void StepSquadTacticsAndMorale(float FixedDt);
+	struct FSquadMovementStep;
+	void UpdateSquadAnchor(int32 SquadIdx, const FSquadMovementStep& Step);
+	void ApplySquadManeuver(int32 SquadIdx, const FSquadMovementStep& Step, float FriendlyRetreatX,
+		FVector2f EnemyGoalPos, float BestDistSq, bool bConfirmed, const FTacticalSquad* Commanded);
 
 	/** 先按阵型和地形裁剪主动位移，再处理接触分离与二次裁剪。 */
 	void StepUnitMovementAndSC2Collision(float FixedDt, TConstArrayView<FVector2f> MarchOffsets = {});
+
+	/** 单步准备军团旋转和槽位重心。单兵依次更新运动意图、速度与身体朝向，暂不写入新坐标。 */
+	struct FMovementStep;
+	struct FUnitMotion;
+	void UpdateUnitVelocities(float FixedDt, bool bDeployment, TConstArrayView<FVector2f> MarchOffsets);
+	void PrepareCombatMovement(FMovementStep& Step);
+	bool BeginUnitMovement(int32 UnitIdx, float FixedDt, bool bDeployment);
+	void SelectHeroMovement(int32 UnitIdx, const FMovementStep& Step, FUnitMotion& Motion) const;
+	void SelectSoldierMovement(int32 UnitIdx, const FMovementStep& Step, FUnitMotion& Motion);
+	void ApplyMovementOrders(int32 UnitIdx, FUnitMotion& Motion);
+	void CommitUnitVelocity(int32 UnitIdx, const FMovementStep& Step, FUnitMotion& Motion);
+	void UpdateUnitFacing(int32 UnitIdx, const FMovementStep& Step, FUnitMotion& Motion);
+
+	/** 首次裁剪从上一步末端起算。地表突变时先脱困，推挤结束后只复核额外位移。 */
+	FVector2f ClipDisplacement(int32 Index, FVector2f Start, FVector2f Delta, const FWSFMovementBodySpec& Body);
+	void ClipActiveMovement(float FixedDt, TArray<int32, TInlineAllocator<32>>& Stranded);
+	void EscapeStrandedUnits(float FixedDt, TConstArrayView<int32> Stranded);
+	void ClipPushedMovement();
+
+	/** 按稳定顺序处理每对接触。友军只让行，敌军先分离，首轮再按冲势结算反制或践踏。 */
+	struct FUnitContact;
+	void ResolveUnitContacts(bool bDeployment);
+	float ComputeUnitEffectiveMass(int32 Idx, float GlobalBracingScale, bool& bOutBracing, float& OutEffectiveChargeMult) const;
+	void SeparateFriendlyUnits(int32 UnitI, int32 UnitJ, const FUnitContact& Contact, bool bDeployment);
+	void SeparateEnemyUnits(int32 UnitI, int32 UnitJ, const FUnitContact& Contact, bool bResolveImpact);
+	void ResolveEnemyImpact(int32 UnitI, int32 UnitJ, const FUnitContact& Contact, float EnemyYieldI, float EnemyYieldJ);
+	void ApplyCollisionImpactDamage(int32 AttackerIdx, int32 VictimIdx, float RawDamage);
 
 	/** 依据锚点进场路线求终点朝向，布阵预览和正式军令共用。 */
 	float ResolveMarchHeading(const FWSFSquadRuntime& Squad, FVector2f Goal, FWSFTacticalPathfinder25D& Pathfinder) const;
@@ -1475,6 +1534,24 @@ private:
 
 	/** 使用移动后的空间索引结算普通攻击与在途投射物。 */
 	void StepUnitCombatAndProjectiles(float FixedDt);
+
+	/** 每步只读一次规则和风。每名攻击者按原单位顺序完成索敌、命中或发射。 */
+	struct FCombatStep;
+	struct FAttackSource;
+	void StepUnitAttack(int32 UnitIdx, const FCombatStep& Step);
+	void TryMeleeAttack(const FAttackSource& Source, const FCombatStep& Step);
+	void TryRangedAttack(const FAttackSource& Source, const FCombatStep& Step);
+	void FireAtTarget(const FAttackSource& Source, const FCombatStep& Step, int32 ChosenTarget, float ChosenRange);
+	void ApplyCombatDamageToUnit(const FCombatStep& Step, int32 AttackerIdx, FWSFFactionId AttackerFaction,
+		FVector2f AttackSourcePos, int32 TargetIdx, float RawDamage, bool bIsRangedHit, bool bObservedImpact = false);
+
+	/** 发射结束后再按弹丸数组顺序遍历，包括本步刚发射的弹丸。 */
+	void StepProjectiles(const FCombatStep& Step);
+	void AdvanceProjectile(FWSFProjectileInstance& Proj, const FCombatStep& Step, FVector2f FieldMin, FVector2f FieldMax);
+	int32 SweepProjectileUnits(const FWSFProjectileInstance& Proj, const FWSFSpatialRayHit3D& RayHit, float& FirstFraction);
+	bool IsProjectileMarginBlocked(int32 Unit, const FVector3f& Point) const;
+	void ResolveProjectileHit(const FWSFProjectileInstance& Proj, const FCombatStep& Step,
+		int32 HitEnemyIdx, bool bObservedImpact);
 	bool ResolveIceImpact(FVector2f ImpactXY, float ShatterRadius, TFunctionRef<void(int32, float)> OnFall);
 
 	/** 在本步伤亡落定后判定胜负、追击与超时。 */

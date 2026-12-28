@@ -482,15 +482,33 @@ struct FWSFSandboxTestScene
 			return;
 		}
 		Panel->RefreshDynamicSkillButtonsIfNeeded();
-		Test.TestTrue(TEXT("战前按钮显示初始名称"), FirstSkillLabel(Panel->PreBattleSkillsContainer).Contains(TEXT("初始名称")));
+		// 两区共用按钮构建逻辑。以同一技能核对阶段参数，避免战中按钮误读战前的显示规则。
+		Test.TestTrue(TEXT("战前按钮显示军师技与初始名称"),
+			FirstSkillLabel(Panel->PreBattleSkillsContainer).Contains(TEXT("军师技·初始名称")));
 		Skill->DisplayName = FText::FromString(TEXT("战前新名称"));
 		Panel->RefreshDynamicSkillButtonsIfNeeded();
 		Test.TestTrue(TEXT("原地修改战前技能名称"), FirstSkillLabel(Panel->PreBattleSkillsContainer).Contains(TEXT("战前新名称")));
-		Sub->BeginCombatPhase();
+		if (!Test.TestTrue(TEXT("进入交战阶段"), Sub->BeginCombatPhase()))
+		{
+			return;
+		}
 		Panel->RefreshDynamicSkillButtonsIfNeeded();
 		Skill->DisplayName = FText::FromString(TEXT("战中新名称"));
 		Panel->RefreshDynamicSkillButtonsIfNeeded();
-		Test.TestTrue(TEXT("原地修改战中技能名称"), FirstSkillLabel(Panel->CombatSkillsContainer).Contains(TEXT("战中新名称")));
+		Test.TestTrue(TEXT("原地修改战中技能名称后仍显示就绪样式"),
+			FirstSkillLabel(Panel->CombatSkillsContainer).Contains(TEXT("·【战中新名称】")));
+
+		HeroRows.FindChecked(TEXT("TestHero")).InitialSkills.Reset();
+		if (!Test.TestTrue(TEXT("复用面板重开无技能战局"), Reset()))
+		{
+			return;
+		}
+		Panel->RefreshDynamicSkillButtonsIfNeeded();
+		// 旧委托读不到已移除的技能时也会返回空文本，因此必须核对实际子控件数量。
+		const TSharedPtr<SWidget> PreBattleRow = Panel->PreBattleSkillsContainer;
+		const TSharedPtr<SWidget> CombatRow = Panel->CombatSkillsContainer;
+		Test.TestTrue(TEXT("重开后两个技能区均已清空"),
+			PreBattleRow && CombatRow && PreBattleRow->GetChildren()->Num() == 0 && CombatRow->GetChildren()->Num() == 0);
 	}
 
 	void CheckVisionBanner(FAutomationTestBase& Test)

@@ -22,6 +22,9 @@
  */
 namespace WSFBattleSimInternal
 {
+
+	/** 开局预检与后续增援共用同一行为配置校验。 */
+	bool ValidateTroopBehavior(const FWSFTroopTableRow& Row);
 	/** 缺少通行配置时使用的相邻格最大高差（厘米）。 */
 	inline constexpr float DefaultMaxClimbDelta = 150.0f;
 

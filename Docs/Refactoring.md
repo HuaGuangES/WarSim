@@ -16,6 +16,22 @@
 
 各阶段先检查差异和插件边界，串行编译 WarSimEditor，再以 D3D12 离屏执行 WarSim.M1、WarSim.M2、WarSim.Performance。检查发现数、逐项结果、错误与退出码，记录实际值。上一阶段未通过先修复。涉及公开契约、数据语义和模块边界的改动单列影响与兼容方案。行为保持型重构比对串并行指纹，缺陷修复说明允许变化的范围。阶段记录见[交接看板](Roadmap_Status.md)，本地日志留在忽略目录 Saved 下。
 
+## 维护入口
+
+战斗状态由同一个仿真实例持有。下表按修改需求列出读代码的顺序。各实现仍在原模块内，跨阶段的临时结构不进入存档，也不作为宿主扩展协议。
+
+| 需要修改 | 建议从哪里开始 | 必须保持的顺序 |
+| --- | --- | --- |
+| 切换战局、开局与增援 | [开局预检](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleInitialization.cpp) → [单位编制](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleRoster.cpp) | 先预留输入句柄并校验槽位，成功后才替换旧局。军团先于武将部署 |
+| 固定步与战报 | [调度和 GC](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleSimulation.cpp) → [阶段与结算](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleSettlement.cpp) | 区分在场、撤出和阵亡。判定双方战力后再检查超时 |
+| 视野与环境变化 | [环境桥接](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleEnvironment.cpp) → [阵营视野](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleVisibility.cpp) | 批量刷新可见性后再索敌，单次出手仍检查个人眼线 |
+| 军令与行军 | [请求与预览](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFSquadMarch.cpp) → [路线刷新](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFMarchRoutes.cpp) → [推进和到达](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFMarchProgress.cpp) | 整批校验后提交。并行工作区按军令独占，实际移动按当前障碍裁剪 |
+| 编组战术 | [军团调度](../Plugins/WarSimFramework/Source/WSFBattle/Private/Organization/WSFTacticalOrders.cpp) → [槽位](../Plugins/WarSimFramework/Source/WSFBattle/Private/Organization/WSFTacticalSlots.cpp) → [意图](../Plugins/WarSimFramework/Source/WSFBattle/Private/Organization/WSFTacticalIntent.cpp) → [纪律](../Plugins/WarSimFramework/Source/WSFBattle/Private/Organization/WSFTacticalDiscipline.cpp) | 同一军团先发布槽位，再采集和下达意图。暂停预览不得消耗前进、后撤或路线进度 |
+| 单位运动 | [运动管线](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFBattleKinematicsSystem.cpp) → [速度与转向](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFUnitMovement.cpp) → [接触与冲撞](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFUnitCollision.cpp) | 主动移动和推挤后的障碍裁剪都要保留，推挤按原顺序提交 |
+| 攻击与伤亡 | [近战和伤害](../Plugins/WarSimFramework/Source/WSFBattle/Private/Combat/WSFBattleCombatSystem.cpp) → [远射](../Plugins/WarSimFramework/Source/WSFBattle/Private/Combat/WSFRangedAttack.cpp) → [弹道](../Plugins/WarSimFramework/Source/WSFBattle/Private/Combat/WSFProjectileSimulation.cpp) → [阵亡与怒气](../Plugins/WarSimFramework/Source/WSFBattle/Private/Combat/WSFBattleCasualties.cpp) | 近战与发射按单位交错执行。之后推进在途弹丸，含本步新弹。阵亡最多提交一次，怒气逐次按存活名单计算 |
+| 障碍查询 | [索引](../Plugins/WarSimFramework/Source/WSFSpatial/Private/BattleField/WSFObstacleField25D.cpp)、[净空](../Plugins/WarSimFramework/Source/WSFSpatial/Private/BattleField/WSFObstacleClearance25D.cpp)、[运动裁剪](../Plugins/WarSimFramework/Source/WSFSpatial/Private/BattleField/WSFObstacleMotion25D.cpp)、[射线](../Plugins/WarSimFramework/Source/WSFSpatial/Private/BattleField/WSFObstacleRaycast25D.cpp) | 几何与索引仍属于同一个障碍场。只读查询不得改写共享缓存 |
+| 调试面板 | [控件入口](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/SWSFBattleTacticalOverlay.cpp)、[技能与军令](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/SWSFBattleTacticalDeck.cpp)、[命令提交](../Plugins/WarSimFramework/Source/WSFSandbox/Private/UI/SWSFBattleTacticalCommands.cpp) | 控件统一管理绑定和重开刷新，按钮不缓存上一局的技能槽 |
+
 ## 人工维护规范
 
 1. **从入口能读懂执行顺序。** 一个函数负责一件可描述的事。先写清校验、准备、提交、通知的边界。长于 150 行的函数或超过 800 行的文件优先复核职责，不按行数机械切分。连续算法、测试矩阵和反射声明可保留完整结构。

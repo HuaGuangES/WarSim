@@ -59,11 +59,19 @@ private:
 	TSharedRef<SWidget> BuildSettlementPanel();
 	TSharedRef<SWidget> BuildRightSandboxDrawer();
 
+	/** 各区只构建控件。编组弱绑定当前模式，时辰、天气和规则按值保存操作参数。 */
+	TSharedRef<SWidget> BuildRosterControls();
+	TSharedRef<SWidget> BuildTimeOfDayButtons();
+	TSharedRef<SWidget> BuildWeatherRow(const TCHAR* First, int32 FirstPreset, const TCHAR* Second, int32 SecondPreset);
+	TSharedRef<SWidget> MakeRuleStepper(const TCHAR* Title, const TAttribute<FText>& ValueAttr,
+		FOnClicked MinusAction, FOnClicked PlusAction);
+
 	/** 阶段、技能槽位或类别权限变化时重新生成技能按钮。 */
 	void RefreshDynamicSkillButtonsIfNeeded();
 
 	/** 按句柄和槽位读取最新名称与冷却，热改显示文本不需要重建按钮。 */
 	FText GetSkillLabel(FWSFHeroId HeroId, int32 SlotIndex, bool bPreBattle) const;
+	FSlateColor GetSkillButtonTint(FWSFHeroId HeroId, int32 SlotIndex, bool bPreBattle) const;
 
 	// 通过弱引用定位当前世界与玩家控制器。
 	UWSFBattleWorldSubsystem* GetBattleSubsystem() const;
@@ -109,7 +117,9 @@ private:
 	bool bRecordedRout = false;
 	bool bRecordedPursuit = false;
 	FString Milestones;
-	FText LeftReport, RightReport, EventReport;
+	FText LeftReport;
+	FText RightReport;
+	FText EventReport;
 	TSharedPtr<SScrollBox> ReportScroll;
 
 	// 调节器显示当前战局实例的规则值。

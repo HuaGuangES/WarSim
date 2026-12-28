@@ -202,7 +202,7 @@ flowchart TD
 | [编组与阵型](../Plugins/WarSimFramework/Source/WSFBattle/Public/Organization/WSFGroupDefinition.h) | 保留同兵种军团，外层用编组描述多个军团的相对位置。领袖可选军团内的在场成员或独立武将。领袖角色不新增结算单位。编组配置军团、领袖和阵型。行为从兵种读取，换帅和变阵沿用原模式 |
 | [规则求值](../Plugins/WarSimFramework/Source/WSFBattle/Public/Behavior/WSFBehaviorProfile.h) | 共享资产描述规则，成员各自保存命中规则和起始帧。过滤器、优先级、最短持续帧、打断和能力门禁共同给出移动、朝向、选敌和战斗意图。动态禁用优先于持续时间 |
 | [战术执行](../Plugins/WarSimFramework/Source/WSFBattle/Private/Organization/WSFTacticalOrders.cpp) | 在布阵和交战共用 30 Hz 逻辑步内刷新槽位，通常每三帧按单位下标错开决策。领袖变化、授权变化、失去目标等情况使旧决策失效。直达受阻时优先沿用现有行军路线，必要时共享寻路器并缓存路点。运动学和战斗负责最终裁剪、推挤、射程、视野、弹道与伤害 |
-| [接敌与冲击](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFBattleKinematicsSystem.cpp) | 近战优先保留已接敌者的实际位置，后到者按稳定索引选择可用接触点。领袖转身攻击时保持行军阵型朝向。冲锋须以有效速度主动跑过自身直径，首次接触敌人即消耗冲势。上次接触的敌人阵亡或双方拉开至近战范围以外一个身位后，可以重新助跑。行为规则和实际执行动作分别记录 |
+| [接敌与冲击](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFUnitCollision.cpp) | 近战优先保留已接敌者的实际位置，后到者按稳定索引选择可用接触点。领袖转身攻击时保持行军阵型朝向。冲锋须以有效速度主动跑过自身直径，首次接触敌人即消耗冲势。上次接触的敌人阵亡或双方拉开至近战范围以外一个身位后，可以重新助跑。行为规则和实际执行动作分别记录 |
 | [场景入口](../Plugins/WarSimFramework/Source/WSFScenario/Public/Battle/WSFBattleScenario.h) | 编组在军团、武将、地形和障碍全部就绪后统一校验，随后下达初始行军令。蓝图可变阵、换帅和调整能力，行为模式仅供查询。正式场景、沙盒和自动化共用入口 |
 | [编辑器预览](../Plugins/WarSimFramework/Source/WSFEditor/Private/Scenario/WSFFormationDetails.cpp) | 直接调用运行时阵型生成器，允许旋转预览、模拟减员和编辑自定义槽位。校验器分别检查行为、阵型、编组以及剧本引用 |
 
@@ -219,7 +219,7 @@ flowchart TD
 #### 0.3.0 战斗、可见性与弹道
 
 - **场景配置**　[障碍摆放](../Plugins/WarSimFramework/Source/WSFScenario/Public/Battle/WSFScenarioPlacement.h)按物理通道掩码分别控制移动、弹丸与视线，默认三者全开。只有显式要求贴合高度时才缩放模型。已有障碍可在布阵或交战的逻辑步之间启闭，运动体重叠时拒绝关闭相应通道，技能派发和步内回调期间禁改。处理通过后即刻刷新路线与可见性，已发出的弹丸保留。
-- **视野**　[个人视线](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleSimulation.cpp)在远程索敌、选武器、掩护、冷却续瞄与实际出手时核验。沿用天气、昼夜照明与烟幕判定，再对地面上方 150 厘米的双方眼线查询 Vision 形状。山脊沿用原有可抛射越障规则。运动体直达、近身接触与弹丸命中分别判定。空间桶保存有效通道摘要，烟幕快速排除与逐格验证共用判据，环境变脏时保守检查。
+- **视野**　[个人视线](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleVisibility.cpp)在远程索敌、选武器、掩护、冷却续瞄与实际出手时核验。沿用天气、昼夜照明与烟幕判定，再对地面上方 150 厘米的双方眼线查询 Vision 形状。山脊沿用原有可抛射越障规则。运动体直达、近身接触与弹丸命中分别判定。空间桶保存有效通道摘要，烟幕快速排除与逐格验证共用判据，环境变脏时保守检查。
 - **受压退路**　[小队决策](../Plugins/WarSimFramework/Source/WSFBattle/Private/Organization/WSFSquadDecision.cpp)仅在受困重试、上一轮无方向且本轮常规退路全部被堵时，允许在纪律圈内沿边斜退。起步必须远离最近威胁，预估一个身位后与近敌的最小距离须增加。保持原有决策频率并复用邻域查询。
 - **观察与对照**　[场景选项](../Plugins/WarSimFramework/Source/WSFScenario/Public/Battle/WSFScenarioAssets.h)默认使用原表，不启用诊断。TrajectoryOverride 只覆盖主队兵种表行已有的远程方式，bDisableScatter 只关闭本局普通远射的随机散布。保留已有的调试元数据，正式战斗不依赖沙盒。
 - **诊断成本**　[战局接口](../Plugins/WarSimFramework/Source/WSFBattle/Public/Simulation/WSFBattleSimulation.h)的 ObserveCombat 只选择一个单位，普通攻击结算同时记录出手检查点、轨迹和首个受害者。观察编号只关联该次出手，不参与选敌、随机数或确定性摘要。未开启时不收集路径。换人或下一次出手时替换旧样本。
@@ -231,7 +231,7 @@ flowchart TD
 - **`Kinematics/`** 按移动标签、最大爬坡高差与实际碰撞半径分组复用双向流场。兵种坡角默认值 -1 沿用 150cm 高差，地表抓地力默认 1，非正通行代价禁止进入。推挤按双层空间哈希检索相交圆盘，隔障交互使用 `CanInteractLocally`，常规位移经 `ClipMotion` 裁剪。动态造障按单位顺序预留逃逸出口，任一单位无合法落点时取消本次放置。
   - 地表变化导致当前位置禁行时，使用 `PlanEscapeToTargetField` 搜索合法落点。临时通行范围限于已重叠的禁行地表和不超过当前圆盘覆盖最大水深的液态深水，保留水工设施、几何障碍和坡度限制。每帧按移速向出口移动，无出口时停留。
   - 零半径走廊用 DDA 逐格检查静态与动态禁行，穿过公共顶点时同时检查两侧格子。正半径实体按扫掠胶囊体检查禁行格。
-- **[战斗结算](../Plugins/WarSimFramework/Source/WSFBattle/Private/Combat/WSFBattleCombatSystem.cpp)** 在每个逻辑步比较弹道障碍、地表和敌人躯干的最早接触。地表按格心和格边分段，检查双线性高度与射线之间的最小净空。平射另查阻挡材质，抛射上升段也检查实体，下落段检查单位和水面。普通抛射初速度按固定步重力积分反解。比较受击防区、生命和按初始编制归一化的士气变化。
+- **[战斗结算](../Plugins/WarSimFramework/Source/WSFBattle/Private/Combat/WSFProjectileSimulation.cpp)** 在每个逻辑步比较弹道障碍、地表和敌人躯干的最早接触。地表按格心和格边分段，检查双线性高度与射线之间的最小净空。平射另查阻挡材质，抛射上升段也检查实体，下落段检查单位和水面。普通抛射初速度按固定步重力积分反解。比较受击防区、生命和按初始编制归一化的士气变化。
   - 远程索敌按最大高差加成和顺风加成计算候选范围。精确筛选、冷却期目标保留与只读射程查询共用双方所在格的相对高差，只有抛射计算正向风力投影。整体平移地形高程不会改变射程。
   - 平射、下落接触、落地单体和范围效果统一用 `QueryOverlappingDiscs` 获取候选。查询只提供效果自身包络，空间哈希按目标实际半径扩展，后续几何判定沿用同一接触余量。
 - **`Skills/`**：战前军师技与战中武将技统一多轨时间轴执行器（受击覆盖率封顶士气震慑、环境联动、原机位顿帧压暗）。
@@ -288,7 +288,7 @@ flowchart TD
 #### 会战中的军令、前线与重整（2026-12-24）
 
 - [军令](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleSimulation.cpp)按阵营记录是否成功受理过显式指令。冷却归零不撤销命令，重开清除。初始的默认推进枚举仍允许编组执行原有待命策略。显式推进或猛进时，[战术仲裁](../Plugins/WarSimFramework/Source/WSFBattle/Private/Organization/WSFTacticalOrders.cpp)允许具备移动能力且有移动纪律的队伍在接敌前行进。领队使用阵心到前导点的方向，不把阵心的目标位置当成个人槽位。守点、贴身威胁、回避、强制行军和接战后的重整仍分别裁决。
-- [前线与导航](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFBattleKinematicsSystem.cpp)以可见战团为先。正战有未溃战团可见时，溃军不再吸引全军流场。追击阶段重新纳入溃军。个人近战仍可处理贴身敌人。[默认指挥](../Plugins/WarSimFramework/Source/WSFBattle/Private/AI/WSFBattleAIDirector.cpp)排除已溃双方的兵力，失去迂回条件时改令。未发现有效战线则不据隐藏信息改令。
+- [前线与导航](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFBattleNavigation.cpp)以可见战团为先。正战有未溃战团可见时，溃军不再吸引全军流场。追击阶段重新纳入溃军。个人近战仍可处理贴身敌人。[默认指挥](../Plugins/WarSimFramework/Source/WSFBattle/Private/AI/WSFBattleAIDirector.cpp)排除已溃双方的兵力，失去迂回条件时改令。未发现有效战线则不据隐藏信息改令。
 - 独立军团减员后，阵心与槽位均以幸存者为基准。原槽位减去存活成员的平均槽位，保持相对位置，避免只剩后排时产生反向漂移。仅对减员且未溃的独立军团做线性求和，不新增邻域搜索。编组继续使用自己的领袖、战斗锚点和归槽规则。
 - 溃退军团的自然恢复上限为满士气乘以幸存编制比例。已有士气不因上限下调而扣减，重整仍须达到原有士气与人数门槛。此调整作用于所有战场，未改变原有结算顺序与超时平局规则。旧版军令复演须按当前行为重新核对结果和指纹。
 
@@ -305,16 +305,16 @@ flowchart TD
 #### 动态通行与局部地表操作（2026-12-22，0.3.0 增量评审）
 
 - **归属与兼容性**。形变、破冰和伤亡属于 [WSFBattle](../Plugins/WarSimFramework/Source/WSFBattle/Public/Simulation/WSFBattleSimulation.h)。在 0.2.0 接口上追加两个非反射 C++ 入口。原有单圆形变、战斗弹体、地形配置、剧本字段和存档格式不变。仿真临时对象布局有变化，宿主与插件需一起重编。无新模块依赖。输入、提示、命中后暂停均在 WSFSandbox，正式表现层继续按地形版本同步。
-- **形变提交**。[`DeformTerrainCircles`](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleSimulation.cpp) 接收有序格心或世界坐标、统一半径和高差。先检查有限值，再按输入顺序叠加原笔刷，一次重建坡度屏障并使流场和渲染失效。保持原水深，下一环境步按新水面高程守恒扩散。沙盒直堤沿主轴布点，每格一次，不借用水坝标志。
-- **冰面交互**。[`ShatterIceCircle`](../Plugins/WarSimFramework/Source/WSFBattle/Private/Combat/WSFBattleCombatSystem.cpp) 在交战逻辑步之间受理无攻击者重击。与弹体共用水文求解器、风险格、空间哈希及伤害基数。实体按中心所属格只结算一次。主动重击走环境伤亡，弹丸沿用原攻击归属、怒气和友伤规则。冰面破碎即刷新液态水代价，是否再冻结由后续环境步决定。
-- **批量行军**。[行军系统](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFSquadMarch.cpp)按军令隔离缓冲，朝向串行提交，战中并发重建。仅危险代价变化且编制、几何、调色板不变时，32 人以上军令立即更新集结流场、检查剩余路径并停用被截断的路线。逐人加权寻路按名册分六批，最长再等 5 个逻辑步。新军令、布阵、几何和编制改变仍完整校验。实际移动始终用当前圆盘净空裁剪。[流场](../Plugins/WarSimFramework/Source/WSFSpatial/Private/Navigation/WSFFlowField25D.cpp)保留各格通行检查，同高相邻格省略坡差计算，没有对应障碍通道时省略形状查询。
+- **形变提交**。[`DeformTerrainCircles`](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleEnvironment.cpp) 接收有序格心或世界坐标、统一半径和高差。先检查有限值，再按输入顺序叠加原笔刷，一次重建坡度屏障并使流场和渲染失效。保持原水深，下一环境步按新水面高程守恒扩散。沙盒直堤沿主轴布点，每格一次，不借用水坝标志。
+- **冰面交互**。[`ShatterIceCircle`](../Plugins/WarSimFramework/Source/WSFBattle/Private/Combat/WSFProjectileSimulation.cpp) 在交战逻辑步之间受理无攻击者重击。与弹体共用水文求解器、风险格、空间哈希及伤害基数。实体按中心所属格只结算一次。主动重击走环境伤亡，弹丸沿用原攻击归属、怒气和友伤规则。冰面破碎即刷新液态水代价，是否再冻结由后续环境步决定。
+- **批量行军**。[行军系统](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFMarchRoutes.cpp)按军令隔离缓冲，朝向串行提交，战中并发重建。仅危险代价变化且编制、几何、调色板不变时，32 人以上军令立即更新集结流场、检查剩余路径并停用被截断的路线。逐人加权寻路按名册分六批，最长再等 5 个逻辑步。新军令、布阵、几何和编制改变仍完整校验。实际移动始终用当前圆盘净空裁剪。[流场](../Plugins/WarSimFramework/Source/WSFSpatial/Private/Navigation/WSFFlowFieldBuild.cpp)保留各格通行检查，同高相邻格省略坡差计算，没有对应障碍通道时省略形状查询。
 - **脱困**。[运动学](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFBattleKinematicsSystem.cpp)按单位索引把受困成员分到最多 16 批，批内复用缓冲。读同一帧高程和水深，每人只写自己的步进结果，推挤顺序不变。水文演进开启时，河床不低于浸水足迹最低点的格子允许相对足迹最大水深有小幅波动，上限取半径的 20% 与深水阈值的 10% 中较小值。此容差只在已受困时使用。大圆盘另探测格缝直达和两段转弯，仍受水工设施、坡度、障碍、速度与出口净空约束。完全封死时等待地形恢复，不搬移单位。
 
 #### 兵种、队伍策略与单兵行为（2026-12-20）
 
 - **攻击方式**。[兵种行](../Plugins/WarSimFramework/Source/WSFUnit/Public/Data/WSFTroopTypes.h)默认沿用原字段。启用 `bUseAttackModes` 后，空数组表示没有普通攻击，首项为军团主方式。个人使用[武器选择逻辑](../Plugins/WarSimFramework/Source/WSFBattle/Private/Combat/WSFWeaponSelection.cpp)从上一步的目标和同一份武器状态选择，统一切换。普通攻击冷却跨方式保留。准备要求连续满足条件且目标相同。临时授权、射程下限、受压、驻定与最终出手仍须分别通过检查。
 - **局部协作**。军团在阶段名额内分援至最多四处接触点，编组从上一轮有效威胁中选择最多四个掩护目标。具备副远射方式的军团也收集掩护请求，按个人当前武器和授权分派。预约只影响选敌。位移和攻击仍由各自的执行系统负责。
-- **流场调度**。[仿真运动学](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFBattleKinematicsSystem.cpp)按通行组和方向收集失效项。至少 4096 格且有多项失效时，一次并行派发。各项独占堆、流场与种子，地形和代价只读，单侧求解顺序不变。全部完成后统一发布版本。
+- **流场调度**。[仿真运动学](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFBattleNavigation.cpp)按通行组和方向收集失效项。至少 4096 格且有多项失效时，一次并行派发。各项独占堆、流场与种子，地形和代价只读，单侧求解顺序不变。全部完成后统一发布版本。
 
 - **静态边界**。兵种固定绑定行为模式和初始能力。模式提供可用策略、选择条件和兜底行为。兼容未配置策略的旧模式。策略不能授予额外能力，进入阶段也不能越过战斗层的距离、开角、冷却、硬直和军令约束。
 - **第一层**。同兵种军团是策略决策单元。同一领袖带领多个军团时，各军团保留自己的策略和阶段，编组提供共享威胁。Battle 在单位求值前汇总可见敌情、接触、受威胁方向、就绪和编制等事实，按确定顺序选择一个策略。明确区分目视、近敌、近战接触与冲击。策略状态只属于当前战局的军团实例。
@@ -350,7 +350,7 @@ flowchart TD
 - **演练时限**由场景预设 `bUnlimitedCombat` 带入本局。默认关闭，开启后剩余交战秒数为 -1。全灭、溃败、追击和结算保留原规则。
 - **命令与时钟**由[战局子系统](../Plugins/WarSimFramework/Source/WSFBattle/Private/WSFBattleWorldSubsystem.cpp)统一调度。[军团行军](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFSquadMarch.cpp)在战局内部持有目标、流场、各槽位的 A* 路径和成员快照。布阵与交战中的整队行军共用 30 Hz 逻辑步，暂停和单步显示当前快照，继续后恢复插值。独立仿真可手动步进。世界托管贯穿所有阶段，不论有无行军令都必须通过子系统时钟或 `StepPausedBattle` 推进。开战清理布阵意图，交战阶段仍可由同一入口重新下令。
 - **运动与失效**复用[战斗运动学](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFBattleKinematicsSystem.cpp)的地表、上下坡倍率、速度响应、连续障碍裁剪、空间哈希、双向质量推挤与二次裁剪。未下令的军团也参与碰撞。实际入槽才算到达。无效目标保留旧令，临时无路保留新意图，开门后恢复。占门拒绝关闭。换阵、地表、环境代价及障碍变化会触发重新规划。独立预览和正式下令使用同一套通行数据。只读查询不能重建缓存，发现待刷新数据时拒绝预览并保留原目标。
-- **同局增援与减员**由 [Battle](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleSimulation.cpp) 的 `ChangeSquadStrength` 在两个逻辑步之间处理。[Scenario](../Plugins/WarSimFramework/Source/WSFScenario/Private/Battle/WSFScenarioTactics.cpp) 的 `SetPrimarySquadSize` 按实际在场人数计算差额。增援预检整组目标槽位和本队附近的落点，通过后按原兵种入场并继承全队能力。减员按无攻击者的阵亡结算，跳过原领袖，保留至少一人。成员编号始终追加，槽号按存活者重排。`InitialCount` 统计累计入场人数，`AliveCount` 统计在场人数。军令保持原目标，调整阵型后重算路径。
+- **同局增援与减员**由 [Battle](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleRoster.cpp) 的 `ChangeSquadStrength` 在两个逻辑步之间处理。[Scenario](../Plugins/WarSimFramework/Source/WSFScenario/Private/Battle/WSFScenarioTactics.cpp) 的 `SetPrimarySquadSize` 按实际在场人数计算差额。增援预检整组目标槽位和本队附近的落点，通过后按原兵种入场并继承全队能力。减员按无攻击者的阵亡结算，跳过原领袖，保留至少一人。成员编号始终追加，槽号按存活者重排。`InitialCount` 统计累计入场人数，`AliveCount` 统计在场人数。军令保持原目标，调整阵型后重算路径。
 - **部署与让行**由 Battle 按最终阵型和朝向生成槽位。Scenario 从摆放对象读取人数，`FWSFScenarioOptions.PrimarySquadSize` 可以只覆盖主军团的人数。重开时先用独立仿真核对新编制、领袖与目标，无效时保留原战局。Scenario 启用严格部署，直接检查原始槽位与身体半径，旧宿主保留原边界修正。减员后，按编制顺序重新分配连续槽号。两支友军迎面推挤且连续八个逻辑步几乎未移动时，按军团和槽位编号选择让行方，用原通行规则检查侧向净空。持续三十步无进展会报告受阻，原目标保留。
 - **窄口通行**由 Battle 根据成员路线的转角、圆盘净空和领袖周围的槽位判断。允许压缩的编组在瓶颈处沿独立路线分流，同列后排给前排让行。先行成员在启用等待时兼顾与领袖的距离。离开瓶颈后按实际位置重新匹配常规阵型，自定义槽号不变。反向改令、地形及障碍变化会重新判断通行状态。自主接战或没有独立路线时，保留可用的正式槽位和有效近战站位，受阻成员优先续用附近的临时槽位。补位范围受脱队距离约束，局部净空不足时原地等待。
 - **会话与事件**由[场景入口](../Plugins/WarSimFramework/Source/WSFScenario/Private/Battle/WSFBattleScenario.cpp)持有本局预设快照，军团保留摆放编号并附加会话世代。子系统完成部署才广播首个阶段，技能派发和固定步中的停止请求在安全退出后兑现。宿主结束或接管时解绑旧输入，恢复原地面并移除旧表现。正式控制器通过可解绑委托向场景提交行军，蓝图和沙盒使用同一入口。回调内的行军与门状态变化按提交顺序派发，暂停时也能收到。启用编组并将 `TacticalContactDistance` 设为正数时，场景直接行进，在每个逻辑步后按主军团成员与可见敌人的实际距离和局部通行性判定接敌。单步跨入交战时保持暂停。

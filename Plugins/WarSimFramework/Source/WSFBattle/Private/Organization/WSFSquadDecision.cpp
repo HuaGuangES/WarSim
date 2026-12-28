@@ -240,13 +240,19 @@ void FWSFBattleSimulation::CollectFireRequests(FTacticalGroup& Group)
 	}
 }
 
+/** 同一轮采样只保留前四处不同接触点。候选顺序来自成员名册，供本轮支援分配使用。 */
+struct FWSFBattleSimulation::FSquadContactSample
+{
+	int32 Focus = INDEX_NONE;
+	TArray<int32, TInlineAllocator<4>> Contacts;
+};
+
 void FWSFBattleSimulation::UpdateSquadDecision(FTacticalSquad& Member, FTacticalGroup& Group,
 	bool bAdvance, bool bActive)
 {
 	const auto& Squad = Squads[Member.Index];
 	auto& State = Member.Tactic;
 	const int32 Leader = Units.bAlive.IsValidIndex(Group.Leader) && Units.bAlive[Group.Leader] ? Group.Leader : INDEX_NONE;
-	const auto& Profile = *Squad.BehaviorProfile;
 	const bool bStationary = GetFactionMacroCommand(Squad.FactionId) == EWSFMacroCommandType::HoldAndBrace;
 	const bool bSuspend = !bActive;
 	const bool bReset = Member.LastLeader != Leader || Member.bSuspended != bSuspend;
@@ -275,7 +281,26 @@ void FWSFBattleSimulation::UpdateSquadDecision(FTacticalSquad& Member, FTactical
 	{
 		Member.LastDecisionFrame = TacticalFrame;
 	}
-	auto& Facts = State.Facts;
+
+	// 先采集全队同一时刻的事实，再切换策略并派遣支援，不让新任务倒过来影响本轮观察。
+	FSquadContactSample Sample;
+	SampleSquadContacts(Member, Group, bAdvance, bReset, Sample);
+	const bool bChanged = bActive && State.Update(*Squad.BehaviorProfile, Squad.BaseCapabilities, TacticalFrame, bAdvance);
+	State.SampleFrame = TacticalFrame;
+	const bool bResetMemory = bReset || bChanged;
+	const bool bKeep = !bResetMemory && Member.Focus == Sample.Focus;
+	Member.Focus = Sample.Focus;
+	AssignSquadSupport(Member, Sample.Contacts, bStationary, bResetMemory, bKeep);
+}
+
+void FWSFBattleSimulation::SampleSquadContacts(FTacticalSquad& Member, FTacticalGroup& Group,
+	bool bAdvance, bool bReset, FSquadContactSample& Sample)
+{
+	const auto& Squad = Squads[Member.Index];
+	const auto& Profile = *Squad.BehaviorProfile;
+	const int32 Leader = Member.LastLeader;
+	const bool bActive = !Member.bSuspended;
+	auto& Facts = Member.Tactic.Facts;
 	// 军团观察同一批单位，近战能力由当前武器、换装、授权和溃退状态共同决定。
 	// 这些输入在本轮观察期间不变。按需在第一次采样时生成，跳过采样的帧不扫描全军。
 	if (bActive && DecisionMeleeReach.IsEmpty())
@@ -304,8 +329,8 @@ void FWSFBattleSimulation::UpdateSquadDecision(FTacticalSquad& Member, FTactical
 		return ChargeRuns.IsValidIndex(Index) && ChargeRuns[Index].Phase == FChargeRun::EPhase::Charging;
 	};
 
-	int32 Focus = INDEX_NONE;
-	TArray<int32, TInlineAllocator<4>> Contacts;
+	int32& Focus = Sample.Focus;
+	auto& Contacts = Sample.Contacts;
 	float Best = MAX_flt;
 	FVector2f Pressure = FVector2f::ZeroVector;
 	for (const int32 Unit : Squad.MemberUnitIndices)
@@ -508,12 +533,17 @@ void FWSFBattleSimulation::UpdateSquadDecision(FTacticalSquad& Member, FTactical
 		ResolveSquadSight(Member, FVector2f(Cos, Sin), PreviousSight);
 		ResolveEngagement(Member, PreviousSight);
 	}
-	const bool bChanged = bActive && State.Update(*Squad.BehaviorProfile, Squad.BaseCapabilities, TacticalFrame, bAdvance);
-	State.SampleFrame = TacticalFrame;
-	const bool bKeep = !bReset && !bChanged && Member.Focus == Focus;
-	Member.Focus = Focus;
+}
+
+void FWSFBattleSimulation::AssignSquadSupport(FTacticalSquad& Member, TConstArrayView<int32> Contacts,
+	bool bStationary, bool bResetMemory, bool bKeep)
+{
+	const auto& Squad = Squads[Member.Index];
+	const auto& Profile = *Squad.BehaviorProfile;
+	const int32 Leader = Member.LastLeader;
+	auto& State = Member.Tactic;
 	State.SupportCount = 0;
-	const auto* Stage = !bStationary && Focus != INDEX_NONE && State.StrategyIndex != INDEX_NONE
+	const auto* Stage = !bStationary && Member.Focus != INDEX_NONE && State.StrategyIndex != INDEX_NONE
 		? &Profile.Tactics[State.StrategyIndex]->Stages[State.StageIndex] : nullptr;
 	const int32 Limit = Stage ? Stage->SupportLimit : 0;
 	const float SupportRadius = Stage && Profile.Tactics[State.StrategyIndex]->Discipline.Limit > 0
@@ -583,7 +613,7 @@ void FWSFBattleSimulation::UpdateSquadDecision(FTacticalSquad& Member, FTactical
 		{
 			Agent.bSupporting = false;
 		}
-		if (bReset || bChanged || (bAssigned && !Agent.bSupporting))
+		if (bResetMemory || (bAssigned && !Agent.bSupporting))
 		{
 			Agent.Memory = {};
 		}
