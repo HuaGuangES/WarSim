@@ -24,6 +24,10 @@
 
 ## 2. 11 模块拓扑与依赖关系（`WarSimFramework.uplugin`）
 
+维护轮 R2 清理了范例生成工具留下的编辑器依赖。[插件描述](../Plugins/WarSimFramework/WarSimFramework.uplugin)不再代替宿主启用 EnhancedInput、CommonUI、Niagara 和 GeometryProcessing。需要这些功能的宿主应自行声明插件和模块依赖。引擎或其他插件也可能启用它们。动态网格仍由 GeometryCore 和 GeometryFramework 提供。
+
+开发自动化专用的跳过重整、支援和掩护开关、无消费者的重整与支援累计值及纪律停止探针已移除。它们只存在于 `WITH_DEV_AUTOMATION_TESTS`。原有正式接口与序列化字段保留。
+
 箭头从调用方向依赖模块。图中省略部分对底层模块的重复连线。以各模块的构建声明为准。[WSFScenario 的构建声明](../Plugins/WarSimFramework/Source/WSFScenario/WSFScenario.Build.cs)公开依赖 Core、Spatial、Environment、Unit 和 Battle，私有依赖两个 View、Campaign 和 InputCore。
 
 **战略场景入口**　[可摆放的战略场景](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignScenario.h)直接组合空间节点、道路、开局库存和军团，复用战略 Pawn 的输入与唯一仿真。重开时重新装配并通过正式初始化校验，失败保留原会话。InputCore 私有依赖用于本地输入。

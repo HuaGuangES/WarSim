@@ -470,9 +470,6 @@ void FWSFBattleSimulation::UpdateSquadDecision(FTacticalSquad& Member, FTactical
 		// 选敌不授予移动或射击，具体动作仍由阶段规则裁决。
 		if (!Agent.bAvoiding && !Agent.bContact && !Agent.bIncoming
 			&& UnitTrajectory(Unit) != EWSFProjectileTrajectory::None && !Group.FireRequests.IsEmpty()
-#if WITH_DEV_AUTOMATION_TESTS
-			&& !TestProbe.bSkipCover
-#endif
 			&& Grants.CanUseAll(EWSFCapability::Ranged | EWSFCapability::Turn))
 		{
 			float Priority = 0;
@@ -596,13 +593,6 @@ void FWSFBattleSimulation::UpdateSquadDecision(FTacticalSquad& Member, FTactical
 		return A.Cost == B.Cost ? A.Unit < B.Unit : A.Cost < B.Cost;
 	});
 	State.SupportCount = FMath::Min(Limit, Candidates.Num());
-#if WITH_DEV_AUTOMATION_TESTS
-	if (TestProbe.bSkipSupport)
-	{
-		State.SupportCount = 0;
-	}
-	TestProbe.SupportAssignments += State.SupportCount;
-#endif
 	// 先覆盖不同的可达缺口，再用剩余名额补足最近的接战点。
 	TArray<int32, TInlineAllocator<4>> Covered;
 	for (int32 I = 0; I < State.SupportCount && Covered.Num() < Contacts.Num(); ++I)

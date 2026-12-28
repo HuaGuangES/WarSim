@@ -647,13 +647,10 @@ class WSFBATTLE_API FWSFBattleSimulation : public FGCObject
 {
 public:
 #if WITH_DEV_AUTOMATION_TESTS
-	/** 仅供自动化从相同初态隔离一项机制。每个实例独立，正式构建没有开关、计数或测试分支。 */
+	/** 仅供自动化对照串并行路径和观测工作量。每个实例独立，正式构建没有开关、计数或测试分支。 */
 	struct FTestProbe
 	{
 		bool bForceSerialFlow = false;
-		bool bSkipReform = false;
-		bool bSkipSupport = false;
-		bool bSkipCover = false;
 		int64 NeighborVisits = 0;
 		int64 PathRebuilds = 0;
 		int64 ScratchGrowth = 0;
@@ -662,18 +659,11 @@ public:
 		// 仅测试侧累计游戏线程的墙钟时间，绝不作为仿真输入。
 		double LastWorldStepMs = 0;
 		double FollowSeconds = 0, FlowSeconds = 0, MarchSeconds = 0, EscapeSeconds = 0, PushSeconds = 0, CombatSeconds = 0;
-		int64 ReformSteps = 0;
-		int64 SupportAssignments = 0;
 		int64 CoverAssignments = 0;
 	};
 	mutable FTestProbe TestProbe;
 	/** 供逐步指纹区分初始默认态与显式下达的同名军令。 */
 	uint8 GetIssuedCommandMask() const { return uint8(bLeftCommandIssued) | (uint8(bRightCommandIssued) << 1); }
-	/** 读取纪律裁决时主动速度是否归零。事后推挤产生的位移不能代表个人仍能前进。 */
-	bool WasStoppedByDiscipline(int32 Unit) const
-	{
-		return TacticalUnits.IsValidIndex(Unit) && TacticalUnits[Unit].bStoppedByDiscipline;
-	}
 #endif
 	FWSFBattleSimulation();
 	virtual ~FWSFBattleSimulation() override = default;
@@ -740,7 +730,8 @@ public:
 	/** 仅按指定障碍的物理通道和高度区间检查占用。周围地形或其他障碍不会导致误判。 */
 	bool IsDeploymentObstacleOccupied(FWSFObstacleId ObstacleId) const;
 
-	/** 布阵和交战的逻辑步之间启闭已有障碍。占用时拒绝关闭，成功后即刻刷新路线与视野。 */
+	/** 布阵或交战时在逻辑步之间切换阻挡。bEnabled 为真表示启用阻挡，占用时拒绝启用。
+	 *  重复设置当前值视为成功。实际切换后立即刷新路线与视野，固定步和技能派发期间拒绝请求。 */
 	bool SetDeploymentObstacleEnabled(FWSFObstacleId ObstacleId, bool bEnabled, FString* OutFailReason = nullptr);
 
 	/** 先同步通行数据，再构造独立预览。成功不代表已下令，失败保留原批次。 */
@@ -1187,9 +1178,6 @@ private:
 		/** 本步军团已抵达追击边界，超出个人可达范围的目标只能观察。 */
 		bool bPursuitSpent = false;
 		bool bLimited = false;
-#if WITH_DEV_AUTOMATION_TESTS
-		bool bStoppedByDiscipline = false;
-#endif
 		bool bFallingBack = false;
 		bool bSupporting = false;
 		FTacticalExecution Execution;

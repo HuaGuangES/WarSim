@@ -91,7 +91,9 @@ public:
 	int32 Build(FWSFSettlementId City, const FWSFConstructionSpec& Spec, FIntPoint Anchor, int32 Rotation);
 	bool Demolish(FWSFSettlementId City, int32 BuildingId);
 
-	/** 保留宿主提供的规则、表现无关配置与技能映射，只替换本次参战者和战略时刻。 */
+	/** 以遭遇快照覆盖双方阵营、参战者、战略时刻和随机种子（战略种子异或遭遇序号）。
+	 *  默认部署锚点在世界 X 轴正负 600 厘米处。宿主可在成功返回后调整部署，再交给战斗层。
+	 *  规则、技能映射和除时辰外的环境值保持原状。无遭遇时返回 false，不改写上下文。 */
 	bool PrepareBattle(FWSFBattleInitContext& Context) const;
 
 	/** 校验双方阵营、编制与战报人数守恒。旧序列号、缺项或重复项不改变战略状态。 */

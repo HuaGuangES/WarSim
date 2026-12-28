@@ -10,8 +10,7 @@
 #include "WSFTerrainProfile.generated.h"
 
 /**
- * Data-driven terrain profile describing movement traversal costs, combat modifiers,
- * and elemental flammability on the 2.5D battlefield grid.
+ * 每种地表配置通行代价、交战修正与燃烧条件。战场格子只保存调色板下标。
  */
 UCLASS(BlueprintType)
 class WSFENVIRONMENT_API UWSFTerrainProfile : public UPrimaryDataAsset
@@ -19,17 +18,16 @@ class WSFENVIRONMENT_API UWSFTerrainProfile : public UPrimaryDataAsset
 	GENERATED_BODY()
 
 public:
-	/** Terrain identifier tag (e.g. WSF.Terrain.Plain, WSF.Terrain.Forest, WSF.Terrain.ShallowWater). */
+	/** 地表标识，供反应矩阵按标签层级匹配。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Terrain")
 	FGameplayTag TerrainTag;
 
-	/** Localized terrain display name. */
+	/** 供宿主界面显示的本地化地表名称。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Terrain")
 	FText DisplayName;
 
 	/**
-	 * Traversal cost multiplier keyed by movement type tag (e.g. WSF.MoveType.Infantry, WSF.MoveType.Cavalry).
-	 * <= 0.0f = impassable, 1.0f = normal speed, 2.0f = half speed.
+	 * 以移动类型标签查询通行代价。非正值表示禁行，1 表示标准代价，2 表示双倍代价。
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Terrain")
 	TMap<FGameplayTag, float> TraversalCostByMoveType;
@@ -38,45 +36,44 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Terrain", meta = (ClampMin = "0"))
 	float MaxClimbScale = 1.0f;
 
-	/** Multiplier applied to melee defense while standing on this terrain. */
+	/** 单位站在此地表时的近战防御倍率。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Terrain")
 	float MeleeDefenseMultiplier = 1.0f;
 
-	/** Additive ranged evasion bonus granted by cover on this terrain. */
+	/** 地表掩护提供的远程闪避加值。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Terrain")
 	float RangedEvasionBonus = 0.0f;
 
-	/** Multiplier applied to cavalry charge momentum (e.g. 0.4 in mud or shallow water). */
+	/** 骑乘单位冲锋动量倍率。小于 1 表示地表削弱冲势。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Terrain")
 	float CavalryChargeMomentumMultiplier = 1.0f;
 
-	/** True if terrain features block direct flat-trajectory projectiles. */
+	/** 此地表是否阻挡平射弹道。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Terrain")
 	bool bBlocksDirectProjectiles = false;
 
-	/** True if this terrain can ignite and sustain fire surface reactions. */
+	/** 地表是否可以点燃并维持燃烧。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Terrain")
 	bool bFlammable = false;
 
-	/** Default fuel duration in 5Hz environment ticks before burning out (75 ticks = 15s). */
+	/** 燃料持续时间按 5 Hz 环境刻计，默认 75 刻即 15 秒。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Terrain", meta = (ClampMin = "0"))
 	int32 DefaultFuelTicks = 75;
 
 public:
-	/** Returns traversal cost for the given movement type tag, or DefaultCost if unmapped. */
+	/** 按移动类型标签查询通行代价。未配置对应条目时返回 DefaultCost。 */
 	UFUNCTION(BlueprintPure, Category = "WSF|Terrain")
 	float GetTraversalCostForMoveType(const FGameplayTag& MoveTypeTag, float DefaultCost = 1.0f) const;
 };
 
 /**
- * Stateless terrain geometry & dynamic obstacle mutation sub-solver for the 2.5D battlefield grid.
- * Returns true whenever at least one grid cell's height, cliff tier, or obstacle bitmask changed.
+ * 对连续高度场执行无状态形变。调用方根据返回值决定是否刷新障碍与通行缓存。
  */
 class WSFENVIRONMENT_API FWSFTerrainDeformSolver
 {
 public:
 	/**
-	 * Smoothly deforms continuous BaseHeight within a circular disc, returning true if any cell was modified.
+	 * 以世界厘米指定圆心、半径和高度差。至少一格的基础高度实际变化时返回 true。
 	 */
 	static bool ApplyCraterOrMound(
 		FWSFBattleField25D& Field,

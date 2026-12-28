@@ -74,20 +74,6 @@ namespace WSFBattleSimInternal
 		return WrapAngleRad(CurrentRad + Diff * Step);
 	}
 
-	/** 计算点到有限线段的距离平方，退化线段按起点处理。 */
-	FORCEINLINE float PointToSegmentDistSq2D(FVector2f Point, FVector2f SegA, FVector2f SegB)
-	{
-		const FVector2f AB = SegB - SegA;
-		const float LenSq = AB.SizeSquared();
-		if (LenSq <= KINDA_SMALL_NUMBER)
-		{
-			return FVector2f::DistSquared(Point, SegA);
-		}
-		const float T = FMath::Clamp(FVector2f::DotProduct(Point - SegA, AB) / LenSq, 0.0f, 1.0f);
-		const FVector2f Closest = SegA + AB * T;
-		return FVector2f::DistSquared(Point, Closest);
-	}
-
 	/** 在战场平面内判断目标点是否落入关键帧指定的技能范围。 */
 	inline bool IsPointInSkillShape25D(
 		FVector2f Point,

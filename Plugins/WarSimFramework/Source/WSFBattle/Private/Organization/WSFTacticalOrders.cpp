@@ -1199,9 +1199,6 @@ void FWSFBattleSimulation::UpdateTacticalOrders(float FixedDt, bool bCombat, TAr
 				State.bPursuitSpent = bConstrain && Member.Advanced >= (bConfigured && Profile.PursuitDistance > 0
 				? Profile.PursuitDistance : Limits.Limit);
 				State.bLimited = false;
-#if WITH_DEV_AUTOMATION_TESTS
-				State.bStoppedByDiscipline = false;
-#endif
 				State.bFallingBack = Member.bFallingBack;
 				if (!bConstrain)
 				{
@@ -1355,9 +1352,6 @@ void FWSFBattleSimulation::AdvanceCombatAnchor(FTacticalSquad& Member, const FWS
 	int32 Formed = 0;
 	int32 Eligible = 0;
 	const bool bUnderFire =
-#if WITH_DEV_AUTOMATION_TESTS
-		!TestProbe.bSkipReform &&
-#endif
 		Squad.LastFireFrame >= Member.LastReformFrame && TacticalFrame - Squad.LastFireFrame <= 90
 		&& !bActiveLeader && Squads.IsValidIndex(Squad.TargetEnemySquadIndex)
 		&& Squads[Squad.TargetEnemySquadIndex].AliveCount > 0
@@ -1439,9 +1433,6 @@ void FWSFBattleSimulation::AdvanceCombatAnchor(FTacticalSquad& Member, const FWS
 	const auto Next = Member.CombatAnchor + Heading.GetSafeNormal() * Step;
 	if (ObstacleField.IsCorridorClear(BattleField, Member.CombatAnchor, Next, Body))
 	{
-#if WITH_DEV_AUTOMATION_TESTS
-		TestProbe.ReformSteps += Member.ReformTarget != INDEX_NONE && Step > 0.0f;
-#endif
 		Member.CombatAnchor = Next;
 		Member.Advanced += Step;
 	}
@@ -1507,9 +1498,6 @@ void FWSFBattleSimulation::ConstrainTacticalMovement(int32 Index, FVector2f& Dir
 	if (bBeyond)
 	{
 		Agent.bLimited = true;
-#if WITH_DEV_AUTOMATION_TESTS
-		Agent.bStoppedByDiscipline = true;
-#endif
 		Direction = FVector2f::ZeroVector;
 		Speed = 0.0f;
 		return;
@@ -1526,9 +1514,6 @@ void FWSFBattleSimulation::ConstrainTacticalMovement(int32 Index, FVector2f& Dir
 		const float Fade = FMath::Clamp((Distance - Rules.FreeRadius) / (Rules.Limit - Rules.FreeRadius), 0.0f, 1.0f);
 		Direction -= Normal * (Outward * Fade);
 		Speed *= Direction.Size();
-#if WITH_DEV_AUTOMATION_TESTS
-		Agent.bStoppedByDiscipline = Speed <= UE_SMALL_NUMBER;
-#endif
 		Direction = Direction.GetSafeNormal();
 	}
 }
