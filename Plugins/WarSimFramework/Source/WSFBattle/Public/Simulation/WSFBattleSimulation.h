@@ -1372,6 +1372,9 @@ private:
 	/** 结束会话后主动释放战局对资源和指令的引用，原有表现层监听器可继续等待下一局。 */
 	void ReleaseSession();
 
+	/** 仅在释放或成功替换战局时清空观测。局内切换观察对象时仍须区分尚在飞行的弹丸。 */
+	void ResetSessionObservations();
+
 	/** 同一兵种使用相同碰撞半径，整队提交前还须检查候选槽位之间的距离。 */
 	static bool HasSlotOverlap(const TArray<FVector2f>& Positions, float Radius);
 

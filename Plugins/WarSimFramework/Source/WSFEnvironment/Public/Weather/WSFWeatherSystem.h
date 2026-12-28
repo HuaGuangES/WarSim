@@ -11,68 +11,62 @@
 #include "WSFEnvironmentTypes.h"
 #include "WSFWeatherSystem.generated.h"
 
-/**
- * Data-driven weather profile defining ambient wetness, sub-zero coldness, day/night vision scaling,
- * and baseline wind strength for a battlefield weather state.
- */
+/** 天气预设。湿度、严寒度、昼夜视距和基础风力由资产直接指定。 */
 UCLASS(BlueprintType)
 class WSFENVIRONMENT_API UWSFWeatherProfile : public UPrimaryDataAsset
 {
 	GENERATED_BODY()
 
 public:
-	/** Weather identifier tag (e.g. WSF.Weather.Clear, WSF.Weather.HeavyRain, WSF.Weather.FreezingSnow). */
+	/** 天气标识，例如 WSF.Weather.Clear、WSF.Weather.HeavyRain、WSF.Weather.FreezingSnow。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Weather")
 	FGameplayTag WeatherTag;
 
-	/** Localized weather display name. */
+	/** 供界面显示的本地化名称。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Weather")
 	FText DisplayName;
 
-	/** Target ambient wetness [0..1] suppressing fire ignition and softening low-ground mud. */
+	/** 环境湿度 [0, 1]，影响点火和低地泥泞。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Weather", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float TargetWetness = 0.0f;
 
-	/** Target ambient sub-zero coldness [0..1] enabling shallow water freezing. */
+	/** 环境严寒度 [0, 1]，影响浅水结冰。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Weather", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float TargetColdness = 0.0f;
 
-	/** Global vision multiplier applied during daytime battles. */
+	/** 日战全局视距倍率。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Weather", meta = (ClampMin = "0.05", ClampMax = "2.0"))
 	float DayVisionMultiplier = 1.0f;
 
-	/** Global vision multiplier applied during Midnight night-raid battles. */
+	/** 夜战全局视距倍率。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Weather", meta = (ClampMin = "0.05", ClampMax = "2.0"))
 	float NightVisionMultiplier = 0.45f;
 
-	/** Default baseline wind strength [0..1] associated with this weather state. */
+	/** 应用预设时的风力 [0, 1]。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Weather", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float DefaultWindStrength = 0.2f;
 };
 
-/**
- * Decoupled weather transition & night-battle 2D illumination sub-solver.
- */
+/** 天气切换、夜战照明与烟幕遮挡。状态由调用方持有。 */
 class WSFENVIRONMENT_API FWSFWeatherSystem
 {
 public:
-	/** Applies an explicit UWSFWeatherProfile DataAsset onto EnvState while respecting FixedTimeOfDay. */
+	/** 按锁定时刻选择昼夜视距，应用预设数值。预设未填标签时保留原标签。 */
 	static void ApplyWeatherProfile(
 		FWSFBattleEnvironmentState& EnvState,
 		const UWSFWeatherProfile& Profile);
 
 	/**
-	 * Applies a weather GameplayTag transition onto EnvState.
-	 * Maps canonical WSFTags::Weather::* tags first, with clean hierarchical/keyword fallbacks
-	 * for custom downstream weather tags.
+	 * 始终写入调用方传入的天气标签。计算效果时优先匹配原生天气层级，再按完整叶名兼容旧别名。
+	 * 空标签或未知标签保留当前温湿度、风场和视距。需要自定义数值时可使用 ApplyWeatherProfile。
 	 */
 	static void ApplyWeatherTagTransition(
 		FWSFBattleEnvironmentState& EnvState,
 		const FGameplayTag& NewWeatherTag);
 
 	/**
-	 * Builds a normalized [0..1] per-cell light-intensity grid in O(Cells + Torches) time.
-	 * Reusable by both Midnight gameplay targeting ("light = vision") and WSFBattleView / WSFSandbox F5 night visualization.
+	 * 生成每格 [0, 1] 的光照强度，供索敌与可视化共用。日战全亮，夜战取覆盖该格的最强光源。
+	 * 静态光源半径以格为单位，移动火把半径以厘米为单位。
 	 */
 	static void BuildIlluminationGrid(
 		const FWSFBattleField25D& Field,
@@ -84,8 +78,8 @@ public:
 		TArray<float>& OutCellLightValues);
 
 	/**
-	 * Point query checking whether WorldPos2D is illuminated (returns true immediately in non-night battles;
-	 * in night battles scans cells within LightSourceRadiusCells for static LightSource or luminous active ElementCells).
+	 * 日战直接返回可见。夜战检查指定格数半径内的固定光源与发光地表。
+	 * 移动火把只参与 BuildIlluminationGrid，不在此处单独查询。
 	 */
 	static bool IsWorldPosIlluminated(
 		const FWSFBattleField25D& Field,

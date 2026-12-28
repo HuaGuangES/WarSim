@@ -186,14 +186,15 @@ public:
 private:
 	friend class AWSFBattleScenario;
 	friend struct FWSFScenarioPlan;
-	friend class AWSFCampaignScenario;
 
 	/** 运行时只解析本局实际部署的表现，编辑器预检再检查候选列表，避免每次重开加载整表。 */
 	TArray<FName> CollectTroopNames() const;
 	bool ValidateReferences(FString& OutError) const;
 	bool ValidateTactics(TSet<int32>& GroupedSquads, FString& OutError) const;
 	bool ValidateCandidates(const FWSFScenarioOptions& Settings, bool bPrimaryGrouped, FString& OutError) const;
-	bool ValidateTroop(FName Name, const FWSFTroopTableRow& Row, bool bOverrideCost, bool bGrouped, FString& OutError) const;
+	/** 战略遭遇可以单独提供兵种表。错误路径始终指向实际读取的表，不要求预设也配置相同的名单。 */
+	bool ValidateTroop(const UDataTable& SourceTable, FName Name, const FWSFTroopTableRow& Row,
+		bool bOverrideCost, bool bGrouped, FString& OutError) const;
 	bool ValidateHero(FName Name, const FWSFHeroTableRow& Row, FString& OutError) const;
 };
 

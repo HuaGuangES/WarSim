@@ -251,19 +251,19 @@ TArray<FName> UWSFBattleScenarioAsset::CollectTroopNames() const
 	return Names;
 }
 
-bool UWSFBattleScenarioAsset::ValidateTroop(FName Name, const FWSFTroopTableRow& Row, bool bOverrideCost, bool bGrouped,
-	FString& OutError) const
+bool UWSFBattleScenarioAsset::ValidateTroop(const UDataTable& SourceTable, FName Name, const FWSFTroopTableRow& Row,
+	bool bOverrideCost, bool bGrouped, FString& OutError) const
 {
 	if (!WSFScenarioValidation::CheckBehavior(Row, bGrouped, OutError))
 	{
-		OutError = FString::Printf(TEXT("%s 行 %s.BehaviorProfile，%s"), *TroopTable->GetPathName(), *Name.ToString(), *OutError);
+		OutError = FString::Printf(TEXT("%s 行 %s.BehaviorProfile，%s"), *SourceTable.GetPathName(), *Name.ToString(), *OutError);
 		return false;
 	}
 	// 地表以有效移动标签为键。普通剧本可沿用默认代价，请求覆盖时须有实际可命中的键。
 	if (bOverrideCost && !Row.MovementTypeTag.IsValid())
 	{
 		OutError = FString::Printf(TEXT("%s 行 %s.MovementTypeTag 为空，无法覆盖地表代价"),
-			*TroopTable->GetPathName(), *Name.ToString());
+			*SourceTable.GetPathName(), *Name.ToString());
 		return false;
 	}
 	if (bAllowMarch)
@@ -272,11 +272,11 @@ bool UWSFBattleScenarioAsset::ValidateTroop(FName Name, const FWSFTroopTableRow&
 		if (!FMath::IsFinite(Row.CollisionRadius) || Row.CollisionRadius < 1.0f || Row.CollisionRadius > Limit)
 		{
 			OutError = FString::Printf(TEXT("%s 行 %s.CollisionRadius 为 %g cm，当前格长允许的行军半径为 1 至 %g cm"),
-				*TroopTable->GetPathName(), *Name.ToString(), Row.CollisionRadius, Limit);
+				*SourceTable.GetPathName(), *Name.ToString(), Row.CollisionRadius, Limit);
 			return false;
 		}
 	}
-	return WSFScenarioValidation::CheckRowVisual(*TroopTable, Name, Row.VisualAsset, bAllowFallbackVisuals, OutError);
+	return WSFScenarioValidation::CheckRowVisual(SourceTable, Name, Row.VisualAsset, bAllowFallbackVisuals, OutError);
 }
 
 bool UWSFBattleScenarioAsset::ValidateHero(FName Name, const FWSFHeroTableRow& Row, FString& OutError) const
@@ -300,7 +300,7 @@ bool UWSFBattleScenarioAsset::ValidateCandidates(const FWSFScenarioOptions& Sett
 		{
 			Row.CollisionRadius = Settings.CollisionRadius;
 		}
-		if (!ValidateTroop(Name, Row, Settings.TerrainCost > 0, bPrimaryGrouped, OutError))
+		if (!ValidateTroop(*TroopTable, Name, Row, Settings.TerrainCost > 0, bPrimaryGrouped, OutError))
 		{
 			return false;
 		}

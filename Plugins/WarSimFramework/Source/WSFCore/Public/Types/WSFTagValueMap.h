@@ -110,7 +110,7 @@ struct WSFCORE_API FWSFResourceLedger
 	GENERATED_BODY()
 
 public:
-	/** 按 ResourceTag 字典序严格升序维护的资源余额条目。 */
+	/** 手工填表时须使用有效标签，按 ResourceTag 全名字典序严格升序排列。优先用 SetBalance 维护顺序。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Resources")
 	TArray<FWSFResourceEntry> Entries;
 
@@ -133,16 +133,16 @@ public:
 	/** 检查单一资源是否足以支付指定开销（Cost <= 0 恒视为可负担）。 */
 	bool CanAfford(const FGameplayTag& ResourceTag, int64 Cost) const;
 
-	/** 检查当前账本是否足以同时负担整包资源消耗清单（CostBundle 中每项正数开销均须满足）。 */
+	/** 先检查双方条目。标签无效、重复或乱序时拒绝整包。合法清单只检查正数开销，空包可支付。 */
 	bool CanAffordAll(const FWSFResourceLedger& CostBundle) const;
 
 	/** 尝试原子扣除单一资源；余额不足时返回 false 且分毫不扣。 */
 	bool TrySpend(const FGameplayTag& ResourceTag, int64 Cost);
 
-	/** 尝试原子扣除整包资源消耗清单；任意一项余额不足时返回 false 且保证原账本不产生任何部分扣减。 */
+	/** 用 CanAffordAll 预检后一次提交。条目非法或余额不足时返回 false，不写入任何条目。 */
 	bool TrySpendAll(const FWSFResourceLedger& CostBundle);
 
-	/** 将全部资源余额按确定性字典序写入状态指纹。 */
+	/** 按条目原顺序写入状态指纹，不修正手工输入。 */
 	void AppendChecksum(FWSFChecksum& Checksum) const;
 };
 

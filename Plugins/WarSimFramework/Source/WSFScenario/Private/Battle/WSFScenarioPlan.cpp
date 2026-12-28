@@ -352,7 +352,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		// 同一行可供不同军团共用。若先部署了非编组军团，后续入组时仍须检查该行是否具备行为。
 		const bool bGrouped = GroupedSquads.Contains(Spawn->SquadNumber);
 		if ((!Existing || (bGrouped && !Row.BehaviorProfile))
-			&& !Preset->ValidateTroop(Name, Row, Name == Primary && Settings.TerrainCost > 0, bGrouped, Error))
+			&& !Preset->ValidateTroop(*Preset->TroopTable, Name, Row, Name == Primary && Settings.TerrainCost > 0, bGrouped, Error))
 		{
 			return false;
 		}

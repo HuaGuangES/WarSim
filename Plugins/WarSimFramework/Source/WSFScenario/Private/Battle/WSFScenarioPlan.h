@@ -54,6 +54,8 @@ struct FWSFScenarioPlan
 
 	/** 地图预设与战略交接共用装备技能校验和软引用保活。 */
 	bool ResolveHeroes(const UWSFBattleScenarioAsset* Preset, FString& Error);
+	/** 按已展开的战略编制解析独立兵种表。预设只提供场地约束和表现策略，失败时不发布部分兵种。 */
+	bool ResolveEncounterTroops(UDataTable* SourceTable, const UWSFBattleScenarioAsset* Preset, FString& Error);
 	bool AddBarrier(AWSFScenarioBarrier& Actor, const FWSFBattleField25D& Field, float FirstWidth, FString& Error);
 	bool Deploy(FWSFBattleSimulation& Sim, FString& Error, int32* BlockedUnit = nullptr);
 	bool Preview(const UWSFBattleScenarioAsset& Preset, FString& Error, bool bFitRoster = false);

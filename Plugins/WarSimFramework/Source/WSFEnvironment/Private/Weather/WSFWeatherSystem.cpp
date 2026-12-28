@@ -12,9 +12,43 @@
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
-
 namespace WSFWeatherInternal
 {
+	/** 原生后代继承所属天气。宿主自定义标签只识别完整旧别名，例如 Sandstorm 不能因为含 Storm 而触发降雨。 */
+	static FGameplayTag ResolveWeatherSemantic(const FGameplayTag& Tag)
+	{
+		using namespace WSFTags::Weather;
+		if (Tag.MatchesTag(Clear))        { return Clear; }
+		if (Tag.MatchesTag(EastGale))     { return EastGale; }
+		if (Tag.MatchesTag(HeavyRain))    { return HeavyRain; }
+		if (Tag.MatchesTag(FreezingSnow)) { return FreezingSnow; }
+		if (Tag.MatchesTag(DenseFog))     { return DenseFog; }
+
+		const FName Leaf = Tag.GetTagLeafName();
+		if (Leaf == TEXT("FreezingSnow") || Leaf == TEXT("Snow") || Leaf == TEXT("Cold")
+			|| Leaf == TEXT("Freeze") || Leaf == TEXT("Freezing") || Leaf == TEXT("Freez"))
+		{
+			return FreezingSnow;
+		}
+		if (Leaf == TEXT("HeavyRain") || Leaf == TEXT("Rain") || Leaf == TEXT("Storm"))
+		{
+			return HeavyRain;
+		}
+		if (Leaf == TEXT("DenseFog") || Leaf == TEXT("Fog") || Leaf == TEXT("Mist"))
+		{
+			return DenseFog;
+		}
+		if (Leaf == TEXT("EastGale") || Leaf == TEXT("Gale") || Leaf == TEXT("Wind"))
+		{
+			return EastGale;
+		}
+		if (Leaf == TEXT("Clear"))
+		{
+			return Clear;
+		}
+		return FGameplayTag();
+	}
+
 	FORCEINLINE float GetStaticCellEmitterPeak(
 		int32 CellIdx,
 		TConstArrayView<FWSFCellElementState> ElementCells)
@@ -136,37 +170,9 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	// 原生标签优先。宿主别名只在此处归类，后续温湿度、风力和视距复用相同规则。
-	// EnvState 保留调用方的标签，便于宿主读取自己的资源和表现配置。
-	FGameplayTag Semantic = NewWeatherTag;
-	if (!Semantic.MatchesTag(WSFTags::Weather::Clear) && !Semantic.MatchesTag(WSFTags::Weather::EastGale)
-		&& !Semantic.MatchesTag(WSFTags::Weather::HeavyRain) && !Semantic.MatchesTag(WSFTags::Weather::FreezingSnow)
-		&& !Semantic.MatchesTag(WSFTags::Weather::DenseFog))
-	{
-		const FString Name = NewWeatherTag.GetTagName().ToString();
-		if (Name.Contains(TEXT("Snow")) || Name.Contains(TEXT("Freez")) || Name.Contains(TEXT("Cold")))
-		{
-			Semantic = WSFTags::Weather::FreezingSnow;
-		}
-		else if (Name.Contains(TEXT("Rain")) || Name.Contains(TEXT("Storm")))
-		{
-			Semantic = WSFTags::Weather::HeavyRain;
-		}
-		else if (Name.Contains(TEXT("Fog")) || Name.Contains(TEXT("Mist")))
-		{
-			Semantic = WSFTags::Weather::DenseFog;
-		}
-		else if (Name.Contains(TEXT("Gale")) || Name.Contains(TEXT("Wind")))
-		{
-			Semantic = WSFTags::Weather::EastGale;
-		}
-		else if (Name.Contains(TEXT("Clear")))
-		{
-			Semantic = WSFTags::Weather::Clear;
-		}
-	}
-
-	if (Semantic.MatchesTag(WSFTags::Weather::Clear))
+	// 只在计算天气效果时归类，宿主仍可通过原标签读取自定义表现。
+	const FGameplayTag Semantic = WSFWeatherInternal::ResolveWeatherSemantic(NewWeatherTag);
+	if (Semantic == WSFTags::Weather::Clear)
 	{
 		EnvState.AmbientWetness = 0.0f;
 		EnvState.AmbientColdness = 0.0f;
@@ -174,7 +180,7 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	if (Semantic.MatchesTag(WSFTags::Weather::EastGale))
+	if (Semantic == WSFTags::Weather::EastGale)
 	{
 		EnvState.AmbientWetness = FMath::Min(EnvState.AmbientWetness, 0.15f);
 		EnvState.AmbientColdness = 0.0f;
@@ -187,7 +193,7 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	if (Semantic.MatchesTag(WSFTags::Weather::HeavyRain))
+	if (Semantic == WSFTags::Weather::HeavyRain)
 	{
 		EnvState.AmbientWetness = FMath::Max(EnvState.AmbientWetness, 0.85f);
 		EnvState.AmbientColdness = FMath::Min(EnvState.AmbientColdness, 0.25f);
@@ -197,7 +203,7 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	if (Semantic.MatchesTag(WSFTags::Weather::FreezingSnow))
+	if (Semantic == WSFTags::Weather::FreezingSnow)
 	{
 		EnvState.AmbientColdness = FMath::Max(EnvState.AmbientColdness, 0.85f);
 		EnvState.AmbientWetness = FMath::Min(EnvState.AmbientWetness, 0.25f);
@@ -207,7 +213,7 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 		return;
 	}
 
-	if (Semantic.MatchesTag(WSFTags::Weather::DenseFog))
+	if (Semantic == WSFTags::Weather::DenseFog)
 	{
 		EnvState.GlobalVisionMultiplier = FMath::Min(
 			EnvState.GlobalVisionMultiplier,

@@ -138,6 +138,14 @@ void FWSFBattleSimulation::AddReferencedObjects(FReferenceCollector& Collector)
 	}
 }
 
+void FWSFBattleSimulation::ResetSessionObservations()
+{
+	// 单位下标会在新局复用。观察对象、弹道样本序号与技能观测帧必须一起失效，保留宿主监听器。
+	CombatTrace = {};
+	ObservationSerial = 0;
+	ObservationFrame = 0;
+}
+
 void FWSFBattleSimulation::ReleaseSession()
 {
 	CurrentPhase = EWSFBattlePhase::None;
@@ -154,9 +162,7 @@ void FWSFBattleSimulation::ReleaseSession()
 	Squads.Reset();
 	ActiveSkills.Reset();
 	Projectiles.Reset();
-	CombatTrace = {};
-	ObservationSerial = 0;
-	ObservationFrame = 0;
+	ResetSessionObservations();
 	bDisableScatter = false;
 	Units.Reset(0);
 	UnitCountdowns.Reset();
@@ -339,7 +345,7 @@ bool FWSFBattleSimulation::InitializeBattle(
 	Heroes.Reset(InContext.ParticipatingHeroes.Num() + 4);
 	Projectiles.Reset(512);
 	ActiveSkills.Reset(16);
-	ObservationFrame = 0;
+	ResetSessionObservations();
 
 	LeftMacroCommand = EWSFMacroCommandType::AdvanceAndEngage;
 	RightMacroCommand = EWSFMacroCommandType::AdvanceAndEngage;

@@ -140,7 +140,7 @@ public:
 	/** 预分配每格一个字节的点火缓冲，供后续环境步复用。 */
 	void ReserveBuffers(int32 NumCells);
 
-	/** 优先匹配原生标签，再兼容自定义子标签。 */
+	/** 原生标签及其后代优先，其余标签只按完整叶名匹配旧别名。未识别时返回 None，不影响宿主按原标签匹配矩阵。 */
 	static uint8 ResolveElementTagToIndex(const FGameplayTag& ElementTag);
 
 	/** 将内置元素还原为反应矩阵使用的原生标签。 */

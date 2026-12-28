@@ -27,7 +27,7 @@ bool FWSFEncounterRosterTest::RunTest(const FString&)
 			Part.Weight = Weight;
 		}
 		FWSFEncounterRoster Roster;
-		if (!TestTrue(TEXT("展开任意规模"), Roster.Expand(Context, Layout))) { return false; }
+		if (!TestTrue(TEXT("展开任意规模"), Roster.Expand(Context, Layout, Context.LeftSideFactionId))) { return false; }
 		TestEqual(TEXT("低兵力不产生空军团"), Context.ParticipatingSquads.Num(), FMath::Min(Count, 3) + 1);
 		FWSFBattleResult Report, Merged;
 		for (const auto& Squad : Context.ParticipatingSquads)

@@ -2,12 +2,40 @@
 
 #include "Campaign/WSFEncounterRoster.h"
 
-bool FWSFEncounterRoster::Expand(FWSFBattleInitContext& Context, const TArray<FWSFEncounterDetachment>& Layout)
+namespace WSFEncounterRoster
+{
+	/** 战略相遇顺序只用于稳定结算。默认战术视野观察左方，自动指挥接管右方，
+	 *  因此仅在玩家确实属于右方时对调入场位。旁观遭遇和原本在左的玩家保持原序。 */
+	static void AlignPlayerSide(FWSFBattleInitContext& Context, FWSFFactionId Player)
+	{
+		if (!Player.IsValid() || Player != Context.RightSideFactionId)
+		{
+			return;
+		}
+
+		Swap(Context.LeftSideFactionId, Context.RightSideFactionId);
+		auto& Squads = Context.ParticipatingSquads;
+		Squads.Swap(0, 1);
+		// 锚点和朝向属于战场位置，军团句柄、兵种、人数和阵型随军。之后的分队偏移按新侧计算。
+		Swap(Squads[0].DeployOffset2D, Squads[1].DeployOffset2D);
+		Swap(Squads[0].InitialFacingYaw, Squads[1].InitialFacingYaw);
+
+		// 武将出生点由同阵营军团计算。恢复左军在前的顺序，保留各军内部的武将出场顺序及句柄。
+		Context.ParticipatingHeroes.StableSort([Player](const FWSFHeroInstance& A, const FWSFHeroInstance& B)
+		{
+			return A.FactionId == Player && B.FactionId != Player;
+		});
+	}
+}
+
+bool FWSFEncounterRoster::Expand(FWSFBattleInitContext& Context, const TArray<FWSFEncounterDetachment>& Layout,
+	FWSFFactionId Player)
 {
 	Parts.Reset();
 	Owners.Reset();
 	TArray<FWSFSquadSpawnSnapshot> Squads;
 	if (Context.ParticipatingSquads.Num() != 2) { return false; }
+	WSFEncounterRoster::AlignPlayerSide(Context, Player);
 	for (const auto& Army : Context.ParticipatingSquads)
 	{
 		if (Army.InitialSoldierCount <= 0 || Owners.Contains(Army.SquadId)) { return false; }

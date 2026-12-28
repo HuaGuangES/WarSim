@@ -35,6 +35,8 @@ struct FWSFEncounterRoster
 	};
 	TMap<FWSFSquadId, FPart> Parts;
 	TArray<FWSFSquadId> Owners;
-	bool Expand(FWSFBattleInitContext& Context, const TArray<FWSFEncounterDetachment>& Layout);
+	/** 接收战略层按左右顺序生成的两军临时快照。玩家参战时先按其视角排阵，再展开分队。
+	 *  不改战略会话，失败时调用方丢弃本次计划。 */
+	bool Expand(FWSFBattleInitContext& Context, const TArray<FWSFEncounterDetachment>& Layout, FWSFFactionId Player);
 	bool Merge(const FWSFBattleResult& Report, FWSFBattleResult& Out) const;
 };

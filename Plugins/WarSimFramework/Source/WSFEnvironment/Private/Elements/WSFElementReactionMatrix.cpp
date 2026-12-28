@@ -12,7 +12,6 @@
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
-
 namespace WSFElementsInternal
 {
 	/** 即时施加、矩阵点火和漫灌共用蒸汽状态，避免首刻短暂照亮水面或遗留焦土标记。 */
@@ -24,15 +23,6 @@ namespace WSFElementsInternal
 		Elem.RemainingTicks = FMath::Max<uint16>(1, Params.QuenchSteamTicks);
 		Elem.bEmitsLight = 0;
 		Elem.bObscuredBySmoke = 1;
-	}
-
-	static bool TagContainsKeyword(const FGameplayTag& Tag, const TCHAR* Keyword)
-	{
-		if (!Tag.IsValid() || Keyword == nullptr)
-		{
-			return false;
-		}
-		return Tag.GetTagName().ToString().Contains(Keyword, ESearchCase::IgnoreCase);
 	}
 }
 
@@ -110,7 +100,7 @@ uint8 FWSFElementalSurfaceSolver::ResolveElementTagToIndex(const FGameplayTag& E
 		return static_cast<uint8>(EWSFBuiltinElementType::None);
 	}
 
-	// 1. Canonical WSFTags::Element::* hierarchical checks
+	// 原生标签的后代继承父级物理行为。冻结、漫灌和落石不占地表元素槽，即使其叶名恰好是旧别名。
 	if (ElementTag.MatchesTag(WSFTags::Element::Fire))
 	{
 		return static_cast<uint8>(EWSFBuiltinElementType::Fire);
@@ -134,33 +124,26 @@ uint8 FWSFElementalSurfaceSolver::ResolveElementTagToIndex(const FGameplayTag& E
 		return static_cast<uint8>(EWSFBuiltinElementType::None);
 	}
 
-	// 2. Fallback keyword matching for custom downstream sub-tags
-	if (WSFElementsInternal::TagContainsKeyword(ElementTag, TEXT("Fire"))
-		|| WSFElementsInternal::TagContainsKeyword(ElementTag, TEXT("Flame"))
-		|| WSFElementsInternal::TagContainsKeyword(ElementTag, TEXT("Burn")))
+	// 旧表只按完整叶名兼容。不得从宿主的命名空间或局部拼写推断行为，例如 Soil 本身不是 Oil。
+	const FName Leaf = ElementTag.GetTagLeafName();
+	if (Leaf == TEXT("Fire") || Leaf == TEXT("Flame") || Leaf == TEXT("Burn"))
 	{
 		return static_cast<uint8>(EWSFBuiltinElementType::Fire);
 	}
 
-	if (WSFElementsInternal::TagContainsKeyword(ElementTag, TEXT("Oil"))
-		|| WSFElementsInternal::TagContainsKeyword(ElementTag, TEXT("Pitch"))
-		|| WSFElementsInternal::TagContainsKeyword(ElementTag, TEXT("Fuel")))
+	if (Leaf == TEXT("FlammableOil") || Leaf == TEXT("Oil") || Leaf == TEXT("Pitch") || Leaf == TEXT("Fuel"))
 	{
 		return static_cast<uint8>(EWSFBuiltinElementType::FlammableOil);
 	}
 
-	if (WSFElementsInternal::TagContainsKeyword(ElementTag, TEXT("Smoke"))
-		|| WSFElementsInternal::TagContainsKeyword(ElementTag, TEXT("Steam"))
-		|| WSFElementsInternal::TagContainsKeyword(ElementTag, TEXT("Mist"))
-		|| WSFElementsInternal::TagContainsKeyword(ElementTag, TEXT("Fog")))
+	if (Leaf == TEXT("DenseSmoke") || Leaf == TEXT("Smoke") || Leaf == TEXT("Steam")
+		|| Leaf == TEXT("Mist") || Leaf == TEXT("Fog"))
 	{
 		return static_cast<uint8>(EWSFBuiltinElementType::DenseSmoke);
 	}
 
-	if (WSFElementsInternal::TagContainsKeyword(ElementTag, TEXT("Mud"))
-		|| WSFElementsInternal::TagContainsKeyword(ElementTag, TEXT("Bog"))
-		|| WSFElementsInternal::TagContainsKeyword(ElementTag, TEXT("Mire"))
-		|| WSFElementsInternal::TagContainsKeyword(ElementTag, TEXT("Swamp")))
+	if (Leaf == TEXT("MudBog") || Leaf == TEXT("Mud") || Leaf == TEXT("Bog")
+		|| Leaf == TEXT("Mire") || Leaf == TEXT("Swamp"))
 	{
 		return static_cast<uint8>(EWSFBuiltinElementType::MudBog);
 	}

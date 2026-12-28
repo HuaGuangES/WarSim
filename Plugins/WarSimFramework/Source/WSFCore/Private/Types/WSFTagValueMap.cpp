@@ -3,6 +3,7 @@
 #include "Types/WSFTagValueMap.h"
 
 #include "Algo/BinarySearch.h"
+#include "Containers/ArrayView.h"
 #include "Determinism/WSFFloatDeterminism.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFTagValueMap)
@@ -19,6 +20,20 @@ namespace WSFTagOrderingInternal
 	FORCEINLINE bool TagLexicalLess(const FGameplayTag& Lhs, const FGameplayTag& Rhs)
 	{
 		return Lhs.GetTagName().LexicalLess(Rhs.GetTagName());
+	}
+
+	/** 反射或蓝图可以直接改写数组。严格升序同时保证标签唯一，并满足余额二分查询的前提。 */
+	static bool HasValidResourceOrder(TConstArrayView<FWSFResourceEntry> Entries)
+	{
+		for (int32 Index = 0; Index < Entries.Num(); ++Index)
+		{
+			const FGameplayTag& Tag = Entries[Index].ResourceTag;
+			if (!Tag.IsValid() || (Index > 0 && !TagLexicalLess(Entries[Index - 1].ResourceTag, Tag)))
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 }
 
@@ -243,6 +258,12 @@ bool FWSFResourceLedger::CanAfford(const FGameplayTag& ResourceTag, int64 Cost) 
 
 bool FWSFResourceLedger::CanAffordAll(const FWSFResourceLedger& CostBundle) const
 {
+	// 同一标签的两笔开销可能各自可付、合计却超出余额。先检查双方结构，再逐项预检，失败不更改任一数组。
+	if (!WSFTagOrderingInternal::HasValidResourceOrder(Entries)
+		|| !WSFTagOrderingInternal::HasValidResourceOrder(CostBundle.Entries))
+	{
+		return false;
+	}
 	for (const FWSFResourceEntry& CostEntry : CostBundle.Entries)
 	{
 		if (CostEntry.Amount > 0 && GetBalance(CostEntry.ResourceTag) < CostEntry.Amount)
@@ -285,7 +306,7 @@ bool FWSFResourceLedger::TrySpendAll(const FWSFResourceLedger& CostBundle)
 
 void FWSFResourceLedger::AppendChecksum(FWSFChecksum& Checksum) const
 {
-	// 为支持编辑器/蓝图面板可能出现的未排序手工填表，若数组非严格升序则在临时视图中按字典序核验，常规运行期本就严格有序 O(N) 直通
+	// 按实际存储顺序记录，保留既有指纹格式。这里不排序，避免掩盖手工填表时的顺序差异。
 	Checksum.AddInt32(Entries.Num());
 	for (const FWSFResourceEntry& Entry : Entries)
 	{

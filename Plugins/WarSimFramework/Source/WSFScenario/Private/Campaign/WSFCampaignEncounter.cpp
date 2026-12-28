@@ -17,6 +17,47 @@
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "WSFBattleWorldSubsystem.h"
 
+bool FWSFScenarioPlan::ResolveEncounterTroops(UDataTable* SourceTable, const UWSFBattleScenarioAsset* Preset, FString& Error)
+{
+	Error.Reset();
+	if (!SourceTable || !SourceTable->GetRowStruct() || !SourceTable->GetRowStruct()->IsChildOf(FWSFTroopTableRow::StaticStruct()))
+	{
+		Error = FString::Printf(TEXT("遭遇兵种表未指定或行类型错误  %s"), *GetPathNameSafe(SourceTable));
+		return false;
+	}
+	if (Preset && !Preset->FieldAsset)
+	{
+		Error = TEXT("遭遇预设缺少场地");
+		return false;
+	}
+
+	// 名单来自战略快照。只有全体分队均能从遭遇表解析后才提交，避免失败时混入预设同名行。
+	Retain(SourceTable);
+	TMap<FName, FWSFTroopTableRow> Resolved;
+	for (const auto& Squad : Context.ParticipatingSquads)
+	{
+		const FName Name = Squad.TroopRowName;
+		if (Resolved.Contains(Name))
+		{
+			continue;
+		}
+		const auto* Row = SourceTable->FindRow<FWSFTroopTableRow>(Name, TEXT("Encounter"), false);
+		if (!Row)
+		{
+			Error = FString::Printf(TEXT("%s 找不到遭遇兵种 %s"), *SourceTable->GetPathName(), *Name.ToString());
+			return false;
+		}
+		if (Preset && !Preset->ValidateTroop(*SourceTable, Name, *Row, false, false, Error))
+		{
+			return false;
+		}
+		Resolved.Add(Name, *Row);
+		Retain(Row->VisualAsset.Get());
+	}
+	Troops = MoveTemp(Resolved);
+	return true;
+}
+
 UWSFBattleWorldSubsystem* AWSFCampaignScenario::OwnedBattle() const
 {
 	if (!BattleRevision) { return nullptr; }
@@ -50,7 +91,7 @@ void AWSFCampaignScenario::ConfirmEncounter()
 	// 战场参数由正式资产给出。保留战略时刻、地形与实际出征名单，不读取预设中的演示军团。
 	FWSFScenarioPlan Plan;
 	auto& Context = Plan.Context;
-	if (!GetSimulation().PrepareBattle(Context) || !Roster.Expand(Context, Settings.Detachments))
+	if (!GetSimulation().PrepareBattle(Context) || !Roster.Expand(Context, Settings.Detachments, GetPlayerFaction()))
 	{
 		Notify(TEXT("出征编制无效，保留遭遇"));
 		return;
@@ -81,22 +122,20 @@ void AWSFCampaignScenario::ConfirmEncounter()
 		Plain.Initialize(48, 32, 100.f, FVector2f(-2400, -1600));
 	}
 	const auto& Field = Preset ? Preset->FieldAsset->Field : Plain;
-	auto* Table = Settings.EncounterTroops.LoadSynchronous();
-	Plan.Retain(Table);
+	if (!Plan.ResolveEncounterTroops(Settings.EncounterTroops.LoadSynchronous(), Preset, Error))
+	{
+		UE_LOG(LogWSFScenario, Warning, TEXT("遭遇兵种装配失败 %s"), *Error);
+		Notify(TEXT("兵种配置无效，保留遭遇"));
+		return;
+	}
 	PlayerSquad.Invalidate();
 	for (const auto& Squad : Context.ParticipatingSquads)
 	{
-		const auto* Row = Table ? Table->FindRow<FWSFTroopTableRow>(Squad.TroopRowName, TEXT("Encounter"), false) : nullptr;
-		if (!Row || (Preset && !Preset->ValidateTroop(Squad.TroopRowName, *Row, false, false, Error)))
-		{
-			Notify(TEXT("兵种配置无效，保留遭遇"));
-			return;
-		}
-		Plan.Troops.Add(Squad.TroopRowName, *Row);
-		if (!PlayerSquad.IsValid() && Squad.FactionId == GetPlayerFaction())
+		if (Squad.FactionId == GetPlayerFaction())
 		{
 			PlayerSquad = Squad.SquadId;
 			Deployment = Squad.DeployOffset2D;
+			break;
 		}
 	}
 	const uint64 Expected = Battle->GetSessionRevision() + 1;

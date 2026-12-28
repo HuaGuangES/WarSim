@@ -1172,17 +1172,13 @@ FText SWSFBattleTacticalOverlay::GetEnvironmentSummaryText() const
 		TimeStr = TEXT("黄昏");
 	}
 
+	// 自定义天气由环境层解释。面板只读取实际温湿度和原生标签，避免根据宿主命名猜测效果。
 	const TCHAR* WeatherStr = TEXT("晴朗");
-	if (Env.AmbientColdness >= 0.6f
-		|| Env.WeatherTag.MatchesTag(WSFTags::Weather::FreezingSnow)
-		|| Env.WeatherTag.ToString().Contains(TEXT("Freez"))
-		|| Env.WeatherTag.ToString().Contains(TEXT("Snow")))
+	if (Env.AmbientColdness >= 0.6f || Env.WeatherTag.MatchesTag(WSFTags::Weather::FreezingSnow))
 	{
 		WeatherStr = TEXT("严寒冰封");
 	}
-	else if (Env.AmbientWetness >= 0.5f
-		|| Env.WeatherTag.MatchesTag(WSFTags::Weather::HeavyRain)
-		|| Env.WeatherTag.ToString().Contains(TEXT("Rain")))
+	else if (Env.AmbientWetness >= 0.5f || Env.WeatherTag.MatchesTag(WSFTags::Weather::HeavyRain))
 	{
 		WeatherStr = TEXT("暴雨泥泞");
 	}
