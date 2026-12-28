@@ -4,13 +4,19 @@ import re
 from pathlib import Path
 from statistics import median
 
+from AutomationLog import PERFORMANCE, read_log
 
-def read_run(path):
-    text = path.read_text(encoding="utf-8-sig", errors="replace")
-    if "TEST COMPLETE. EXIT CODE: 0" not in text or "Result={Fail}" in text:
-        raise ValueError(f"{path} 未正常完成")
+
+def read_metrics(path, text, *, windows_only=False):
+    """只计控制器汇总，避免把工作线程输出重复算入。实包仅运行六个窗口。"""
     runs = {}
     hashes = {}
+
+    def record(name, values):
+        if name in runs or len(values) != 3:
+            raise ValueError(f"{path} 重复或不完整的采样 {name}")
+        runs[name] = values
+
     for line in text.splitlines():
         if "LogAutomationController: " not in line:
             continue
@@ -19,22 +25,38 @@ def read_run(path):
         if window:
             day, speed, frames, values = window.groups()
             if int(frames) < 1:
-                raise ValueError("空窗口")
+                raise ValueError(f"{path} 空窗口")
             for name in ("步", "帧", "CPU", "GPU", "同步"):
-                item = re.search(rf"(?:^| ){name} (\S+)", values)[1]
-                if item != "NA":
-                    runs[f"{day}{speed}x {name}"] = tuple(map(float, item.split("/")))
+                item = re.search(rf"(?:^| ){name} (\S+)", values)
+                if not item:
+                    raise ValueError(f"{path} 缺少 {day}{speed}x {name}")
+                if item[1] != "NA":
+                    if not re.fullmatch(r"[\d.]+/[\d.]+/\d+", item[1]):
+                        raise ValueError(f"{path} 指标格式错误 {item[1]}")
+                    record(f"{day}{speed}x {name}", tuple(map(float, item[1].split("/"))))
         sim = re.match(r"1600 人长测 (\S+ [串并]行) \| 2700 步 .*?P99 ([\d.]+) ms，峰值 ([\d.]+) ms \| 超时 (\d+)", line)
         if sim:
-            runs[sim[1]] = tuple(map(float, sim.groups()[1:]))
-        digest = re.match(r"1600 人长测 (\S+) 串并行 2700 步逐帧一致，序列指纹 (\w+)", line)
+            record(sim[1], tuple(map(float, sim.groups()[1:])))
+        digest = re.match(r"1600 人长测 (\S+) 串并行 2700 步逐帧一致，序列指纹 ([0-9a-fA-F]{16})\b", line)
         if digest:
+            if digest[1] in hashes:
+                raise ValueError(f"{path} 重复指纹 {digest[1]}")
             hashes[digest[1]] = digest[2]
-    expected = {f"{d}{s}x {m}" for d in "昼夜" for s in "124" for m in ("步", "帧")}
-    expected.update(f"{d} {s}行" for d in ("混战", "远射", "狭道") for s in "串并")
-    if expected - runs.keys() or set(hashes) != {"混战", "远射", "狭道"}:
-        raise ValueError(f"{path} 缺少 {expected - runs.keys()} 或指纹")
+
+    expected = {f"{d}{s}x {m}" for d in "昼夜" for s in "124" for m in ("步", "帧", "同步")}
+    cases = set() if windows_only else {"混战", "远射", "狭道"}
+    expected.update(f"{d} {s}行" for d in cases for s in "串并")
+    if expected - runs.keys() or set(hashes) != cases:
+        raise ValueError(f"{path} 缺少 {expected - runs.keys()} 或指纹不完整")
     return runs, hashes
+
+
+def read_round(path, sessions):
+    text, _, session = read_log(path, PERFORMANCE)
+    if session in sessions:
+        raise ValueError(f"{path} 重复使用测试会话 {session}")
+    sessions.add(session)
+    return read_metrics(path, text)
 
 
 def main():
@@ -47,11 +69,12 @@ def main():
     if args.rounds < 3:
         cli.error("至少三轮")
     baseline = None
+    sessions = set()
     for prefix in args.prefix:
         group = []
         for i in range(1, args.rounds + 1):
             path = args.folder / f"{prefix}{i}-{args.host}.log"
-            metrics, hashes = read_run(path)
+            metrics, hashes = read_round(path, sessions)
             if baseline is None:
                 baseline = hashes
                 print("2700 步串并行逐帧一致", hashes)

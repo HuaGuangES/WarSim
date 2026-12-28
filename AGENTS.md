@@ -4,6 +4,7 @@
 > 开工前请先阅读：
 > - 架构总蓝图：[Docs/Architecture.md](Docs/Architecture.md)
 > - 当前进度与交接看板：[Docs/Roadmap_Status.md](Docs/Roadmap_Status.md)
+> - [人工维护规范与实现入口](Docs/Refactoring.md)
 
 ---
 
@@ -36,11 +37,11 @@
 2. **`WSFSpatial`**：纯连续 2.5D 可形变战场高度场（8 字节单格）与精确 2D 网格 DDA `RaycastHeightField25D` 山脊棱线射线遮挡、共享导航代价与坡度换算契约 `FWSFNavTerrainCostProfile`（含确定性 `SlopeDegreesToMaxClimbHeight` 与可选一维地表抓地力 `PaletteMaxClimbScales`）、带 `[BottomZ, TopZ]` 三维高度区间与正交物理通道（`Movement / Projectile / Vision / Custom0..4`）的亚格圆柱/有向箱体与按兵种动态滤坡连续屏障几何场 `FWSFObstacleField25D`（含 `IsFree / IsCorridorClear / ClipMotion / CanInteractLocally` 与三维综合射线求交）、宏观 `KxK` 多格净空与多地形代价 2.5D 流场寻路 `FWSFFlowField25D` + 微观连续半径战术 A* 与动态障碍逃逸搜索器 `FWSFTacticalPathfinder25D`、支持异构巨型单位双层分桶且多线程只读安全的零分配 2D 空间哈希、确定性有序 2D 城建网格（题材无关 `EWSFGridTerrainMask`）、多线程只读安全且多地形加权/水陆禁行点线图 A*。
 3. **`WSFEnvironment`（“外合内分”单模块四子域）**：内部严格划分为 `Terrain/`（地形配置与形变）、`Hydrology/`（浅水漫灌与冰封破冰）、`Weather/`（天气风场与子夜照明网格）、`Elements/`（地表元素反应矩阵），由 `FWSFEnvironmentSimulator` 按 5Hz 确定性协调并支持 `FWSFEnvironmentSolverToggles` 独立开关。
 4. **`WSFUnit`**：兵种显式物理/战术能力表（`WSFTroopTypes`）、武将属性与成长结构（`WSFHeroTypes`）、军师技/武将技统一多轨时间轴资产（`UWSFSkillDataAsset`）。
-5. **`WSFBattle`**：6 大高内聚子系统编译单元——`Formation`（阵型槽位）、`Kinematics`（SC2 双向质量分离推挤与主将随军纪律）、`Combat`（平射/抛射双轨 3D 弹道、朝向倍率、按编制人数归一化的士气系统）、`Skills`（技能时间轴执行器）、`AI`（`IWSFBattleAIDirector`）、`Simulation`（帧管线编排）。
+5. **`WSFBattle`**：按职责组织实现文件，包括 `Formation`（阵型槽位）、`Organization`（军团决策、战术和纪律）、`Behavior`（行为规则）、`Kinematics`（SC2 双向质量分离推挤与主将随军纪律）、`Combat`（平射/抛射双轨 3D 弹道、朝向倍率、按编制人数归一化的士气系统）、`Skills`（技能时间轴执行器）、`AI`（`IWSFBattleAIDirector`）、`Simulation`（帧管线编排）。
 6. **`WSFCampaign`**：点线大地图战略推演、2D 城建模拟与宏观势力 AI。
 7. **`WSFBattleView`**：纯净运行时 3D 战场表现（`UDynamicMesh` 地形与水体、`IWSFSoldierRenderBackend` 可插拔群体渲染后端、宽幅横轴镜头与子弹时间控制器），**严禁混入测试作弊代码**。
 8. **`WSFCampaignView`**：纯净运行时战略大地图与 2D 城建 3D 表现层。
-9. **`WSFSandbox`**：开发调优专用沙盒 HUD、实时变天/刷兵/改规则抽屉，以及 **`F1 ~ F5` 战场可视化透视调试器**（`FWSFBattleVisualDebugger`）。
+9. **`WSFSandbox`**：开发调优专用沙盒 HUD、实时变天/刷兵/改规则抽屉，以及 **`F1 ~ F5` 战场可视化透视调试器**（`FWSFBattleVisualDebugger`）。快捷键随调试 HUD 挂载和卸载。Development 游戏保留该模块，Shipping 排除该模块。
 10. **`WSFEditor`**（`Editor` 模块）：3D 技能时间轴编辑器与配表资产校验工具、战术场地编辑与场景预检。
 11. **`WSFScenario`**（Runtime 模块）：通用场景预设、摆放对象、战局装配、蓝图操作和事件。复用战略遭遇、编制转换与战报回写。正式层不依赖 Sandbox 或 Editor。新测试采用内存数据与临时世界，项目内容由使用插件的宿主自行组织。
 

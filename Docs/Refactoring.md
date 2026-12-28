@@ -16,6 +16,22 @@
 
 各阶段先检查差异和插件边界，串行编译 WarSimEditor，再以 D3D12 离屏执行 WarSim.M1、WarSim.M2、WarSim.Performance。检查发现数、逐项结果、错误与退出码，记录实际值。上一阶段未通过先修复。涉及公开契约、数据语义和模块边界的改动单列影响与兼容方案。行为保持型重构比对串并行指纹，缺陷修复说明允许变化的范围。阶段记录见[交接看板](Roadmap_Status.md)，本地日志留在忽略目录 Saved 下。
 
+## 已有宿主升级检查
+
+请将插件与宿主一同重编。本轮保留 11 个 UE 模块，未要求重建资产或换存档版本。验证覆盖本仓库的空白宿主与独立模板，使用自定义模块、蓝图和旧数据的项目还应检查以下内容。
+
+| 遇到的情况 | 处理方式 |
+| --- | --- |
+| C++ 依赖过去由插件间接启用的功能 | 按实际使用声明 EnhancedInput、CommonUI、Niagara 或 GeometryProcessing 插件及所需模块。查看[构建描述](../Plugins/WarSimFramework/WarSimFramework.uplugin)。Shipping 目标移除沙盒依赖与沙盒 HUD、模式的配置引用 |
+| 引用场景摆放、场景预设或行军快照后出现不完整类型 | 操作战局时直接包含[仿真入口](../Plugins/WarSimFramework/Source/WSFBattle/Public/Simulation/WSFBattleSimulation.h)，实例化规则时包含[战斗契约](../Plugins/WarSimFramework/Source/WSFBattle/Public/WSFBattleContracts.h)，需要地表配置时包含[地表定义](../Plugins/WarSimFramework/Source/WSFEnvironment/Public/Terrain/WSFTerrainProfile.h)。两份旧汇总头仍可用，拆分前后的反射类型路径保持一致。按需依赖见[公共接口表](Architecture.md#公共战斗接口维护轮-r5) |
+| 自动化引用了已删除的开发探针 | `WITH_DEV_AUTOMATION_TESTS` 下移除了 `bSkipReform`、`bSkipSupport`、`bSkipCover`、`ReformSteps`、`SupportAssignments` 和 `WasStoppedByDiscipline`。改为构造实际输入，断言军令、移动、交战或伤亡结果。原有正式接口不依赖这些成员 |
+| 旧表可以加载，整包支付却失败 | 检查余额和开销两边的非法标签、重复和乱序。先按项目规则合并同一资源，用[账本](../Plugins/WarSimFramework/Source/WSFCore/Public/Types/WSFTagValueMap.h)的 `SetBalance` 构造有序条目。失败不自动修档、不扣款 |
+| 切换天气或施加元素后效果不同 | 优先使用原生标签及其后代。旧别名按完整末级名称识别，例如 `Storm` 表示降雨，`Sandstorm` 不会误触发。对照[天气](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Weather/WSFWeatherSystem.cpp)与[元素](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Elements/WSFElementReactionMatrix.cpp) |
+| 遭遇预设原先只提供地形 | 校对环境、规则、水区、真实出征兵种、武将与出生净空。战略入口不采集场景中的坝门。战略时刻、种子和军团来源保持不变，默认适配将参战玩家映射至左侧。手动接入须明确自己的阵营与观察者 |
+| 换局后观察丢失，或快捷键不响应 | 按战局版本重新选择观察单位。宿主可自行调用控制器的图层接口，默认 F1～F5 绑定随调试 HUD 挂载，挂载期间修饰组合也会被消费。场景存在时，沙盒开战、变阵与军令服从该场景的校验和通知 |
+
+为兼容宿主，保留四个旧的 `Sandbox` 转发入口。新增调用直接使用 `SpawnSquad`、`ApplySurfaceElementCircle`、`DeformTerrainCircle`、`BreachObstacleRect`。另保留旧预设的反射字段，显式预检仍检查灯格，正式启动不依赖调试灯格。
+
 ## 维护入口
 
 战斗状态由同一个仿真实例持有。下表按修改需求列出读代码的顺序。各实现仍在原模块内，跨阶段的临时结构不进入存档，也不作为宿主扩展协议。

@@ -3,26 +3,30 @@ import argparse
 import subprocess
 from pathlib import Path
 
-from CompareBattleWindows import read_run
+from AutomationLog import PERFORMANCE
+from CompareBattleWindows import read_round
 
 
 def run(editor, project, output, prefix, rounds):
     output.mkdir(parents=True, exist_ok=True)
-    tests = ["WarSim.Performance.BattleWindows"]
-    tests += ["WarSim.M2.Battle.Endurance." + case for case in ("LongRange", "Mixed", "Passages")]
+    sessions = set()
     settings = "-ini:EditorPerProjectUserSettings:[/Script/UnrealEd.LevelEditorPlaySettings]:NewWindow"
     for i in range(1, rounds + 1):
         log = output / f"{prefix}{i}-{project.stem}.log"
-        if log.exists():
+        stdout = log.with_suffix(".stdout")
+        if log.exists() or stdout.exists():
             raise FileExistsError(f"保留已有记录，请换前缀或目录。{log}")
         print(f"第 {i} 轮，日志 {log}", flush=True)
-        subprocess.run([str(editor), str(project), "-d3d12", "-RenderOffscreen", "-NoVSync",
-                        "-WSFMeasureUnit", "-WSFStepWindow", settings + "Width=1600", settings + "Height=900",
-                        "-NoLiveCoding", "-DisablePlugins=ModelContextProtocol", "-unattended", "-nopause",
-                        "-nosplash", "-nosound", "-TestExit=Automation Test Queue Empty",
-                        "-ExecCmds=Automation RunTests " + "+".join(tests) + ";Quit",
-                        "-abslog=" + str(log), "-stdout", "-FullStdOutLogOutput"], check=True)
-        _, hashes = read_run(log)
+        command = [str(editor), str(project), "-d3d12", "-RenderOffscreen", "-NoVSync",
+                   settings + "Width=1600", settings + "Height=900",
+                   "-NoLiveCoding", "-DisablePlugins=ModelContextProtocol", "-unattended", "-nopause",
+                   "-nosplash", "-nosound", "-TestExit=Automation Test Queue Empty",
+                   "-ExecCmds=Automation RunTests " + PERFORMANCE + ";Quit",
+                   "-abslog=" + str(log), "-stdout", "-FullStdOutLogOutput"]
+        # 同时留存标准输出。不要为捕获日志尾行开启逐行强制刷盘，避免干扰计时。
+        with stdout.open("xb") as stream:
+            subprocess.run(command, check=True, stdout=stream, stderr=subprocess.STDOUT)
+        _, hashes = read_round(log, sessions)
         if i == 1:
             expected = hashes
         elif hashes != expected:

@@ -1,6 +1,6 @@
 # WarSimFramework 0.3.0 通用插件架构
 
-当前维护遵循[重构计划与人工维护规范](Refactoring.md)。已实现边界以正文及构建声明为准，计划中的变更在对应阶段验证后更新。
+当前维护遵循[重构计划与人工维护规范](Refactoring.md)。本轮已完成 R1～R7。宿主接入与升级参见[升级检查](Refactoring.md#已有宿主升级检查)，验证口径和保留的大文件见[验收记录](R7.md)。
 
 ### 场地、指令与开发工具（维护轮 R6）
 
@@ -33,7 +33,7 @@
 - [资源账本](../Plugins/WarSimFramework/Source/WSFCore/Public/Types/WSFTagValueMap.h)由公开方法维护严格升序。来自反射、手填数组或旧档的余额与成本若含非法标签、重复或乱序，整包预检及支付均失败，不修改原数据。合法非正成本仍跳过。指纹记录实际顺序，不隐式排序。
 - [元素识别](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Elements/WSFElementReactionMatrix.cpp)和[天气识别](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Weather/WSFWeatherSystem.cpp)优先匹配原生标签层级。自定义标签仅兼容明确列出的完整末级名称。以前靠名字局部匹配的自定义资源应改为原生标签后代或明确别名。未知天气保留原标签，不借名称改写物理量。
 - [默认战略遭遇](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFEncounterRoster.cpp)以完整阵营句柄判断玩家身份。参战玩家在战术快照中映射至左侧，默认观察者在左、AI 在右。非参战玩家保留相遇顺序。战略层仍按原始军团句柄回写。兵种行和诊断都使用实际遭遇表，预设可以不提供自己的兵种表。
-- [战局观测](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleSimulation.cpp)按会话清空，直接换局成功后须重新选择观察单位。输入预检失败保留旧局记录，实例上的扩展注册与通知监听不随观测记录清空。
+- [换局时的战斗观测](../Plugins/WarSimFramework/Source/WSFBattle/Private/Simulation/WSFBattleInitialization.cpp)按会话清空，直接换局成功后须重新选择观察单位。输入预检失败保留旧局记录，实例上的扩展注册与通知监听不随观测记录清空。
 
 主干以空白 WarSim 工程承载开发自动化。使用插件的项目负责资产、地图、剧本和游戏入口。完整体验版保存在本地 `archive/0.3.0-demo` 的 `8192574`，不构成主干依赖。版本边界和验证方法见[交接看板](Roadmap_Status.md)。
 
