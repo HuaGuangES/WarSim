@@ -1,10 +1,13 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 // 单位列的生命周期、军团生成与编制调整。所有索引都属于当前会话。
+#include "Simulation/WSFBattleRoster.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Determinism/WSFFloatDeterminism.h"
 #include "Simulation/WSFBattleSimulationInternal.h"
 #include "WSFBattleModule.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(WSFBattleRoster)
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 

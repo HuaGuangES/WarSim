@@ -3,25 +3,21 @@
 #include "WSFCampaignSimulation.h"
 
 #include "Determinism/WSFFloatDeterminism.h"
-#include "WSFBattleContracts.h"
+#include "WSFBattleResult.h"
+#include "WSFCampaignBattleInternal.h"
 
 /**
  * @file WSFCampaignBattle.cpp
- * @brief 战略遇敌、战术开局与战报回写。战斗层不持有战略对象地址。
+ * @brief 只读取结算快照，先校验双方人数，再回写成长、撤退和本时段剩余行军。
  */
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 namespace WSFCampaignBridge
 {
-	static FWSFSquadId SquadId(const FWSFCampaignArmy& Army)
-	{
-		return FWSFSquadId(Army.Id.Value, Army.Id.Generation);
-	}
-
 	static const FWSFSquadBattleOutcome* GetOutcome(const FWSFBattleResult& Result, const FWSFCampaignArmy& Army)
 	{
-		const auto Id = SquadId(Army);
+		const auto Id = SquadId(Army.Id);
 		const auto* Outcome = Result.SquadOutcomes.FindByPredicate([Id](const auto& Item) { return Item.SquadId == Id; });
 		if (!Outcome || Outcome->SurvivingCount < 0 || Outcome->KilledCount < 0 || Outcome->CapturedCount < 0
 			|| static_cast<int64>(Outcome->SurvivingCount) + Outcome->KilledCount + Outcome->CapturedCount != Army.Soldiers)
@@ -30,29 +26,6 @@ namespace WSFCampaignBridge
 		}
 		return Outcome;
 	}
-}
-
-bool FWSFCampaignSimulation::PrepareBattle(FWSFBattleInitContext& Context) const
-{
-	if (!HasEncounter())
-	{
-		return false;
-	}
-	const auto& Left = *FindArmy(State.Encounter.Left);
-	const auto& Right = *FindArmy(State.Encounter.Right);
-	Context.LeftSideFactionId = Left.Faction;
-	Context.RightSideFactionId = Right.Faction;
-	Context.CampaignTick = State.Clock.TotalElapsedPhases;
-	Context.Environment.FixedTimeOfDayNormalized = State.Clock.GetNormalizedTimeOfDay();
-	Context.RandomSeed = static_cast<int32>(static_cast<uint32>(State.Seed) ^ static_cast<uint32>(State.Encounter.Serial));
-	Context.ParticipatingHeroes = Left.Heroes;
-	Context.ParticipatingHeroes.Append(Right.Heroes);
-	Context.ParticipatingSquads.Reset(2);
-	Context.ParticipatingSquads.Add({ WSFCampaignBridge::SquadId(Left), Left.Faction, Left.TroopRow,
-		Left.Soldiers, FVector2f(-600, 0), 0.0f });
-	Context.ParticipatingSquads.Add({ WSFCampaignBridge::SquadId(Right), Right.Faction, Right.TroopRow,
-		Right.Soldiers, FVector2f(600, 0), 180.0f });
-	return true;
 }
 
 void FWSFCampaignSimulation::Retreat(FWSFCampaignArmy& Army)
@@ -101,17 +74,21 @@ bool FWSFCampaignSimulation::ResolveBattle(int64 Serial, const FWSFBattleResult&
 	}
 	auto& Left = *State.Armies.FindByPredicate([this](const auto& Army) { return Army.Id == State.Encounter.Left; });
 	auto& Right = *State.Armies.FindByPredicate([this](const auto& Army) { return Army.Id == State.Encounter.Right; });
-	const auto* L = WSFCampaignBridge::GetOutcome(Result, Left);
-	const auto* R = WSFCampaignBridge::GetOutcome(Result, Right);
+	const auto* LeftOutcome = WSFCampaignBridge::GetOutcome(Result, Left);
+	const auto* RightOutcome = WSFCampaignBridge::GetOutcome(Result, Right);
 	const auto Winner = Result.WinnerFactionId;
-	if (!L || !R || (Winner.IsValid() && Winner != Left.Faction && Winner != Right.Faction))
+	if (!LeftOutcome || !RightOutcome)
+	{
+		return false;
+	}
+	if (Winner.IsValid() && Winner != Left.Faction && Winner != Right.Faction)
 	{
 		return false;
 	}
 
-	// 校验完成后统一提交。胜方保留行军目标，平局时双方撤回；失败不能重复领粮或推进生产。
-	Left.Soldiers = L->SurvivingCount;
-	Right.Soldiers = R->SurvivingCount;
+	// 人数和胜方都经校验后才提交。续行不能重复领粮或推进生产，据点平局由下方的留守规则处理。
+	Left.Soldiers = LeftOutcome->SurvivingCount;
+	Right.Soldiers = RightOutcome->SurvivingCount;
 	// 战后成长以战略配表为准。经验池可一次跨越多级，使用宽整数避免累计溢出。
 	for (auto* Army : { &Left, &Right })
 	{

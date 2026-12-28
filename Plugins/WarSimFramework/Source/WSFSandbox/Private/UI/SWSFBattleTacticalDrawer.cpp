@@ -1,11 +1,13 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "UI/SWSFBattleTacticalOverlay.h"
+#include "Camera/WSFBattlePlayerController.h"
 #include "Engine/World.h"
 #include "Styling/CoreStyle.h"
 #include "UI/WSFBattleSandboxHUD.h"
 #include "UI/WSFBattleSandboxMode.h"
 #include "UI/WSFTacticalOverlayColors.h"
+#include "WSFBattleEnvironmentState.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"

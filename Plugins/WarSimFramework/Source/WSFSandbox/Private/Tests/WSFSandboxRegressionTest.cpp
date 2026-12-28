@@ -5,11 +5,13 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Battle/WSFScenarioAssets.h"
+#include "Camera/WSFBattlePlayerController.h"
 #include "Debug/WSFSandboxNavigation.h"
 #include "Engine/DataTable.h"
 #include "UI/WSFExperimentReservePoint.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerInput.h"
+#include "Simulation/WSFBattleSimulation.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Tags/WSFUnitTags.h"
@@ -17,6 +19,8 @@
 #include "UI/WSFBattleSandboxHUD.h"
 #include "UI/WSFSandboxPreview.h"
 #include "UI/WSFBattlePlateLayout.h"
+#include "WSFBattleContracts.h"
+#include "WSFBattleEnvironmentState.h"
 #include "WSFBattleWorldSubsystem.h"
 
 /**

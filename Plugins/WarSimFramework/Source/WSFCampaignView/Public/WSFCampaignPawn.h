@@ -3,13 +3,17 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Data/WSFUnitHandleTypes.h"
 #include "GameFramework/Pawn.h"
+#include "Graph/WSFCampaignGraph.h"
+#include "Grid/WSFCityGrid2D.h"
 #include "WSFCampaignSimulation.h"
 #include "WSFCampaignPawn.generated.h"
 
 class UCameraComponent;
 class UInstancedStaticMeshComponent;
 class UMaterialInterface;
+struct FWSFBattleResult;
 
 /**
  * @file WSFCampaignPawn.h
@@ -35,9 +39,10 @@ public:
 	const FWSFCampaignSimulation& GetSimulation() const { return *Simulation; }
 	FWSFFactionId GetPlayerFaction() const { return PlayerFaction; }
 
-	/** 只在尚未处理的新遭遇触发一次，回调中可通过 GetSimulation 准备入战快照。 */
+	/** 在 Tick 中向已绑定的宿主交接当前遭遇。每个序列号只通知一次，允许在回调中同步提交战报。 */
 	DECLARE_MULTICAST_DELEGATE_OneParam(FEncounterReady, int64);
 	FEncounterReady OnEncounter;
+	/** 战报由战略层校验并续行。序列过期或校验失败时保留当前选择和画面。 */
 	bool SubmitBattle(int64 Serial, const FWSFBattleResult& Result);
 
 	/** 城建仅开放本方据点，摆放与拆除统一交给战略层检验。 */
@@ -112,6 +117,7 @@ private:
 	float MapZoom = 1600.0f;
 
 	void ResetView();
+	void UpdateLocalInput(float DeltaSeconds);
 	void RefreshScene();
 	void UpdateArmies();
 	void UpdateCamera();

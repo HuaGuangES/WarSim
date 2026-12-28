@@ -11,7 +11,9 @@
 #include "Engine/Canvas.h"
 #include "Misc/App.h"
 #include "Navigation/WSFFlowField25D.h"
+#include "Simulation/WSFBattleRoster.h"
 #include "Simulation/WSFBattleSimulation.h"
+#include "Simulation/WSFCombatTrace.h"
 #include "Styling/CoreStyle.h"
 #include "WSFBattleContracts.h"
 

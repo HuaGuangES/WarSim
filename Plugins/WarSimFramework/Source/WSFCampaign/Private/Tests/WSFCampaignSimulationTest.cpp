@@ -2,11 +2,15 @@
 
 #include "WSFCampaignSimulation.h"
 
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "BattleField/WSFBattleField25D.h"
+#include "Data/WSFTroopTypes.h"
 #include "Determinism/WSFFloatDeterminism.h"
 #include "Misc/AutomationTest.h"
 #include "Simulation/WSFBattleSimulation.h"
-
-#if WITH_DEV_AUTOMATION_TESTS
+#include "WSFBattleContracts.h"
+#include "WSFBattleResult.h"
 
 /**
  * @file WSFCampaignSimulationTest.cpp

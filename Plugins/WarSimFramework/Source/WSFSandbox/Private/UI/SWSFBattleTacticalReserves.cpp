@@ -7,8 +7,10 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Rendering/WSFBattleCrowdRendererActor.h"
+#include "Simulation/WSFBattleSimulation.h"
 #include "UI/WSFExperimentReservePoint.h"
 #include "UI/WSFTacticalOverlayColors.h"
+#include "WSFBattleContracts.h"
 #include "WSFBattleWorldSubsystem.h"
 #include "Widgets/SBoxPanel.h"
 

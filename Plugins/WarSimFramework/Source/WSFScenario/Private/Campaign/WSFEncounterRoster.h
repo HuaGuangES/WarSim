@@ -3,8 +3,11 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "WSFBattleContracts.h"
+#include "Data/WSFUnitHandleTypes.h"
+#include "WSFBattleResult.h"
 #include "WSFEncounterRoster.generated.h"
+
+struct FWSFBattleInitContext;
 
 /** 每条记录描述从指定战略兵种中分出的一个战术军团。按数组顺序分配，阵位相对本方锚点。 */
 USTRUCT()

@@ -98,7 +98,7 @@ void FWSFBattleSimulation::TryRangedAttack(const FAttackSource& Source, const FC
 	float ChosenRange = 0.0f;
 	float ChosenTargetDistSq = MAX_FLT;
 
-	const int32 AssignedEnemy = IsTacticalUnit(UnitIdx) ? TacticalUnits[UnitIdx].AssignedEnemy : INDEX_NONE;
+	const FTacticalEnemyKey AssignedEnemy = IsTacticalUnit(UnitIdx) ? TacticalUnits[UnitIdx].AssignedEnemy : FTacticalEnemyKey{};
 	auto TryAcceptRangedCandidate = [&](int32 CandidateIdx)
 	{
 		if (!Units.bAlive[CandidateIdx] || Units.FactionId[CandidateIdx] == Source.Faction)
@@ -106,7 +106,7 @@ void FWSFBattleSimulation::TryRangedAttack(const FAttackSource& Source, const FC
 			return;
 		}
 
-		if (AssignedEnemy != INDEX_NONE && TacticalEnemyKey(CandidateIdx) != AssignedEnemy)
+		if (AssignedEnemy.IsSet() && TacticalEnemyKey(CandidateIdx) != AssignedEnemy)
 		{
 			return;
 		}
@@ -171,17 +171,23 @@ void FWSFBattleSimulation::TryRangedAttack(const FAttackSource& Source, const FC
 		TryAcceptRangedCandidate(Units.LastTargetUnitIndex[UnitIdx]);
 	}
 	// 已指派主敌时无需遍历其他军团，独立武将也不会与未指派混淆。
-	if (ChosenTarget == INDEX_NONE && AssignedEnemy != INDEX_NONE)
+	if (ChosenTarget == INDEX_NONE && AssignedEnemy.IsSet())
 	{
-		if (AssignedEnemy >= 0) { SampleSquadForTarget(Squads[AssignedEnemy]); }
-		else { TryAcceptRangedCandidate(Heroes[-2 - AssignedEnemy].UnitSoAIndex); }
+		if (AssignedEnemy.IsHero())
+		{
+			TryAcceptRangedCandidate(Heroes[AssignedEnemy.HeroIndex()].UnitSoAIndex);
+		}
+		else
+		{
+			SampleSquadForTarget(Squads[AssignedEnemy.SquadIndex()]);
+		}
 	}
-	if (ChosenTarget == INDEX_NONE && AssignedEnemy == INDEX_NONE && Squads.IsValidIndex(AttackerSquad.TargetEnemySquadIndex))
+	if (ChosenTarget == INDEX_NONE && !AssignedEnemy.IsSet() && Squads.IsValidIndex(AttackerSquad.TargetEnemySquadIndex))
 	{
 		SampleSquadForTarget(Squads[AttackerSquad.TargetEnemySquadIndex]);
 	}
 
-	if (ChosenTarget == INDEX_NONE && AssignedEnemy == INDEX_NONE)
+	if (ChosenTarget == INDEX_NONE && !AssignedEnemy.IsSet())
 	{
 		for (const FWSFSquadRuntime& EnemySquad : Squads)
 		{
@@ -196,7 +202,7 @@ void FWSFBattleSimulation::TryRangedAttack(const FAttackSource& Source, const FC
 		}
 	}
 
-	if (AssignedEnemy == INDEX_NONE)
+	if (!AssignedEnemy.IsSet())
 	{
 		for (const FWSFHeroBattleRuntime& EnemyHero : Heroes)
 		{

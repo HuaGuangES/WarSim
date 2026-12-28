@@ -200,7 +200,7 @@ void FWSFBattleSimulation::UpdateMemberOrders(
 		Member.bEngaged = false;
 		Member.LastReformFrame = TacticalFrame;
 		Member.ReformTarget = INDEX_NONE;
-		Member.EngagedSquad = INDEX_NONE;
+		Member.EngagedEnemy = {};
 		Member.Retreated = 0.0f;
 		Member.Advanced = 0.0f;
 	}
@@ -258,39 +258,76 @@ void FWSFBattleSimulation::UpdateMemberOrders(
 	if (!Profile.Tactics.IsEmpty())
 	{
 		UpdateSquadDecision(Member, Group, Frame.bAdvance, bDecide);
-		// 旧战线结束后，独立军团重新执行原推进令。新主敌已进入观察圈时，也应能接续推进。
-		// 原目标尚存时要等新方向持续稳定，短暂遮挡或换装不能返还追击距离。
-		const auto& Facts = Member.Tactic.Facts;
-		const auto& Sight = Facts.Situation;
-		const int32 Enemy = Squad.TargetEnemySquadIndex;
-		const bool bCleared = Squads.IsValidIndex(Member.EngagedSquad)
-			? Squads[Member.EngagedSquad].AliveCount == 0 || Squads[Member.EngagedSquad].bIsRouting
-			: Member.EngagedSquad < INDEX_NONE && !Units.bAlive[Heroes[-2 - Member.EngagedSquad].UnitSoAIndex];
-		const bool bReassigned = Enemy != Member.EngagedSquad && TacticalFrame - Member.PrimarySince >= 30;
-		if (Frame.bAdvance && bConstrain && Member.bEngaged && (!Frame.bActive || Group.Members.Num() == 1) && !Member.bFallingBack
-			&& GetFactionMacroCommand(Squad.FactionId) == EWSFMacroCommandType::AdvanceAndEngage
-			&& (bCleared || bReassigned || (Profile.PursuitDistance == 0 && !Facts.Targets
-				&& TacticalFrame - Member.PrimarySince >= 30 && Member.Advanced < Sight.PursuitLimit))
-			&& Squads.IsValidIndex(Enemy) && Squads[Enemy].AliveCount > 0 && Squads[Enemy].bVisibleToEnemy
-			&& Facts.Alive > 0 && !Facts.Contacts && !Facts.Incoming && !Facts.Avoiding && Facts.Outside * 4 <= Facts.Alive
-			&& (Sight.ObservedUnit == INDEX_NONE || Sight.EnemySquad == Enemy || (Squads.IsValidIndex(Sight.EnemySquad) && Squads[Sight.EnemySquad].bIsRouting))
-			&& Squad.MemberUnitIndices.ContainsByPredicate([this](int32 Unit)
-			{
-				return Units.bAlive[Unit] && Units.StaggerTimer[Unit] <= 0
-					&& UnitCapabilities(Unit).CanUseAll(EWSFCapability::Target | EWSFCapability::Move);
-			}))
-		{
-			Member.bEngaged = false;
-			Member.EngagedSquad = INDEX_NONE;
-			Member.ReformTarget = INDEX_NONE;
-			if (bCleared || bReassigned)
-			{
-				Member.Advanced = 0.0f;
-				Member.Retreated = 0.0f;
-			}
-		}
+		TryResumeSquadAdvance(Group, Member, Frame, bConstrain);
 	}
 	ApplyMemberOrders(Group, Member, Frame, Slots, Body, Pace);
+}
+
+void FWSFBattleSimulation::TryResumeSquadAdvance(const FTacticalGroup& Group, FTacticalSquad& Member,
+	const FTacticalGroupFrame& Frame, bool bConstrain)
+{
+	const auto& Squad = Squads[Member.Index];
+	const auto& Facts = Member.Tactic.Facts;
+	const auto& Sight = Facts.Situation;
+	const int32 Enemy = Squad.TargetEnemySquadIndex;
+	const int32 PreviousSquad = Member.EngagedEnemy.SquadIndex();
+	const bool bCleared = Squads.IsValidIndex(PreviousSquad)
+		? Squads[PreviousSquad].AliveCount == 0 || Squads[PreviousSquad].bIsRouting
+		: Member.EngagedEnemy.IsHero() && !Units.bAlive[Heroes[Member.EngagedEnemy.HeroIndex()].UnitSoAIndex];
+	constexpr int64 StableTargetFrames = 30;
+	const bool bReassigned = FTacticalEnemyKey::FromSquad(Enemy) != Member.EngagedEnemy
+		&& TacticalFrame - Member.PrimarySince >= StableTargetFrames;
+
+	// 只有独立推进的军团可以解除当前战线。暂停刷新、集体编组和主动后撤都不改写接战状态。
+	const bool bIndependentAdvance = Frame.bAdvance && bConstrain && Member.bEngaged
+		&& (!Frame.bActive || Group.Members.Num() == 1) && !Member.bFallingBack
+		&& GetFactionMacroCommand(Squad.FactionId) == EWSFMacroCommandType::AdvanceAndEngage;
+	if (!bIndependentAdvance)
+	{
+		return;
+	}
+
+	// 原目标尚存时要等新方向稳定。默认追击距离下也可沿原战线继续前进，此时仍使用剩余额度。
+	const bool bCanLeaveLine = bCleared || bReassigned
+		|| (Squad.BehaviorProfile->PursuitDistance == 0 && !Facts.Targets
+			&& TacticalFrame - Member.PrimarySince >= StableTargetFrames && Member.Advanced < Sight.PursuitLimit);
+	if (!bCanLeaveLine || !Squads.IsValidIndex(Enemy) || Squads[Enemy].AliveCount <= 0 || !Squads[Enemy].bVisibleToEnemy)
+	{
+		return;
+	}
+
+	const bool bFormationReady = Facts.Alive > 0 && !Facts.Contacts && !Facts.Incoming && !Facts.Avoiding
+		&& Facts.Outside * 4 <= Facts.Alive;
+	if (!bFormationReady)
+	{
+		return;
+	}
+
+	// 新主敌进入观察圈允许接续推进，另一支仍在交战的军团或独立武将则会阻止转移。
+	const bool bSightAllowsAdvance = Sight.ObservedUnit == INDEX_NONE || Sight.EnemySquad == Enemy
+		|| (Squads.IsValidIndex(Sight.EnemySquad) && Squads[Sight.EnemySquad].bIsRouting);
+	if (!bSightAllowsAdvance)
+	{
+		return;
+	}
+	const bool bCanAct = Squad.MemberUnitIndices.ContainsByPredicate([this](int32 Unit)
+	{
+		return Units.bAlive[Unit] && Units.StaggerTimer[Unit] <= 0
+			&& UnitCapabilities(Unit).CanUseAll(EWSFCapability::Target | EWSFCapability::Move);
+	});
+	if (!bCanAct)
+	{
+		return;
+	}
+
+	Member.bEngaged = false;
+	Member.EngagedEnemy = {};
+	Member.ReformTarget = INDEX_NONE;
+	if (bCleared || bReassigned)
+	{
+		Member.Advanced = 0.0f;
+		Member.Retreated = 0.0f;
+	}
 }
 
 void FWSFBattleSimulation::PublishTacticalSlots(
@@ -476,7 +513,8 @@ void FWSFBattleSimulation::ApplyMemberOrders(
 			&& State.TargetDistance >= 0 && State.TargetDistance <= State.AttackRange)
 		{
 			Member.bEngaged = true;
-			Member.EngagedSquad = Units.SquadIndex[State.Target];
+			// 未启用整队策略的旧模板只记录军团，独立武将沿用无军团的旧语义。
+			Member.EngagedEnemy = FTacticalEnemyKey::FromSquad(Units.SquadIndex[State.Target]);
 		}
 
 		// 接敌前允许默认军团推进。阵心锁定后，失去目标的独立成员只归位，

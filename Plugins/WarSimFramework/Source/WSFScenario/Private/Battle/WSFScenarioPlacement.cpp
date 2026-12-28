@@ -6,6 +6,7 @@
 #include "Components/BoxComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+#include "Simulation/WSFBattleSimulation.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFScenarioPlacement)
 

@@ -5,7 +5,10 @@
 #include "CoreMinimal.h"
 #include "Battle/WSFScenarioAssets.h"
 #include "Battle/WSFScenarioPlacement.h"
+#include "Data/WSFUnitHandleTypes.h"
 #include "GameFramework/GameModeBase.h"
+#include "WSFBattleOrders.h"
+#include "WSFBattleResult.h"
 #include "WSFBattleScenario.generated.h"
 
 class UWSFBattleWorldSubsystem;

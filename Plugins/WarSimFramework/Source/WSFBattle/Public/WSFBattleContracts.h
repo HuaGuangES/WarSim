@@ -10,40 +10,14 @@
 #include "Terrain/WSFTerrainProfile.h"
 #include "WSFBattleEnvironmentState.h"
 #include "WSFEnvironmentTypes.h"
+#include "WSFBattleOrders.h"
+#include "WSFBattleResult.h"
 #include "WSFBattleContracts.generated.h"
 
 /**
  * @file WSFBattleContracts.h
- * @brief 战术单局的阶段、规则资产及战略层交接数据。
+ * @brief 战斗规则与开局输入。继续汇总命令、阵型和战报，已有宿主可保留原包含路径。
  */
-
-/**
- * 战局生命周期。布阵与正式交战分别控制技能权限，追击结束后进入结算。
- */
-UENUM(BlueprintType)
-enum class EWSFBattlePhase : uint8
-{
-	None                UMETA(DisplayName = "None"),
-	EnvironmentSetup    UMETA(DisplayName = "Environment Setup"),
-	PreBattleDeployment UMETA(DisplayName = "Pre-Battle Deployment"),
-	CombatActive        UMETA(DisplayName = "Combat Active"),
-	Pursuit             UMETA(DisplayName = "Pursuit"),
-	Settlement          UMETA(DisplayName = "Settlement")
-};
-
-/**
- * 阵营级军令。同一阵营共用下令冷却，各军团根据当前军令自行选择移动目标。
- */
-UENUM(BlueprintType)
-enum class EWSFMacroCommandType : uint8
-{
-	HoldAndBrace     UMETA(DisplayName = "Hold and Brace (驻定死守)"),
-	AdvanceAndEngage UMETA(DisplayName = "Advance and Engage (全军推进)"),
-	AllOutCharge     UMETA(DisplayName = "All-Out Charge (击鼓猛进)"),
-	FlankManeuver    UMETA(DisplayName = "Flank Maneuver (两翼迂回)"),
-	HeroSoloAssault  UMETA(DisplayName = "Hero Solo Assault (武将出击)"),
-	SoundRetreat     UMETA(DisplayName = "Sound Retreat (鸣金收兵)")
-};
 
 /**
  * 单局可调规则。宿主按场景指定战斗时限、军令节奏、地形修正和士气阈值。
@@ -149,15 +123,6 @@ public:
 	bool IsSkillCategoryAllowedInPhase(EWSFBattlePhase Phase, const FGameplayTag& SkillCategoryTag) const;
 };
 
-/** 军团入场和战中变阵使用同一组阵型及槽位生成规则。 */
-UENUM(BlueprintType)
-enum class EWSFFormationType : uint8
-{
-	CloseLine     UMETA(DisplayName = "Close Phalanx Line (严整方阵)"),
-	ChargeWedge   UMETA(DisplayName = "Assault Wedge (锋矢冲阵)"),
-	LooseSkirmish UMETA(DisplayName = "Loose Skirmish (散开疏阵)")
-};
-
 /**
  * 军团入场快照。兵种基础属性由行名解析，编制与部署位置由场景或战略层指定。
  */
@@ -254,76 +219,4 @@ struct WSFBATTLE_API FWSFBattleInitContext
 	/** 关闭本局远程武器的随机散布，风偏和提前量仍按物理规则生效。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle")
 	bool bDisableScatter = false;
-};
-
-/**
- * 按军团汇总的人员去向。撤出战场的成员与阵亡者分别统计。
- */
-USTRUCT(BlueprintType)
-struct WSFBATTLE_API FWSFSquadBattleOutcome
-{
-	GENERATED_BODY()
-
-	/** 对应入战快照中的军团句柄。 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Result")
-	FWSFSquadId SquadId;
-
-	/** 结算时的幸存人数，包含已安全撤出的成员。 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Result", meta = (ClampMin = "0"))
-	int32 SurvivingCount = 0;
-
-	/** 本军团阵亡人数，与杀敌数分开统计。 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Result", meta = (ClampMin = "0"))
-	int32 KilledCount = 0;
-
-	/** 本军团被俘人数。 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Result", meta = (ClampMin = "0"))
-	int32 CapturedCount = 0;
-
-	/** 结算时该军团是否处于溃逃状态。 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Result")
-	bool bRouted = false;
-};
-
-/** 终局原因与胜方分别记录。双方同时失去战力不等于耗尽战斗时间。 */
-UENUM(BlueprintType)
-enum class EWSFBattleEndReason : uint8
-{
-	None,
-	Timeout,
-	MutualDefeat,
-	Elimination,
-	Rout,
-	PursuitEnded
-};
-
-/** 交给战略层或宿主场景的最终结算快照。 */
-USTRUCT(BlueprintType)
-struct WSFBATTLE_API FWSFBattleResult
-{
-	GENERATED_BODY()
-
-	/** 获胜阵营句柄，无胜方时保持无效。 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Result")
-	FWSFFactionId WinnerFactionId;
-
-	/** 兼容旧宿主的超时标记，其他终局原因见 EndReason。 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Result")
-	bool bIsDrawTimeout = false;
-
-	/** 正式交战用时（秒），不计入追击阶段。 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Result", meta = (ClampMin = "0.0"))
-	float ElapsedBattleSeconds = 0.0f;
-
-	/** 各参战军团的结算明细。 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Result")
-	TArray<FWSFSquadBattleOutcome> SquadOutcomes;
-
-	/** 交由战略层后续判定的俘虏候选武将。 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Result")
-	TArray<FWSFHeroId> CapturedHeroCandidates;
-
-	/** bIsDrawTimeout 仅为旧接口保留，只有 Timeout 会置位。 */
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WSF|Battle|Result")
-	EWSFBattleEndReason EndReason = EWSFBattleEndReason::None;
 };

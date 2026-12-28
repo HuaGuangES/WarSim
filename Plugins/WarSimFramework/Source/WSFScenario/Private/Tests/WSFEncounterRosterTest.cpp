@@ -2,6 +2,8 @@
 
 #include "Misc/AutomationTest.h"
 #include "Campaign/WSFEncounterRoster.h"
+#include "WSFBattleContracts.h"
+#include "WSFBattleResult.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 

@@ -4,10 +4,11 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
-#include "WSFBattleContracts.h"
+#include "WSFBattleOrders.h"
 #include "WSFExperimentReservePoint.generated.h"
 
 class FWSFBattleSimulation;
+struct FWSFSquadSpawnSnapshot;
 
 /** 沙盒专用增援起点。位置和朝向取自关卡摆放，兵种与表现取自本局剧本表。
  *  放置后只列出这些起点，不影响正式场景的初始军团和战斗模拟。

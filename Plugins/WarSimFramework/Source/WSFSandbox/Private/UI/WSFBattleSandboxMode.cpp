@@ -3,6 +3,8 @@
 #include "UI/WSFBattleSandboxMode.h"
 #include "UI/WSFBattleSandboxHUD.h"
 #include "Camera/WSFBattlePlayerController.h"
+#include "Simulation/WSFBattleSimulation.h"
+#include "Simulation/WSFSkillExecution.h"
 #include "Skills/WSFSkillDataAsset.h"
 #include "WSFBattleWorldSubsystem.h"
 

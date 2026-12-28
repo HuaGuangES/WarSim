@@ -4,6 +4,7 @@
 
 #include "Data/WSFHeroTypes.h"
 #include "Data/WSFTroopTypes.h"
+#include "Simulation/WSFBattleSimulation.h"
 #include "Time/WSFFixedTickClock.h"
 #include "UObject/StrongObjectPtr.h"
 
@@ -11,6 +12,11 @@
  * @file WSFSkillRehearsal.cpp
  * @brief 在固定的小型平地战场复用 Battle 的时间轴、地表反应和命中逻辑。
  */
+
+FWSFSkillRehearsal::FWSFSkillRehearsal() = default;
+FWSFSkillRehearsal::~FWSFSkillRehearsal() = default;
+FWSFSkillRehearsal::FWSFSkillRehearsal(FWSFSkillRehearsal&&) = default;
+FWSFSkillRehearsal& FWSFSkillRehearsal::operator=(FWSFSkillRehearsal&&) = default;
 
 bool FWSFSkillRehearsal::Start(UWSFSkillDataAsset& Source, float Distance)
 {

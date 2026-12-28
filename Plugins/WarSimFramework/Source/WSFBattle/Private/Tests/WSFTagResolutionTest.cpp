@@ -5,6 +5,7 @@
 #include "Determinism/WSFFloatDeterminism.h"
 #include "Misc/AutomationTest.h"
 #include "NativeGameplayTags.h"
+#include "Simulation/WSFBattleSimulation.h"
 #include "Simulation/WSFBattleSimulationInternal.h"
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT

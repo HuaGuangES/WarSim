@@ -5,10 +5,11 @@
 #include "Camera/CameraComponent.h"
 #include "Components/InputComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "InputCoreTypes.h"
 
 /**
  * @file WSFCampaignInput.cpp
- * @brief 共用鼠标投影与地图坐标。输入只提交战略命令，遭遇期间冻结战略操作。
+ * @brief 绑定按键、处理镜头和地图操作。会话完成本帧推进且未发生遭遇时，才轮询本地输入。
  */
 
 void AWSFCampaignPawn::PawnClientRestart()
@@ -61,49 +62,8 @@ void AWSFCampaignPawn::SetupPlayerInputComponent(UInputComponent* Input)
 	Input->BindKey(EKeys::BackSpace, IE_Pressed, this, &AWSFCampaignPawn::LeaveCity);
 }
 
-void AWSFCampaignPawn::Tick(float DeltaSeconds)
+void AWSFCampaignPawn::UpdateLocalInput(float DeltaSeconds)
 {
-	Super::Tick(DeltaSeconds);
-	if (!bReady)
-	{
-		return;
-	}
-	const int32 Steps = Simulation->Advance(DeltaSeconds);
-	if (Simulation->HasEncounter())
-	{
-		const int64 Serial = Simulation->GetState().Encounter.Serial;
-		// 接敌立即收起城建并显示接触位置。宿主稍后绑定时仍能收到本次交接。
-		if (Steps > 0 || OpenCity.IsValid())
-		{
-			VisualPhase = 1;
-			LeaveCity();
-			RefreshScene();
-		}
-		if (Serial != NotifiedSerial && OnEncounter.IsBound())
-		{
-			NotifiedSerial = Serial;
-			OnEncounter.Broadcast(Serial);
-		}
-		return;
-	}
-	if (Steps > 0)
-	{
-		VisualPhase = 0;
-		if (OpenCity.IsValid() && Simulation->GetState().Graph.FindNode(OpenCity.ToGraphNodeId())->OwnerGroupId != PlayerFaction.Value)
-		{
-			LeaveCity();
-		}
-		RefreshScene();
-	}
-	const auto& Clock = Simulation->GetState().Clock;
-	if (VisualPhase < 1.0f && !Clock.IsPaused())
-	{
-		VisualPhase = FMath::Min(1.0f, VisualPhase + DeltaSeconds * Clock.GetTimeScale() / FMath::Min(0.75f, Clock.SecondsPerPhase));
-		if (!OpenCity.IsValid())
-		{
-			UpdateArmies();
-		}
-	}
 	auto* PC = Cast<APlayerController>(GetController());
 	if (!PC || !PC->IsLocalController())
 	{
@@ -148,14 +108,6 @@ void AWSFCampaignPawn::ZoomOut()
 	{
 		Zoom = FMath::Min(1000000.0f, Zoom * 1.15f);
 		UpdateCamera();
-	}
-}
-
-void AWSFCampaignPawn::Pause()
-{
-	if (!Simulation->HasEncounter())
-	{
-		Simulation->SetPaused(!Simulation->GetState().Clock.IsPaused());
 	}
 }
 
@@ -213,35 +165,6 @@ bool AWSFCampaignPawn::OrderMarch(FWSFSettlementId City)
 	return bAccepted;
 }
 
-bool AWSFCampaignPawn::StepCampaign()
-{
-	if (!bReady || !Simulation->StepPhase()) { return false; }
-	VisualPhase = 1;
-	// 与实时推进一致，接敌或据点易主后立即关闭内政，不能继续向失去的城池下令。
-	if (OpenCity.IsValid() && (Simulation->HasEncounter() ||
-		Simulation->GetState().Graph.FindNode(OpenCity.ToGraphNodeId())->OwnerGroupId != PlayerFaction.Value))
-	{
-		LeaveCity();
-		return true;
-	}
-	RefreshScene();
-	return true;
-}
-
-bool AWSFCampaignPawn::SetRoadCost(int32 EdgeId, float Cost)
-{
-	if (!bReady || OpenCity.IsValid() || !Simulation->SetRoadCost(EdgeId, Cost)) { return false; }
-	RefreshScene();
-	return true;
-}
-
-bool AWSFCampaignPawn::SetControl(FWSFSettlementId Site, int32 Group)
-{
-	if (!bReady || OpenCity.IsValid() || !Simulation->SetControl(Site, Group)) { return false; }
-	RefreshScene();
-	return true;
-}
-
 bool AWSFCampaignPawn::EnterCity(FWSFSettlementId Id)
 {
 	const auto* City = Simulation->FindCity(Id);
@@ -258,7 +181,8 @@ bool AWSFCampaignPawn::EnterCity(FWSFSettlementId Id)
 	Simulation->ObserveCity(Id);
 	Selection.Invalidate();
 	Hover = FIntPoint(-1, -1);
-	Rotation = BlueprintIndex = 0;
+	BlueprintIndex = 0;
+	Rotation = 0;
 	Focus = FVector2f::ZeroVector;
 	Zoom = 170.0f * FMath::Max(City->Grid.GridWidth, City->Grid.GridHeight);
 	UpdateCamera();
@@ -389,37 +313,4 @@ void AWSFCampaignPawn::Secondary()
 	{
 		OrderMarch(PickNode(Local));
 	}
-}
-
-bool AWSFCampaignPawn::SubmitBattle(int64 Serial, const FWSFBattleResult& Result)
-{
-	if (!Simulation->ResolveBattle(Serial, Result))
-	{
-		return false;
-	}
-	Selection.Invalidate();
-	VisualPhase = 0.0f;
-	RefreshScene();
-	return true;
-}
-
-FString AWSFCampaignPawn::GetStatus() const
-{
-	const auto& Clock = Simulation->GetState().Clock;
-	FString Text = FString::Printf(TEXT("%d 年 %d 月 %d 日   时段 %d / %d   %s"), Clock.Year, Clock.Month, Clock.Day,
-		Clock.PhaseOfDay + 1, Clock.PhasesPerDay, Clock.IsPaused() ? TEXT("暂停") : TEXT("推进中"));
-	if (const auto* City = Simulation->FindCity(OpenCity))
-	{
-		Text += FString::Printf(TEXT("    粮食 %d    建材 %d"), City->Grain, City->Materials);
-		if (Blueprints.IsValidIndex(BlueprintIndex))
-		{
-			const auto& Plan = Blueprints[BlueprintIndex];
-			Text += FString::Printf(TEXT("    %s  建材 %d  工期 %d"), *Plan.Type.ToString(), Plan.Cost, Plan.Phases);
-		}
-	}
-	else if (const auto* Army = Simulation->FindArmy(Selection))
-	{
-		Text += FString::Printf(TEXT("    军团 %d    兵力 %d    军粮 %d"), Army->Id.Value, Army->Soldiers, Army->Grain);
-	}
-	return Text;
 }

@@ -115,6 +115,69 @@ namespace WSFCombatCapabilityMatrix
 		}
 	};
 
+	/** 增援会把武将的临时观测槽向后挪。跨步主敌和实际射击对象仍须指向原单位。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEnemyIdentity, "WarSim.M2.Battle.Tactics.Matrix.EnemyIdentity", Flags)
+
+	bool FEnemyIdentity::RunTest(const FString&)
+	{
+		for (const bool bHero : {false, true})
+		{
+			FTrial Trial;
+			auto Row = MakeRow({MakeShot()}, true);
+			auto* Profile = CastChecked<UWSFBehaviorProfile>(Row.BehaviorProfile.Get());
+			Profile->DetectionDistance = 1800;
+			Profile->EngagementDistance = 1700;
+			Trial.Add(Trial.Shooter, TEXT("Watch"), Row, {0, 0});
+			if (bHero)
+			{
+				auto& Hero = Trial.Context.ParticipatingHeroes.AddDefaulted_GetRef();
+				Hero.HeroId = FWSFHeroId(7);
+				Hero.FactionId = Trial.Context.RightSideFactionId;
+			}
+			else
+			{
+				Trial.Add(Trial.Target, TEXT("Front"), MakeRow({}), {1225, 0});
+			}
+
+			auto& Sim = Trial.Sim;
+			if (!Trial.Start(*this))
+			{
+				return false;
+			}
+			Sim.IssueMacroCommand(Trial.Context.RightSideFactionId, EWSFMacroCommandType::HoldAndBrace, true);
+			for (const bool bReinforced : {false, true})
+			{
+				if (bReinforced)
+				{
+					FWSFTroopTableRow Reserve;
+					Reserve.MoveSpeed = 0;
+					Reserve.bUseAttackModes = true;
+					if (!TestTrue(TEXT("友方增援追加军团"), Sim.SpawnSquad(
+						{FWSFSquadId(3), Trial.Context.LeftSideFactionId, TEXT("Reserve"), 1, {-1600, 0}, 0}, Reserve).IsValid()))
+					{
+						return false;
+					}
+				}
+				bool bFired = false;
+				for (int32 Tick = 0; Tick < 24; ++Tick)
+				{
+					FWSFTacticalStatus Unit;
+					if (!Trial.Sample(*this, Unit))
+					{
+						return false;
+					}
+					bFired |= Unit.ExecutedAttack == EAttack::Ranged && Unit.ExecutedTarget == 1;
+				}
+				FWSFTacticStatus State;
+				TestTrue(FString::Printf(TEXT("%s增援%s，观测与实射指向同一个敌人"),
+					bHero ? TEXT("独立武将") : TEXT("军团"), bReinforced ? TEXT("后") : TEXT("前")),
+					Sim.GetSquadTactic(Trial.Shooter, State) && State.Facts.Situation.ObservedUnit == 1
+					&& State.Facts.Situation.EnemySquad == (bHero ? INDEX_NONE : 1) && bFired);
+			}
+		}
+		return true;
+	}
+
 	/** 沿用两翼掩护的九米间距。一翼有更近的无害目标，另一翼被近战压迫。
 	 *  两次只改变是否把近战方式插在表首，安全成员均应实际转射威胁同伴的远敌。 */
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSecondaryCover, "WarSim.M2.Battle.Tactics.Matrix.SecondaryCover", Flags)

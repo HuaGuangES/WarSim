@@ -3,12 +3,16 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "BattleField/WSFObstacleField25D.h"
 #include "GameFramework/Actor.h"
-#include "Simulation/WSFBattleSimulation.h"
+#include "WSFBattleOrders.h"
+#include "WSFSpatialTypes.h"
 #include "WSFScenarioPlacement.generated.h"
 
+class FWSFBattleSimulation;
 class UInstancedStaticMeshComponent;
 class UBoxComponent;
+class UStaticMesh;
 
 /**
  * @file WSFScenarioPlacement.h

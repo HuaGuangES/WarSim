@@ -6,6 +6,7 @@
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Engine/AssetManager.h"
 #include "EngineUtils.h"
+#include "Simulation/WSFBattleSimulation.h"
 #include "Skills/WSFSkillDataAsset.h"
 #include "SpatialHash/WSFSpatialHash2D.h"
 #include "Terrain/WSFTerrainProfile.h"

@@ -6,6 +6,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "SceneManagement.h"
+#include "Simulation/WSFBattleSimulation.h"
 #include "SEditorViewport.h"
 
 /**

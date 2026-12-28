@@ -263,8 +263,7 @@ int32 FWSFBattleSimulation::GetMarchFireTarget(const FWSFSquadMarch& Order, cons
 		{
 			continue;
 		}
-		const int32 Owner = Units.SquadIndex[Target];
-		const int32 Key = Owner != INDEX_NONE ? Owner : Squads.Num() + Units.HeroRuntimeIndex[Target];
+		const int32 Key = EnemyObservationSlot(Target);
 		auto& EnemyRow = ObservationScratch[Key];
 		if (EnemyRow.Witnesses++ == 0)
 		{
@@ -279,7 +278,7 @@ int32 FWSFBattleSimulation::GetMarchFireTarget(const FWSFSquadMarch& Order, cons
 	for (const int32 Key : ObservedEnemies)
 	{
 		auto& Row = ObservationScratch[Key];
-		const int32 Enemy = Key < Squads.Num() ? Key : -2 - (Key - Squads.Num());
+		const int32 Enemy = EnemyFromObservationSlot(Key).MarchKey();
 		const bool bPrefer = Enemy == Order.ApproachEnemy || (Best != Order.ApproachEnemy
 			&& (Row.DistanceSq < NearestSq || (Row.DistanceSq == NearestSq && Enemy < Best)));
 		if (Row.Witnesses >= Required && (Row.Witnesses > Votes || (Row.Witnesses == Votes && bPrefer)))

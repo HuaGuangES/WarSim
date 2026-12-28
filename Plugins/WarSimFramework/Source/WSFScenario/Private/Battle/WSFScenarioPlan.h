@@ -3,6 +3,8 @@
 #pragma once
 
 #include "Battle/WSFBattleScenario.h"
+#include "UObject/StrongObjectPtr.h"
+#include "WSFBattleContracts.h"
 
 /**
  * 只在装配期间保留的有序描述。编辑器预检与运行时都按同一顺序放置障碍、校验阵型和下令。

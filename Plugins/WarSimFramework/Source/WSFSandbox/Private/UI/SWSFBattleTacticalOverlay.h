@@ -3,12 +3,9 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Camera/WSFBattlePlayerController.h"
 #include "Data/WSFUnitHandleTypes.h"
 #include "Framework/SlateDelegates.h"
-#include "Simulation/WSFBattleSimulation.h"
-#include "Time/WSFFixedTickClock.h"
-#include "WSFBattleContracts.h"
+#include "WSFBattleOrders.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/SCompoundWidget.h"
 
@@ -17,13 +14,16 @@
  * @brief 战术指挥面板、结算战报与调试抽屉。
  */
 
+class AWSFBattleCrowdRendererActor;
+class AWSFBattlePlayerController;
 class AWSFBattleSandboxHUD;
 class SHorizontalBox;
 class SScrollBox;
 class SVerticalBox;
 class UWSFBattleScenarioAsset;
-class AWSFBattleCrowdRendererActor;
 class UWSFBattleWorldSubsystem;
+enum class EWSFBattleDebugLayerFlags : uint8;
+struct FWSFSquadSpawnSnapshot;
 
 /**
  * 战术操作面板与可折叠调试抽屉，状态从所属世界的战局读取。

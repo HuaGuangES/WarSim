@@ -1,6 +1,7 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Campaign/WSFEncounterRoster.h"
+#include "WSFBattleContracts.h"
 
 namespace WSFEncounterRoster
 {

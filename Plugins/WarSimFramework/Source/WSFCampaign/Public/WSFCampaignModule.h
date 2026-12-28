@@ -2,7 +2,8 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
+#include "CoreTypes.h"
+#include "Logging/LogMacros.h"
 #include "Modules/ModuleInterface.h"
 
 WSFCAMPAIGN_API DECLARE_LOG_CATEGORY_EXTERN(LogWSFCampaign, Log, All);

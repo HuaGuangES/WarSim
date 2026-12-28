@@ -4,7 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "WSFCampaignPawn.h"
-#include "WSFBattleContracts.h"
+#include "WSFBattleResult.h"
 #include "WSFMapScenario.h"
 #include "Campaign/WSFEncounterRoster.h"
 #include "WSFCampaignScenario.generated.h"

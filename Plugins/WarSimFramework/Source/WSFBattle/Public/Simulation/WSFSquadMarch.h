@@ -4,7 +4,8 @@
 
 #include "CoreMinimal.h"
 #include "Navigation/WSFTacticalPathfinder25D.h"
-#include "WSFBattleContracts.h"
+#include "Data/WSFUnitHandleTypes.h"
+#include "Navigation/WSFFlowField25D.h"
 
 /**
  * @file WSFSquadMarch.h

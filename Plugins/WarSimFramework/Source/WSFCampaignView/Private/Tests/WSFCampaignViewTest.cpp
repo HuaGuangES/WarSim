@@ -137,4 +137,46 @@ bool FWSFCampaignViewEncounterTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFCampaignViewPausedEncounterTest, "WarSim.M2.CampaignView.PausedEncounter",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFCampaignViewPausedEncounterTest::RunTest(const FString& Parameters)
+{
+	WSFCampaignViewTests::FScene Scene;
+	Scene.State.Clock.SetPaused(true);
+	Scene.State.Armies[0].Destination = FWSFSettlementId(1);
+	Scene.State.Armies[1].Destination = FWSFSettlementId(0);
+	auto* Pawn = Scene.Pawn;
+	if (!TestTrue(TEXT("暂停时打开己方据点"), Pawn && Pawn->InitializeCampaign(Scene.State, FWSFFactionId(1))
+		&& Pawn->EnterCity(FWSFSettlementId(0))))
+	{
+		return false;
+	}
+
+	int32 Calls = 0;
+	int64 ReceivedSerial = 0;
+	Pawn->OnEncounter.AddLambda([&Calls, &ReceivedSerial](int64 Serial)
+	{
+		++Calls;
+		ReceivedSerial = Serial;
+	});
+	if (!TestTrue(TEXT("单步推进到两军接触"), Pawn->StepCampaign() && Pawn->GetSimulation().HasEncounter()))
+	{
+		return false;
+	}
+	const auto& State = Pawn->GetSimulation().GetState();
+	const int64 PendingSerial = State.Encounter.Serial;
+	TestFalse(TEXT("交接前已经收起城建"), Pawn->GetOpenCity().IsValid());
+	TestEqual(TEXT("单步提交过程中不重入宿主"), Calls, 0);
+	TestFalse(TEXT("遭遇期间拒绝再次单步"), Pawn->StepCampaign());
+
+	Pawn->Tick(1.0f);
+	TestEqual(TEXT("下一帧交接当前序列号"), ReceivedSerial, PendingSerial);
+	TestFalse(TEXT("空存档无法替换待处理的遭遇"), Pawn->RestoreCampaign({}));
+	Pawn->Tick(1.0f);
+	TestEqual(TEXT("读档失败后不重复交接"), Calls, 1);
+	TestTrue(TEXT("等待战报期间仍然暂停且不多走时段"), State.Clock.IsPaused() && State.Clock.TotalElapsedPhases == 1);
+	return true;
+}
+
 #endif

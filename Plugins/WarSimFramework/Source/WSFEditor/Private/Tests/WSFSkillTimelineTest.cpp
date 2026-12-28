@@ -15,6 +15,7 @@
 #include "Skills/WSFSkillDataAsset.h"
 #include "Timeline/WSFSkillTimeline.h"
 #include "Timeline/WSFSkillPreview.h"
+#include "Simulation/WSFBattleSimulation.h"
 #include "Timeline/WSFSkillRehearsal.h"
 #include "Tags/WSFBattleTags.h"
 #include "Timeline/SWSFSkillTimeline.h"

@@ -3,10 +3,9 @@
 #include "WSFCampaignPawn.h"
 
 #include "Camera/CameraComponent.h"
-#include "Components/InputComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/SceneComponent.h"
 #include "Engine/StaticMesh.h"
-#include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -87,52 +86,6 @@ void AWSFCampaignPawn::BeginPlay()
 void AWSFCampaignPawn::AddBlock(int32 Layer, FVector Center, FVector Size, float Yaw)
 {
 	MapBatches[Layer]->AddInstance(FTransform(FRotator(0, Yaw, 0), Center, Size / 100.0));
-}
-
-bool AWSFCampaignPawn::InitializeCampaign(FWSFCampaignState Scenario, FWSFFactionId Player)
-{
-	if (!Player.IsValid() || !Simulation->Initialize(MoveTemp(Scenario)))
-	{
-		return false;
-	}
-	PlayerFaction = Player;
-	ResetView();
-	return true;
-}
-
-bool AWSFCampaignPawn::RestoreCampaign(TConstArrayView<uint8> Bytes)
-{
-	if (!bReady || !Simulation->Load(Bytes))
-	{
-		return false;
-	}
-	ResetView();
-	return true;
-}
-
-void AWSFCampaignPawn::AttachCampaign(TSharedRef<FWSFCampaignSimulation> Session, FWSFFactionId Player)
-{
-	Simulation = MoveTemp(Session);
-	PlayerFaction = Player;
-	ResetView();
-}
-
-void AWSFCampaignPawn::ResetView()
-{
-	bReady = true;
-	OpenCity.Invalidate();
-	Selection.Invalidate();
-	NotifiedSerial = 0;
-	VisualPhase = 1.0f;
-	FBox2f Bounds(ForceInit);
-	for (const auto& Node : Simulation->GetState().Graph.GetNodes())
-	{
-		Bounds += Node.MapPos2D;
-	}
-	Focus = Bounds.GetCenter();
-	Zoom = FMath::Max(800.0f, Bounds.GetSize().GetMax() * 1.65f + 500.0f);
-	UpdateCamera();
-	RefreshScene();
 }
 
 FVector2f AWSFCampaignPawn::RoadPoint(const FWSFCampaignGraph& Graph, const FWSFGraphEdge& Road, float Alpha)

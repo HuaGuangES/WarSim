@@ -17,6 +17,7 @@ public class WSFCampaign : ModuleRules
 			"WSFSpatial",
 			"WSFUnit"
 		});
+		// 入战快照直接写入环境时辰，战报回写只需结算类型。两者都不经战略公共头展开。
 		PrivateDependencyModuleNames.AddRange(new string[] { "WSFBattle", "WSFEnvironment" });
 	}
 }

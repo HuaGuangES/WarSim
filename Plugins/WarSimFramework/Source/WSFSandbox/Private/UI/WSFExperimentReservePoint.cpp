@@ -4,6 +4,7 @@
 
 #include "Components/ArrowComponent.h"
 #include "Simulation/WSFBattleSimulation.h"
+#include "WSFBattleContracts.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFExperimentReservePoint)
 

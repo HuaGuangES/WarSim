@@ -21,11 +21,7 @@ void FWSFBattleSimulation::ResolveSquadSight(FTacticalSquad& Member, FVector2f F
 		ObservedEnemies.Reserve(Count);
 	}
 	ObservedEnemies.Reset();
-	const auto KeyOf = [&](int32 Unit)
-	{
-		return Units.SquadIndex[Unit] != INDEX_NONE ? Units.SquadIndex[Unit] : Squads.Num() + Units.HeroRuntimeIndex[Unit];
-	};
-	const int32 Last = Previous.ObservedUnit == INDEX_NONE ? INDEX_NONE : KeyOf(Previous.ObservedUnit);
+	const int32 Last = Previous.ObservedUnit == INDEX_NONE ? INDEX_NONE : EnemyObservationSlot(Previous.ObservedUnit);
 	for (const int32 Unit : Squad.MemberUnitIndices)
 	{
 		const auto& Agent = TacticalUnits[Unit];
@@ -40,7 +36,7 @@ void FWSFBattleSimulation::ResolveSquadSight(FTacticalSquad& Member, FVector2f F
 		{
 			continue;
 		}
-		const int32 Key = KeyOf(Target);
+		const int32 Key = EnemyObservationSlot(Target);
 		auto& Row = ObservationScratch[Key];
 		if (Row.Witnesses++ == 0)
 		{
@@ -300,14 +296,14 @@ void FWSFBattleSimulation::ResolveEngagement(FTacticalSquad& Member, const FWSFS
 	else
 	{
 		Sight.Action = !Member.bEngaged ? EWSFSquadAction::Close
-			: Member.EngagedSquad == TacticalEnemyKey(Sight.ObservedUnit)
+			: Member.EngagedEnemy == TacticalEnemyKey(Sight.ObservedUnit)
 				? EWSFSquadAction::Pursue : EWSFSquadAction::Regroup;
 	}
 	if (Profile.Discipline.Limit > 0 && CurrentPhase != EWSFBattlePhase::Pursuit
 		&& (Sight.Action == EWSFSquadAction::Engage || (bCanEngage && bDefend && Sight.Melee * 2 >= Facts.Alive)))
 	{
 		Member.bEngaged = true;
-		Member.EngagedSquad = TacticalEnemyKey(Sight.ObservedUnit);
+		Member.EngagedEnemy = TacticalEnemyKey(Sight.ObservedUnit);
 	}
 }
 

@@ -4,7 +4,10 @@
 #include "BattleField/WSFBattleField25D.h"
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Hydrology/WSFHydrologySolver.h"
+#include "Simulation/WSFBattleSimulation.h"
 #include "Tags/WSFEnvironmentTags.h"
+#include "WSFBattleContracts.h"
+#include "WSFBattleEnvironmentState.h"
 #include "WSFBattleWorldSubsystem.h"
 #include "WSFEnvironmentSimulator.h"
 

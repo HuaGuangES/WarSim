@@ -14,11 +14,11 @@ public class WSFCampaignView : ModuleRules
 			"Core",
 			"CoreUObject",
 			"Engine",
-			"WSFCore",
 			"WSFSpatial",
 			"WSFUnit",
 			"WSFCampaign"
 		});
-		PrivateDependencyModuleNames.Add("InputCore");
+		// 按键绑定和战略时钟读数仅用于视图实现。战报引用原样转交战略层，无需展开战斗类型。
+		PrivateDependencyModuleNames.AddRange(new string[] { "InputCore", "WSFCore" });
 	}
 }

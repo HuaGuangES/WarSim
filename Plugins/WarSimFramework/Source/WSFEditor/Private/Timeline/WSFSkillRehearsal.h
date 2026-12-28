@@ -3,7 +3,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Simulation/WSFBattleSimulation.h"
+#include "Templates/UniquePtr.h"
+
+class FWSFBattleSimulation;
+class UWSFSkillDataAsset;
 
 /**
  * @file WSFSkillRehearsal.h
@@ -13,6 +16,12 @@
 class FWSFSkillRehearsal
 {
 public:
+	/** 试演独占临时战局。构造与释放放在实现文件，视口只需要知道战局的存在。 */
+	FWSFSkillRehearsal();
+	~FWSFSkillRehearsal();
+	FWSFSkillRehearsal(FWSFSkillRehearsal&&);
+	FWSFSkillRehearsal& operator=(FWSFSkillRehearsal&&);
+
 	/** 每次重建使用相同种子和阵容。只对试演副本免除资源消耗，保留技能的阶段限制。 */
 	bool Start(UWSFSkillDataAsset& Source, float Distance);
 

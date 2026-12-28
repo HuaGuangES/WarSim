@@ -4,18 +4,19 @@
 
 #include "CoreMinimal.h"
 #include "BattleField/WSFBattleField25D.h"
+#include "Data/WSFHeroTypes.h"
+#include "Data/WSFTroopTypes.h"
 #include "Engine/DataAsset.h"
 #include "Engine/DataTable.h"
-#include "Data/WSFTroopTypes.h"
 #include "Organization/WSFGroupDefinition.h"
-#include "WSFBattleContracts.h"
+#include "WSFBattleEnvironmentState.h"
 #include "WSFScenarioAssets.generated.h"
 
-class UWSFElementReactionMatrix;
 class UAnimMontage;
+class UWSFBattleRuleConfig;
+class UWSFElementReactionMatrix;
 class UWSFSkillDataAsset;
-class UWSFTroopVisualAsset;
-struct FWSFTroopTableRow;
+class UWSFTerrainProfile;
 struct FWSFScenarioOptions;
 
 /**

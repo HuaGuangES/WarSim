@@ -2,7 +2,11 @@
 
 #pragma once
 
-#include "Simulation/WSFBattleSimulation.h"
+#include "CoreMinimal.h"
+#include "Containers/StaticArray.h"
+#include "Simulation/WSFSkillExecution.h"
+
+class FWSFBattleSimulation;
 
 /**
  * 固定容量的技能事件记录。只在事件发生时写入值，命中人数来自仿真键结算，
@@ -13,22 +17,16 @@ class FWSFSkillHistory
 public:
 	static constexpr int32 Capacity = 64;
 
-	void Bind(FWSFBattleSimulation& Sim)
-	{
-		if (!Handle.IsValid())
-		{
-			Reset();
-			Handle = Sim.OnSkillMoment.AddRaw(this, &FWSFSkillHistory::Append);
-		}
-	}
-
-	void Unbind(FWSFBattleSimulation& Sim)
-	{
-		if (Handle.IsValid()) { Sim.OnSkillMoment.Remove(Handle); Handle.Reset(); }
-	}
+	/** 仅初次绑定时清空记录。更换战局前先从原仿真解除绑定。 */
+	void Bind(FWSFBattleSimulation& Sim);
+	void Unbind(FWSFBattleSimulation& Sim);
 
 	bool IsRecording() const { return Handle.IsValid(); }
-	void Reset() { Write = Count = 0; }
+	void Reset()
+	{
+		Write = 0;
+		Count = 0;
+	}
 	int32 Num() const { return Count; }
 
 	/** 最近一条的序号为零。读取只用于 HUD 和验证，不能用于战斗决策。 */

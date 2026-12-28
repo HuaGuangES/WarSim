@@ -3,7 +3,6 @@
 #include "Organization/WSFGroupDefinition.h"
 
 #include "Determinism/WSFFloatDeterminism.h"
-#include "Simulation/WSFBattleSimulationInternal.h"
 
 /**
  * @file WSFGroupDefinition.cpp

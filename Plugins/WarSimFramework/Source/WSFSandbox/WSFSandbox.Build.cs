@@ -13,11 +13,7 @@ public class WSFSandbox : ModuleRules
 			"Core",
 			"CoreUObject",
 			"Engine",
-			"InputCore",
-			"GameplayTags",
-			"WSFCore",
-			"WSFSpatial",
-			"WSFEnvironment",
+			// 调试器接收军团句柄与战局引用，HUD 复用战场控制器的重开委托。
 			"WSFUnit",
 			"WSFBattle",
 			"WSFBattleView",
@@ -25,8 +21,13 @@ public class WSFSandbox : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
+			"InputCore",
+			"GameplayTags",
 			"Slate",
 			"SlateCore",
+			"WSFCore",
+			"WSFSpatial",
+			"WSFEnvironment",
 			"WSFScenario",
 		});
 	}

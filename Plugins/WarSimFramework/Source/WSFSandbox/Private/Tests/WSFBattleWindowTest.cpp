@@ -7,6 +7,8 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Rendering/WSFBattleCrowdRendererActor.h"
+#include "Simulation/WSFBattleSimulation.h"
+#include "WSFBattleContracts.h"
 #include "WSFBattleWorldSubsystem.h"
 
 namespace WSFBattleWindow

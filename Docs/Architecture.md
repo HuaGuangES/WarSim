@@ -2,6 +2,20 @@
 
 当前维护遵循[重构计划与人工维护规范](Refactoring.md)。已实现边界以正文及构建声明为准，计划中的变更在对应阶段验证后更新。
 
+### 公共战斗接口（维护轮 R5）
+
+现有 [战斗契约](../Plugins/WarSimFramework/Source/WSFBattle/Public/WSFBattleContracts.h) 和 [仿真入口](../Plugins/WarSimFramework/Source/WSFBattle/Public/Simulation/WSFBattleSimulation.h) 继续汇总原有类型。拆分保持模块、类型名、枚举编号和反射字段。使用源码的宿主更新插件后应重新编译。只需要一种数据时，推荐直接引用下表中的头文件。
+
+| 用途 | 公共头 | 维护边界 |
+| --- | --- | --- |
+| 战局阶段、军令、阵型 | [WSFBattleOrders.h](../Plugins/WarSimFramework/Source/WSFBattle/Public/WSFBattleOrders.h) | 可以只声明操作意图，不依赖开局资产 |
+| 战略回写、结算显示 | [WSFBattleResult.h](../Plugins/WarSimFramework/Source/WSFBattle/Public/WSFBattleResult.h) | 值快照可复制。旧超时位只代表超时，具体原因以 EndReason 为准 |
+| 单位、军团、武将运行数据 | [WSFBattleRoster.h](../Plugins/WarSimFramework/Source/WSFBattle/Public/Simulation/WSFBattleRoster.h) | 会话拥有数组，增援可能重分配。不要跨增援保留元素引用或跨局保存下标 |
+| 弹丸与普通攻击观测 | [WSFCombatTrace.h](../Plugins/WarSimFramework/Source/WSFBattle/Public/Simulation/WSFCombatTrace.h) | 同一射手可能有多发在途，按观测序号识别 |
+| 技能轨道快照和同步事件 | [WSFSkillExecution.h](../Plugins/WarSimFramework/Source/WSFBattle/Public/Simulation/WSFSkillExecution.h) | 施放时复制关键帧。接收回调时不得重入推进或替换战局 |
+
+不依赖偶然的传递包含。只引用行军快照、场景摆放或预设的代码若还会操作战局或战斗规则，需要直接包含相应的仿真或契约头。世界子系统仍按值持有战局，保留原有引用上报与释放顺序。
+
 ### 宿主输入和会话约定（维护轮 R1）
 
 - [资源账本](../Plugins/WarSimFramework/Source/WSFCore/Public/Types/WSFTagValueMap.h)由公开方法维护严格升序。来自反射、手填数组或旧档的余额与成本若含非法标签、重复或乱序，整包预检及支付均失败，不修改原数据。合法非正成本仍跳过。指纹记录实际顺序，不隐式排序。

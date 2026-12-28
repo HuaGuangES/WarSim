@@ -1,8 +1,11 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "UI/SWSFBattleTacticalOverlay.h"
+#include "Simulation/WSFBattleRoster.h"
+#include "Simulation/WSFBattleSimulation.h"
 #include "Styling/CoreStyle.h"
 #include "UI/WSFTacticalOverlayColors.h"
+#include "WSFBattleResult.h"
 #include "WSFBattleWorldSubsystem.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"

@@ -141,7 +141,7 @@ void FWSFBattleSimulation::EvaluateTactics(int32 Index, const FTacticalSquad& Me
 	const bool bLimit = Squad.BehaviorProfile->DetectionDistance > 0 || Squad.BehaviorProfile->EngagementDistance > 0;
 	const bool bTeam = bShared && (Squad.BehaviorProfile->Discipline.Limit > 0 || bLimit)
 		&& !bLocal && CurrentPhase == EWSFBattlePhase::CombatActive;
-	Agent.AssignedEnemy = INDEX_NONE;
+	Agent.AssignedEnemy = {};
 	Agent.LineDirection = FVector2f::ZeroVector;
 	int32 Target = INDEX_NONE;
 	if (bTargeting)
@@ -255,7 +255,7 @@ void FWSFBattleSimulation::EvaluateTactics(int32 Index, const FTacticalSquad& Me
 		const bool bKnown = Sight.ObservedUnit != INDEX_NONE && Units.bAlive[Sight.ObservedUnit];
 		if (Intent.bPreferThreat)
 		{
-			Agent.AssignedEnemy = INDEX_NONE;
+			Agent.AssignedEnemy = {};
 		}
 		// 守位和进军只约束移动。阶段没有授权攻击时，即使已经进入射程，也绝不打开攻击通道。
 		if (bLimit && (!bKnown || Sight.Distance > Sight.EngagementDistance) && !bDefensive && !Intent.bPreferThreat)

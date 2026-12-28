@@ -647,7 +647,7 @@ void FWSFBattleSimulation::UpdateUnitFacing(int32 UnitIdx, const FMovementStep& 
 	const int32 Tracked = Units.LastTargetUnitIndex[UnitIdx];
 	// 换主敌之后旧瞄准不得覆盖本次转向。已经贴身自卫或明确派援时不锁定主攻军团。
 	if (!Step.bDeployment && !Motion.bUnitRouting && Tracked != INDEX_NONE && Units.bAlive[Tracked] && CanUnitAttack(UnitIdx)
-		&& (!bTactical || TacticalUnits[UnitIdx].AssignedEnemy == INDEX_NONE
+		&& (!bTactical || !TacticalUnits[UnitIdx].AssignedEnemy.IsSet()
 			|| TacticalEnemyKey(Tracked) == TacticalUnits[UnitIdx].AssignedEnemy))
 	{
 		const FVector2f Aim = Units.Pos2D[Tracked] - Motion.CurPos;
