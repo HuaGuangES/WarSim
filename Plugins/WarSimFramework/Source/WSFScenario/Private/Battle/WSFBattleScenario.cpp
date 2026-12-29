@@ -172,11 +172,13 @@ AWSFDynamicBattleTerrainActor* FWSFScenarioPlan::SpawnTerrain(UWorld& World) con
 	// 预初始化在原生组件构造后、注册和 BeginPlay 之前同步执行，首次生成网格即可使用本局材质与配色。
 	// 没有预设的战略平原或旧场地直接保留组件默认材质。
 	FActorSpawnParameters Parameters;
-	if (GroundMaterial || !PaletteColors.IsEmpty())
+	if (GroundMaterial || !PaletteColors.IsEmpty() || GroundLayers.bChunked || GroundLayers.HasImages())
 	{
 		Parameters.CustomPreSpawnInitialization = [this](AActor* Actor)
 		{
-			CastChecked<AWSFDynamicBattleTerrainActor>(Actor)->SetGroundAppearance(GroundMaterial, PaletteColors);
+			auto* Ground = CastChecked<AWSFDynamicBattleTerrainActor>(Actor);
+			Ground->SetGroundAppearance(GroundMaterial, PaletteColors);
+			Ground->SetTerrainLayers(GroundLayers);
 		};
 	}
 	return World.SpawnActor<AWSFDynamicBattleTerrainActor>(Parameters);

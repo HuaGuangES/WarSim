@@ -1,0 +1,64 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Engine/DataAsset.h"
+#include "WSFTerrainPalette.generated.h"
+
+class UMaterialInterface;
+class UWSFTerrainProfile;
+
+/** 共享外观只持有表现参数。使用相同规则的地表可以在不同库里使用不同配色。 */
+UCLASS(BlueprintType)
+class WSFSCENARIO_API UWSFTerrainSurfaceStyle : public UDataAsset
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="WSF|Surface", meta=(HideAlphaChannel))
+	FLinearColor BaseColor = FLinearColor::White;
+};
+
+/** 标识在库内唯一。库中的次序可以改变，已绑定场地只依赖标识查找。 */
+USTRUCT(BlueprintType)
+struct WSFSCENARIO_API FWSFTerrainEntry
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="WSF|Surface")
+	FName Id;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="WSF|Surface")
+	TObjectPtr<UWSFTerrainProfile> Profile;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="WSF|Surface")
+	TObjectPtr<UWSFTerrainSurfaceStyle> Style;
+
+	/** 没有共享外观时使用本条的线性底色。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="WSF|Surface", meta=(HideAlphaChannel))
+	FLinearColor Color = FLinearColor::White;
+
+	/** 保留旧地图缺省时的自动地貌着色。指定共享外观后优先读取外观颜色。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="WSF|Surface")
+	bool bAutomaticColor = false;
+};
+
+/** 各场地只保存自己的编号到 Id 的对应关系，动态装配时按该顺序读取库。 */
+UCLASS(BlueprintType)
+class WSFSCENARIO_API UWSFTerrainPalette : public UDataAsset
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="WSF|Surface", meta=(TitleProperty="Id"))
+	TArray<FWSFTerrainEntry> Entries;
+
+	/** 场地没有显式设置材质时使用的宿主材质，可读取权重参数和顶点色。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="WSF|Surface")
+	TObjectPtr<UMaterialInterface> GroundMaterial;
+
+	/** 保持指定槽位的顺序，只有用户主动应用库时才将新条目追加至尾部。 */
+	bool Resolve(TArray<FName>& Ids, bool bAppend, TArray<TObjectPtr<UWSFTerrainProfile>>& Profiles,
+		TArray<FLinearColor>& Colors, FString& Error) const;
+};

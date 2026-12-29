@@ -60,6 +60,8 @@ bool WSFFieldAuthoring::FBrush::Apply(UWSFBattleFieldAsset& Asset, EEdit Edit, F
 		Default.TerrainPaletteIndex = static_cast<uint8>(PaletteIndex);
 		Asset.Modify();
 		Field.Initialize(Dimensions.X, Dimensions.Y, CellSize, Origin, Default);
+		// 详情面板的初始化会替换整张场地，不得将旧图像拉伸覆盖新地面。
+		Asset.Layers = FWSFTerrainLayers();
 		return true;
 	}
 

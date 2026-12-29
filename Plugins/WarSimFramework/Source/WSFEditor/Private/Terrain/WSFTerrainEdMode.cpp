@@ -77,7 +77,47 @@ bool WSFTerrainEditor::InitializeFlatField(UWSFBattleFieldAsset& Asset, const FF
 	return true;
 }
 
-bool WSFTerrainEditor::ResizeField(UWSFBattleFieldAsset& Asset, const FFieldSize& Size)
+bool WSFTerrainEditor::ResizeLayerImages(FWSFTerrainLayers& Layers, int32 OldWidth, int32 OldHeight,
+	int32 Width, int32 Height, FString& Error)
+{
+	if (OldWidth <= 0 || OldHeight <= 0 || Width <= 0 || Height <= 0) { return false; }
+	if (!Layers.HasImages() || (Width == OldWidth && Height == OldHeight)) { return true; }
+	// 先在 64 位范围内验证两组目标图，全部可容纳才写入。保持左下原点和像素密度。
+	auto Extent = [](int32 Pixels, int32 Before, int32 After) -> int64
+	{
+		return Pixels ? FMath::Max<int64>(1, (int64(Pixels) * After + Before / 2) / Before) : 0;
+	};
+	const int64 DW = Extent(Layers.DetailWidth, OldWidth, Width);
+	const int64 DH = Extent(Layers.DetailHeight, OldHeight, Height);
+	const int64 MW = Extent(Layers.MaskWidth, OldWidth, Width);
+	const int64 MH = Extent(Layers.MaskHeight, OldHeight, Height);
+	if (DW > 16384 || DH > 16384 || MW > 16384 || MH > 16384 || DW * DH > 16777216 || MW * MH > 16777216)
+	{
+		Error = TEXT("调整后附加图层将超过单边 16384 或 16777216 像素上限");
+		return false;
+	}
+	auto Copy = [](auto& Data, int32 W, int32 H, int32 NewW, int32 NewH)
+	{
+		if (Data.IsEmpty() || (W == NewW && H == NewH)) { return; }
+		auto Before = MoveTemp(Data);
+		Data.SetNumZeroed(NewW * NewH);
+		for (int32 Y = 0; Y < FMath::Min(H, NewH); ++Y)
+		{
+			FMemory::Memcpy(Data.GetData() + Y * NewW, Before.GetData() + Y * W,
+				sizeof(Data[0]) * FMath::Min(W, NewW));
+		}
+	};
+	Copy(Layers.DetailCm, Layers.DetailWidth, Layers.DetailHeight, int32(DW), int32(DH));
+	Copy(Layers.Weights0, Layers.MaskWidth, Layers.MaskHeight, int32(MW), int32(MH));
+	Copy(Layers.Weights1, Layers.MaskWidth, Layers.MaskHeight, int32(MW), int32(MH));
+	Layers.DetailWidth = int32(DW);
+	Layers.DetailHeight = int32(DH);
+	Layers.MaskWidth = int32(MW);
+	Layers.MaskHeight = int32(MH);
+	return true;
+}
+
+bool WSFTerrainEditor::ResizeField(UWSFBattleFieldAsset& Asset, const FFieldSize& Size, bool bTransaction)
 {
 	auto& Field = Asset.Field;
 	FString Error;
@@ -102,11 +142,17 @@ bool WSFTerrainEditor::ResizeField(UWSFBattleFieldAsset& Asset, const FFieldSize
 		}
 	}
 
-	const FScopedTransaction Transaction(NSLOCTEXT("WSFEditor", "ResizeField", "调整战术场地尺寸"));
-	Asset.SetFlags(RF_Transactional);
-	Asset.Modify();
+	FWSFTerrainLayers Resized = Asset.Layers;
+	if (!ResizeLayerImages(Resized, Field.GridWidth, Field.GridHeight, Size.Width, Size.Height, Error)) { return false; }
+	const FScopedTransaction Transaction(NSLOCTEXT("WSFEditor", "ResizeField", "调整战术场地尺寸"), bTransaction);
+	if (bTransaction)
+	{
+		Asset.SetFlags(RF_Transactional);
+		Asset.Modify();
+	}
 	Field = MoveTemp(Updated);
-	Asset.PostEditChange();
+	Asset.Layers = MoveTemp(Resized);
+	if (bTransaction) { Asset.PostEditChange(); }
 	return true;
 }
 
@@ -147,6 +193,8 @@ void UWSFTerrainEdMode::Exit()
 	DropPreview();
 	Behaviors = nullptr;
 	Target = nullptr;
+	Profiles.Reset();
+	Colors.Reset();
 	bNeedsRefresh = false;
 	Status.Reset();
 	Super::Exit();
@@ -183,7 +231,9 @@ void UWSFTerrainEdMode::PostUndo()
 
 void UWSFTerrainEdMode::OnPropertyChanged(UObject* Object, FPropertyChangedEvent&)
 {
-	if (Target && (Object == Target || Target->Palette.Contains(Object)))
+	if (Target && (Object == Target || Object == Target->PaletteLibrary || Profiles.Contains(Object)
+		|| (Target->PaletteLibrary && Target->PaletteLibrary->Entries.ContainsByPredicate(
+			[Object](const FWSFTerrainEntry& Entry) { return Entry.Style.Get() == Object; }))))
 	{
 		bNeedsRefresh = true;
 	}
@@ -205,12 +255,18 @@ void UWSFTerrainEdMode::ModeTick(float DeltaTime)
 	{
 		Refresh();
 	}
+	if (IsReady() && !Transaction && GCurrentLevelEditingViewportClient
+		&& GCurrentLevelEditingViewportClient->GetWorld() == GetWorld())
+	{
+		Preview->UpdatePreviewView(Target->Field, Profiles, GCurrentLevelEditingViewportClient->GetViewLocation());
+	}
 }
 
 void UWSFTerrainEdMode::SetField(UWSFBattleFieldAsset* Asset)
 {
 	EndStroke();
 	Target = Asset;
+	bLogicOnly = false;
 	bNeedsRefresh = false;
 	Brush.PaletteIndex = 0;
 	Refresh();
@@ -239,7 +295,7 @@ void UWSFTerrainEdMode::Refresh()
 	bOverField = false;
 	UWorld* World = GetWorld();
 	if (bSuspended || !World || World->WorldType != EWorldType::Editor || !IsValid(Target)
-		|| !Target->ValidateField(Status))
+		|| !Target->ValidateField(Status) || !Target->ResolveSurfaces(Profiles, Colors, Status))
 	{
 		DropPreview();
 		return;
@@ -272,8 +328,14 @@ void UWSFTerrainEdMode::Refresh()
 		}
 		Preview->bIsEditorOnlyActor = true;
 	}
-	Preview->SetGroundAppearance(Target->GroundMaterial, Target->PaletteColors);
-	Preview->PreviewField(Field, Target->Palette);
+	Preview->SetGroundAppearance(bLogicOnly ? nullptr : Target->ResolveGroundMaterial(), Colors);
+	if (bLogicOnly) { Preview->SetTerrainLayers({}); }
+	else { Preview->SetTerrainLayers(Target->Layers); }
+	if (GCurrentLevelEditingViewportClient && GCurrentLevelEditingViewportClient->GetWorld() == World)
+	{
+		Preview->UpdatePreviewView(Field, Profiles, GCurrentLevelEditingViewportClient->GetViewLocation());
+	}
+	Preview->PreviewField(Field, Profiles);
 	GEditor->RedrawLevelEditingViewports();
 }
 
@@ -307,7 +369,7 @@ FText UWSFTerrainEdMode::GetStatus() const
 	}
 	if (!Target)
 	{
-		return FText::FromString(TEXT("选择已有战术场地，或新建平地并指定尺寸。"));
+		return FText::FromString(TEXT("选择已有场地，或新建平地并指定尺寸。"));
 	}
 	if (!Status.IsEmpty())
 	{

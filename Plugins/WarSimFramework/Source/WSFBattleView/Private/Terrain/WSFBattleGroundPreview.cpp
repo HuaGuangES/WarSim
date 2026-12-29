@@ -27,6 +27,8 @@ void AWSFDynamicBattleTerrainActor::SetGroundAppearance(UMaterialInterface* Mate
 	if (GroundMeshComponent->GetMaterial(0) != Material)
 	{
 		GroundMeshComponent->SetMaterial(0, Material);
+		bChunkMaterialDirty = true;
+		bGroundPaletteDirty = true;
 		// 分块记录持有组件材质的非拥有指针。必须在同一次调用中换掉旧记录。
 		if (bHasPreviewBuffers)
 		{
@@ -97,11 +99,24 @@ void AWSFDynamicBattleTerrainActor::PreviewField(const FWSFBattleField25D& Field
 	WaterMeshComponent->SetVisibility(false, false);
 	if (!CanPreviewField(Field))
 	{
+		ResetChunks();
 		bHasBuiltTopology = false;
 		GroundMeshComponent->SetVisibility(false, false);
 		return;
 	}
-	GroundMeshComponent->SetVisibility(true, false);
+	GroundMeshComponent->SetVisibility(!UsesChunks(), false);
+	if (UsesChunks())
+	{
+		// 分块预览没有拾取碰撞，无需再生成全图地面或水面。
+		UpdateChunks(Field, Palette, nullptr, DirtyCells, bNewGrid || bGroundPaletteDirty || !DirtyCells);
+		CachedGridWidth = Field.GridWidth;
+		CachedGridHeight = Field.GridHeight;
+		CachedOrigin = Field.Origin2D;
+		CachedCellSize = Field.CellSize;
+		bHasBuiltTopology = true;
+		bGroundPaletteDirty = false;
+		return;
+	}
 
 	const FIntRect Bounds(0, 0, Field.GridWidth, Field.GridHeight);
 	FIntRect Cells = Bounds;

@@ -1,0 +1,369 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#include "Terrain/WSFTerrainService.h"
+
+#include "Battle/WSFScenarioAssets.h"
+#include "Determinism/WSFChecksum.h"
+#include "Dom/JsonObject.h"
+#include "Editor.h"
+#include "Editor/Transactor.h"
+#include "ImageUtils.h"
+#include "Materials/MaterialInterface.h"
+#include "Misc/Base64.h"
+#include "Misc/PackageName.h"
+#include "ScopedTransaction.h"
+#include "Terrain/WSFTerrainEdMode.h"
+#include "Terrain/WSFTerrainIO.h"
+#include "Terrain/WSFTerrainPalette.h"
+#include "Terrain/WSFTerrainProfile.h"
+
+namespace WSFTerrainEditor::Commands
+{
+	using FArgs = TSharedRef<FJsonObject>;
+
+	/** 命令入口不接受截断整数或用字符串冒充数字，避免错误尺寸造成大面积裁剪。 */
+	template<typename T>
+	bool Number(const FArgs& Args, const TCHAR* Key, T& Target, bool bRequired = false)
+	{
+		if (!Args->HasField(Key))
+		{
+			return !bRequired;
+		}
+		double Value;
+		return Args->HasTypedField<EJson::Number>(Key) && Args->TryGetNumberField(Key, Value)
+			&& FMath::IsFinite(Value) && Args->TryGetNumberField(Key, Target) && FMath::IsFinite(double(Target))
+			&& (!TIsIntegral<T>::Value || double(Target) == Value);
+	}
+
+	bool Flag(const FArgs& Args, const TCHAR* Key, bool& Target)
+	{
+		return !Args->HasField(Key) || (Args->HasTypedField<EJson::Boolean>(Key) && Args->TryGetBoolField(Key, Target));
+	}
+
+	/** 版本用于本次编辑乐观并发检查，包含视觉输入，但与战局指纹完全独立。 */
+	FString Revision(const UWSFBattleFieldAsset& Asset)
+	{
+		FWSFChecksum Hash;
+		Asset.Field.AppendChecksum(Hash);
+		Hash.AddStringCaseInsensitive(GetPathNameSafe(Asset.PaletteLibrary.Get()));
+		Hash.AddStringCaseInsensitive(GetPathNameSafe(Asset.ResolveGroundMaterial()));
+		TArray<TObjectPtr<UWSFTerrainProfile>> Profiles;
+		TArray<FLinearColor> Colors;
+		FString Error;
+		Asset.ResolveSurfaces(Profiles, Colors, Error);
+		for (FName Id : Asset.PaletteIds) { Hash.AddName(Id); }
+		for (const auto& Profile : Profiles)
+		{
+			Hash.AddStringCaseInsensitive(GetPathNameSafe(Profile.Get()));
+		}
+		auto Blob = [&Hash](const auto& Bytes)
+		{
+			Hash.AddInt32(Bytes.Num());
+			if (Bytes.Num())
+			{
+				Hash.AddBytes(Bytes.GetData(), SIZE_T(Bytes.Num()) * Bytes.GetTypeSize());
+			}
+		};
+		Blob(Colors);
+		const auto& L = Asset.Layers;
+		Hash.AddInt32(L.DetailWidth);
+		Hash.AddInt32(L.DetailHeight);
+		Hash.AddInt32(L.MaskWidth);
+		Hash.AddInt32(L.MaskHeight);
+		Hash.AddInt32(L.RenderScale);
+		Hash.AddBool(L.bChunked);
+		Hash.AddFloat(L.LodDistanceCm);
+		Hash.AddFloat(L.DetailLimitCm);
+		Blob(L.LayerSlots);
+		Blob(L.Weights0);
+		Blob(L.Weights1);
+		Blob(L.DetailCm);
+		return FString::Printf(TEXT("%016llx"), static_cast<unsigned long long>(Hash.Finalize()));
+	}
+
+	void Describe(const UWSFBattleFieldAsset& Asset, FJsonObject& Out)
+	{
+		const auto& F = Asset.Field;
+		Out.SetStringField(TEXT("objectPath"), Asset.GetPathName());
+		Out.SetStringField(TEXT("revision"), Revision(Asset));
+		Out.SetBoolField(TEXT("dirty"), Asset.GetPackage()->IsDirty());
+		Out.SetNumberField(TEXT("width"), F.GridWidth);
+		Out.SetNumberField(TEXT("height"), F.GridHeight);
+		Out.SetNumberField(TEXT("cellCm"), F.CellSize);
+		Out.SetNumberField(TEXT("originX"), F.Origin2D.X);
+		Out.SetNumberField(TEXT("originY"), F.Origin2D.Y);
+		const auto& L = Asset.Layers;
+		Out.SetNumberField(TEXT("maskWidth"), L.MaskWidth);
+		Out.SetNumberField(TEXT("maskHeight"), L.MaskHeight);
+		Out.SetNumberField(TEXT("detailWidth"), L.DetailWidth);
+		Out.SetNumberField(TEXT("detailHeight"), L.DetailHeight);
+		Out.SetNumberField(TEXT("renderScale"), L.RenderScale);
+		Out.SetNumberField(TEXT("detailLimitCm"), L.DetailLimitCm);
+		Out.SetNumberField(TEXT("lodDistanceCm"), L.LodDistanceCm);
+		Out.SetBoolField(TEXT("bChunked"), L.bChunked);
+		float Minimum = MAX_flt;
+		float Maximum = -MAX_flt;
+		for (const auto& Cell : F.Cells)
+		{
+			Minimum = FMath::Min(Minimum, Cell.BaseHeight);
+			Maximum = FMath::Max(Maximum, Cell.BaseHeight);
+		}
+		Out.SetNumberField(TEXT("minCm"), Minimum);
+		Out.SetNumberField(TEXT("maxCm"), Maximum);
+		TArray<TObjectPtr<UWSFTerrainProfile>> Resolved;
+		TArray<FLinearColor> Colors;
+		FString Error;
+		Asset.ResolveSurfaces(Resolved, Colors, Error);
+		TArray<TSharedPtr<FJsonValue>> Profiles;
+		for (const auto& Profile : Resolved)
+		{
+			Profiles.Add(MakeShared<FJsonValueString>(Profile->DisplayName.ToString()));
+		}
+		Out.SetArrayField(TEXT("palette"), MoveTemp(Profiles));
+		TArray<TSharedPtr<FJsonValue>> Slots;
+		for (int32 Channel = 0; Channel < 8; ++Channel)
+		{
+			Slots.Add(MakeShared<FJsonValueNumber>(L.Slot(Channel)));
+		}
+		Out.SetArrayField(TEXT("slots"), MoveTemp(Slots));
+	}
+
+	/** 纯 CPU 制图预览。沿正 Y 向上绘制，可在无视口的编辑器自动化中返回图像。 */
+	void Preview(const UWSFBattleFieldAsset& Asset, FJsonObject& Out)
+	{
+		const auto& F = Asset.Field;
+		const float Scale = FMath::Min(4.f, 768.f / FMath::Max(F.GridWidth, F.GridHeight));
+		const int32 W = FMath::Max(1, FMath::RoundToInt(F.GridWidth * Scale));
+		const int32 H = FMath::Max(1, FMath::RoundToInt(F.GridHeight * Scale));
+		const auto& L = Asset.Layers;
+		TArray<FColor> Pixels;
+		Pixels.Reserve(W * H);
+		TArray<TObjectPtr<UWSFTerrainProfile>> Profiles;
+		TArray<FLinearColor> Colors;
+		FString Error;
+		Asset.ResolveSurfaces(Profiles, Colors, Error);
+		auto BaseColor = [&Colors](int32 Index)
+		{
+			return Colors.IsValidIndex(Index) && Colors[Index].A >= 0.f ? Colors[Index] : FLinearColor(0.42f, 0.42f, 0.42f);
+		};
+		for (int32 Y = H - 1; Y >= 0; --Y)
+		{
+			for (int32 X = 0; X < W; ++X)
+			{
+				const float U = (X + .5f) / W, V = (Y + .5f) / H;
+				const int32 Col = FMath::Min(F.GridWidth - 1, int32(U * F.GridWidth));
+				const int32 Row = FMath::Min(F.GridHeight - 1, int32(V * F.GridHeight));
+				const auto& Cell = F.GetCell(Col, Row);
+				float Weights[8] = {};
+				L.SampleWeights(U, V, Weights);
+				float Total = 0.f;
+				FLinearColor Color = FLinearColor::Black;
+				for (int32 Channel = 0; Channel < 8; ++Channel)
+				{
+					if (Weights[Channel] > 0.f)
+					{
+						Color += BaseColor(L.Slot(Channel)) * Weights[Channel];
+						Total += Weights[Channel];
+					}
+				}
+				Color = Total > 1.f ? Color / Total : Color + BaseColor(Cell.TerrainPaletteIndex) * (1.f - Total);
+				const float Slope = (F.GetCell(FMath::Max(0, Col - 1), Row).BaseHeight
+					- F.GetCell(Col, FMath::Min(F.GridHeight - 1, Row + 1)).BaseHeight) / F.CellSize;
+				Color *= FMath::Clamp(.95f + Slope * .55f, .38f, 1.6f);
+				Color.A = 1.f;
+				Pixels.Add(Color.ToFColorSRGB());
+			}
+		}
+		TArray64<uint8> Bytes;
+		FImageUtils::PNGCompressImageArray(W, H, Pixels, Bytes);
+		Out.SetStringField(TEXT("png"), FBase64::Encode(Bytes.GetData(), uint32(Bytes.Num())));
+	}
+
+	bool Edit(UWSFBattleFieldAsset& Draft, const FString& Op, const FArgs& Args, FString& Error)
+	{
+		if (Op == TEXT("import"))
+		{
+			return ImportTerrain(Draft, Args, Error);
+		}
+		if (Op == TEXT("apply_palette"))
+		{
+			FString Path;
+			if (Args->TryGetStringField(TEXT("palette"), Path) && FPackageName::IsValidObjectPath(Path))
+			{
+				if (auto* Library = LoadObject<UWSFTerrainPalette>(nullptr, *Path))
+				{
+					return Draft.ApplyPalette(Library, Error);
+				}
+			}
+			Error = TEXT("找不到指定的共享地表库");
+			return false;
+		}
+		if (Op == TEXT("render"))
+		{
+			auto& L = Draft.Layers;
+			if (!Flag(Args, TEXT("bChunked"), L.bChunked) || !Number(Args, TEXT("renderScale"), L.RenderScale)
+				|| !Number(Args, TEXT("detailLimitCm"), L.DetailLimitCm) || !Number(Args, TEXT("lodDistanceCm"), L.LodDistanceCm))
+			{
+				Error = TEXT("渲染参数类型错误");
+				return false;
+			}
+			return Draft.ValidateField(Error);
+		}
+		const auto& F = Draft.Field;
+		if (Op == TEXT("resize"))
+		{
+			FFieldSize Size{F.GridWidth, F.GridHeight, F.CellSize};
+			if (Number(Args, TEXT("width"), Size.Width) && Number(Args, TEXT("height"), Size.Height)
+				&& Number(Args, TEXT("cellCm"), Size.CellSize) && Size.Validate(Error) && ResizeField(Draft, Size, false))
+			{
+				return true;
+			}
+			if (Error.IsEmpty()) { Error = TEXT("尺寸无效、未变化或超出预算"); }
+			return false;
+		}
+
+		WSFTerrainBrush::FSettings Settings;
+		if (Op == TEXT("paint")) { Settings.Tool = WSFTerrainBrush::ETool::Paint; }
+		else if (Op == TEXT("flatten")) { Settings.Tool = WSFTerrainBrush::ETool::Flatten; }
+		else if (Op == TEXT("smooth")) { Settings.Tool = WSFTerrainBrush::ETool::Smooth; }
+		else if (Op != TEXT("sculpt"))
+		{
+			Error = TEXT("不支持的编辑操作 ") + Op;
+			return false;
+		}
+		FVector2f Center = FVector2f::ZeroVector;
+		bool bLower = false;
+		float Height = 0;
+		if (Number(Args, TEXT("x"), Center.X, true) && Number(Args, TEXT("y"), Center.Y, true)
+			&& Number(Args, TEXT("radiusCm"), Settings.Radius, true) && Number(Args, TEXT("strength"), Settings.Strength)
+			&& Number(Args, TEXT("falloff"), Settings.Falloff) && Flag(Args, TEXT("lower"), bLower)
+			&& Number(Args, TEXT("slot"), Settings.PaletteIndex, Op == TEXT("paint"))
+			&& Number(Args, TEXT("targetCm"), Height, Op == TEXT("flatten")))
+		{
+			FIntRect Dirty;
+			if (WSFTerrainBrush::Apply(Draft, Settings, Center, bLower, Height, Dirty))
+			{
+				return true;
+			}
+		}
+		Error = TEXT("笔刷参数无效、未覆盖格心或没有变化");
+		return false;
+	}
+}
+
+bool WSFTerrainEditor::ExecuteTerrainCommand(UWSFBattleFieldAsset& Asset, const FString& Command,
+	const TSharedRef<FJsonObject>& Options, FString& Error, FJsonObject* Result)
+{
+	using namespace Commands;
+	Error.Reset();
+	if (!IsInGameThread() || !GEditor || GEditor->PlayWorld || GEditor->IsTransactionActive() || GIsTransacting || IsGarbageCollecting())
+	{
+		Error = TEXT("编辑器事务、PIE 或垃圾回收期间暂不可调用地形服务");
+		return false;
+	}
+	if (Options->HasField(TEXT("revision")))
+	{
+		FString Expected;
+		if (!Options->TryGetStringField(TEXT("revision"), Expected) || Revision(Asset) != Expected)
+		{
+			Error = TEXT("场地版本已经改变，请重新读取后再提交");
+			return false;
+		}
+	}
+	if (!Asset.ValidateField(Error))
+	{
+		return false;
+	}
+	const TCHAR* Context = TEXT("WSFTerrainCommand");
+	if (Command == TEXT("undo"))
+	{
+		const auto Last = GEditor->Trans->GetUndoContext();
+		if (Last.Context != Context || Last.PrimaryObject != &Asset || !GEditor->UndoTransaction())
+		{
+			Error = TEXT("撤销栈顶不是该场地的编辑服务操作，已保留其他编辑");
+			return false;
+		}
+	}
+	else if (Command == TEXT("export"))
+	{
+		if (!ExportTerrain(Asset, Options, Error)) { return false; }
+	}
+	else if (Command == TEXT("sample"))
+	{
+		FVector2f P = FVector2f::ZeroVector;
+		const auto& F = Asset.Field;
+		if (!Number(Options, TEXT("x"), P.X, true) || !Number(Options, TEXT("y"), P.Y, true)
+			|| P.X < F.Origin2D.X || P.Y < F.Origin2D.Y
+			|| P.X >= F.Origin2D.X + F.GridWidth * F.CellSize || P.Y >= F.Origin2D.Y + F.GridHeight * F.CellSize
+			|| !F.IsValidCell(F.WorldToCell(P)))
+		{
+			Error = TEXT("请提供场地内的世界厘米坐标 x、y");
+			return false;
+		}
+		if (Result)
+		{
+			const auto Cell = F.WorldToCell(P);
+			Result->SetNumberField(TEXT("col"), Cell.X);
+			Result->SetNumberField(TEXT("row"), Cell.Y);
+			Result->SetNumberField(TEXT("heightCm"), F.SampleGroundHeight(P));
+			Result->SetNumberField(TEXT("slot"), F.GetCell(Cell.X, Cell.Y).TerrainPaletteIndex);
+			const float R = F.CellSize * .5f;
+			const float Dx = F.SampleGroundHeight(P + FVector2f(R, 0)) - F.SampleGroundHeight(P - FVector2f(R, 0));
+			const float Dy = F.SampleGroundHeight(P + FVector2f(0, R)) - F.SampleGroundHeight(P - FVector2f(0, R));
+			Result->SetNumberField(TEXT("slopeDegrees"), FMath::RadiansToDegrees(FMath::Atan2(FVector2f(Dx, Dy).Size(), F.CellSize)));
+		}
+	}
+	else if (Command == TEXT("preview"))
+	{
+		if (Result) { Preview(Asset, *Result); }
+	}
+	else if (Command != TEXT("describe") && Command != TEXT("validate"))
+	{
+		// 不能 DuplicateObject。新建平地的内嵌地表配置应继续归属于原资产；仅复制可变数组，保留对象引用。
+		TStrongObjectPtr<UWSFBattleFieldAsset> Draft(NewObject<UWSFBattleFieldAsset>(GetTransientPackage(), NAME_None, RF_Transient));
+		Draft->Field = Asset.Field;
+		Draft->Layers = Asset.Layers;
+		Draft->GroundMaterial = Asset.GroundMaterial;
+		Draft->Palette = Asset.Palette;
+		Draft->PaletteIds = Asset.PaletteIds;
+		Draft->PaletteColors = Asset.PaletteColors;
+		Draft->PaletteLibrary = Asset.PaletteLibrary;
+		if (Command == TEXT("batch"))
+		{
+			const TArray<TSharedPtr<FJsonValue>>* Steps = nullptr;
+			if (!Options->TryGetArrayField(TEXT("steps"), Steps) || Steps->IsEmpty() || Steps->Num() > 128)
+			{
+				Error = TEXT("批量编辑需要 1～128 个 steps");
+				return false;
+			}
+			for (int32 I = 0; I < Steps->Num(); ++I)
+			{
+				const TSharedPtr<FJsonObject>* Step = nullptr;
+				FString Op;
+				if (!(*Steps)[I]->TryGetObject(Step) || !(*Step)->TryGetStringField(TEXT("op"), Op)
+					|| !Edit(*Draft, Op, Step->ToSharedRef(), Error) || !Draft->ValidateField(Error))
+				{
+					Error = FString::Printf(TEXT("第 %d 步无效，整批取消。%s"), I + 1, *Error);
+					return false;
+				}
+			}
+		}
+		else if (!Edit(*Draft, Command, Options, Error) || !Draft->ValidateField(Error))
+		{
+			return false;
+		}
+		Asset.SetFlags(RF_Transactional);
+		const FScopedTransaction Transaction(Context, NSLOCTEXT("WSFEditor", "TerrainCommand", "地形编辑服务"), &Asset);
+		Asset.Modify();
+		Asset.Field = MoveTemp(Draft->Field);
+		Asset.Layers = MoveTemp(Draft->Layers);
+		Asset.Palette = MoveTemp(Draft->Palette);
+		Asset.PaletteIds = MoveTemp(Draft->PaletteIds);
+		Asset.PaletteColors = MoveTemp(Draft->PaletteColors);
+		Asset.GroundMaterial = Draft->GroundMaterial;
+		Asset.PaletteLibrary = Draft->PaletteLibrary;
+		Asset.PostEditChange();
+	}
+	if (Result) { Describe(Asset, *Result); }
+	return true;
+}

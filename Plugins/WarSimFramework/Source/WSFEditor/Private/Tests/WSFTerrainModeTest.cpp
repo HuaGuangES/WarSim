@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Battle/WSFScenarioAssets.h"
+#include "Dom/JsonObject.h"
 #include "Editor.h"
 #include "EditorModeManager.h"
 #include "Engine/World.h"
@@ -15,6 +16,7 @@
 #include "Misc/FileHelper.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFTerrainEdMode.h"
+#include "Terrain/WSFTerrainService.h"
 #include "Toolkits/BaseToolkit.h"
 #include "Tools/EdModeInteractiveToolsContext.h"
 #include "Toolkits/IToolkitHost.h"
@@ -119,6 +121,35 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 	Mouse(150, -550, false, true);
 	TestEqual(TEXT("切换工具后涂绘"), Field.GetCell(25, 10).TerrainPaletteIndex, uint8(1));
 
+	// 通过同一服务开启分块，再往返逻辑预览。普通回归不需要工程资产或外部图片。
+	auto Settings = MakeShared<FJsonObject>();
+	Settings->SetBoolField(TEXT("bChunked"), true);
+	Settings->SetNumberField(TEXT("renderScale"), 2);
+	FString Error;
+	TestTrue(TEXT("编辑服务切换预览模式"), WSFTerrainEditor::ExecuteTerrainCommand(*Asset, TEXT("render"), Settings, Error));
+	Mode->ModeTick(0.f);
+	Mode->ShowLogicOnly(true);
+	Mode->ModeTick(0.f);
+	Mode->ShowLogicOnly(false);
+	Mode->ModeTick(0.f);
+	TestTrue(TEXT("切换显示保留同一临时地面和逻辑数据"), Mode->IsReady() && Count() == Original + 1
+		&& Asset->Layers.bChunked && Field.GetCell(25, 10).TerrainPaletteIndex == 1);
+
+	// 离屏审片时可额外读入一份本地交换清单。只操作临时资产，不写入内容目录。
+	FString Manifest;
+	if (FParse::Param(FCommandLine::Get(), TEXT("WSFTerrainCapture"))
+		&& FParse::Value(FCommandLine::Get(), TEXT("WSFTerrainManifest="), Manifest))
+	{
+		auto* Review = NewObject<UWSFBattleFieldAsset>(GetTransientPackage(), NAME_None, RF_Transactional);
+		WSFTerrainEditor::InitializeFlatField(*Review, {192, 128, 100.f});
+		auto Args = MakeShared<FJsonObject>();
+		Args->SetStringField(TEXT("manifest"), Manifest);
+		if (!WSFTerrainEditor::ExecuteTerrainCommand(*Review, TEXT("import"), Args, Error)) { AddError(Error); }
+		Mode->SetField(Review);
+		Mode->FocusField();
+		TestTrue(TEXT("导入清单并实际预览"), Mode->IsReady() && Review->Layers.HasImages());
+	}
+
 	// 留出实际 Slate 帧，让停靠面板和渲染代理完成安装。显式要求时才输出本地审片截图。
 	ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([this, Count, Original, bDirty]()
 	{
@@ -145,7 +176,7 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 				}
 				FImageUtils::PNGCompressImageArray(Size.X, Size.Y, Pixels, Bytes);
 				TestTrue(TEXT("保存模式画面"), FFileHelper::SaveArrayToFile(Bytes,
-					*(FPaths::ProjectSavedDir() / TEXT("TerrainT4/Mode.png"))));
+					*(FPaths::ProjectSavedDir() / TEXT("TerrainT8/Mode.png"))));
 			}
 		}
 		if (auto* Active = Cast<UWSFTerrainEdMode>(Modes.GetActiveScriptableMode(UWSFTerrainEdMode::ModeId)))

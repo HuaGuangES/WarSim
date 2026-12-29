@@ -145,7 +145,7 @@ void UWSFTerrainEdMode::DragStroke(const FInputDeviceRay& Ray)
 	{
 		Status.Reset();
 		bChanged = true;
-		Preview->PreviewField(Target->Field, Target->Palette, &Dirty);
+		Preview->PreviewField(Target->Field, Profiles, &Dirty);
 	}
 }
 

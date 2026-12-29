@@ -8,6 +8,7 @@
 #include "ToolMenus.h"
 #include "Scenario/WSFFieldAuthoring.h"
 #include "Scenario/WSFFormationAuthoring.h"
+#include "Terrain/WSFTerrainService.h"
 #include "UI/SWSFValidationPanel.h"
 #include "Widgets/Docking/SDockTab.h"
 
@@ -39,6 +40,7 @@ void FWSFEditorModule::StartupModule()
 		return;
 	}
 	WSFFieldAuthoring::Register();
+	WSFTerrainEditor::RegisterTerrainMCP();
 	WSFFormationAuthoring::Register();
 	FGlobalTabmanager::Get()->RegisterNomadTabSpawner(WSFEditor::ValidationTab,
 		FOnSpawnTab::CreateStatic(&WSFEditor::SpawnValidationTab))
@@ -62,6 +64,7 @@ void FWSFEditorModule::RegisterMenus()
 
 void FWSFEditorModule::ShutdownModule()
 {
+	WSFTerrainEditor::UnregisterTerrainMCP();
 	if (IsRunningCommandlet() || !FSlateApplication::IsInitialized())
 	{
 		return;

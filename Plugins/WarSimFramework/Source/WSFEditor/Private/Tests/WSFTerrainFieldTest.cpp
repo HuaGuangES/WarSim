@@ -15,6 +15,7 @@
 #include "Tags/WSFEnvironmentTags.h"
 #include "Terrain/WSFTerrainBrush.h"
 #include "Terrain/WSFTerrainEdMode.h"
+#include "Terrain/WSFTerrainLibrary.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "UObject/Linker.h"
 #include "UObject/SavePackage.h"
@@ -273,6 +274,14 @@ bool FWSFTerrainFieldRoundTripTest::RunTest(const FString& Parameters)
 	auto* Profile = Asset->Palette[1].Get();
 	Profile->MaxClimbScale = 0.625f;
 	Asset->PaletteColors[1] = FLinearColor(0.25f, 0.5f, 0.75f);
+	Asset->Layers.MaskWidth = 2;
+	Asset->Layers.MaskHeight = 1;
+	Asset->Layers.Weights1 = {FColor(10, 20, 40, 80), FColor(3, 9, 27, 81)};
+	Asset->Layers.LayerSlots = {0,1,2,0,1,2,1,0};
+	Asset->Layers.DetailWidth = 1;
+	Asset->Layers.DetailHeight = 2;
+	Asset->Layers.DetailCm = {-12.5f, 31.25f};
+	Asset->Layers.RenderScale = 4;
 
 	WSFTerrainBrush::FSettings Brush;
 	FIntRect Dirty;
@@ -312,6 +321,9 @@ bool FWSFTerrainFieldRoundTripTest::RunTest(const FString& Parameters)
 		&& Copy->Field.GridHeight == Size.Height && Copy->Field.CellSize == Size.CellSize
 		&& Copy->Field.Origin2D == Field.Origin2D && Copy->Field.GetCell(32, 16).TerrainPaletteIndex == 1);
 	TestTrue(TEXT("保留自定义地表颜色"), Copy->PaletteColors == Asset->PaletteColors);
+	TestTrue(TEXT("独立分辨率的细节、通道顺序与近景细分写入同一资产"),
+		Copy->Layers.Weights1 == Asset->Layers.Weights1 && Copy->Layers.LayerSlots == Asset->Layers.LayerSlots
+		&& Copy->Layers.DetailCm == Asset->Layers.DetailCm && Copy->Layers.RenderScale == 4);
 	for (int32 Index = 0; Index < Copy->Palette.Num(); ++Index)
 	{
 		const auto* LoadedProfile = Copy->Palette[Index].Get();
@@ -322,6 +334,161 @@ bool FWSFTerrainFieldRoundTripTest::RunTest(const FString& Parameters)
 			&& LoadedProfile->DisplayName.EqualTo(Original->DisplayName));
 	}
 	TestEqual(TEXT("地表规则随子对象重载"), Copy->Palette[1]->MaxClimbScale, 0.625f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainPaletteTest, "WarSim.M2.Editor.TerrainField.Library",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFTerrainPaletteTest::RunTest(const FString& Parameters)
+{
+	auto* Asset = NewObject<UWSFBattleFieldAsset>();
+	auto* Library = NewObject<UWSFTerrainPalette>();
+	WSFTerrainEditor::InitializeFlatField(*Asset, {2, 1, 100.f});
+	Asset->Field.GetCellMutable(1, 0).TerrainPaletteIndex = 1;
+	auto* Style = NewObject<UWSFTerrainSurfaceStyle>(Library);
+	Style->BaseColor = FLinearColor::Green;
+	for (int32 I = 0; I < 3; ++I)
+	{
+		auto& Entry = Library->Entries.AddDefaulted_GetRef();
+		Entry.Id = FName(*FString::Printf(TEXT("Surface_%d"), I));
+		Entry.Profile = Asset->Palette[I];
+	}
+	Library->Entries[1].Style = Style;
+	auto* First = Asset->Palette[0].Get();
+	auto* Second = Asset->Palette[1].Get();
+	FWSFChecksum Before, After;
+	Asset->Field.AppendChecksum(Before);
+	FString Error;
+	if (!TestTrue(TEXT("旧地形首次绑定库"), Asset->ApplyPalette(Library, Error))) { return false; }
+	const auto Bound = Asset->PaletteIds;
+	Library->Entries.Swap(0, 1);
+	Style->BaseColor = FLinearColor::Blue;
+	TArray<TObjectPtr<UWSFTerrainProfile>> Profiles;
+	TArray<FLinearColor> Colors;
+	TestTrue(TEXT("库重排和外观更新后按稳定标识解析"), Asset->ResolveSurfaces(Profiles, Colors, Error)
+		&& Profiles[0] == First && Profiles[1] == Second && Colors[1] == FLinearColor::Blue);
+	TestTrue(TEXT("重新应用保持编号"), Asset->ApplyPalette(Library, Error) && Asset->PaletteIds == Bound);
+	Library->Entries[0].Id = Library->Entries[1].Id;
+	TestTrue(TEXT("重复 ID 不能破坏既有映射"), !Asset->ApplyPalette(Library, Error) && Asset->PaletteIds == Bound);
+	Library->Entries[0].Id = TEXT("Missing");
+	TestFalse(TEXT("缺少已绑定项无法开战"), Asset->ValidateField(Error));
+	Library->Entries[0].Id = Bound[1];
+	Asset->Field.AppendChecksum(After);
+	TestEqual(TEXT("外观不参与逻辑指纹"), After.Finalize(), Before.Finalize());
+
+	auto& L = Asset->Layers;
+	L.DetailWidth = L.MaskWidth = 2;
+	L.DetailHeight = L.MaskHeight = 1;
+	L.DetailCm = {-20.f, 10.f};
+	L.Weights1 = {FColor(0, 0, 0, 255), FColor(0, 0, 0, 0)};
+	TestFalse(TEXT("非零权重必须有可用的地表"), Asset->ValidateField(Error));
+	L.LayerSlots = {0, 1, 2, 0, 1, 2, 1, 2};
+	float W[8];
+	L.SampleWeights(.5f, .5f, W);
+	TestTrue(TEXT("双线性插值覆盖第八通道，细节不受显示上限影响"),
+		W[7] == .5f && W[3] == 0 && L.SampleDetail(.5f, .5f) == -5.f && L.SampleDetail(0, 0) == -20.f);
+	TestTrue(TEXT("扩展附加图按原点补零"), WSFTerrainEditor::ResizeField(*Asset, {3, 2, 100.f}, false)
+		&& L.MaskWidth == 3 && L.MaskHeight == 2 && L.DetailCm[1] == 10.f && L.DetailCm[3] == 0
+		&& L.Weights1[0].A == 255 && L.Weights1[2].A == 0);
+	TestTrue(TEXT("缩小裁掉图外像素"), WSFTerrainEditor::ResizeField(*Asset, {1, 1, 100.f}, false)
+		&& L.DetailCm.Num() == 1 && L.DetailCm[0] == -20.f && L.Weights1.Num() == 1);
+	for (int32 I = 3; I <= 256; ++I)
+	{
+		auto& Entry = Library->Entries.AddDefaulted_GetRef();
+		Entry.Id = FName(*FString::Printf(TEXT("Surface_%d"), I));
+		Entry.Profile = First;
+	}
+	TestTrue(TEXT("全局库可超过 256 项，单场地保留 256 项"), Asset->ApplyPalette(Library, Error)
+		&& Asset->Palette.Num() == 256 && Asset->PaletteIds[1] == Bound[1]);
+	Asset->Field.GetCellMutable(0, 0).TerrainPaletteIndex = 255;
+	TestTrue(TEXT("编号 255 有效"), Asset->ValidateField(Error));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainSharedPackageTest, "WarSim.M2.Editor.TerrainField.SharedPackages",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFTerrainSharedPackageTest::RunTest(const FString& Parameters)
+{
+	// 模拟面板的「从场地创建」。分开保存库与场地，避免单包内的指针恰好有效而漏检跨包访问权限。
+	const FString Token = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	const FString Base = TEXT("/Temp/WSF_Terrain_") + Token;
+	const FString FieldName = Base + TEXT("_Field");
+	const FString LibraryName = Base + TEXT("_Library");
+	const FString ReadName = FieldName + TEXT("_Reload");
+	const FString FieldFile = FPackageName::LongPackageNameToFilename(ReadName, FPackageName::GetAssetPackageExtension());
+	const FString LibraryFile = FPackageName::LongPackageNameToFilename(LibraryName, FPackageName::GetAssetPackageExtension());
+	if (!TestTrue(TEXT("全新临时库和场地文件"), FPaths::IsUnderDirectory(FieldFile, FPaths::ProjectSavedDir())
+		&& FPaths::IsUnderDirectory(LibraryFile, FPaths::ProjectSavedDir())
+		&& !FPaths::FileExists(FieldFile) && !FPaths::FileExists(LibraryFile))) { return false; }
+	auto* MapPackage = CreatePackage(*FieldName);
+	auto* LibPackage = CreatePackage(*LibraryName);
+	const auto Flags = RF_Public | RF_Standalone | RF_Transactional;
+	auto* Asset = NewObject<UWSFBattleFieldAsset>(MapPackage, FName(*FPackageName::GetShortName(FieldName)), Flags);
+	auto* Library = NewObject<UWSFTerrainPalette>(LibPackage, FName(*FPackageName::GetShortName(LibraryName)), Flags);
+	UPackage* Reload = nullptr;
+	ON_SCOPE_EXIT
+	{
+		if (Reload)
+		{
+			ResetLoaders(Reload);
+			Reload->SetDirtyFlag(false);
+			if (auto* Loaded = FindObject<UWSFBattleFieldAsset>(Reload, *Asset->GetName()))
+			{
+				Loaded->ClearFlags(RF_Standalone | RF_Public);
+			}
+		}
+		Asset->ClearFlags(RF_Standalone | RF_Public);
+		Library->ClearFlags(RF_Standalone | RF_Public);
+		MapPackage->SetDirtyFlag(false);
+		LibPackage->SetDirtyFlag(false);
+		ResetLoaders(LibPackage);
+		for (const auto& File : {FieldFile, LibraryFile})
+		{
+			if (FPaths::FileExists(File)) { TestTrue(TEXT("回收本次临时文件"), IFileManager::Get().Delete(*File)); }
+		}
+	};
+	FString Error;
+	FSavePackageArgs Args;
+	Args.TopLevelFlags = RF_Public | RF_Standalone;
+	Args.SaveFlags = SAVE_NoError;
+	if (!WSFTerrainEditor::InitializeFlatField(*Asset)) { return false; }
+	Asset->PaletteColors.SetNum(1);
+	if (!TestTrue(TEXT("提取新库并保存"), WSFTerrainEditor::CopyFieldLibrary(*Asset, *Library, Error)
+		&& !Library->Entries[0].bAutomaticColor && Library->Entries[1].bAutomaticColor
+		&& Library->Entries[0].Profile->GetOuter() == Library
+		&& Library->Entries[0].Profile->HasAnyFlags(RF_Public)
+		&& UPackage::SavePackage(LibPackage, Library, *LibraryFile, Args))) { return false; }
+	if (!TestTrue(TEXT("场地可跨包引用库内地表"), Asset->ApplyPalette(Library, Error)
+		&& Asset->PaletteColors[1].A < 0.f
+		&& UPackage::SavePackage(MapPackage, Asset, *FieldFile, Args))) { return false; }
+	Reload = LoadPackage(nullptr, *ReadName, LOAD_ForDiff | LOAD_DisableCompileOnLoad);
+	auto* Copy = Reload ? FindObject<UWSFBattleFieldAsset>(Reload, *Asset->GetName()) : nullptr;
+	TestTrue(TEXT("重载后共享库引用和本地编号仍然有效"), Copy && Copy != Asset && Copy->ValidateField(Error)
+		&& Copy->PaletteLibrary == Library && Copy->PaletteIds == Asset->PaletteIds && Copy->Palette == Asset->Palette);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainGridBaseline, "WarSim.M2.Editor.TerrainField.GridBaseline",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFTerrainGridBaseline::RunTest(const FString& Parameters)
+{
+	// 仅记录数据阶段。每次创建独立平地并全量校验，不把机器耗时作为正确性判据。
+	for (int32 N : {256, 512, 1024})
+	{
+		auto* Asset = NewObject<UWSFBattleFieldAsset>();
+		FString Error;
+		const double Start = FPlatformTime::Seconds();
+		const bool bCreated = WSFTerrainEditor::InitializeFlatField(*Asset, {N, N, 100.f});
+		const double Created = FPlatformTime::Seconds();
+		const bool bValid = Asset->ValidateField(Error);
+		const double End = FPlatformTime::Seconds();
+		TestTrue(TEXT("大图基础格与原点有效"), bCreated && bValid && Asset->Field.Cells.Num() == N * N);
+		AddInfo(FString::Printf(TEXT("地形数据 %d² | 分配 %.3f ms | 校验 %.3f ms | 格子 %lld 字节"),
+			N, (Created - Start) * 1000, (End - Created) * 1000, int64(Asset->Field.Cells.GetAllocatedSize())));
+	}
 	return true;
 }
 

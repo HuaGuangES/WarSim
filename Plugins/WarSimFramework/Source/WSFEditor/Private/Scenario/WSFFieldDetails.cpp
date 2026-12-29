@@ -146,8 +146,17 @@ namespace WSFFieldAuthoring
 		{
 			TArray<TWeakObjectPtr<UObject>> Objects;
 			Details.GetObjectsBeingCustomized(Objects);
-			// 多选时不允许整批替换不同尺寸的场地。调色板仍使用引擎原生数组编辑器。
+			// 多选时不允许整批替换不同尺寸的场地。绑定共享库后快照只由同步操作更新。
 			Details.HideProperty(GET_MEMBER_NAME_CHECKED(UWSFBattleFieldAsset, Field));
+			if (Objects.ContainsByPredicate([](const auto& Item)
+				{
+					const auto* Field = Cast<UWSFBattleFieldAsset>(Item.Get());
+					return Field && Field->PaletteLibrary != nullptr;
+				}))
+			{
+				Details.HideProperty(GET_MEMBER_NAME_CHECKED(UWSFBattleFieldAsset, Palette));
+				Details.HideProperty(GET_MEMBER_NAME_CHECKED(UWSFBattleFieldAsset, PaletteColors));
+			}
 			auto* Asset = Objects.Num() == 1 ? Cast<UWSFBattleFieldAsset>(Objects[0].Get()) : nullptr;
 			if (!Asset)
 			{
@@ -167,7 +176,7 @@ namespace WSFFieldAuthoring
 				+ SVerticalBox::Slot().AutoHeight()
 				[
 					SNew(STextBlock).AutoWrapText(true)
-					.Text(FText::FromString(TEXT("先在 Palette 指定地表。地表编号与左上格坐标从 0 开始，向右为 X，向下为 Y。颜色表示地表，高处较亮，红色表示无效数据。单击选择起点，按住 Shift 单击另一角扩选。")))
+					.Text(FText::FromString(TEXT("在地形模式中绑定地表库，或在未绑定时填写 Palette。示意图左上格为 (0,0)，向右为 X，向下为 Y。颜色表示地表，高处较亮，红色表示无效数据。单击选择起点，按住 Shift 单击另一角扩选。")))
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(0, 6)
 				[

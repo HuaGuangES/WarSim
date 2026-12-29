@@ -132,9 +132,10 @@ bool UWSFBattleFieldAsset::ValidateField(FString& OutError) const
 		OutError = TEXT("场地尺寸、原点、格长与格子数量不匹配");
 		return false;
 	}
-	if (Palette.IsEmpty() || Palette.Num() > 256 || Palette.Contains(nullptr))
+	TArray<TObjectPtr<UWSFTerrainProfile>> Resolved;
+	TArray<FLinearColor> Colors;
+	if (!ResolveSurfaces(Resolved, Colors, OutError) || !Layers.Validate(Resolved.Num(), OutError))
 	{
-		OutError = TEXT("地表配置须有 1 至 256 个有效表项");
 		return false;
 	}
 	for (int32 Index = 0; Index < Field.Cells.Num(); ++Index)

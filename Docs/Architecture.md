@@ -10,6 +10,13 @@
 
 城墙和桥梁由场景独立摆放。模型、带高度区间的阻挡体、局部可行走面和有宽度的通行连接分开描述。地面上方可以存在局部可行走面，地形本身仍只有一层。后续由单位的行走面归属和 XY 共同决定站立高度。桥面不抬高河床，开门只切换门扇阻挡。全局地面高度查询保持原义。详见[构筑物设计与验收](Terrain.md#构筑物设计与验收)，本轮只确定边界，尚未实现构筑物行走。
 
+#### T5～T8 的接口和兼容性
+
+- **WSFEnvironment** 的[附加栅格](../Plugins/WarSimFramework/Source/WSFEnvironment/Public/Terrain/WSFTerrainLayers.h)是按格心采样的数据结构，保存视觉残差及两组线性 RGBA8 权重。各自独立分辨率，插值不写回战术高度场，不参与战斗指纹。逻辑格仍为 8 字节。
+- **WSFScenario** 的[共享地表库](../Plugins/WarSimFramework/Source/WSFScenario/Public/Terrain/WSFTerrainPalette.h)按场地保存的稳定 Id 列表解析玩法资产和颜色。既有场地资产追加库引用、稳定映射和附加图层。没有库时读取原数组。战术与战略两条装配路径共用地表解析、保活与表现快照。
+- **WSFBattleView** 的[分块地面](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainChunks.cpp)按距离和预算选择区块精度，边缘补点，预览与战斗共用格心插值和宿主材质参数。细节只改变展示。旧场地不启用分块时保留原网格路径。
+- **WSFEditor** 的[编辑服务](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainService.cpp)复用场地初始化、尺寸调整、笔刷和[图像交换](TerrainIO.md)。[本地 MCP](TerrainMCP.md)默认关闭，外部进程仅交换命令与结果。编辑器主线程负责对象生命周期、版本检查、事务和显式保存。运行时模块不依赖 MCP、Python 或编辑器。
+
 #### T1～T4 实现入口
 
 - **WSFScenario** 在[场地资产](../Plugins/WarSimFramework/Source/WSFScenario/Public/Battle/WSFScenarioAssets.h)追加可选的 `GroundMaterial` 和 `PaletteColors`。场景和战略遭遇由[装配计划](../Plugins/WarSimFramework/Source/WSFScenario/Private/Battle/WSFScenarioPlan.cpp)保留材质引用和配色快照，生成地面时传给表现层。旧资产缺省沿用原地貌。格子仍为 8 字节，仿真指纹不含外观。

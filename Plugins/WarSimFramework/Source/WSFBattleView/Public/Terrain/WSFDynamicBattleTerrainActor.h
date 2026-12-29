@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Containers/ArrayView.h"
 #include "GameFramework/Actor.h"
+#include "Terrain/WSFTerrainLayers.h"
 #include "Time/WSFFixedTickClock.h"
 #include "WSFDynamicBattleTerrainActor.generated.h"
 
@@ -44,6 +45,13 @@ public:
 	 * 组件持有材质，颜色在下一次 Tick、强制重建或预览刷新时生效，不改写仿真调色板。
 	 */
 	void SetGroundAppearance(UMaterialInterface* Material, const TArray<FLinearColor>& PaletteColors);
+
+	/** 接收一次外观快照。导入、撤销或修改设置后重送，普通笔刷只提交脏格。 */
+	void SetTerrainLayers(const FWSFTerrainLayers& InLayers);
+
+	/** 编辑模式显式转发当前视口位置。仅在距离档位变化时改建对应区块，不保留场地或调色板指针。 */
+	void UpdatePreviewView(const FWSFBattleField25D& Field, const TArray<TObjectPtr<UWSFTerrainProfile>>& Palette,
+		const FVector& Camera);
 
 	/** 基础网格和半格边能否完整放入预览预算，供制作工具在构建网格前反馈。 */
 	static bool CanPreviewGrid(int32 Width, int32 Height);
@@ -105,7 +113,7 @@ private:
 
 	/** 预览与开战使用同一静态底色计算，战斗中的动态环境叠色单独处理。 */
 	FLinearColor ComputeGroundBaseColor(const FWSFBattleField25D& Field, EGroundStyle Style,
-		int32 CellX, int32 CellY, bool bHasWater) const;
+		int32 CellX, int32 CellY, bool bHasWater, int32 OverrideSlot = INDEX_NONE) const;
 
 	FLinearColor ComputeCellGroundColor(
 		const FWSFBattleSimulation& Simulation,
@@ -115,7 +123,28 @@ private:
 		bool bBlocked,
 		int32 CellX,
 		int32 CellY,
-		float AnimTimeSeconds) const;
+		float AnimTimeSeconds, const FLinearColor* LayerColor = nullptr) const;
+
+	/** 每块覆盖至多 64 格，边缘采用较细一侧的共同采样序列。显示网格不参与碰撞。 */
+	bool UsesChunks() const;
+	void ResetChunks();
+	void RefreshChunkMaterial();
+	void UpdateBattleViewPosition();
+	void UpdateChunks(const FWSFBattleField25D& Field, const TArray<TObjectPtr<UWSFTerrainProfile>>& Palette,
+		const FWSFBattleSimulation* Simulation, const FIntRect* DirtyCells, bool bAll);
+	void MarkChunkCells(int32 X, int32 Y);
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UDynamicMeshComponent>> ChunkMeshes;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> ChunkMaterial;
+
+	FWSFTerrainLayers TerrainLayers;
+	TArray<uint8> ChunkScales;
+	TBitArray<> ChangedChunks;
+	FVector ChunkCamera = FVector::ZeroVector;
+	bool bChunkMaterialDirty = true;
 
 private:
 	/** 细分点按追加顺序紧随基础网格，地面和水面共享局部坐标与左下角索引。 */

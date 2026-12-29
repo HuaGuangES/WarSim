@@ -163,15 +163,14 @@ bool FWSFScenarioPlan::BindField(const UWSFBattleScenarioAsset& Preset, FString&
 	Context.bStrictDeployment = true;
 	Context.Environment = Preset.Environment;
 	Context.RuleConfigOverride = Preset.Rules;
-	Context.TerrainPalette = Preset.FieldAsset->Palette;
+	if (!Preset.FieldAsset->ResolveSurfaces(Context.TerrainPalette, PaletteColors, Error)) { return false; }
+	for (const auto& Profile : Context.TerrainPalette) { Retain(Profile.Get()); }
 	WaterRegions = Preset.WaterRegions;
 
 	// 旧局退出和新局阶段通知都可能切换场地。表现与本次校验的地表顺序保持一致。
-	GroundMaterial = Preset.FieldAsset->GroundMaterial;
+	GroundMaterial = Preset.FieldAsset->ResolveGroundMaterial();
 	Retain(GroundMaterial);
-	const auto& Colors = Preset.FieldAsset->PaletteColors;
-	PaletteColors.Reset();
-	PaletteColors.Append(Colors.GetData(), FMath::Min(Colors.Num(), Context.TerrainPalette.Num()));
+	GroundLayers = Preset.FieldAsset->Layers;
 	return true;
 }
 

@@ -12,6 +12,9 @@
 class AWSFDynamicBattleTerrainActor;
 class IToolsContextRenderAPI;
 class UWSFBattleFieldAsset;
+class UWSFTerrainEdMode;
+class UWSFTerrainProfile;
+struct FWSFTerrainLayers;
 struct FWSFBattleField25D;
 
 namespace WSFTerrainEditor
@@ -33,10 +36,16 @@ namespace WSFTerrainEditor
 	bool InitializeFlatField(UWSFBattleFieldAsset& Asset, const FFieldSize& Size = {});
 
 	/** 从原点向正 X、正 Y 调整。每次提交只产生一笔撤销，失败或尺寸相同时不写入。 */
-	bool ResizeField(UWSFBattleFieldAsset& Asset, const FFieldSize& Size);
+	bool ResizeField(UWSFBattleFieldAsset& Asset, const FFieldSize& Size, bool bTransaction = true);
+
+	/** 以原图像的每格像素密度裁剪或补零，格长变化不重采样。 */
+	bool ResizeLayerImages(FWSFTerrainLayers& Layers, int32 OldWidth, int32 OldHeight, int32 Width, int32 Height, FString& Error);
 
 	/** 传入当前尺寸时提供裁剪反馈。取消或关闭窗口时保持调用方的参数不变。 */
 	bool ChooseFieldSize(FFieldSize& Size, bool bResize);
+
+	/** 地表库、图像交换、渲染参数和可选的本地工具入口。 */
+	TSharedRef<SWidget> TerrainDataPanel(TWeakObjectPtr<UWSFTerrainEdMode> Mode);
 }
 
 /**
@@ -67,6 +76,11 @@ public:
 	void FocusField();
 	void SaveField();
 	FText GetStatus() const;
+	const TArray<TObjectPtr<UWSFTerrainProfile>>& GetProfiles() const { return Profiles; }
+	const TArray<FLinearColor>& GetColors() const { return Colors; }
+	/** 仅切换当前视口。导入的高频细节或满权重图不应遮蔽逻辑涂绘结果。 */
+	void ShowLogicOnly(bool bShow) { bLogicOnly = bShow; bNeedsRefresh = true; }
+	bool ShowsLogicOnly() const { return bLogicOnly; }
 	WSFTerrainBrush::FSettings Brush;
 
 protected:
@@ -91,11 +105,17 @@ private:
 	TObjectPtr<UWSFBattleFieldAsset> Target;
 
 	UPROPERTY(Transient)
+	TArray<TObjectPtr<UWSFTerrainProfile>> Profiles;
+
+	TArray<FLinearColor> Colors;
+
+	UPROPERTY(Transient)
 	TObjectPtr<UInputBehaviorSet> Behaviors;
 
 	TWeakObjectPtr<AWSFDynamicBattleTerrainActor> Preview;
 	FString Status;
 	bool bSuspended = false;
+	bool bLogicOnly = false;
 	bool bNeedsRefresh = false;
 	bool bOverField = false;
 	bool bLower = false;

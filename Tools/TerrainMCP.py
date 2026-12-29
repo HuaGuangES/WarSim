@@ -1,0 +1,168 @@
+"""WSF 本地地形 MCP 服务。仅用 Python 3.10+ 标准库，按行交换 JSON-RPC。"""
+
+import argparse
+import json
+import re
+import sys
+import time
+import uuid
+from pathlib import Path
+
+
+def schemas():
+    """显式列出可调用能力，不开放脚本执行或任意对象属性修改。"""
+    string = {"type": "string"}
+    number = {"type": "number"}
+    integer = {"type": "integer"}
+    flag = {"type": "boolean"}
+    asset = dict(string, description="项目 Content 内相对路径，无后缀，如 Terrain/Trial")
+    version = dict(string, description="同一场地上一次成功响应给出的 revision")
+    size = dict(width=integer, height=integer, cellCm=number)
+    point = dict(x=number, y=number)
+    brush = dict(**point, radiusCm=number, strength=number, falloff=number)
+    images = dict(manifest=string, height=string, indices=string, mask0=string, mask1=string, mask=string,
+                  channel=integer, minCm=number, maxCm=number, flipX=flag, flipY=flag)
+    tools = []
+
+    def add(op, description, params=None, required=(), edit=False):
+        properties = dict(asset=asset, revision=version)
+        properties.update(params or {})
+        mandatory = ["asset", *required]
+        if edit:
+            mandatory.append("revision")
+        elif op == "create":
+            del properties["revision"]
+        schema = dict(type="object", properties=properties, required=mandatory, additionalProperties=False)
+        tools.append(dict(name="terrain." + op, description=description, inputSchema=schema))
+
+    add("describe", "读取场地尺寸、原点、高程范围、地表编号表、交换目录和当前 revision。")
+    add("create", "创建尚未保存的新场地，宽高为正整数格数，格长使用厘米，不覆盖已有资产。", size)
+    add("validate", "校验地形尺寸、地表引用、图层映射和采样数据。")
+    add("preview", "返回地形俯视 PNG，图像上方为正 Y，颜色近似显示各层覆盖与坡向。")
+    add("sample", "读取世界坐标 x、y 处的地表、高度和坡度。坐标使用厘米。", point, point)
+    add("export", "导出至 Saved/WSFTerrain，单传 manifest 文件名即可导出 JSON 和地形图。默认禁止覆盖。",
+        dict(**images, overwrite=flag))
+    add("resize", "修改格数或格长，固定左下角，缩小时裁剪右侧和上方。", size, edit=True)
+    add("apply_palette", "绑定共享地表库，palette 也使用 Content 下的无后缀相对路径。",
+        dict(palette=string), ["palette"], True)
+    add("render", "调整分块、每轴近景细分、细节上限和 LOD 距离。",
+        dict(bChunked=flag, renderScale={"enum": [1, 2, 4]}, detailLimitCm=number, lodDistanceCm=number), edit=True)
+    add("import", "从 Saved/WSFTerrain 导入 manifest 或单项 height/indices/mask0/mask1/mask。"
+        "R16 用 width、heightPixels，mask 指定 channel，bake 可烘焙逻辑地表。",
+        dict(**images, width=integer, heightPixels=integer, bake=flag,
+             only={"enum": ["height", "indices", "weights"]},
+             slots=dict(type="array", minItems=8, maxItems=8, items=integer)), edit=True)
+    for op, text, extra in [
+        ("sculpt", "雕刻，lower 为真时下沉", {"lower": flag}),
+        ("flatten", "平整至 targetCm 高度", {"targetCm": number}),
+        ("smooth", "平滑笔刷", {}),
+        ("paint", "将逻辑地表涂为本地 slot 编号", {"slot": integer}),
+    ]:
+        required = ["x", "y", "radiusCm", *(k for k in extra if k != "lower")]
+        add(op, text + "，世界坐标和半径使用厘米，强度和衰减取 0～1。", dict(**brush, **extra), required, True)
+    edits = []
+    for tool in tools:
+        schema = tool["inputSchema"]
+        if "revision" not in schema["required"]:
+            continue
+        props = {k: v for k, v in schema["properties"].items() if k not in ("asset", "revision")}
+        props["op"] = {"enum": [tool["name"].split(".")[1]]}
+        required = ["op", *(k for k in schema["required"] if k in props)]
+        edits.append(dict(type="object", properties=props, required=required, additionalProperties=False))
+    add("batch", "原子提交同一张地图的 1～128 步修改，每步 op 不含 terrain. 前缀。",
+        dict(steps=dict(type="array", items={"oneOf": edits}, minItems=1, maxItems=128)), ["steps"], True)
+    add("undo", "撤销最近一次本场地服务编辑。栈顶为其他操作时拒绝。", edit=True)
+    add("save", "显式保存指定场地到项目内容目录。", edit=True)
+    return tools
+
+
+TOOLS = schemas()
+BY_NAME = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
+
+
+def exchange(root, payload, timeout):
+    """每个请求有独立文件名，编辑器只会拾取完整文件。超时不自动重试写操作。"""
+    control = root / "Saved" / "WSFTerrainMCP"
+    active = control / "active"
+    if not active.is_file():
+        raise ValueError("请在 WSF 地形编辑面板开启 MCP，或以 -WSFTerrainMCP 启动编辑器")
+    session = active.read_text(encoding="utf-8-sig").strip()
+    if not re.fullmatch("[a-fA-F0-9]{32}", session):
+        raise ValueError("编辑器会话无效，请重新启用 MCP")
+    stem = control / session / uuid.uuid4().hex
+    part, request, reply = (stem.with_suffix(ext) for ext in (".part", ".request", ".response"))
+    data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    if len(data) > 1024 * 1024:
+        raise ValueError("请求超过 1 MiB，大图请通过导入传递")
+    part.write_bytes(data)
+    part.replace(request)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if reply.is_file():
+            result = json.loads(reply.read_text(encoding="utf-8-sig"))
+            reply.unlink(missing_ok=True)
+            return result
+        time.sleep(.05)
+    request.unlink(missing_ok=True)
+    raise ValueError("编辑器响应超时，可能正在处理。请先 describe 核对版本，不要重复提交。")
+
+
+def call_tool(params, root, timeout):
+    try:
+        name = params["name"]
+        args = params.get("arguments", {})
+        schema = BY_NAME[name]
+        if not isinstance(args, dict) or args.keys() - schema["properties"].keys():
+            raise ValueError("工具参数对象包含未知字段")
+        missing = set(schema["required"]) - args.keys()
+        if missing:
+            raise ValueError("缺少 " + ", ".join(sorted(missing)))
+        result = exchange(root, dict(**args, op=name.split(".")[1]), timeout)
+        image = result.pop("png", None)
+        content = [dict(type="text", text=json.dumps(result, ensure_ascii=False))]
+        if image:
+            content.append(dict(type="image", data=image, mimeType="image/png"))
+        return dict(content=content, isError=not result.get("ok"))
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        return dict(content=[dict(type="text", text=str(error))], isError=True)
+
+
+def respond(req, root, timeout):
+    if "id" not in req:
+        return None
+    reply = dict(jsonrpc="2.0", id=req["id"])
+    method = req.get("method")
+    params = req.get("params", {})
+    if method == "initialize":
+        versions = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+        version = params.get("protocolVersion")
+        reply["result"] = dict(protocolVersion=version if version in versions else versions[0],
+                               capabilities=dict(tools={"listChanged": False}),
+                               serverInfo=dict(name="wsf-terrain", version="1.0"))
+    elif method == "ping":
+        reply["result"] = {}
+    elif method == "tools/list":
+        reply["result"] = {"tools": TOOLS}
+    elif method == "tools/call":
+        reply["result"] = call_tool(params, root, timeout)
+    else:
+        reply["error"] = dict(code=-32601, message="不支持的方法")
+    return reply
+
+
+def main():
+    parser = argparse.ArgumentParser(description="WSF 地形工具 MCP 标准输入输出适配器")
+    parser.add_argument("--project", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--timeout", type=float, default=90)
+    options = parser.parse_args()
+    for line in sys.stdin.buffer:
+        try:
+            reply = respond(json.loads(line), options.project.resolve(), options.timeout)
+        except (ValueError, TypeError, AttributeError):
+            reply = dict(jsonrpc="2.0", id=None, error=dict(code=-32700, message="JSON 请求无效"))
+        if reply:
+            print(json.dumps(reply, separators=(",", ":"), allow_nan=False), flush=True)
+
+
+if __name__ == "__main__":
+    main()

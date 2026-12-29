@@ -156,7 +156,7 @@ void AWSFDynamicBattleTerrainActor::ForceRebuildTerrain()
 		GroundMeshComponent->bSelectable = bSavedGroundSelectable;
 		WaterMeshComponent->bSelectable = bSavedWaterSelectable;
 	}
-	GroundMeshComponent->SetVisibility(true, false);
+	GroundMeshComponent->SetVisibility(!UsesChunks(), false);
 	UpdatePatchLevels(Field);
 	RebuildMeshTopology(Field);
 	UpdateTerrainMeshes(Sim, /*bForceGeometry=*/true);
@@ -212,6 +212,16 @@ void AWSFDynamicBattleTerrainActor::Tick(float DeltaTime)
 
 	if (!bGroundPaletteDirty && !bTerrainRevisionChanged && !bEnvInstantChanged && !bPeriodicShadingTick)
 	{
+		if (UsesChunks())
+		{
+			const FVector Previous = ChunkCamera;
+			UpdateBattleViewPosition();
+			if (Previous != ChunkCamera)
+			{
+				UpdateChunks(Field, OptionalTerrainPalette.IsEmpty() ? Sim.GetTerrainPalette() : OptionalTerrainPalette,
+					&Sim, nullptr, false);
+			}
+		}
 		return;
 	}
 
@@ -286,6 +296,12 @@ void AWSFDynamicBattleTerrainActor::RebuildMeshTopology(const FWSFBattleField25D
 {
 	using namespace UE::Geometry;
 
+	// 新场地可能只改变原点或尾块宽度，区块总数恰好相等时也需要重置原顶点位置。
+	if (UsesChunks() && (CachedGridWidth != Field.GridWidth || CachedGridHeight != Field.GridHeight
+		|| CachedOrigin != Field.Origin2D || CachedCellSize != Field.CellSize))
+	{
+		ResetChunks();
+	}
 	CachedGridWidth = Field.GridWidth;
 	CachedGridHeight = Field.GridHeight;
 
@@ -451,15 +467,16 @@ AWSFDynamicBattleTerrainActor::EGroundStyle AWSFDynamicBattleTerrainActor::Resol
 }
 
 FLinearColor AWSFDynamicBattleTerrainActor::ComputeGroundBaseColor(
-	const FWSFBattleField25D& Field, EGroundStyle Style, int32 CellX, int32 CellY, bool bHasWater) const
+	const FWSFBattleField25D& Field, EGroundStyle Style, int32 CellX, int32 CellY, bool bHasWater, int32 OverrideSlot) const
 {
 	using namespace WSFTerrainPaletteColors;
 
 	const FWSFBattleCell& Cell = Field.GetCell(CellX, CellY);
-	if (GroundPaletteColors.IsValidIndex(Cell.TerrainPaletteIndex))
+	const int32 Slot = OverrideSlot == INDEX_NONE ? Cell.TerrainPaletteIndex : OverrideSlot;
+	if (GroundPaletteColors.IsValidIndex(Slot))
 	{
-		const FLinearColor& Color = GroundPaletteColors[Cell.TerrainPaletteIndex];
-		if (FMath::IsFinite(Color.R) && FMath::IsFinite(Color.G) && FMath::IsFinite(Color.B))
+		const FLinearColor& Color = GroundPaletteColors[Slot];
+		if (Color.A >= 0.f && FMath::IsFinite(Color.R) && FMath::IsFinite(Color.G) && FMath::IsFinite(Color.B))
 		{
 			return FLinearColor(Color.R, Color.G, Color.B);
 		}
@@ -517,14 +534,14 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 	bool bBlocked,
 	int32 CellX,
 	int32 CellY,
-	float AnimTimeSeconds) const
+	float AnimTimeSeconds, const FLinearColor* LayerColor) const
 {
 	using namespace WSFTerrainPaletteColors;
 
 	const FWSFBattleCell& Cell = Field.GetCell(CellX, CellY);
 	const FWSFCellElementState& CellElem = Simulation.GetCellElement(CellX, CellY);
 	const bool bHasWater = Simulation.GetEnvironmentSimulator().HasWater(Field.GetCellIndex(CellX, CellY));
-	FLinearColor BaseColor = ComputeGroundBaseColor(Field, Style, CellX, CellY, bHasWater);
+	FLinearColor BaseColor = LayerColor ? *LayerColor : ComputeGroundBaseColor(Field, Style, CellX, CellY, bHasWater);
 
 	// 潮湿地表降低亮度，表现降雨后的浸润。
 	if (Environment.AmbientWetness > 0.1f && Cell.BaseHeight <= 80.0f)
@@ -676,6 +693,7 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 	bool bGroundChanged = bForceGeometry;
 	bool bWaterChanged = bForceGeometry;
 	bool bAnyWetCell = false;
+	const bool bChunked = UsesChunks();
 	for (int32 Vy = 0; Vy < NumVertsY; ++Vy)
 	{
 		const int32 Cy = FMath::Clamp(Vy - 1, 0, Field.GridHeight - 1);
@@ -705,7 +723,8 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 			{
 				Height += 115.0;
 			}
-			if (bForceGeometry || GroundPosition.Z != Height)
+			const bool bPositionDirty = GroundPosition.Z != Height;
+			if (bForceGeometry || bPositionDirty)
 			{
 				GroundPosition.Z = Height;
 				GroundMesh->SetVertex(VertId, GroundPosition);
@@ -715,7 +734,12 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 			{
 				const FLinearColor Color = ComputeCellGroundColor(Simulation, Field, Environment,
 					Styles[Cell.TerrainPaletteIndex], bBlocked, Cx, Cy, VisualPulseTimeSeconds);
-				GroundColors->SetElement(VertId, FVector4f(Color.R, Color.G, Color.B, 1.0f));
+				const FVector4f NewColor(Color.R, Color.G, Color.B, 1.0f);
+				if (bChunked && !bForceGeometry && (bPositionDirty || GroundColors->GetElement(VertId) != NewColor))
+				{
+					MarkChunkCells(Cx, Cy);
+				}
+				GroundColors->SetElement(VertId, NewColor);
 			}
 
 			// 直接与上次提交的顶点比较。相邻格发生大幅涨落时，本格仍能累计微小水位变化。
@@ -848,6 +872,12 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 		GroundMeshComponent->FastNotifyVertexAttributesUpdated(/*bNormals=*/false, /*bColors=*/true, /*bUVs=*/false);
 	}
 
+	if (bChunked)
+	{
+		UpdateBattleViewPosition();
+		UpdateChunks(Field, OptionalTerrainPalette.IsEmpty() ? Simulation.GetTerrainPalette() : OptionalTerrainPalette,
+			&Simulation, nullptr, bForceGeometry || bGroundPaletteDirty);
+	}
 	bGroundPaletteDirty = false;
 	WaterMeshComponent->SetVisibility(bAnyWetCell, false);
 	if (bWaterChanged)

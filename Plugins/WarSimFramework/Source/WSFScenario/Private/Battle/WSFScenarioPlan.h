@@ -3,6 +3,7 @@
 #pragma once
 
 #include "Battle/WSFBattleScenario.h"
+#include "Terrain/WSFTerrainLayers.h"
 #include "UObject/StrongObjectPtr.h"
 #include "WSFBattleContracts.h"
 
@@ -57,6 +58,7 @@ struct FWSFScenarioPlan
 	/** 场地外观只供本次生成地面使用。材质由 RetainedAssets 保活，颜色与仿真调色板同步取样。 */
 	UMaterialInterface* GroundMaterial = nullptr;
 	TArray<FLinearColor> PaletteColors;
+	FWSFTerrainLayers GroundLayers;
 
 	/** 战术场景和战略遭遇在首次生成网格之前统一应用场地外观。 */
 	AWSFDynamicBattleTerrainActor* SpawnTerrain(UWorld& World) const;

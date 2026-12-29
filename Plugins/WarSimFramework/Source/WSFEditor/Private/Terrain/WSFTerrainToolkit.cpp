@@ -19,6 +19,7 @@
 #include "Widgets/Input/SSegmentedControl.h"
 #include "Widgets/Input/SSpinBox.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SSeparator.h"
 #include "Widgets/Text/STextBlock.h"
 
@@ -42,9 +43,9 @@ namespace WSFTerrainEditor
 	static FText SurfaceName(FModeRef Mode, int32 Index)
 	{
 		const auto* Asset = Mode.IsValid() ? Mode->GetField() : nullptr;
-		if (Asset && Asset->Palette.IsValidIndex(Index) && Asset->Palette[Index])
+		if (Asset && Mode->GetProfiles().IsValidIndex(Index) && Mode->GetProfiles()[Index])
 		{
-			const auto* Profile = Asset->Palette[Index].Get();
+			const auto* Profile = Mode->GetProfiles()[Index].Get();
 			return FText::FromString(FString::Printf(TEXT("%d    %s"), Index,
 				Profile->DisplayName.IsEmpty() ? *Profile->GetName() : *Profile->DisplayName.ToString()));
 		}
@@ -200,14 +201,15 @@ namespace WSFTerrainEditor
 						SNew(SColorBlock).Size(FVector2D(20, 16))
 						.Visibility_Lambda([Mode]()
 						{
-							return Mode.IsValid() && Mode->IsReady() && Mode->GetField()->PaletteColors.IsValidIndex(Mode->Brush.PaletteIndex)
+							return Mode.IsValid() && Mode->IsReady() && Mode->GetColors().IsValidIndex(Mode->Brush.PaletteIndex)
+								&& Mode->GetColors()[Mode->Brush.PaletteIndex].A >= 0.f
 								? EVisibility::Visible : EVisibility::Collapsed;
 						})
 						.Color_Lambda([Mode]()
 						{
-							if (Mode.IsValid() && Mode->IsReady() && Mode->GetField()->PaletteColors.IsValidIndex(Mode->Brush.PaletteIndex))
+							if (Mode.IsValid() && Mode->IsReady() && Mode->GetColors().IsValidIndex(Mode->Brush.PaletteIndex))
 							{
-								return Mode->GetField()->PaletteColors[Mode->Brush.PaletteIndex];
+								return Mode->GetColors()[Mode->Brush.PaletteIndex];
 							}
 							return FLinearColor::Transparent;
 						})
@@ -235,13 +237,16 @@ namespace WSFTerrainEditor
 			auto Ready = [Mode]() { return Mode.IsValid() && Mode->IsReady(); };
 			Panel = SNew(SBox).Padding(10, 10)
 				[
+				SNew(SScrollBox)
+				+ SScrollBox::Slot()
+				[
 					SNew(SVerticalBox)
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
 					[
 						SNew(SHorizontalBox)
 						+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
 						[
-							SNew(STextBlock).Text(Label(TEXT("战术场地"))).Font(FAppStyle::GetFontStyle("BoldFont"))
+							SNew(STextBlock).Text(Label(TEXT("地形场地"))).Font(FAppStyle::GetFontStyle("BoldFont"))
 						]
 						+ SHorizontalBox::Slot().AutoWidth()
 						[
@@ -287,6 +292,8 @@ namespace WSFTerrainEditor
 						.Text_Lambda([Mode]() { return Mode.IsValid() ? Mode->GetStatus() : FText::GetEmpty(); })
 					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 10)[SNew(SSeparator)]
+					+ SVerticalBox::Slot().AutoHeight()[TerrainDataPanel(Mode)]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0, 10)[SNew(SSeparator)]
 					+ SVerticalBox::Slot().AutoHeight()[BrushPanel(Mode)]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 12)[SNew(SSeparator)]
 					+ SVerticalBox::Slot().AutoHeight()
@@ -294,6 +301,7 @@ namespace WSFTerrainEditor
 						SNew(STextBlock).AutoWrapText(true)
 						.Text(Label(TEXT("每笔可单独撤销。保存会影响所有引用此场地的剧本。")))
 					]
+				]
 				];
 		}
 	private:

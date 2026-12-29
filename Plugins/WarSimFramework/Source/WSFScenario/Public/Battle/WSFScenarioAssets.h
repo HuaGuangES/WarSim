@@ -9,6 +9,8 @@
 #include "Engine/DataAsset.h"
 #include "Engine/DataTable.h"
 #include "Organization/WSFGroupDefinition.h"
+#include "Terrain/WSFTerrainLayers.h"
+#include "Terrain/WSFTerrainPalette.h"
 #include "WSFBattleEnvironmentState.h"
 #include "WSFScenarioAssets.generated.h"
 
@@ -60,6 +62,21 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Presentation", meta = (HideAlphaChannel))
 	TArray<FLinearColor> PaletteColors;
 
+	/** 共享库由编辑器显式绑定。原有内置调色板和场地的引用路径继续可用。 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="WSF|Field")
+	TObjectPtr<UWSFTerrainPalette> PaletteLibrary;
+
+	UPROPERTY(VisibleAnywhere, Category="WSF|Field")
+	TArray<FName> PaletteIds;
+
+	/** 视觉图层独立于基础高度场，旧资产缺省不产生任何附加绘制。 */
+	UPROPERTY(EditAnywhere, Category="WSF|Presentation")
+	FWSFTerrainLayers Layers;
+
+	bool ApplyPalette(UWSFTerrainPalette* Library, FString& Error);
+	bool ResolveSurfaces(TArray<TObjectPtr<UWSFTerrainProfile>>& Profiles,
+		TArray<FLinearColor>& Colors, FString& Error) const;
+	UMaterialInterface* ResolveGroundMaterial() const;
 	bool ValidateField(FString& OutError) const;
 };
 
