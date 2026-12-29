@@ -2,6 +2,12 @@
 
 当前维护遵循[重构计划与人工维护规范](Refactoring.md)。宿主接入与升级参见[升级检查](Refactoring.md#已有宿主升级检查)，R1～R7 验证口径和保留的大文件见[验收记录](R7.md)，后续回归见[交接看板](Roadmap_Status.md)。
 
+### 地形与构筑物（T 系列设计共识）
+
+采用[地形系统与编辑模式计划](Terrain.md)。战术地面保持单层连续可形变高度场。空间层提供格心高程和地表编号，环境层定义通行、反应与水文，战场表现层负责网格和可替换外观。关卡编辑模式直接编辑场地资产，使用相同的厘米坐标、采样和表现约定。插件独立于 UE Landscape，宿主继续保留空白入口。
+
+城墙和桥梁由场景独立摆放。模型、带高度区间的阻挡体、局部可行走面和有宽度的通行连接分开描述。地面上方可以存在局部可行走面，地形本身仍只有一层。后续由单位的行走面归属和 XY 共同决定站立高度。桥面不抬高河床，开门只切换门扇阻挡。全局地面高度查询保持原义。详见[构筑物设计与验收](Terrain.md#构筑物设计与验收)，本轮只确定边界，尚未实现构筑物行走。
+
 ### 战略遭遇默认部署（维护轮 R8）
 
 [战略快照](../Plugins/WarSimFramework/Source/WSFCampaign/Private/WSFCampaignBattleSetup.cpp)仍提供 ±600 厘米的初始阵心。仅在使用[默认遭遇入口](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignEncounter.cpp)且双方均未匹配[分队配置](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFEncounterRoster.cpp)时，场景层按出征兵种的实际半径、槽距、朝向和[正式阵型槽位](../Plugins/WarSimFramework/Source/WSFBattle/Private/Formation/WSFBattleFormationSystem.cpp)计算两军占地。整队先移到场地允许的最近阵心。若前沿相交或随军武将的格心落位空间不足，两军沿 X 分开，尽量保留原阵心间距作为前沿间隙。场地较窄时缩减间隙，一侧抵边时另一侧补足退距。
