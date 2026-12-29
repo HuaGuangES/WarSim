@@ -4,6 +4,8 @@
 
 #include "Battle/WSFScenarioAssets.h"
 #include "Determinism/WSFChecksum.h"
+#include "Editor.h"
+#include "Editor/TransBuffer.h"
 #include "HAL/FileManager.h"
 #include "Math/Ray.h"
 #include "Misc/AutomationTest.h"
@@ -16,6 +18,8 @@
 #include "Terrain/WSFTerrainProfile.h"
 #include "UObject/Linker.h"
 #include "UObject/SavePackage.h"
+#include "UObject/StrongObjectPtr.h"
+#include <limits>
 
 /**
  * @file WSFTerrainFieldTest.cpp
@@ -89,6 +93,125 @@ bool FWSFTerrainFieldTraceTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainFieldResizeTest, "WarSim.M2.Editor.TerrainField.Resize",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFTerrainFieldResizeTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFTerrainEditor;
+	if (!TestTrue(TEXT("调整场地时没有外部事务"), GEditor && !GEditor->IsTransactionActive()))
+	{
+		return false;
+	}
+	// ResizeField 使用真实的编辑器事务。临时替换撤销缓冲，保留原有用户历史。
+	TStrongObjectPtr<UTransactor> OriginalHistory(GEditor->Trans.Get());
+	auto* Buffer = NewObject<UTransBuffer>();
+	Buffer->Initialize(4 * 1024 * 1024);
+	TGuardValue<TObjectPtr<UTransactor>> Scope(GEditor->Trans, TObjectPtr<UTransactor>(Buffer));
+	const FString Name = TEXT("WSFTerrainResize_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	UPackage* Trial = CreatePackage(*(TEXT("/Temp/") + Name));
+	auto* Asset = NewObject<UWSFBattleFieldAsset>(Trial, FName(*Name), RF_Transactional);
+	ON_SCOPE_EXIT
+	{
+		Trial->SetDirtyFlag(false);
+	};
+	const auto& Field = Asset->Field;
+	FString Error;
+	TestTrue(TEXT("恰好达到预览顶点上限"), FFieldSize{1499, 999, 100.f}.Validate(Error));
+	TestFalse(TEXT("无效创建不生成地表子对象"), InitializeFlatField(*Asset, {0, 5, 125.f}));
+	TestTrue(TEXT("创建失败保留空资产"), Field.Cells.IsEmpty() && Asset->Palette.IsEmpty() && Asset->PaletteColors.IsEmpty());
+	if (!TestTrue(TEXT("不指定尺寸沿用原有默认值"), InitializeFlatField(*Asset)
+		&& Field.GridWidth == 64 && Field.GridHeight == 32 && Field.CellSize == 100.f
+		&& Field.Origin2D == FVector2f(-3200, -1600) && Asset->ValidateField(Error)
+		&& Asset->Palette.Num() == 3 && Asset->PaletteColors.Num() == 3))
+	{
+		return false;
+	}
+
+	// 使用偏移原点和逐格不同的高度端点检测意外重居中、复制错行和缩小后残留。
+	Asset->Field.Origin2D = FVector2f(160.f, -275.f);
+	Asset->PaletteColors[2] = FLinearColor(0.6f, 0.45f, 0.2f);
+	for (int32 Y = 0; Y < Field.GridHeight; ++Y)
+	{
+		for (int32 X = 0; X < Field.GridWidth; ++X)
+		{
+			auto& Cell = Asset->Field.GetCellMutable(X, Y);
+			Cell.BaseHeight = float(Y * 100 + X) - 50.5f;
+			Cell.TerrainPaletteIndex = static_cast<uint8>((X + Y) % 3);
+		}
+	}
+	const auto Before = Field;
+	const auto Palette = Asset->Palette;
+	const auto Colors = Asset->PaletteColors;
+	const int32 InitialTransactions = Buffer->GetQueueLength();
+	auto Check = [&](const TCHAR* Label, const FFieldSize& Size, int32 KeptWidth, int32 KeptHeight)
+	{
+		if (!TestTrue(Label, ResizeField(*Asset, Size) && Asset->ValidateField(Error)
+			&& Field.GridWidth == Size.Width && Field.GridHeight == Size.Height && Field.CellSize == Size.CellSize
+			&& Field.Origin2D == Before.Origin2D && Asset->Palette == Palette && Asset->PaletteColors == Colors))
+		{
+			return false;
+		}
+		const FWSFBattleCell Empty;
+		for (int32 Y = 0; Y < Field.GridHeight; ++Y)
+		{
+			for (int32 X = 0; X < Field.GridWidth; ++X)
+			{
+				const auto& Expected = X < KeptWidth && Y < KeptHeight ? Before.GetCell(X, Y) : Empty;
+				const auto& Actual = Field.GetCell(X, Y);
+				if (Actual.BaseHeight != Expected.BaseHeight || Actual.TerrainPaletteIndex != Expected.TerrainPaletteIndex)
+				{
+					AddError(FString::Printf(TEXT("%s，格子 (%d, %d) 高度或编号错误"), Label, X, Y));
+					return false;
+				}
+			}
+		}
+		return true;
+	};
+	const FFieldSize FinalSize{37, 21, 80.f};
+	if (!Check(TEXT("扩展保留重叠区，右侧及上方新增零高平地"), {69, 37, 100.f}, 64, 32)
+		|| !Check(TEXT("只改格长不动原点和格号"), {69, 37, 80.f}, 64, 32)
+		|| !Check(TEXT("裁剪只保留左下区域"), {31, 13, 80.f}, 31, 13)
+		|| !Check(TEXT("再次扩展不复活已裁掉的数据"), FinalSize, 31, 13))
+	{
+		return false;
+	}
+	TestEqual(TEXT("每次调整各占一笔撤销"), Buffer->GetQueueLength(), InitialTransactions + 4);
+	FWSFChecksum Expected;
+	Field.AppendChecksum(Expected);
+	TestFalse(TEXT("相同尺寸无需改写"), ResizeField(*Asset, FinalSize));
+	auto Reject = [&](const TCHAR* Label, const FFieldSize& Size)
+	{
+		FString Reason;
+		TestTrue(Label, !Size.Validate(Reason) && !Reason.IsEmpty() && !ResizeField(*Asset, Size));
+	};
+	Reject(TEXT("拒绝零列"), {0, 5, 100.f});
+	Reject(TEXT("拒绝负行数"), {7, -1, 100.f});
+	Reject(TEXT("拒绝不足一厘米的格长"), {7, 5, 0.5f});
+	Reject(TEXT("拒绝无效格长"), {7, 5, std::numeric_limits<float>::quiet_NaN()});
+	Reject(TEXT("拒绝世界尺寸溢出"), {7, 5, MAX_flt});
+	Reject(TEXT("按顶点数量限制预览，格子总数未超限也需拒绝"), {1500, 999, 100.f});
+	Reject(TEXT("拒绝整数乘积回绕"), {MAX_int32, MAX_int32, 100.f});
+	FWSFChecksum Actual;
+	Field.AppendChecksum(Actual);
+	TestTrue(TEXT("失败与无变化操作保留场地和全部配置"), Expected.Finalize() == Actual.Finalize()
+		&& Field.Origin2D == Before.Origin2D && Asset->Palette == Palette && Asset->PaletteColors == Colors);
+	TestEqual(TEXT("无效操作不占用撤销记录"), Buffer->GetQueueLength(), InitialTransactions + 4);
+	// 回退最后一次扩展和之前的裁剪，核对曾离开边界的格子也能恢复。
+	if (!TestTrue(TEXT("撤销扩展恢复裁剪后的尺寸"), Buffer->Undo() && Field.GridWidth == 31 && Field.GridHeight == 13)
+		|| !TestTrue(TEXT("撤销裁剪恢复原有高程和地表"), Buffer->Undo() && Field.GridWidth == 69 && Field.GridHeight == 37
+			&& Field.GetCell(63, 31).BaseHeight == Before.GetCell(63, 31).BaseHeight
+			&& Field.GetCell(63, 31).TerrainPaletteIndex == Before.GetCell(63, 31).TerrainPaletteIndex))
+	{
+		return false;
+	}
+	TestTrue(TEXT("重做裁剪和扩展"), Buffer->Redo() && Buffer->Redo());
+	FWSFChecksum Redone;
+	Field.AppendChecksum(Redone);
+	TestEqual(TEXT("重做后场地指纹一致"), Redone.Finalize(), Expected.Finalize());
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainFieldRoundTripTest, "WarSim.M2.Editor.TerrainField.RoundTrip",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
@@ -127,16 +250,18 @@ bool FWSFTerrainFieldRoundTripTest::RunTest(const FString& Parameters)
 		}
 	};
 
-	WSFTerrainEditor::InitializeFlatField(*Asset);
+	const WSFTerrainEditor::FFieldSize Size{65, 33, 125.f};
 	FString Error;
-	if (!TestTrue(TEXT("初始场地可用且地表与配色对应"), Asset->ValidateField(Error)
+	if (!TestTrue(TEXT("初始场地可用且地表与配色对应"), WSFTerrainEditor::InitializeFlatField(*Asset, Size)
+		&& Asset->ValidateField(Error)
 		&& Asset->Palette.Num() == 3 && Asset->PaletteColors.Num() == Asset->Palette.Num()))
 	{
 		return false;
 	}
 	const auto& Field = Asset->Field;
-	if (!TestTrue(TEXT("默认平地以世界原点为中心"), Field.GridWidth == 64 && Field.GridHeight == 32
-		&& Field.CellSize == 100.f && Field.Origin2D == FVector2f(-3200, -1600)
+	if (!TestTrue(TEXT("奇数宽高按自定义格长居中"), Field.GridWidth == Size.Width && Field.GridHeight == Size.Height
+		&& Field.CellSize == Size.CellSize && Field.Origin2D == FVector2f(-4062.5f, -2062.5f)
+		&& Field.CellToWorldCenter(32, 16).IsNearlyZero()
 		&& !Field.Cells.ContainsByPredicate([](const FWSFBattleCell& Cell)
 			{ return Cell.BaseHeight != 0.f || Cell.TerrainPaletteIndex != 0; })))
 	{
@@ -183,6 +308,9 @@ bool FWSFTerrainFieldRoundTripTest::RunTest(const FString& Parameters)
 	FWSFChecksum Actual;
 	Copy->Field.AppendChecksum(Actual);
 	TestEqual(TEXT("全部格子的高度、编号及场地尺寸一致"), Actual.Finalize(), Expected.Finalize());
+	TestTrue(TEXT("重载保留自定义尺寸与中心地表编号"), Copy->Field.GridWidth == Size.Width
+		&& Copy->Field.GridHeight == Size.Height && Copy->Field.CellSize == Size.CellSize
+		&& Copy->Field.Origin2D == Field.Origin2D && Copy->Field.GetCell(32, 16).TerrainPaletteIndex == 1);
 	TestTrue(TEXT("保留自定义地表颜色"), Copy->PaletteColors == Asset->PaletteColors);
 	for (int32 Index = 0; Index < Copy->Palette.Num(); ++Index)
 	{

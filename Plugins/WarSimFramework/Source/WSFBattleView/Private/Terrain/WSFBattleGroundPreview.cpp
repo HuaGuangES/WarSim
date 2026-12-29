@@ -71,9 +71,14 @@ void AWSFDynamicBattleTerrainActor::RefreshGroundBuffers()
 	bHasPreviewBuffers = true;
 }
 
+bool AWSFDynamicBattleTerrainActor::CanPreviewGrid(int32 Width, int32 Height)
+{
+	return WSFBattleGroundPatch::CanPreviewGrid(Width, Height);
+}
+
 bool AWSFDynamicBattleTerrainActor::CanPreviewField(const FWSFBattleField25D& Field)
 {
-	return Field.IsValidGrid() && WSFBattleGroundPatch::CanPreviewGrid(Field.GridWidth, Field.GridHeight);
+	return Field.IsValidGrid() && CanPreviewGrid(Field.GridWidth, Field.GridHeight);
 }
 
 void AWSFDynamicBattleTerrainActor::PreviewField(const FWSFBattleField25D& Field,

@@ -19,8 +19,24 @@ namespace WSFTerrainEditor
 	/** 在格心之间逐段求射线与双线性高度场的首个交点，完全独立于物理碰撞的烘焙时机。 */
 	bool Trace(const FWSFBattleField25D& Field, const FRay& Ray, double& OutDepth);
 
-	/** 仅供新建空资产使用，初始地表作为场地的子对象一起存储。 */
-	void InitializeFlatField(UWSFBattleFieldAsset& Asset);
+	/** 对话框只修改这一份临时数据。创建资产前先检查预览预算，避免为无效输入分配格子。 */
+	struct FFieldSize
+	{
+		int32 Width = 64;
+		int32 Height = 32;
+		float CellSize = 100.f;
+
+		bool Validate(FString& Error) const;
+	};
+
+	/** 仅供新建空资产使用。以世界原点为中心，初始地表作为场地的子对象一起存储。 */
+	bool InitializeFlatField(UWSFBattleFieldAsset& Asset, const FFieldSize& Size = {});
+
+	/** 从原点向正 X、正 Y 调整。每次提交只产生一笔撤销，失败或尺寸相同时不写入。 */
+	bool ResizeField(UWSFBattleFieldAsset& Asset, const FFieldSize& Size);
+
+	/** 传入当前尺寸时提供裁剪反馈。取消或关闭窗口时保持调用方的参数不变。 */
+	bool ChooseFieldSize(FFieldSize& Size, bool bResize);
 }
 
 /**

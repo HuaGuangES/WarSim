@@ -32,11 +32,33 @@ UWSFTerrainEdMode::UWSFTerrainEdMode()
 		FSlateIcon(FAppStyle::GetAppStyleSetName(), TEXT("LevelEditor.LandscapeMode")), true, 6500);
 }
 
-void WSFTerrainEditor::InitializeFlatField(UWSFBattleFieldAsset& Asset)
+bool WSFTerrainEditor::FFieldSize::Validate(FString& Error) const
 {
-	if (!Asset.Field.Cells.IsEmpty() || !Asset.Palette.IsEmpty())
+	Error.Reset();
+	if (Width < 1 || Height < 1 || !FMath::IsFinite(CellSize) || CellSize < 1.f)
 	{
-		return;
+		Error = TEXT("宽和高至少为 1 格，格长至少为 1 cm。");
+		return false;
+	}
+	if (!AWSFDynamicBattleTerrainActor::CanPreviewGrid(Width, Height))
+	{
+		Error = TEXT("基础网格超过 300 万个三角形的预览上限，请减少格数。");
+		return false;
+	}
+	if (double(FMath::Max(Width, Height)) * CellSize > WORLD_MAX)
+	{
+		Error = TEXT("场地跨度超出世界范围，请减小格长或格数。");
+		return false;
+	}
+	return true;
+}
+
+bool WSFTerrainEditor::InitializeFlatField(UWSFBattleFieldAsset& Asset, const FFieldSize& Size)
+{
+	FString Error;
+	if (!Asset.Field.Cells.IsEmpty() || !Asset.Palette.IsEmpty() || !Size.Validate(Error))
+	{
+		return false;
 	}
 	auto Add = [&](FName Name, const TCHAR* Label, FGameplayTag Tag, const FLinearColor& Color)
 	{
@@ -49,8 +71,43 @@ void WSFTerrainEditor::InitializeFlatField(UWSFBattleFieldAsset& Asset)
 	Add(TEXT("Plain"), TEXT("草地"), WSFTags::Terrain::Plain, FLinearColor(.22f, .38f, .13f));
 	Add(TEXT("Forest"), TEXT("林地"), WSFTags::Terrain::Forest, FLinearColor(.038f, .145f, .080f));
 	Add(TEXT("HighPlateau"), TEXT("岩地"), WSFTags::Terrain::HighPlateau, FLinearColor(.46f, .35f, .24f));
-	Asset.Field.Initialize(64, 32, 100, FVector2f(-3200, -1600));
+	const FVector2f Origin = FVector2f(-.5f * Size.Width, -.5f * Size.Height) * Size.CellSize;
+	Asset.Field.Initialize(Size.Width, Size.Height, Size.CellSize, Origin);
 	Asset.MarkPackageDirty();
+	return true;
+}
+
+bool WSFTerrainEditor::ResizeField(UWSFBattleFieldAsset& Asset, const FFieldSize& Size)
+{
+	auto& Field = Asset.Field;
+	FString Error;
+	if (!Size.Validate(Error) || !Asset.ValidateField(Error)
+		|| (Size.Width == Field.GridWidth && Size.Height == Field.GridHeight && Size.CellSize == Field.CellSize)
+		|| (Field.Origin2D + FVector2f(Size.Width, Size.Height) * Size.CellSize).ContainsNaN())
+	{
+		return false;
+	}
+
+	// 格号是剧本水区等配置的引用依据。始终从 (0,0) 复制重叠矩形，
+	// 宽度改变后每行的跨度不同，不能一次性拷贝整个数组的前缀。
+	FWSFBattleField25D Updated;
+	Updated.Initialize(Size.Width, Size.Height, Size.CellSize, Field.Origin2D);
+	const int32 CopyRows = FMath::Min(Size.Height, Field.GridHeight);
+	const int32 CopyColumns = FMath::Min(Size.Width, Field.GridWidth);
+	for (int32 Y = 0; Y < CopyRows; ++Y)
+	{
+		for (int32 X = 0; X < CopyColumns; ++X)
+		{
+			Updated.GetCellMutable(X, Y) = Field.GetCell(X, Y);
+		}
+	}
+
+	const FScopedTransaction Transaction(NSLOCTEXT("WSFEditor", "ResizeField", "调整战术场地尺寸"));
+	Asset.SetFlags(RF_Transactional);
+	Asset.Modify();
+	Field = MoveTemp(Updated);
+	Asset.PostEditChange();
+	return true;
 }
 
 void UWSFTerrainEdMode::Enter()
@@ -250,7 +307,7 @@ FText UWSFTerrainEdMode::GetStatus() const
 	}
 	if (!Target)
 	{
-		return FText::FromString(TEXT("选择已有战术场地，或新建 64 × 32 格平地。"));
+		return FText::FromString(TEXT("选择已有战术场地，或新建平地并指定尺寸。"));
 	}
 	if (!Status.IsEmpty())
 	{

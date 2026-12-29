@@ -46,6 +46,7 @@ public:
 	void SetGroundAppearance(UMaterialInterface* Material, const TArray<FLinearColor>& PaletteColors);
 
 	/** 基础网格和半格边能否完整放入预览预算，供制作工具在构建网格前反馈。 */
+	static bool CanPreviewGrid(int32 Width, int32 Height);
 	static bool CanPreviewField(const FWSFBattleField25D& Field);
 
 	/**

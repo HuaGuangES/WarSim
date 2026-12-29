@@ -8,6 +8,7 @@
 #include "Editor.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "IAssetTools.h"
+#include "Misc/MessageDialog.h"
 #include "PropertyCustomizationHelpers.h"
 #include "Styling/AppStyle.h"
 #include "Terrain/WSFTerrainProfile.h"
@@ -107,13 +108,48 @@ namespace WSFTerrainEditor
 
 	static FReply NewField(FModeRef Mode)
 	{
+		FFieldSize Size;
+		if (!Mode.IsValid() || !ChooseFieldSize(Size, false))
+		{
+			return FReply::Handled();
+		}
 		auto& Tools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
 		auto* Asset = Cast<UWSFBattleFieldAsset>(Tools.CreateAssetWithDialog(
 			UWSFBattleFieldAsset::StaticClass(), NewObject<UWSFBattleFieldFactory>()));
-		if (Asset && Mode.IsValid())
+		if (Asset && InitializeFlatField(*Asset, Size) && Mode.IsValid())
 		{
-			InitializeFlatField(*Asset);
 			Mode->SetField(Asset);
+			Mode->FocusField();
+		}
+		return FReply::Handled();
+	}
+
+	static FReply ChangeSize(FModeRef Mode)
+	{
+		if (!Mode.IsValid() || !Mode->IsReady())
+		{
+			return FReply::Handled();
+		}
+		TWeakObjectPtr<UWSFBattleFieldAsset> Asset = Mode->GetField();
+		const auto& Field = Asset->Field;
+		FFieldSize Size{Field.GridWidth, Field.GridHeight, Field.CellSize};
+		const FFieldSize Before = Size;
+		if (!ChooseFieldSize(Size, true))
+		{
+			return FReply::Handled();
+		}
+		if ((Size.Width < Before.Width || Size.Height < Before.Height)
+			&& FMessageDialog::Open(EAppMsgType::YesNo,
+				Label(TEXT("超出新边界的格子将被裁掉。可用 Ctrl+Z 撤销。本次调整是否继续？"))) != EAppReturnType::Yes)
+		{
+			return FReply::Handled();
+		}
+		if (Mode.IsValid() && Mode->IsReady() && Mode->GetField() == Asset.Get()
+			&& ResizeField(*Asset.Get(), Size))
+		{
+			const int32 Selected = Mode->Brush.PaletteIndex;
+			Mode->SetField(Asset.Get());
+			Mode->Brush.PaletteIndex = Selected;
 			Mode->FocusField();
 		}
 		return FReply::Handled();
@@ -202,7 +238,16 @@ namespace WSFTerrainEditor
 					SNew(SVerticalBox)
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
 					[
-						SNew(STextBlock).Text(Label(TEXT("战术场地"))).Font(FAppStyle::GetFontStyle("BoldFont"))
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
+						[
+							SNew(STextBlock).Text(Label(TEXT("战术场地"))).Font(FAppStyle::GetFontStyle("BoldFont"))
+						]
+						+ SHorizontalBox::Slot().AutoWidth()
+						[
+							SNew(SButton).Text(Label(TEXT("调整尺寸"))).IsEnabled_Lambda(Ready)
+							.OnClicked_Lambda([Mode]() { return ChangeSize(Mode); })
+						]
 					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
 					[

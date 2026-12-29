@@ -29,6 +29,7 @@ public class WSFEditor : ModuleRules
 			"SlateCore",
 			"InputCore",
 			"ToolMenus",
+			"ToolWidgets",
 			"WSFCore",
 			"WSFSpatial",
 			"WSFEnvironment",
