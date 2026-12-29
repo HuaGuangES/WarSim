@@ -4,7 +4,7 @@
 
 2026-12-29，在 `codex/terrain-t1-t4` 的 `25eefd8` 上先以 `558044a` 记录[四条共识和 T5～T11 计划](Terrain.md)，再以 `cf4cf9d` 完成 T5 共享地表库、T6 高度图和分层权重交换、T7 分块和渲染细分、T8 统一编辑服务和 MCP。等制作人试用反馈后再启动 T9 植被、T10 大图验收、T11 城池原图开战。
 
-**试用入口**　按[试用步骤](Terrain.md#t5t8-试用)打开「WSF 地形编辑」。本机可新建 192 × 128 格、格长 100 cm 的默认场地，选择「导入 → 整套地形 · JSON」，打开 `Saved/WSFTerrain/T8_Valley/Valley.json`，切换近景 4× 和「仅预览逻辑地形」核对差异。山谷图像、清单和截图只留在本机。另见[导入格式](TerrainIO.md)与[外部 Agent 连接方法](TerrainMCP.md)。MCP 默认关闭，外部客户端按需配置。
+**跨机试用**　拉取 `codex/terrain-t1-t4`，在本机用 UE 5.9 编译 `WarSimEditor Win64 Development`，打开工程并切换到「WSF 地形编辑」。新建 192 × 128 格、格长 100 cm 的默认场地，选择「导入 → 整套地形 · JSON」，打开随分支提供的[山谷清单](Terrain/Valley/Valley.json)。清单和两张图在 `Docs/Terrain/Valley`，无需复制原机的 Saved 或 Content 目录。切换近景 4× 和「仅预览逻辑地形」核对差异。详见[试用步骤](Terrain.md#t5t8-试用)、[导入格式](TerrainIO.md)和[外部 Agent 连接方法](TerrainMCP.md)。MCP 默认关闭，跨机后按新路径配置客户端。
 
 **验证**　UE 5.9 Win64 Development 编辑器编译及插件边界检查通过。D3D12 离屏专项 26/26，全量 367/367（插件 268、宿主 99），退出码 0。保留上版 359 项，新增 8 项。三组 1600 人长测的串并行结果逐帧一致，指纹与基准相同。启动时测试队列前的 13 条条件检查错误与上版相同。通过本地 stdio 联调 22 次请求，并在另一个编辑器进程重开已保存的临时场地读取预览。未复跑打包及独立宿主。日志和实测截图在 `Saved/TerrainT8` 下的 `target.log`、`full.log`、`smoke.txt`、`reload.txt`、`Mode.png`。
 

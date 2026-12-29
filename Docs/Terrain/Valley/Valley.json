@@ -1,0 +1,11 @@
+{
+  "height": "valley_height.png",
+  "mask0": "valley_mask.png",
+  "flipY": true,
+  "minCm": -200,
+  "maxCm": 2800,
+  "bake": true,
+  "gridWidth": 192,
+  "gridHeight": 128,
+  "cellSizeCm": 100
+}
