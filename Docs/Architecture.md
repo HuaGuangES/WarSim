@@ -8,6 +8,12 @@
 
 城墙和桥梁由场景独立摆放。模型、带高度区间的阻挡体、局部可行走面和有宽度的通行连接分开描述。地面上方可以存在局部可行走面，地形本身仍只有一层。后续由单位的行走面归属和 XY 共同决定站立高度。桥面不抬高河床，开门只切换门扇阻挡。全局地面高度查询保持原义。详见[构筑物设计与验收](Terrain.md#构筑物设计与验收)，本轮只确定边界，尚未实现构筑物行走。
 
+#### T1～T4 实现入口
+
+- **WSFScenario** 在[场地资产](../Plugins/WarSimFramework/Source/WSFScenario/Public/Battle/WSFScenarioAssets.h)追加可选的 `GroundMaterial` 和 `PaletteColors`。场景和战略遭遇由[装配计划](../Plugins/WarSimFramework/Source/WSFScenario/Private/Battle/WSFScenarioPlan.cpp)保留材质引用和配色快照，生成地面时传给表现层。旧资产缺省沿用原地貌。格子仍为 8 字节，仿真指纹不含外观。
+- **WSFBattleView** 在[动态地形](../Plugins/WarSimFramework/Source/WSFBattleView/Public/Terrain/WSFDynamicBattleTerrainActor.h)提供外观设置、容量检查和静态预览。运行时与预览共享拓扑和底色。静态预览支持脏格局部刷新，关闭水面和碰撞。[网格细分](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFBattleGroundPatch.h)只在预览时按三角形数量限制最高档位。
+- **WSFEditor** 私有依赖战场表现和交互工具框架。[关卡模式](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainEdMode.cpp)托管临时地面与目标资产，[输入](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainInput.cpp)负责一笔一次事务和按距离补点，[笔刷](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainBrush.cpp)仅修改格子并返回左闭右开的变动范围。详情面板仍可初始化场地或按矩形铺坡。操作见[试用说明](Terrain.md#试用步骤)。
+
 ### 战略遭遇默认部署（维护轮 R8）
 
 [战略快照](../Plugins/WarSimFramework/Source/WSFCampaign/Private/WSFCampaignBattleSetup.cpp)仍提供 ±600 厘米的初始阵心。仅在使用[默认遭遇入口](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignEncounter.cpp)且双方均未匹配[分队配置](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFEncounterRoster.cpp)时，场景层按出征兵种的实际半径、槽距、朝向和[正式阵型槽位](../Plugins/WarSimFramework/Source/WSFBattle/Private/Formation/WSFBattleFormationSystem.cpp)计算两军占地。整队先移到场地允许的最近阵心。若前沿相交或随军武将的格心落位空间不足，两军沿 X 分开，尽量保留原阵心间距作为前沿间隙。场地较窄时缩减间隙，一侧抵边时另一侧补足退距。
