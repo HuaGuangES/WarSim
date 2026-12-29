@@ -58,8 +58,8 @@ struct FWSFScenarioPlan
 	bool BindField(const UWSFBattleScenarioAsset& Preset, FString& Error);
 	/** 必须在收集完当前入口提供的障碍之后检查。没有门的入口不能静默生成永久拦水坝。 */
 	bool ValidateDamGates(FString& Error) const;
-	/** 战略入口已准备好名单、句柄、随机种子和时辰。仅追加场地条件与每队的部署核对项。 */
-	bool PrepareEncounterField(const UWSFBattleScenarioAsset& Preset, FString& Error);
+	/** 保留战略名单、句柄、种子和时辰。空预设表示调用方已选择默认平原，仍须按实际阵型严格部署。 */
+	bool PrepareEncounterField(const UWSFBattleScenarioAsset* Preset, FString& Error);
 
 	/** 地图预设与战略交接共用装备技能校验和软引用保活。 */
 	bool ResolveHeroes(const UWSFBattleScenarioAsset* Preset, FString& Error);

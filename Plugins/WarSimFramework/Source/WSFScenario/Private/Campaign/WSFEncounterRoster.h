@@ -38,6 +38,9 @@ struct FWSFEncounterRoster
 	};
 	TMap<FWSFSquadId, FPart> Parts;
 	TArray<FWSFSquadId> Owners;
+	/** 任一侧实际采用了分队配置，整套相对阵位便由宿主指定。未匹配的配置不影响默认部署。 */
+	bool bHasExplicitLayout = false;
+
 	/** 接收战略层按左右顺序生成的两军临时快照。玩家参战时先按其视角排阵，再展开分队。
 	 *  不改战略会话，失败时调用方丢弃本次计划。 */
 	bool Expand(FWSFBattleInitContext& Context, const TArray<FWSFEncounterDetachment>& Layout, FWSFFactionId Player);

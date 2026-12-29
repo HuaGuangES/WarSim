@@ -156,18 +156,18 @@ namespace WSFEncounterAssemblyTests
 		Region.First = FIntPoint(2, 3);
 		Region.Last = FIntPoint(40, 4);
 		Region.Depth = 120;
-		TestTrue(TEXT("战略入口拒绝越界水区"), !Plan.PrepareEncounterField(*Preset, Error) && Error.Contains(TEXT("水区")));
+		TestTrue(TEXT("战略入口拒绝越界水区"), !Plan.PrepareEncounterField(Preset, Error) && Error.Contains(TEXT("水区")));
 		Region.Last.X = 4;
 		Region.Depth = -1;
-		TestFalse(TEXT("负水深不能截断为干地"), Plan.PrepareEncounterField(*Preset, Error));
+		TestFalse(TEXT("负水深不能截断为干地"), Plan.PrepareEncounterField(Preset, Error));
 		Region.Depth = 0;
 		Region.DamGate = TEXT("NoSuchGate");
 		TestTrue(TEXT("战略入口无对应的门时拒绝坝口并报告标识"),
-			!Plan.PrepareEncounterField(*Preset, Error) && Error.Contains(TEXT("NoSuchGate")));
+			!Plan.PrepareEncounterField(Preset, Error) && Error.Contains(TEXT("NoSuchGate")));
 		Region.DamGate = NAME_None;
 		Region.Depth = 120;
 		if (!TestTrue(TEXT("场地不要求预设的参战名单或兵种表"),
-			Plan.PrepareEncounterField(*Preset, Error) && Plan.ResolveHeroes(Preset, Error)))
+			Plan.PrepareEncounterField(Preset, Error) && Plan.ResolveHeroes(Preset, Error)))
 		{
 			AddError(Error);
 			return false;
@@ -185,37 +185,61 @@ namespace WSFEncounterAssemblyTests
 		return true;
 	}
 
-	/** 通过战略入口的真实绑定确认和取消，覆盖预检之后、首次阶段通知之前的部署回调。 */
-	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEncounterFieldSession, "WarSim.M2.Scenario.EncounterFieldSession", Flags)
-
-	bool FEncounterFieldSession::RunTest(const FString&)
+	/** 每个用例独占一个临时世界。确认、取消和重试都经战略场景的正式输入绑定。 */
+	struct FEncounterWorld
 	{
-		auto* World = UWorld::CreateWorld(EWorldType::Game, false);
-		GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
-		ON_SCOPE_EXIT
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+		AWSFCampaignScenario* Entry = nullptr;
+		UWSFBattleWorldSubsystem* Battle = nullptr;
+		UInputComponent* Input = nullptr;
+		TStrongObjectPtr<UWSFBattleScenarioAsset> Preset{MakeFieldPreset()};
+		TStrongObjectPtr<UDataTable> Table{NewObject<UDataTable>()};
+
+		~FEncounterWorld()
 		{
 			GEngine->DestroyWorldContext(World);
 			World->DestroyWorld(false);
-		};
-		auto* Entry = World->SpawnActor<AWSFCampaignScenario>();
-		auto* Controller = World->SpawnActor<APlayerController>();
-		auto* Battle = World->GetSubsystem<UWSFBattleWorldSubsystem>();
-		const FWSFFactionId Player(8, 4);
-		auto State = MakeEncounter(FWSFArmyId(7, 6), FWSFArmyId(1, 2), Player, FWSFFactionId(3, 2));
-		for (auto& Army : State.Armies)
-		{
-			Army.Heroes.Reset();
-			Army.Soldiers = 1;
 		}
-		if (!TestTrue(TEXT("临时世界中的战略入口已接敌"), Entry && Controller && Battle
-			&& Entry->InitializeCampaign(MoveTemp(State), Player) && Entry->GetSimulation().HasEncounter()))
+
+		bool Initialize(int32 SoldiersPerSide, bool bWithHeroes = false)
 		{
-			return false;
+			GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+			Entry = World->SpawnActor<AWSFCampaignScenario>();
+			auto* Controller = World->SpawnActor<APlayerController>();
+			Battle = World->GetSubsystem<UWSFBattleWorldSubsystem>();
+			const FWSFFactionId Player(8, 4);
+			auto State = MakeEncounter(FWSFArmyId(7, 6), FWSFArmyId(1, 2), Player, FWSFFactionId(3, 2));
+			for (auto& Army : State.Armies)
+			{
+				if (!bWithHeroes)
+				{
+					Army.Heroes.Reset();
+				}
+				Army.Soldiers = SoldiersPerSide;
+			}
+			if (bWithHeroes)
+			{
+				Preset->HeroTable = NewObject<UDataTable>(Preset.Get());
+				Preset->HeroTable->RowStruct = FWSFHeroTableRow::StaticStruct();
+				Preset->HeroTable->AddRow(TEXT("Leader"), FWSFHeroTableRow());
+			}
+			if (!Entry || !Controller || !Battle || !Entry->InitializeCampaign(MoveTemp(State), Player)
+				|| !Entry->GetSimulation().HasEncounter())
+			{
+				return false;
+			}
+			Controller->Possess(Entry);
+			Input = NewObject<UInputComponent>(Entry);
+			Entry->SetupPlayerInputComponent(Input);
+			Entry->Settings.EncounterPreset = Preset.Get();
+			Table->RowStruct = FWSFTroopTableRow::StaticStruct();
+			Table->AddRow(TEXT("Home"), FWSFTroopTableRow());
+			Table->AddRow(TEXT("Away"), FWSFTroopTableRow());
+			Entry->Settings.EncounterTroops = Table.Get();
+			return true;
 		}
-		Controller->Possess(Entry);
-		auto* Input = NewObject<UInputComponent>(Entry);
-		Entry->SetupPlayerInputComponent(Input);
-		auto Press = [Input](FKey Key)
+
+		bool Press(FKey Key) const
 		{
 			for (const FInputKeyBinding& Binding : Input->KeyBindings)
 			{
@@ -226,15 +250,23 @@ namespace WSFEncounterAssemblyTests
 				}
 			}
 			return false;
-		};
+		}
+	};
 
-		TStrongObjectPtr<UWSFBattleScenarioAsset> Preset(MakeFieldPreset());
-		Entry->Settings.EncounterPreset = Preset.Get();
-		TStrongObjectPtr<UDataTable> Table(NewObject<UDataTable>());
-		Table->RowStruct = FWSFTroopTableRow::StaticStruct();
-		Table->AddRow(TEXT("Home"), FWSFTroopTableRow());
-		Table->AddRow(TEXT("Away"), FWSFTroopTableRow());
-		Entry->Settings.EncounterTroops = Table.Get();
+	/** 通过战略入口的真实绑定确认和取消，覆盖预检之后、首次阶段通知之前的部署回调。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEncounterFieldSession, "WarSim.M2.Scenario.EncounterFieldSession", Flags)
+
+	bool FEncounterFieldSession::RunTest(const FString&)
+	{
+		FEncounterWorld Fixture;
+		if (!TestTrue(TEXT("临时世界中的战略入口已接敌"), Fixture.Initialize(1)))
+		{
+			return false;
+		}
+		auto* Entry = Fixture.Entry;
+		auto* Battle = Fixture.Battle;
+		auto* Preset = Fixture.Preset.Get();
+		auto Press = [&Fixture](FKey Key) { return Fixture.Press(Key); };
 		const auto& Campaign = Entry->GetSimulation();
 		const auto Serial = Campaign.GetState().Encounter.Serial;
 		const auto Revision = Battle->GetSessionRevision();
@@ -320,6 +352,161 @@ namespace WSFEncounterAssemblyTests
 			&& Battle->IsBattlePaused());
 		Press(EKeys::End);
 		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEncounterFormationDepth, "WarSim.M2.Scenario.EncounterFormationDepth", Flags)
+
+	bool FEncounterFormationDepth::RunTest(const FString&)
+	{
+		{
+			FEncounterWorld Small;
+			if (!TestTrue(TEXT("小编制沿用原阵心入战"), Small.Initialize(100) && Small.Press(EKeys::Enter)
+				&& Small.Battle->IsBattleActive()))
+			{
+				return false;
+			}
+			const auto& Squads = Small.Battle->GetSimulation().GetSquads();
+			TestTrue(TEXT("两军相距充足时保留原始快照"), Squads.Num() == 2
+				&& Squads[0].AnchorPos2D == FVector2f(-600, 0) && Squads[1].AnchorPos2D == FVector2f(600, 0));
+			Small.Press(EKeys::End);
+		}
+
+		// 默认 264 人排成 22 列 12 排。含半径的纵深为 1290 厘米，两军无法同时放进 2500 厘米宽的战场。
+		FEncounterWorld Large;
+		if (!TestTrue(TEXT("大编制战略遭遇已冻结"), Large.Initialize(264)))
+		{
+			return false;
+		}
+		const auto& Campaign = Large.Entry->GetSimulation();
+		const auto Serial = Campaign.GetState().Encounter.Serial;
+		const auto Revision = Large.Battle->GetSessionRevision();
+		auto& Field = Large.Preset->FieldAsset->Field;
+		Field.Initialize(25, 40, 100, FVector2f(-1250, -2000));
+		AddExpectedMessage(TEXT("场地无法容纳双方默认阵型"), ELogVerbosity::Warning);
+		if (!TestTrue(TEXT("空间不足不发布战局，保留原遭遇和双方兵力"), Large.Press(EKeys::Enter)
+			&& !Large.Battle->IsBattleActive() && Large.Battle->GetSessionRevision() == Revision
+			&& Campaign.HasEncounter() && Campaign.GetState().Encounter.Serial == Serial
+			&& Campaign.GetState().Armies.Num() == 2 && Campaign.GetState().Armies[0].Soldiers == 264
+			&& Campaign.GetState().Armies[1].Soldiers == 264))
+		{
+			return false;
+		}
+
+		// 恢复空旷场地后只改战场，不改阵型、兵力与战略快照。旧的 ±600 厘米会使两军前排相交。
+		Field.Initialize(64, 40, 100, FVector2f(-3200, -2000));
+		const auto& Sim = Large.Battle->GetSimulation();
+		const auto Deploy = [&Large, &Sim]()
+		{
+			return Large.Press(EKeys::Enter) && Large.Battle->IsBattleActive()
+				&& Sim.GetSquads().Num() == 2 && Sim.GetUnits().NumUnits == 528 && Sim.GetInitialOverlapCount() == 0;
+		};
+		if (!TestTrue(TEXT("扩大场地后原遭遇能重试，两军前排分开且全员入场"), Deploy()
+			&& Large.Battle->GetSessionRevision() == Revision + 1
+			&& Sim.GetSquads()[0].AnchorPos2D.X < -600 && Sim.GetSquads()[1].AnchorPos2D.X > 600))
+		{
+			return false;
+		}
+		Large.Press(EKeys::End);
+
+		// 场地整体向右偏移，两军纵深合计只剩 20 厘米空隙。左侧抵边，右军仍可继续后退。
+		Field.Initialize(26, 40, 100, FVector2f(-700, -2000));
+		TestTrue(TEXT("偏心窄场仍可部署，阵心不必关于世界原点对称"), Deploy()
+			&& Sim.GetSquads()[0].AnchorPos2D.X >= -55 && Sim.GetSquads()[1].AnchorPos2D.X <= 1255);
+		Large.Press(EKeys::End);
+		Field.Initialize(64, 40, 100, FVector2f(-3200, -2000));
+
+		// 每侧只有一支显式分队，数量与默认名单相同，不能据此认成自动部署再叠加偏移。
+		for (const auto& Army : Campaign.GetState().Armies)
+		{
+			auto& Part = Large.Entry->Settings.Detachments.AddDefaulted_GetRef();
+			Part.Source = Army.TroopRow;
+			Part.Troop = Army.TroopRow;
+			Part.Offset = FVector2f(-600, 0);
+		}
+		TestTrue(TEXT("保留两侧显式阵心偏移"), Deploy()
+			&& Sim.GetSquads()[0].AnchorPos2D == FVector2f(-1200, 0)
+			&& Sim.GetSquads()[1].AnchorPos2D == FVector2f(1200, 0));
+		Large.Press(EKeys::End);
+
+		// 零偏移也有明确的编排语义，不能把重叠的手工阵位偷偷改成自动阵位。
+		for (auto& Part : Large.Entry->Settings.Detachments)
+		{
+			Part.Offset = FVector2f::ZeroVector;
+		}
+		AddExpectedMessage(TEXT("部署位置存在重叠"), ELogVerbosity::Warning);
+		TestTrue(TEXT("显式重叠仍被拒绝，不覆盖原遭遇"), Large.Press(EKeys::Enter)
+			&& !Large.Battle->IsBattleActive() && Campaign.HasEncounter() && Campaign.GetState().Encounter.Serial == Serial);
+
+		Large.Entry->Settings.Detachments.Reset();
+		Large.Entry->Settings.EncounterPreset.Reset();
+		TestTrue(TEXT("默认平原也须展开两军且全员无重叠"), Deploy() && Sim.GetBattleField().GridWidth == 48);
+		Large.Press(EKeys::End);
+		return !HasAnyErrors();
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEncounterLargeArmyHeroes, "WarSim.M2.Scenario.EncounterLargeArmyHeroes", Flags)
+
+	bool FEncounterLargeArmyHeroes::RunTest(const FString&)
+	{
+		// 220 人时两军前沿还剩 20 厘米，士兵没有相撞，但武将无法在前沿间落脚。
+		// 264 人时两军前排已经交错。两种情形都要由实际出征名单驱动整队部署。
+		for (const int32 Count : {220, 264})
+		{
+			FEncounterWorld Fixture;
+			if (!TestTrue(TEXT("双方均有大军团和随军武将"), Fixture.Initialize(Count, true)))
+			{
+				return false;
+			}
+			Fixture.Preset->FieldAsset->Field.Initialize(64, 40, 100, FVector2f(-3200, -2000));
+			// 未匹配本场出征兵种的分队配置不应禁用默认部署。
+			auto& Part = Fixture.Entry->Settings.Detachments.AddDefaulted_GetRef();
+			Part.Source = TEXT("Unused");
+			Part.Troop = TEXT("Home");
+			const auto& Sim = Fixture.Battle->GetSimulation();
+			TestTrue(FString::Printf(TEXT("每军 %d 人，两名武将随军入场，无初始重叠"), Count),
+				Fixture.Press(EKeys::Enter) && Fixture.Battle->IsBattleActive() && Sim.GetUnits().NumUnits == Count * 2 + 2
+				&& Sim.GetHeroes().Num() == 2 && Sim.GetInitialOverlapCount() == 0);
+			Fixture.Press(EKeys::End);
+		}
+		return !HasAnyErrors();
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEncounterUnequalFormations, "WarSim.M2.Scenario.EncounterUnequalFormations", Flags)
+
+	bool FEncounterUnequalFormations::RunTest(const FString&)
+	{
+		// 两侧各 800 人，末排未满。左军使用较宽的实际兵种，紧凑战场只能容纳正确的非对称占地。
+		FEncounterWorld Fixture;
+		if (!TestTrue(TEXT("准备两军共 1600 人的战略遭遇"), Fixture.Initialize(800)))
+		{
+			return false;
+		}
+		FWSFTroopTableRow Wide;
+		Wide.CollisionRadius = 55.0f;
+		Wide.FormationSlotSpacing = 140.0f;
+		Fixture.Table->AddRow(TEXT("Home"), Wide);
+		Fixture.Preset->FieldAsset->Field.Initialize(55, 60, 100, FVector2f(-2800, -3000));
+		const auto& Sim = Fixture.Battle->GetSimulation();
+		if (!TestTrue(TEXT("实际兵种的阵型能在紧凑场地完整部署"), Fixture.Press(EKeys::Enter)
+			&& Fixture.Battle->IsBattleActive() && Sim.GetSquads().Num() == 2
+			&& Sim.GetUnits().NumUnits == 1600 && Sim.GetInitialOverlapCount() == 0))
+		{
+			return false;
+		}
+		const auto& Units = Sim.GetUnits();
+		float LeftFront = -MAX_flt;
+		float RightFront = MAX_flt;
+		for (int32 Unit : Sim.GetSquads()[0].MemberUnitIndices)
+		{
+			LeftFront = FMath::Max(LeftFront, Units.Pos2D[Unit].X + Units.Radius[Unit]);
+		}
+		for (int32 Unit : Sim.GetSquads()[1].MemberUnitIndices)
+		{
+			RightFront = FMath::Min(RightFront, Units.Pos2D[Unit].X - Units.Radius[Unit]);
+		}
+		TestTrue(TEXT("两军前排圆盘没有交错"), LeftFront <= RightFront);
+		Fixture.Press(EKeys::End);
+		return !HasAnyErrors();
 	}
 
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEncounterPlayerSide, "WarSim.M2.Scenario.EncounterPlayerSide", Flags)
@@ -451,7 +638,7 @@ namespace WSFEncounterAssemblyTests
 
 		FString Error;
 		FWSFBattleSimulation Sim;
-		if (!Plan.PrepareEncounterField(*Preset, Error) || !Plan.ResolveHeroes(Preset, Error)
+		if (!Plan.PrepareEncounterField(Preset, Error) || !Plan.ResolveHeroes(Preset, Error)
 			|| !Plan.ResolveEncounterTroops(Troops, Preset, Error)
 			|| !Sim.InitializeBattle(Context, Preset->FieldAsset->Field, Plan.Troops, Plan.Heroes, Preset->ReactionMatrix)
 			|| !Plan.Deploy(Sim, Error))

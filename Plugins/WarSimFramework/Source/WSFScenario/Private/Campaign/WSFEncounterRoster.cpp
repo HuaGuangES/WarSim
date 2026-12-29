@@ -34,6 +34,7 @@ bool FWSFEncounterRoster::Expand(FWSFBattleInitContext& Context, const TArray<FW
 {
 	Parts.Reset();
 	Owners.Reset();
+	bHasExplicitLayout = false;
 	TArray<FWSFSquadSpawnSnapshot> Squads;
 	if (Context.ParticipatingSquads.Num() != 2) { return false; }
 	WSFEncounterRoster::AlignPlayerSide(Context, Player);
@@ -59,6 +60,8 @@ bool FWSFEncounterRoster::Expand(FWSFBattleInitContext& Context, const TArray<FW
 			Parts.Add(Army.SquadId, {Army.SquadId, Army.InitialSoldierCount});
 			continue;
 		}
+		// 即使只匹配一支同兵种分队、偏移为零，也应尊重作者指定的阵位。
+		bHasExplicitLayout = true;
 		// 各分队至少一人。剩余兵力按累计权重整除，避免逐队取整丢兵。限制权重和，保证乘积不溢出。
 		if (Total > MAX_int32) { return false; }
 		int64 Prefix = 0;

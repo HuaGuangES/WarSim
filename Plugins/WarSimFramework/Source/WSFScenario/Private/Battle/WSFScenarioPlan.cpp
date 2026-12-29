@@ -181,18 +181,26 @@ bool FWSFScenarioPlan::ValidateDamGates(FString& Error) const
 	return true;
 }
 
-bool FWSFScenarioPlan::PrepareEncounterField(const UWSFBattleScenarioAsset& Preset, FString& Error)
+bool FWSFScenarioPlan::PrepareEncounterField(const UWSFBattleScenarioAsset* Preset, FString& Error)
 {
-	// 战略层已经锁定时辰。预设只补充风、天气及昼夜窗口，不能修改出征名单、阵营或随机序列。
-	const float CampaignTime = Context.Environment.FixedTimeOfDayNormalized;
-	if (!BindField(Preset, Error))
+	if (Preset)
 	{
-		return false;
+		// 战略层已经锁定时辰。预设只补充风、天气及昼夜窗口，不能修改出征名单、阵营或随机序列。
+		const float CampaignTime = Context.Environment.FixedTimeOfDayNormalized;
+		if (!BindField(*Preset, Error))
+		{
+			return false;
+		}
+		Context.Environment.FixedTimeOfDayNormalized = CampaignTime;
+		if (!ValidateDamGates(Error))
+		{
+			return false;
+		}
 	}
-	Context.Environment.FixedTimeOfDayNormalized = CampaignTime;
-	if (!ValidateDamGates(Error))
+	else
 	{
-		return false;
+		// 默认平原也不能逐兵裁剪越界槽位，否则阵心合法仍可能在边界堆叠士兵。
+		Context.bStrictDeployment = true;
 	}
 
 	// 战略入口不读取场景摆放物，也不替军团下令。保留名单顺序供 Deploy 核对实际入场数。

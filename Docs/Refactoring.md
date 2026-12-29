@@ -13,6 +13,7 @@
 | R5 公共接口 | 按用途拆数据头，减少传递包含，保留旧入口。对混合目标键和复杂谓词集中命名 | 独立头依赖、UHT、非 Unity、生命周期和反射兼容 |
 | R6 装配与工具边界 | 复用场地输入校验和部署逻辑，场景命令归口，调试输入移回沙盒，评审并验证 Shipping 裁剪 | 预设与战略名单、默认和无沙盒输入、发布配置及开发性能窗口 |
 | R7 收尾 | 整理接口、变更与迁移说明，重新验收独立插件与空白宿主 | 双宿主、BuildPlugin、独立运行与三轮串并行对照，见 [S-01](S01.md) |
+| R8 合入前修复 | 依据军团占地调整战略遭遇的默认阵心，保留显式分队配置 | 大编制、随军武将、异构兵种、场地不足后重试及默认平原 |
 
 各阶段先检查差异和插件边界，串行编译 WarSimEditor，再以 D3D12 离屏执行 WarSim.M1、WarSim.M2、WarSim.Performance。检查发现数、逐项结果、错误与退出码，记录实际值。上一阶段未通过先修复。涉及公开契约、数据语义和模块边界的改动单列影响与兼容方案。行为保持型重构比对串并行指纹，缺陷修复说明允许变化的范围。阶段记录见[交接看板](Roadmap_Status.md)，本地日志留在忽略目录 Saved 下。
 
@@ -28,6 +29,7 @@
 | 旧表可以加载，整包支付却失败 | 检查余额和开销两边的非法标签、重复和乱序。先按项目规则合并同一资源，用[账本](../Plugins/WarSimFramework/Source/WSFCore/Public/Types/WSFTagValueMap.h)的 `SetBalance` 构造有序条目。失败不自动修档、不扣款 |
 | 切换天气或施加元素后效果不同 | 优先使用原生标签及其后代。旧别名按完整末级名称识别，例如 `Storm` 表示降雨，`Sandstorm` 不会误触发。对照[天气](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Weather/WSFWeatherSystem.cpp)与[元素](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Elements/WSFElementReactionMatrix.cpp) |
 | 遭遇预设原先只提供地形 | 校对环境、规则、水区、真实出征兵种、武将与出生净空。战略入口不采集场景中的坝门。战略时刻、种子和军团来源保持不变，默认适配将参战玩家映射至左侧。手动接入须明确自己的阵营与观察者 |
+| 战略遭遇的入场位置改变或默认平原拒绝入场 | [默认部署](Architecture.md#战略遭遇默认部署维护轮-r8)按实际占地调整两军阵心。需要固定位置时配置分队偏移，确保双方在场地内且互不重叠。默认平原也会拒绝越界和冲突，放不下时可提供更大场地或拆分军团 |
 | 换局后观察丢失，或快捷键不响应 | 按战局版本重新选择观察单位。宿主可自行调用控制器的图层接口，默认 F1～F5 绑定随调试 HUD 挂载，挂载期间修饰组合也会被消费。场景存在时，沙盒开战、变阵与军令服从该场景的校验和通知 |
 
 为兼容宿主，保留四个旧的 `Sandbox` 转发入口。新增调用直接使用 `SpawnSquad`、`ApplySurfaceElementCircle`、`DeformTerrainCircle`、`BreachObstacleRect`。另保留旧预设的反射字段，显式预检仍检查灯格，正式启动不依赖调试灯格。

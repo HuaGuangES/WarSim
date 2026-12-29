@@ -1,6 +1,12 @@
 # WarSimFramework 0.3.0 通用插件架构
 
-当前维护遵循[重构计划与人工维护规范](Refactoring.md)。本轮已完成 R1～R7。宿主接入与升级参见[升级检查](Refactoring.md#已有宿主升级检查)，验证口径和保留的大文件见[验收记录](R7.md)。
+当前维护遵循[重构计划与人工维护规范](Refactoring.md)。宿主接入与升级参见[升级检查](Refactoring.md#已有宿主升级检查)，R1～R7 验证口径和保留的大文件见[验收记录](R7.md)，后续回归见[交接看板](Roadmap_Status.md)。
+
+### 战略遭遇默认部署（维护轮 R8）
+
+[战略快照](../Plugins/WarSimFramework/Source/WSFCampaign/Private/WSFCampaignBattleSetup.cpp)仍提供 ±600 厘米的初始阵心。仅在使用[默认遭遇入口](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFCampaignEncounter.cpp)且双方均未匹配[分队配置](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFEncounterRoster.cpp)时，场景层按出征兵种的实际半径、槽距、朝向和[正式阵型槽位](../Plugins/WarSimFramework/Source/WSFBattle/Private/Formation/WSFBattleFormationSystem.cpp)计算两军占地。整队先移到场地允许的最近阵心。若前沿相交或随军武将的格心落位空间不足，两军沿 X 分开，尽量保留原阵心间距作为前沿间隙。场地较窄时缩减间隙，一侧抵边时另一侧补足退距。
+
+任一侧匹配分队配置后，保留双方指定阵位，包括零偏移。场地预设与默认平原共用严格部署。全场校验仍检查水区、地表、障碍和单位重叠，武将仍按原有八格范围找位。自动调整只计算几何占地，不跨禁行地形搜索替代阵位。失败保留原遭遇，直接调用 `PrepareBattle` 的宿主仍自行安排部署。参见[遭遇装配回归](../Plugins/WarSimFramework/Source/WSFScenario/Private/Tests/WSFEncounterAssemblyTest.cpp)。
 
 ### 场地、指令与开发工具（维护轮 R6）
 
