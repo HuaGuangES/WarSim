@@ -16,6 +16,9 @@ public class WSFEditor : ModuleRules
 			"Engine",
 			"GameplayTags",
 			"AssetRegistry",
+			"AssetTools",
+			"EditorFramework",
+			"InteractiveToolsFramework",
 			"AssetDefinition",
 			"EngineAssetDefinitions",
 			"DataValidation",
@@ -31,6 +34,7 @@ public class WSFEditor : ModuleRules
 			"WSFEnvironment",
 			"WSFUnit",
 			"WSFBattle",
+			"WSFBattleView",
 			"WSFScenario"
 		});
 	}

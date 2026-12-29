@@ -1,0 +1,93 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "InputBehaviorSet.h"
+#include "ScopedTransaction.h"
+#include "Tools/UEdMode.h"
+#include "Terrain/WSFTerrainBrush.h"
+#include "WSFTerrainEdMode.generated.h"
+
+class AWSFDynamicBattleTerrainActor;
+class IToolsContextRenderAPI;
+class UWSFBattleFieldAsset;
+struct FWSFBattleField25D;
+
+namespace WSFTerrainEditor
+{
+	/** 在格心之间逐段求射线与双线性高度场的首个交点，完全独立于物理碰撞的烘焙时机。 */
+	bool Trace(const FWSFBattleField25D& Field, const FRay& Ray, double& OutDepth);
+
+	/** 仅供新建空资产使用，初始地表作为场地的子对象一起存储。 */
+	void InitializeFlatField(UWSFBattleFieldAsset& Asset);
+}
+
+/**
+ * 关卡编辑模式持有唯一编辑目标。四个工具共享同一套 ITF 输入捕获，
+ * 按下时固定笔刷和目标高度，释放或失去捕获时结束该笔事务。
+ * 预览仅存在于当前编辑世界，关卡文件、PIE 和正式场景均不持有预览实例。
+ */
+UCLASS(Transient)
+class UWSFTerrainEdMode final : public UEdMode, public IInputBehaviorSource
+{
+	GENERATED_BODY()
+
+public:
+	UWSFTerrainEdMode();
+	static const FEditorModeID ModeId;
+	virtual void Enter() override;
+	virtual void Exit() override;
+	virtual void PostUndo() override;
+	virtual void ModeTick(float DeltaTime) override;
+	virtual bool CanAutoSave() const override { return !Transaction; }
+	virtual bool IsSelectionDisallowed(AActor* Actor, bool bSelect) const override;
+	virtual bool IsEditingDisallowed(AActor* Actor) const override;
+	virtual const UInputBehaviorSet* GetInputBehaviors() const override { return Behaviors; }
+
+	void SetField(UWSFBattleFieldAsset* Asset);
+	UWSFBattleFieldAsset* GetField() const { return Target; }
+	bool IsReady() const;
+	void FocusField();
+	void SaveField();
+	FText GetStatus() const;
+	WSFTerrainBrush::FSettings Brush;
+
+protected:
+	virtual void CreateToolkit() override;
+
+private:
+	void RegisterInput();
+	void RenderBrush(IToolsContextRenderAPI* API);
+	FInputRayHit HitTest(const FInputDeviceRay& Ray) const;
+	bool MoveCursor(const FInputDeviceRay& Ray);
+	void BeginStroke(const FInputDeviceRay& Ray);
+	void DragStroke(const FInputDeviceRay& Ray);
+	void EndStroke();
+
+	void Refresh();
+	void DropPreview();
+	void BeforePlay(bool bSimulating);
+	void AfterPlay(bool bSimulating);
+	void OnPropertyChanged(UObject* Object, FPropertyChangedEvent& Event);
+
+	UPROPERTY(Transient)
+	TObjectPtr<UWSFBattleFieldAsset> Target;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UInputBehaviorSet> Behaviors;
+
+	TWeakObjectPtr<AWSFDynamicBattleTerrainActor> Preview;
+	FString Status;
+	bool bSuspended = false;
+	bool bNeedsRefresh = false;
+	bool bOverField = false;
+	bool bLower = false;
+	bool bChanged = false;
+	bool bHasLastStamp = false;
+	float FlattenHeight = 0;
+	FVector2f Cursor = FVector2f::ZeroVector;
+	FVector2f LastStamp = FVector2f::ZeroVector;
+	WSFTerrainBrush::FSettings Stroke;
+	TUniquePtr<FScopedTransaction> Transaction;
+};
