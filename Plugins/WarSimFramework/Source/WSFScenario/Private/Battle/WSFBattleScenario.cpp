@@ -167,13 +167,28 @@ FWSFSquadId AWSFBattleScenario::GetSquadByNumber(int32 SquadNumber) const
 	return FWSFSquadId();
 }
 
+AWSFDynamicBattleTerrainActor* FWSFScenarioPlan::SpawnTerrain(UWorld& World) const
+{
+	// 预初始化在原生组件构造后、注册和 BeginPlay 之前同步执行，首次生成网格即可使用本局材质与配色。
+	// 没有预设的战略平原或旧场地直接保留组件默认材质。
+	FActorSpawnParameters Parameters;
+	if (GroundMaterial || !PaletteColors.IsEmpty())
+	{
+		Parameters.CustomPreSpawnInitialization = [this](AActor* Actor)
+		{
+			CastChecked<AWSFDynamicBattleTerrainActor>(Actor)->SetGroundAppearance(GroundMaterial, PaletteColors);
+		};
+	}
+	return World.SpawnActor<AWSFDynamicBattleTerrainActor>(Parameters);
+}
+
 bool AWSFBattleScenario::StartPresentation(const FWSFScenarioPlan& Plan)
 {
 	// 先建立战局，再创建表现对象。布阵阶段的重置通知不能清空本局刚绑定的兵种和武将。
 	auto* World = GetWorld();
 	if (ActivePreset->bDynamicTerrain)
 	{
-		Terrain = World->SpawnActor<AWSFDynamicBattleTerrainActor>();
+		Terrain = Plan.SpawnTerrain(*World);
 		if (!Terrain)
 		{
 			return false;

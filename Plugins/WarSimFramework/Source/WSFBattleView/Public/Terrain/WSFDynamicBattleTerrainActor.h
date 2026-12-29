@@ -9,6 +9,7 @@
 #include "WSFDynamicBattleTerrainActor.generated.h"
 
 class UDynamicMeshComponent;
+class UMaterialInterface;
 class USceneComponent;
 class UWSFTerrainProfile;
 class FWSFBattleSimulation;
@@ -37,6 +38,25 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WSF|Terrain")
 	void ForceRebuildTerrain();
 
+	/**
+	 * 切换地面外观。材质可读取归一化 UV0 和线性 RGB 顶点色，留空恢复引擎顶点色材质。
+	 * 颜色按地表编号覆盖底色，缺项沿用默认地貌。天气、光照与元素继续叠加在底色之上。
+	 * 组件持有材质，颜色在下一次 Tick、强制重建或预览刷新时生效，不改写仿真调色板。
+	 */
+	void SetGroundAppearance(UMaterialInterface* Material, const TArray<FLinearColor>& PaletteColors);
+
+	/** 基础网格和半格边能否完整放入预览预算，供制作工具在构建网格前反馈。 */
+	static bool CanPreviewField(const FWSFBattleField25D& Field);
+
+	/**
+	 * 为独立预览实例同步静态地面，无需启动战局。预览关闭组件选择、水面和拾取碰撞。
+	 * 预算不足时仅降低预览细分上限。连基础拓扑也无法容纳时隐藏地面。
+	 * DirtyCells 使用左闭右开的场地格号。切换场地、修改地表配置或撤销时传空指针完整刷新。
+	 * 本方法只借用参数至调用结束，后续若要恢复同一实例的实时表现，需在开战后强制重建。
+	 */
+	void PreviewField(const FWSFBattleField25D& Field, const TArray<TObjectPtr<UWSFTerrainProfile>>& Palette,
+		const FIntRect* DirtyCells = nullptr);
+
 	UDynamicMeshComponent* GetGroundMeshComponent() const { return GroundMeshComponent; }
 	UDynamicMeshComponent* GetWaterMeshComponent() const { return WaterMeshComponent; }
 
@@ -61,9 +81,14 @@ public:
 	float EnvironmentShadingRefreshInterval = 0.14f;
 
 private:
+	/** 网格基础尺寸、原点或格长变化时，连边界上的半格顶点也需要重建。 */
+	bool MatchesTopology(const FWSFBattleField25D& Field) const;
 	/** 更新格间细分档位，仅档位切换时才需要重建索引和顶点属性。 */
-	bool UpdatePatchLevels(const FWSFBattleField25D& Field);
+	bool UpdatePatchLevels(const FWSFBattleField25D& Field, const FIntRect* DirtyCells = nullptr);
 	void RebuildMeshTopology(const FWSFBattleField25D& Field);
+	void RefreshGroundBuffers();
+	bool UpdatePreviewVertices(const FWSFBattleField25D& Field, const TArray<TObjectPtr<UWSFTerrainProfile>>& Palette,
+		const FIntRect& Cells, TArray<int32>* OutVertices);
 	void UpdateTerrainMeshes(const FWSFBattleSimulation& Simulation, bool bForceGeometry);
 
 	/** 表现分类只取决于地貌标签，调色板顺序和可燃性不参与判定。 */
@@ -76,6 +101,10 @@ private:
 	};
 
 	static EGroundStyle ResolveGroundStyle(const UWSFTerrainProfile* Profile);
+
+	/** 预览与开战使用同一静态底色计算，战斗中的动态环境叠色单独处理。 */
+	FLinearColor ComputeGroundBaseColor(const FWSFBattleField25D& Field, EGroundStyle Style,
+		int32 CellX, int32 CellY, bool bHasWater) const;
 
 	FLinearColor ComputeCellGroundColor(
 		const FWSFBattleSimulation& Simulation,
@@ -97,6 +126,16 @@ private:
 
 	TArray<uint8> PatchLevels;
 	TArray<FPatchVertex> PatchVertices;
+	TArray<FLinearColor> GroundPaletteColors;
+
+	/** PatchLevels 记录未截断的请求档位，预览按增量计数决定细分上限，战局不限制档位。 */
+	TArray<int32> PreviewLevelCounts;
+	uint8 PreviewLevelLimit = MAX_uint8;
+	bool bGroundPreview = false;
+	bool bHasPreviewBuffers = false;
+	bool bGroundPaletteDirty = false;
+	bool bSavedGroundSelectable = true;
+	bool bSavedWaterSelectable = true;
 
 	int32 CachedGridWidth = 0;
 	int32 CachedGridHeight = 0;

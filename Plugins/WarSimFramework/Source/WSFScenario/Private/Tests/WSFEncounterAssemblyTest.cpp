@@ -6,15 +6,19 @@
 #include "Battle/WSFScenarioPlan.h"
 #include "Campaign/WSFCampaignScenario.h"
 #include "Campaign/WSFEncounterRoster.h"
+#include "Components/DynamicMeshComponent.h"
 #include "Components/InputComponent.h"
 #include "Engine/DataTable.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
+#include "Materials/Material.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "Simulation/WSFBattleSimulation.h"
+#include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "WSFBattleWorldSubsystem.h"
 #include "WSFCampaignSimulation.h"
@@ -252,6 +256,33 @@ namespace WSFEncounterAssemblyTests
 			return false;
 		}
 	};
+
+	/** 战略入口和战术场景共用场地外观，取消后换用默认平原不能继承上一局材质。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEncounterGroundAppearance, "WarSim.M2.Scenario.EncounterGroundAppearance", Flags)
+
+	bool FEncounterGroundAppearance::RunTest(const FString&)
+	{
+		FEncounterWorld Fixture;
+		if (!TestTrue(TEXT("准备无随军武将的遭遇"), Fixture.Initialize(1)))
+		{
+			return false;
+		}
+		auto* Material = UMaterial::GetDefaultMaterial(MD_Surface);
+		Fixture.Preset->FieldAsset->GroundMaterial = Material;
+		auto UsesMaterial = [&Fixture](UMaterialInterface* Expected)
+		{
+			TActorIterator<AWSFDynamicBattleTerrainActor> It(Fixture.World);
+			return It && Expected && It->GetGroundMeshComponent()->GetMaterial(0) == Expected;
+		};
+		TestTrue(TEXT("战略预设材质在部署时生效"), Fixture.Press(EKeys::Enter) && UsesMaterial(Material));
+		TestTrue(TEXT("取消遭遇移除动态地面"), Fixture.Press(EKeys::End) && !UsesMaterial(Material));
+		Fixture.Entry->Settings.EncounterPreset.Reset();
+		auto* DefaultMaterial = GetDefault<AWSFDynamicBattleTerrainActor>()->GetGroundMeshComponent()->GetMaterial(0);
+		TestTrue(TEXT("换为默认平原使用默认材质"), Fixture.Press(EKeys::Enter)
+			&& Material != DefaultMaterial && UsesMaterial(DefaultMaterial));
+		Fixture.Press(EKeys::End);
+		return true;
+	}
 
 	/** 通过战略入口的真实绑定确认和取消，覆盖预检之后、首次阶段通知之前的部署回调。 */
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEncounterFieldSession, "WarSim.M2.Scenario.EncounterFieldSession", Flags)

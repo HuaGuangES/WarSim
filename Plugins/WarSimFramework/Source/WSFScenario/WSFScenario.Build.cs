@@ -19,5 +19,11 @@ public class WSFScenario : ModuleRules
 		{
 			"WSFBattleView", "WSFCampaign", "WSFCampaignView", "InputCore"
 		});
+
+		// 装配测试读取动态地面的材质和实际顶点色，正式入口只调用战场表现接口。
+		if (Target.WithAutomationTests)
+		{
+			PrivateDependencyModuleNames.AddRange(new string[] { "GeometryCore", "GeometryFramework" });
+		}
 	}
 }

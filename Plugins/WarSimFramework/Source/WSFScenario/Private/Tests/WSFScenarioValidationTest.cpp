@@ -3,11 +3,17 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Battle/WSFBattleScenario.h"
+#include "Components/DynamicMeshComponent.h"
 #include "Data/WSFTroopTypes.h"
+#include "DynamicMesh/DynamicMesh3.h"
+#include "DynamicMesh/DynamicMeshAttributeSet.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
+#include "Materials/Material.h"
 #include "Misc/AutomationTest.h"
 #include "Tags/WSFUnitTags.h"
+#include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "WSFBattleWorldSubsystem.h"
 
@@ -79,6 +85,62 @@ namespace WSFScenarioValidationTests
 			return INDEX_NONE;
 		}
 	};
+
+	/** 首次阶段通知允许宿主改动下一局外观，本局地形仍应使用装配时与地表一起取得的材质和配色。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGroundAppearance, "WarSim.M2.Scenario.GroundAppearance", Flags)
+
+	bool FGroundAppearance::RunTest(const FString&)
+	{
+		FFixture Scene;
+		Scene.Preset->bDynamicTerrain = true;
+		auto& Asset = *Scene.Preset->FieldAsset;
+		auto* Material = UMaterial::GetDefaultMaterial(MD_Surface);
+		Asset.GroundMaterial = Material;
+		Asset.PaletteColors = { FLinearColor::Red };
+		auto* Battle = Scene.Entry->GetBattle();
+		const auto Listener = Battle->OnBattlePhaseChanged.AddLambda([&Asset](EWSFBattlePhase)
+		{
+			Asset.GroundMaterial = nullptr;
+			Asset.PaletteColors.Reset();
+		});
+		const bool bStarted = Scene.Entry->RestartScenario({});
+		Battle->OnBattlePhaseChanged.Remove(Listener);
+
+		auto FindGround = [&Scene]() -> AWSFDynamicBattleTerrainActor*
+		{
+			TActorIterator<AWSFDynamicBattleTerrainActor> It(Scene.World);
+			return It ? *It : nullptr;
+		};
+		auto* First = FindGround();
+		if (!TestTrue(TEXT("动态地面创建，下一局已清除外观"), bStarted && First && !Asset.GroundMaterial
+			&& Asset.PaletteColors.IsEmpty()))
+		{
+			return false;
+		}
+		// 临时世界未开始运行，显式触发首次网格构建，读取实际地面组件。
+		First->DispatchBeginPlay();
+		auto* Component = First->GetGroundMeshComponent();
+		TestTrue(TEXT("当前地面仍绑定预设材质"), Material && Component->GetMaterial(0) == Material);
+		const auto* Mesh = Component->GetMesh();
+		TestTrue(TEXT("当前左下格仍为红色"), Mesh && Mesh->VertexCount() && Mesh->Attributes()
+			&& Mesh->Attributes()->PrimaryColors() && Mesh->Attributes()->PrimaryColors()->GetElement(0) == FVector4f(1, 0, 0, 1));
+		FWSFChecksum Before;
+		Battle->GetSimulation().GetBattleField().AppendChecksum(Before);
+
+		if (!TestTrue(TEXT("相同场地可以清除外观后重开"), Scene.Entry->RestartScenario({})))
+		{
+			return false;
+		}
+		auto* Next = FindGround();
+		const auto* Defaults = GetDefault<AWSFDynamicBattleTerrainActor>()->GetGroundMeshComponent();
+		TestTrue(TEXT("重新生成地面并恢复默认材质"), Next && Next != First
+			&& Next->GetGroundMeshComponent()->GetMaterial(0) == Defaults->GetMaterial(0) && Defaults->GetMaterial(0) != Material);
+		FWSFChecksum After;
+		Battle->GetSimulation().GetBattleField().AppendChecksum(After);
+		TestTrue(TEXT("清除外观不改变高度场指纹或地表配置"), Before.Finalize() == After.Finalize()
+			&& Battle->GetSimulation().GetTerrainPalette() == Asset.Palette);
+		return true;
+	}
 
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTerrainCost, "WarSim.M2.Scenario.TerrainCost", Flags)
 

@@ -284,7 +284,7 @@ void AWSFCampaignScenario::ConfirmEncounter()
 	{
 		Battle->SetBattlePaused(true);
 	}
-	auto* Ground = GetWorld()->SpawnActor<AWSFDynamicBattleTerrainActor>();
+	auto* Ground = Plan.SpawnTerrain(*GetWorld());
 	auto* Crowd = GetWorld()->SpawnActor<AWSFBattleCrowdRendererActor>();
 	auto* CameraPawn = GetWorld()->SpawnActor<AWSFBattlePawn>();
 	BattleActors.Add(Ground);

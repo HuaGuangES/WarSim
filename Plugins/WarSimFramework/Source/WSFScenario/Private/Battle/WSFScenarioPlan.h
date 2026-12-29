@@ -54,6 +54,13 @@ struct FWSFScenarioPlan
 	TArray<FWSFScenarioGateState> Gates;
 	TArray<FWSFObstacleId> GateHandles;
 
+	/** 场地外观只供本次生成地面使用。材质由 RetainedAssets 保活，颜色与仿真调色板同步取样。 */
+	UMaterialInterface* GroundMaterial = nullptr;
+	TArray<FLinearColor> PaletteColors;
+
+	/** 战术场景和战略遭遇在首次生成网格之前统一应用场地外观。 */
+	AWSFDynamicBattleTerrainActor* SpawnTerrain(UWorld& World) const;
+
 	/** 读取正式场地输入，不读取摆放对象、剧本参战名单或调试字段。 */
 	bool BindField(const UWSFBattleScenarioAsset& Preset, FString& Error);
 	/** 必须在收集完当前入口提供的障碍之后检查。没有门的入口不能静默生成永久拦水坝。 */

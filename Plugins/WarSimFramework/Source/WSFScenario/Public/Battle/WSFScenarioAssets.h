@@ -13,6 +13,7 @@
 #include "WSFScenarioAssets.generated.h"
 
 class UAnimMontage;
+class UMaterialInterface;
 class UWSFBattleRuleConfig;
 class UWSFElementReactionMatrix;
 class UWSFSkillDataAsset;
@@ -50,6 +51,14 @@ public:
 	/** 数组下标对应每格 TerrainPaletteIndex，改变顺序时须同步迁移格子索引。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Field")
 	TArray<TObjectPtr<UWSFTerrainProfile>> Palette;
+
+	/** 动态地面的材质。留空使用引擎顶点色材质。自定义材质可读取顶点色以显示地表和环境变化。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Presentation")
+	TObjectPtr<UMaterialInterface> GroundMaterial;
+
+	/** 按 Palette 下标覆盖地表线性底色。未提供的下标沿用默认配色。改色不影响通行和环境规则。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Presentation", meta = (HideAlphaChannel))
+	TArray<FLinearColor> PaletteColors;
 
 	bool ValidateField(FString& OutError) const;
 };

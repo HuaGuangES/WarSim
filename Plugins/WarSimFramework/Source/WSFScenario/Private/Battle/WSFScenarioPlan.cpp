@@ -6,6 +6,7 @@
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Engine/AssetManager.h"
 #include "EngineUtils.h"
+#include "Materials/MaterialInterface.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Skills/WSFSkillDataAsset.h"
 #include "SpatialHash/WSFSpatialHash2D.h"
@@ -164,6 +165,13 @@ bool FWSFScenarioPlan::BindField(const UWSFBattleScenarioAsset& Preset, FString&
 	Context.RuleConfigOverride = Preset.Rules;
 	Context.TerrainPalette = Preset.FieldAsset->Palette;
 	WaterRegions = Preset.WaterRegions;
+
+	// 旧局退出和新局阶段通知都可能切换场地。表现与本次校验的地表顺序保持一致。
+	GroundMaterial = Preset.FieldAsset->GroundMaterial;
+	Retain(GroundMaterial);
+	const auto& Colors = Preset.FieldAsset->PaletteColors;
+	PaletteColors.Reset();
+	PaletteColors.Append(Colors.GetData(), FMath::Min(Colors.Num(), Context.TerrainPalette.Num()));
 	return true;
 }
 

@@ -148,6 +148,15 @@ void AWSFDynamicBattleTerrainActor::ForceRebuildTerrain()
 		return;
 	}
 
+	if (bGroundPreview)
+	{
+		bGroundPreview = false;
+		PreviewLevelCounts.Reset();
+		PreviewLevelLimit = MAX_uint8;
+		GroundMeshComponent->bSelectable = bSavedGroundSelectable;
+		WaterMeshComponent->bSelectable = bSavedWaterSelectable;
+	}
+	GroundMeshComponent->SetVisibility(true, false);
 	UpdatePatchLevels(Field);
 	RebuildMeshTopology(Field);
 	UpdateTerrainMeshes(Sim, /*bForceGeometry=*/true);
@@ -163,6 +172,11 @@ void AWSFDynamicBattleTerrainActor::ForceRebuildTerrain()
 void AWSFDynamicBattleTerrainActor::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
+
+	if (bGroundPreview)
+	{
+		return;
+	}
 
 	VisualPulseTimeSeconds += DeltaTime;
 
@@ -180,12 +194,7 @@ void AWSFDynamicBattleTerrainActor::Tick(float DeltaTime)
 		return;
 	}
 
-	const bool bTopologyMismatch = !bHasBuiltTopology
-		|| Field.GridWidth != CachedGridWidth
-		|| Field.GridHeight != CachedGridHeight
-		|| Field.Origin2D != CachedOrigin
-		|| Field.CellSize != CachedCellSize;
-	if (bTopologyMismatch)
+	if (!MatchesTopology(Field))
 	{
 		ForceRebuildTerrain();
 		return;
@@ -201,7 +210,7 @@ void AWSFDynamicBattleTerrainActor::Tick(float DeltaTime)
 	ShadingRefreshAccumulator += DeltaTime;
 	const bool bPeriodicShadingTick = (ShadingRefreshAccumulator >= EnvironmentShadingRefreshInterval);
 
-	if (!bTerrainRevisionChanged && !bEnvInstantChanged && !bPeriodicShadingTick)
+	if (!bGroundPaletteDirty && !bTerrainRevisionChanged && !bEnvInstantChanged && !bPeriodicShadingTick)
 	{
 		return;
 	}
@@ -221,21 +230,54 @@ void AWSFDynamicBattleTerrainActor::Tick(float DeltaTime)
 	ShadingRefreshAccumulator = 0.0f;
 }
 
-bool AWSFDynamicBattleTerrainActor::UpdatePatchLevels(const FWSFBattleField25D& Field)
+bool AWSFDynamicBattleTerrainActor::MatchesTopology(const FWSFBattleField25D& Field) const
+{
+	return bHasBuiltTopology && Field.GridWidth == CachedGridWidth && Field.GridHeight == CachedGridHeight
+		&& Field.Origin2D == CachedOrigin && Field.CellSize == CachedCellSize;
+}
+
+bool AWSFDynamicBattleTerrainActor::UpdatePatchLevels(const FWSFBattleField25D& Field, const FIntRect* DirtyCells)
 {
 	const int32 Width = Field.GridWidth - 1;
 	const int32 Height = Field.GridHeight - 1;
 	bool bChanged = PatchLevels.Num() != Width * Height;
 	PatchLevels.SetNumZeroed(Width * Height, EAllowShrinking::No);
-	for (int32 Y = 0; Y < Height; ++Y)
+	// 仅在首次预览或基础网格变化时重建计数。拖动期间只增减脏区内的面片，避免逐笔扫描全图。
+	const bool bRecount = bGroundPreview && (bChanged || !MatchesTopology(Field) || PreviewLevelCounts.IsEmpty());
+	if (bRecount)
 	{
-		for (int32 X = 0; X < Width; ++X)
+		PreviewLevelCounts.Init(0, WSFBattleGroundPatch::MaxLevel + 1);
+	}
+	FIntRect Patches(0, 0, Width, Height);
+	if (!bRecount && !bChanged && DirtyCells)
+	{
+		// 每个改动格都是至多四个面片的角点。左下角可能比改动范围早一列或一行。
+		Patches.Clip(FIntRect(DirtyCells->Min - FIntPoint(1, 1), DirtyCells->Max));
+	}
+	for (int32 Y = Patches.Min.Y; Y < Patches.Max.Y; ++Y)
+	{
+		for (int32 X = Patches.Min.X; X < Patches.Max.X; ++X)
 		{
 			uint8& Level = PatchLevels[Y * Width + X];
 			const uint8 NewLevel = WSFBattleGroundPatch::ChooseLevel(Field, X, Y);
-			bChanged |= Level != NewLevel;
+			if (bGroundPreview)
+			{
+				if (!bRecount)
+				{
+					--PreviewLevelCounts[Level];
+				}
+				++PreviewLevelCounts[NewLevel];
+			}
+			// 两个请求都高于预览上限时，有效拓扑未变。仍要保留真实档位以便精度恢复。
+			bChanged |= FMath::Min(Level, PreviewLevelLimit) != FMath::Min(NewLevel, PreviewLevelLimit);
 			Level = NewLevel;
 		}
+	}
+	if (bGroundPreview)
+	{
+		const uint8 Limit = WSFBattleGroundPatch::ChoosePreviewLimit(Field.GridWidth, Field.GridHeight, PreviewLevelCounts);
+		bChanged |= Limit != PreviewLevelLimit;
+		PreviewLevelLimit = Limit;
 	}
 	return bChanged;
 }
@@ -332,7 +374,8 @@ void AWSFDynamicBattleTerrainActor::RebuildMeshTopology(const FWSFBattleField25D
 
 				// 外围半格只沿单轴变化，不需要细分。平缓区域保留原来的两个三角形。
 				const bool bInterior = Cx > 0 && Cx < CachedGridWidth && Cy > 0 && Cy < CachedGridHeight;
-				const uint8 Level = bInterior ? PatchLevels[(Cy - 1) * (CachedGridWidth - 1) + Cx - 1] : 0;
+				const uint8 Level = bInterior
+					? FMath::Min(PatchLevels[(Cy - 1) * (CachedGridWidth - 1) + Cx - 1], PreviewLevelLimit) : 0;
 				if (Level == 0)
 				{
 					AddTriangle(V00, V11, V01);
@@ -373,7 +416,7 @@ void AWSFDynamicBattleTerrainActor::RebuildMeshTopology(const FWSFBattleField25D
 		}
 	}
 
-	if (WaterMeshComponent && WaterMeshComponent->GetDynamicMesh())
+	if (!bGroundPreview && WaterMeshComponent && WaterMeshComponent->GetDynamicMesh())
 	{
 		FDynamicMesh3* WaterMesh = WaterMeshComponent->GetMesh();
 		if (WaterMesh)
@@ -407,20 +450,20 @@ AWSFDynamicBattleTerrainActor::EGroundStyle AWSFDynamicBattleTerrainActor::Resol
 	return EGroundStyle::Plain;
 }
 
-FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
-	const FWSFBattleSimulation& Simulation,
-	const FWSFBattleField25D& Field,
-	const FWSFBattleEnvironmentState& Environment,
-	EGroundStyle Style,
-	bool bBlocked,
-	int32 CellX,
-	int32 CellY,
-	float AnimTimeSeconds) const
+FLinearColor AWSFDynamicBattleTerrainActor::ComputeGroundBaseColor(
+	const FWSFBattleField25D& Field, EGroundStyle Style, int32 CellX, int32 CellY, bool bHasWater) const
 {
 	using namespace WSFTerrainPaletteColors;
 
 	const FWSFBattleCell& Cell = Field.GetCell(CellX, CellY);
-	const FWSFCellElementState& CellElem = Simulation.GetCellElement(CellX, CellY);
+	if (GroundPaletteColors.IsValidIndex(Cell.TerrainPaletteIndex))
+	{
+		const FLinearColor& Color = GroundPaletteColors[Cell.TerrainPaletteIndex];
+		if (FMath::IsFinite(Color.R) && FMath::IsFinite(Color.G) && FMath::IsFinite(Color.B))
+		{
+			return FLinearColor(Color.R, Color.G, Color.B);
+		}
+	}
 
 	// 按格子坐标生成稳定的轻微色差，打破大面积纯色。
 	const uint32 HashVal = static_cast<uint32>(CellX) * 73856093u ^ static_cast<uint32>(CellY) * 19349663u;
@@ -431,7 +474,7 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 	const float LocalSlope = Field.SampleSlopeGradient(Field.CellToWorldCenter(CellX, CellY)).Size();
 	const bool bIsWalkableSlope = (LocalSlope > 0.35f && LocalSlope <= 1.50f);
 
-	if (Simulation.GetEnvironmentSimulator().HasWater(Field.GetCellIndex(CellX, CellY)) && Cell.BaseHeight <= 80.0f)
+	if (bHasWater && Cell.BaseHeight <= 80.0f)
 	{
 		BaseColor = RiverbedSand;
 	}
@@ -463,6 +506,25 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 	BaseColor.R = FMath::Clamp(BaseColor.R * (1.0f + MicroNoise), 0.01f, 1.0f);
 	BaseColor.G = FMath::Clamp(BaseColor.G * (1.0f + MicroNoise), 0.01f, 1.0f);
 	BaseColor.B = FMath::Clamp(BaseColor.B * (1.0f + MicroNoise), 0.01f, 1.0f);
+	return BaseColor;
+}
+
+FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
+	const FWSFBattleSimulation& Simulation,
+	const FWSFBattleField25D& Field,
+	const FWSFBattleEnvironmentState& Environment,
+	EGroundStyle Style,
+	bool bBlocked,
+	int32 CellX,
+	int32 CellY,
+	float AnimTimeSeconds) const
+{
+	using namespace WSFTerrainPaletteColors;
+
+	const FWSFBattleCell& Cell = Field.GetCell(CellX, CellY);
+	const FWSFCellElementState& CellElem = Simulation.GetCellElement(CellX, CellY);
+	const bool bHasWater = Simulation.GetEnvironmentSimulator().HasWater(Field.GetCellIndex(CellX, CellY));
+	FLinearColor BaseColor = ComputeGroundBaseColor(Field, Style, CellX, CellY, bHasWater);
 
 	// 潮湿地表降低亮度，表现降雨后的浸润。
 	if (Environment.AmbientWetness > 0.1f && Cell.BaseHeight <= 80.0f)
@@ -773,7 +835,7 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 		FMeshNormals::QuickRecomputeOverlayNormals(*GroundMesh);
 		if (bForceGeometry)
 		{
-			GroundMeshComponent->NotifyMeshUpdated();
+			RefreshGroundBuffers();
 		}
 		else
 		{
@@ -786,6 +848,7 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 		GroundMeshComponent->FastNotifyVertexAttributesUpdated(/*bNormals=*/false, /*bColors=*/true, /*bUVs=*/false);
 	}
 
+	bGroundPaletteDirty = false;
 	WaterMeshComponent->SetVisibility(bAnyWetCell, false);
 	if (bWaterChanged)
 	{

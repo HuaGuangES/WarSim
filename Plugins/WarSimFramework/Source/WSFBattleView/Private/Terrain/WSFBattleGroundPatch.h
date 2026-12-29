@@ -93,4 +93,36 @@ namespace WSFBattleGroundPatch
 		static_assert(UE_ARRAY_COUNT(Patterns) == MaxLevel + 1);
 		return Patterns[Level];
 	}
+
+	/** 仅限制静态预览的三角形数量。格心和边界顶点必须全部保留，不降低场地数据本身的分辨率。 */
+	constexpr int64 PreviewTriangleBudget = 3000000;
+
+	inline bool CanPreviewGrid(int32 Width, int32 Height)
+	{
+		return Width > 0 && Height > 0 && (int64(Width) + 1) * (int64(Height) + 1) <= PreviewTriangleBudget / 2;
+	}
+
+	/**
+	 * 传入每档请求的格间面片数，从最高精度开始试算，选出预算内的最高全局上限。
+	 * 外圈半格合计 2 × (宽 + 高) 个四边形。内部按模板实际面数计费，不对平地预留高档开销。
+	 * 调用前已核对基础网格容量，因此即使全部回退到第零档也能完整覆盖地图。
+	 */
+	inline uint8 ChoosePreviewLimit(int32 Width, int32 Height, TConstArrayView<int32> Counts)
+	{
+		check(Counts.Num() == MaxLevel + 1);
+		for (int32 Limit = MaxLevel; Limit > 0; --Limit)
+		{
+			int64 Triangles = 4 * (int64(Width) + Height);
+			for (int32 Level = 0; Level <= MaxLevel; ++Level)
+			{
+				const auto& Pattern = GetPattern(static_cast<uint8>(FMath::Min(Level, Limit)));
+				Triangles += int64(Counts[Level]) * Pattern.Triangles.Num();
+			}
+			if (Triangles <= PreviewTriangleBudget)
+			{
+				return static_cast<uint8>(Limit);
+			}
+		}
+		return 0;
+	}
 }
