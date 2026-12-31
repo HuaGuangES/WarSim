@@ -43,7 +43,7 @@ public:
 	DECLARE_MULTICAST_DELEGATE_OneParam(FEncounterReady, int64);
 	FEncounterReady OnEncounter;
 	/** 战报由战略层校验并续行。序列过期或校验失败时保留当前选择和画面。 */
-	bool SubmitBattle(int64 Serial, const FWSFBattleResult& Result);
+	bool SubmitBattle(int64 Serial, const FWSFBattleResult& Result, const struct FWSFCityBattleChanges* Changes = nullptr);
 
 	/** 城建仅开放本方据点，摆放与拆除统一交给战略层检验。 */
 	bool EnterCity(FWSFSettlementId City);
@@ -71,6 +71,10 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+	/** 替换战略状态前由宿主确认。尚有战报待提交时，初始化、读档和跨地图接管均须保留原会话。 */
+	virtual bool CanReplaceCampaign() const { return true; }
+	/** 读档完成数值校验后、替换当前战略会话前，允许宿主校验外部场景资源。 */
+	virtual bool CanRestoreState(const FWSFCampaignState& Candidate) const { return true; }
 	/** 剧本可以将已初始化的会话交给下一世界。仅在游戏线程使用，不持有任何场景表现对象。 */
 	TSharedRef<FWSFCampaignSimulation> ShareCampaign() const { return Simulation; }
 	void AttachCampaign(TSharedRef<FWSFCampaignSimulation> Session, FWSFFactionId Player);
@@ -85,7 +89,20 @@ protected:
 	int32 GetPlanRotation() const { return Rotation; }
 	const FWSFConstructionSpec* GetActivePlan() const { return Blueprints.IsValidIndex(BlueprintIndex) ? &Blueprints[BlueprintIndex] : nullptr; }
 	EWSFBuildCheck GetBuildCheck() const { return BuildCheck; }
-	static FVector CityCellCenter(const FWSFCityGrid2D& Grid, FIntPoint Anchor, FIntPoint Size, float Z);
+	/**
+	 * 进城、换城和城市状态变化时交由宿主同步场地与建筑。返回 true 后仅保留视图的网格与建造框。
+	 * OutOriginCm 为首格左下角，OutCellSizeCm 为建设格边长，均使用 Pawn 局部厘米。
+	 * 返回 false 沿用居中的百厘米方格。收到空指针时释放场景，不跨调用持有城市数据地址。
+	 */
+	virtual bool RefreshCityScene(const FWSFCampaignCity* City, FVector2f& OutOriginCm, float& OutCellSizeCm) { return false; }
+	/** 与城市场地共用连续逻辑高程。输入局部平面坐标，输出局部 Z，忽略建筑与视觉细节。 */
+	virtual float SampleCityGround(FVector2f Local) const { return 0.f; }
+	/** 由宿主按真实场地求地表首交点。输入与输出均为世界坐标，未命中时禁止回退到零高平面。 */
+	virtual bool TraceCityGround(const FVector& WorldStart, const FVector& WorldDirection, FVector& WorldHit) const { return false; }
+	/** 仅切换战略视图自己的实例批次，宿主可在同一世界中保留独立地形和建筑。 */
+	void SetMapBatchesVisible(bool bVisible);
+	/** Z 是相对地面的抬升，返回值位于 Pawn 局部空间，可直接交给同一套标签投影。 */
+	FVector CityCellCenter(const FWSFCityGrid2D& Grid, FIntPoint Anchor, FIntPoint Size, float Z) const;
 
 private:
 	UPROPERTY(VisibleAnywhere, Category = "WSF|Campaign")
@@ -115,10 +132,17 @@ private:
 	float Zoom = 1600.0f;
 	FVector2f MapFocus = FVector2f::ZeroVector;
 	float MapZoom = 1600.0f;
+	bool bTerrainCity = false;
+	FVector2f CityOriginCm = FVector2f::ZeroVector;
+	float CityCellSizeCm = 100.f;
+	FIntRect VisibleGrid = FIntRect(0, 0, 0, 0);
 
 	void ResetView();
 	void UpdateLocalInput(float DeltaSeconds);
-	void RefreshScene();
+	void RefreshScene(bool bFocusCity = false);
+	FIntPoint CursorCityCell(const FWSFCityGrid2D& Grid) const;
+	void RefreshCityGrid(const FWSFCityGrid2D& Grid);
+	void DrawCityBorder(int32 Layer, FIntPoint Anchor, FIntPoint Size);
 	void UpdateArmies();
 	void UpdateCamera();
 	void RestoreCursor();

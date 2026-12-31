@@ -134,7 +134,8 @@ bool UWSFBattleFieldAsset::ValidateField(FString& OutError) const
 	}
 	TArray<TObjectPtr<UWSFTerrainProfile>> Resolved;
 	TArray<FLinearColor> Colors;
-	if (!ResolveSurfaces(Resolved, Colors, OutError) || !Layers.Validate(Resolved.Num(), OutError))
+	if (!ResolveSurfaces(Resolved, Colors, OutError) || !Layers.Validate(Resolved.Num(), OutError)
+		|| !Vegetation.Validate(Field.GridWidth, Field.GridHeight, OutError))
 	{
 		return false;
 	}

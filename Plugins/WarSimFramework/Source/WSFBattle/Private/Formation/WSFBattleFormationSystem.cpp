@@ -234,31 +234,30 @@ bool FWSFBattleSimulation::SetSquadDeploymentPosition(FWSFSquadId SquadId, FVect
 	const FVector2f FieldMin = BattleField.Origin2D + FVector2f(80.0f, 80.0f);
 	const FVector2f FieldMax = BattleField.Origin2D + FVector2f(WorldWidth - 80.0f, WorldHeight - 80.0f);
 
-	// 按阵营限制锚点部署区，左方为战场宽度的 0 至 42%，右方为 58% 至 100%。
-	float ZoneMinX = FieldMin.X;
-	float ZoneMaxX = FMath::Max(FieldMin.X, FieldMax.X);
-	if (TargetSquad->FactionId == LeftFactionId)
+	// 以本阵营来路所在边为基准，允许布阵到场地纵深的 42%。未配置时按原来的左右边。
+	const auto Forward = AdvanceAxis(TargetSquad->FactionId == LeftFactionId);
+	const int32 Axis = Forward.Y != 0.f ? 1 : 0;
+	const float Span = Axis ? WorldHeight : WorldWidth;
+	const float Limit = BattleField.Origin2D[Axis] + Span * (Forward[Axis] > 0.f ? .42f : .58f);
+	if (Forward[Axis] > 0.f ? NewWorldPos2D[Axis] > Limit + BattleField.CellSize * .5f
+		: NewWorldPos2D[Axis] < Limit - BattleField.CellSize * .5f)
 	{
-		const float LeftBoundaryX = BattleField.Origin2D.X + WorldWidth * 0.42f;
-		if (NewWorldPos2D.X > LeftBoundaryX + BattleField.CellSize * 0.5f)
-		{
-			return false;
-		}
-		ZoneMaxX = FMath::Clamp(LeftBoundaryX, FieldMin.X, ZoneMaxX);
+		return false;
 	}
-	else if (TargetSquad->FactionId == RightFactionId)
+	FVector2f ZoneMin = FieldMin;
+	FVector2f ZoneMax(FMath::Max(FieldMin.X, FieldMax.X), FMath::Max(FieldMin.Y, FieldMax.Y));
+	if (Forward[Axis] > 0.f)
 	{
-		const float RightBoundaryX = BattleField.Origin2D.X + WorldWidth * 0.58f;
-		if (NewWorldPos2D.X < RightBoundaryX - BattleField.CellSize * 0.5f)
-		{
-			return false;
-		}
-		ZoneMinX = FMath::Clamp(RightBoundaryX, FieldMin.X, ZoneMaxX);
+		ZoneMax[Axis] = FMath::Clamp(Limit, FieldMin[Axis], ZoneMax[Axis]);
+	}
+	else
+	{
+		ZoneMin[Axis] = FMath::Clamp(Limit, FieldMin[Axis], ZoneMax[Axis]);
 	}
 
 	const FVector2f ClampedAnchor(
-		FMath::Clamp(NewWorldPos2D.X, ZoneMinX, ZoneMaxX),
-		FMath::Clamp(NewWorldPos2D.Y, FieldMin.Y, FMath::Max(FieldMin.Y, FieldMax.Y)));
+		FMath::Clamp(NewWorldPos2D.X, ZoneMin.X, ZoneMax.X),
+		FMath::Clamp(NewWorldPos2D.Y, ZoneMin.Y, ZoneMax.Y));
 
 	if (BattleField.IsValidGrid())
 	{
@@ -375,13 +374,15 @@ bool FWSFBattleSimulation::TryDeploySquad(FWSFSquadRuntime& Squad, FVector2f Anc
 		Positions.Add(Offset);
 	}
 	// 贴边修正也受部署区约束。场景预设在区外的队伍可原地变阵，但不能借此进一步前移。
-	if (Candidate.FactionId == LeftFactionId)
+	const auto Forward = AdvanceAxis(Candidate.FactionId == LeftFactionId);
+	const int32 Axis = Forward.Y != 0.f ? 1 : 0;
+	if (Forward[Axis] > 0.f)
 	{
-		Upper.X = FMath::Min(Upper.X, FMath::Max(Anchor.X, BattleField.Origin2D.X + WorldSize.X * 0.42f));
+		Upper[Axis] = FMath::Min(Upper[Axis], FMath::Max(Anchor[Axis], BattleField.Origin2D[Axis] + WorldSize[Axis] * .42f));
 	}
-	else if (Candidate.FactionId == RightFactionId)
+	else
 	{
-		Lower.X = FMath::Max(Lower.X, FMath::Min(Anchor.X, BattleField.Origin2D.X + WorldSize.X * 0.58f));
+		Lower[Axis] = FMath::Max(Lower[Axis], FMath::Min(Anchor[Axis], BattleField.Origin2D[Axis] + WorldSize[Axis] * .58f));
 	}
 	if (Lower.X > Upper.X || Lower.Y > Upper.Y)
 	{

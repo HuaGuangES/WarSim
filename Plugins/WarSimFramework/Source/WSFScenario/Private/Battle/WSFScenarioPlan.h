@@ -4,6 +4,7 @@
 
 #include "Battle/WSFBattleScenario.h"
 #include "Terrain/WSFTerrainLayers.h"
+#include "Terrain/WSFVegetationBattle.h"
 #include "UObject/StrongObjectPtr.h"
 #include "WSFBattleContracts.h"
 
@@ -52,6 +53,8 @@ struct FWSFScenarioPlan
 	TMap<int32, int32> SpawnCounts;
 	TArray<FWSFScenarioWaterRegion> WaterRegions;
 	TArray<FBarrier> Walls;
+	/** 同城开战的施工、完工建筑。由城建网格统一解算，和场景墙体分开管理。 */
+	TArray<FWSFObstacleShape25D> CityStructures;
 	TArray<FWSFScenarioGateState> Gates;
 	TArray<FWSFObstacleId> GateHandles;
 
@@ -59,12 +62,17 @@ struct FWSFScenarioPlan
 	UMaterialInterface* GroundMaterial = nullptr;
 	TArray<FLinearColor> PaletteColors;
 	FWSFTerrainLayers GroundLayers;
+	/** 本次校验的植被来源，由 RetainedAssets 持有，供静态与动态地面交接时使用。 */
+	UWSFBattleFieldAsset* VegetationField = nullptr;
+	FWSFVegetationBake VegetationBake;
+	/** 由 Deploy 在本局生成。表现通过稳定标识查询动态句柄，破障或烧尽后旧句柄失效。 */
+	TMap<uint64, FWSFObstacleId> VegetationHandles;
 
 	/** 战术场景和战略遭遇在首次生成网格之前统一应用场地外观。 */
 	AWSFDynamicBattleTerrainActor* SpawnTerrain(UWorld& World) const;
 
 	/** 读取正式场地输入，不读取摆放对象、剧本参战名单或调试字段。 */
-	bool BindField(const UWSFBattleScenarioAsset& Preset, FString& Error);
+	bool BindField(const UWSFBattleScenarioAsset& Preset, FString& Error, bool bEncounter = false);
 	/** 必须在收集完当前入口提供的障碍之后检查。没有门的入口不能静默生成永久拦水坝。 */
 	bool ValidateDamGates(FString& Error) const;
 	/** 保留战略名单、句柄、种子和时辰。空预设表示调用方已选择默认平原，仍须按实际阵型严格部署。 */

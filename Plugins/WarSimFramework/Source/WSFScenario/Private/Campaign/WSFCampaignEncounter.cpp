@@ -1,6 +1,7 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Campaign/WSFCampaignScenario.h"
+#include "Campaign/WSFCityBattle.h"
 #include "Campaign/WSFCampaignJourney.h"
 #include "Battle/WSFScenarioPlan.h"
 #include "Animation/AnimMontage.h"
@@ -10,115 +11,16 @@
 #include "Camera/CameraComponent.h"
 #include "Camera/WSFBattlePawn.h"
 #include "Data/WSFTroopTypes.h"
-#include "Determinism/WSFFloatDeterminism.h"
 #include "Engine/DataTable.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "Misc/ScopeExit.h"
 #include "Rendering/WSFBattleCrowdRendererActor.h"
-#include "Simulation/WSFBattleRoster.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
+#include "Terrain/WSFTerrainTakeover.h"
 #include "WSFBattleWorldSubsystem.h"
 
-WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
-
-namespace WSFEncounterDeployment
-{
-	/** 只在战略默认双军部署时使用。占地相对阵心，允许的阵心范围及候选位置均为世界厘米。 */
-	struct FFootprint
-	{
-		FBox2f Bounds{ForceInit};
-		FVector2f MinAnchor;
-		FVector2f MaxAnchor;
-		FVector2f Anchor;
-
-		bool Measure(const FWSFSquadSpawnSnapshot& Spawn, FWSFTroopTableRow Troop, const FWSFBattleField25D& Field)
-		{
-			// 与战局预检一样先修正表行副本，再用圆盘总面积排除明显放不下的编制，避免按异常人数分配槽位。
-			Troop.NormalizeParameters();
-			const float Radius = Troop.CollisionRadius;
-			const FVector2f Size(Field.GridWidth * Field.CellSize, Field.GridHeight * Field.CellSize);
-			if (Spawn.InitialSoldierCount <= 0 || Size.ContainsNaN()
-				|| static_cast<double>(Radius) * Radius * UE_DOUBLE_PI * Spawn.InitialSoldierCount > static_cast<double>(Size.X) * Size.Y)
-			{
-				return false;
-			}
-
-			// 未填满的末排会使阵心偏移。直接使用正式阵型生成的全部槽位，不能把前后纵深假定为相等。
-			FWSFSquadRuntime Formation;
-			Formation.AliveCount = Spawn.InitialSoldierCount;
-			Formation.Formation = Spawn.InitialFormation;
-			Formation.BaseSlotSpacing = Troop.FormationSlotSpacing;
-			Formation.RebuildFormationSlots();
-			float Sin, Cos;
-			WSFFloatMath::SinCosRad(FMath::DegreesToRadians(Spawn.InitialFacingYaw), Sin, Cos);
-			for (const FVector2f& Slot : Formation.LocalSlotOffsets)
-			{
-				const FVector2f Offset(Slot.X * Cos - Slot.Y * Sin, Slot.X * Sin + Slot.Y * Cos);
-				if (Offset.ContainsNaN())
-				{
-					return false;
-				}
-				Bounds += Offset;
-			}
-			Bounds = Bounds.ExpandBy(Radius);
-			MinAnchor = Field.Origin2D - Bounds.Min;
-			MaxAnchor = Field.Origin2D + Size - Bounds.Max;
-			if (MinAnchor.ContainsNaN() || MaxAnchor.ContainsNaN() || MinAnchor.X > MaxAnchor.X || MinAnchor.Y > MaxAnchor.Y)
-			{
-				return false;
-			}
-			Anchor.X = FMath::Clamp(Spawn.DeployOffset2D.X, MinAnchor.X, MaxAnchor.X);
-			Anchor.Y = FMath::Clamp(Spawn.DeployOffset2D.Y, MinAnchor.Y, MaxAnchor.Y);
-			return true;
-		}
-	};
-
-	/** 只调整两支默认军团的整队阵心。真实地表、水区、武将和逐兵净空仍由正式部署统一裁决。 */
-	static bool FitDefaultArmies(FWSFScenarioPlan& Plan, const FWSFBattleField25D& Field)
-	{
-		auto& Squads = Plan.Context.ParticipatingSquads;
-		// 未采用分队配置时，Expand 保证左军在前，且兵种已由 ResolveEncounterTroops 全部解析。
-		FFootprint Left, Right;
-		if (Squads.Num() != 2 || !Left.Measure(Squads[0], Plan.Troops.FindChecked(Squads[0].TroopRowName), Field)
-			|| !Right.Measure(Squads[1], Plan.Troops.FindChecked(Squads[1].TroopRowName), Field))
-		{
-			return false;
-		}
-
-		const float Required = Left.Bounds.Max.X - Right.Bounds.Min.X;
-		const float Available = Right.MaxAnchor.X - Left.MinAnchor.X;
-		if (Available < Required)
-		{
-			return false;
-		}
-		// 武将重叠时按格心找空位。两军前排即使没有相交，过窄的间隙也可能连一个武将都放不下。
-		// 留出最大武将的直径和一格对齐余量，仅作为展开目标。场地受限时仍交给战局逐人找位。
-		float HeroClearance = 0.0f;
-		for (const auto& Pair : Plan.Heroes)
-		{
-			auto Hero = Pair.Value;
-			Hero.NormalizeParameters();
-			HeroClearance = FMath::Max(HeroClearance, 2.0f * Hero.CollisionRadius + Field.CellSize);
-		}
-		const float CurrentDistance = Right.Anchor.X - Left.Anchor.X;
-		if (CurrentDistance < Required + HeroClearance)
-		{
-			// 尽量把原阵心间距留给两军前沿，留出开战前的接近距离。
-			// 狭窄场地先缩减空隙，再由未抵边的一侧补足退距。两队均能落位才一起提交。
-			const float OriginalDistance = Squads[1].DeployOffset2D.X - Squads[0].DeployOffset2D.X;
-			const float Distance = FMath::Min(Required + FMath::Max(OriginalDistance, HeroClearance), Available);
-			const float CenteredLeft = Left.Anchor.X - (Distance - CurrentDistance) * 0.5f;
-			Left.Anchor.X = FMath::Max(Left.MinAnchor.X, FMath::Min(CenteredLeft, Right.MaxAnchor.X - Distance));
-			Right.Anchor.X = FMath::Min(Left.Anchor.X + Distance, Right.MaxAnchor.X);
-		}
-		Squads[0].DeployOffset2D = Left.Anchor;
-		Squads[1].DeployOffset2D = Right.Anchor;
-		return true;
-	}
-}
-
-WSF_PRAGMA_END_DETERMINISTIC_FLOAT
 
 bool FWSFScenarioPlan::ResolveEncounterTroops(UDataTable* SourceTable, const UWSFBattleScenarioAsset* Preset, FString& Error)
 {
@@ -193,7 +95,8 @@ void AWSFCampaignScenario::ConfirmEncounter()
 	{
 		CloseEncounter();
 	}
-	if (!Settings.bEncounterStage && !Settings.EncounterMap.IsNull())
+	const auto* City = FWSFCityBattle::Encounter(GetSimulation());
+	if (!City && !Settings.bEncounterStage && !Settings.EncounterMap.IsNull())
 	{
 		// PIE 返回后软引用可能已带上一次世界的前缀。出发前还原磁盘包名。
 		TravelCampaign(UWorld::RemovePIEPrefix(Settings.EncounterMap.ToSoftObjectPath().GetLongPackageName()), FString());
@@ -217,10 +120,24 @@ void AWSFCampaignScenario::ConfirmEncounter()
 		Notify(TEXT("出征编制无效，保留遭遇"));
 		return;
 	}
-	auto* Preset = Settings.EncounterPreset.LoadSynchronous();
-	Plan.Retain(Preset);
 	FWSFBattleField25D Plain;
 	FString Error;
+	FWSFCityBattle CityScene;
+	FWSFCityBattleChanges CandidateChanges;
+	if (City)
+	{
+		const auto* Site = FWSFCityBattle::Find(Settings, City->Id);
+		if (!Site || !CityScene.Prepare(*City, *Site, Plan, Error))
+		{
+			UE_LOG(LogWSFScenario, Warning, TEXT("城市战场装配失败 %s"), *Error);
+			Notify(TEXT("城市底图或建筑不匹配，保留遭遇"));
+			return;
+		}
+		CandidateChanges.City = City->Id;
+		CandidateChanges.Layout = City->Ground.Layout;
+	}
+	auto* Preset = City ? CityScene.Preset : Settings.EncounterPreset.LoadSynchronous();
+	if (!City) { Plan.Retain(Preset); }
 	if (!Preset)
 	{
 		// 仅主动留空且没有随军武将时沿用默认平原。加载失败不能静默跳过作者指定的场地。
@@ -245,19 +162,32 @@ void AWSFCampaignScenario::ConfirmEncounter()
 		return;
 	}
 
-	if (!CandidateRoster.bHasExplicitLayout && !WSFEncounterDeployment::FitDefaultArmies(Plan, Field))
+	if (City ? !FWSFCityBattle::DeployFromRoads(GetSimulation(), Plan, Field)
+		: (!CandidateRoster.bHasExplicitLayout && !WSFEncounterDeployment::FitDefaultArmies(Plan, Field)))
 	{
 		UE_LOG(LogWSFScenario, Warning, TEXT("遭遇部署失败 场地无法容纳双方默认阵型"));
 		Notify(TEXT("场地不足，请调整战场或分队配置，保留遭遇"));
 		return;
 	}
 
-	// 世界子系统在首次阶段通知前同步调用。先写入初始水深，再校验实际兵种的出生净空。
-	auto PrepareDeployment = [&Plan, &Error](FWSFBattleSimulation& BattleSim)
-	{
-		return Plan.Deploy(BattleSim, Error);
-	};
+	// 部署失败时保留原网格。成功后在首次阶段通知前撤下静态地面，回调里加载的地形也能看到接管状态。
 	const uint64 Expected = Battle->GetSessionRevision() + 1;
+	auto PrepareDeployment = [this, &Plan, &Error, Expected](FWSFBattleSimulation& BattleSim)
+	{
+		if (!Plan.Deploy(BattleSim, Error)) { return false; }
+		TerrainRevision = Expected;
+		WSFTerrainTakeover::Refresh(GetWorld());
+		return true;
+	};
+	ON_SCOPE_EXIT
+	{
+		// 阶段回调可中止战局甚至立即重开。只回收本次申请且尚未移交给 CloseEncounter 的显示权。
+		if (TerrainRevision == Expected && BattleRevision != Expected)
+		{
+			TerrainRevision = 0;
+			WSFTerrainTakeover::Refresh(GetWorld());
+		}
+	};
 	if (!Battle->StartNewBattleSession(Context, Field, Plan.Troops, Plan.Heroes,
 			Preset ? Preset->ReactionMatrix.Get() : nullptr, MoveTemp(PrepareDeployment))
 		|| Battle->GetSessionRevision() != Expected || !Battle->IsBattleActive())
@@ -287,10 +217,9 @@ void AWSFCampaignScenario::ConfirmEncounter()
 	auto* Ground = Plan.SpawnTerrain(*GetWorld());
 	auto* Crowd = GetWorld()->SpawnActor<AWSFBattleCrowdRendererActor>();
 	auto* CameraPawn = GetWorld()->SpawnActor<AWSFBattlePawn>();
-	BattleActors.Add(Ground);
-	BattleActors.Add(Crowd);
-	BattleActors.Add(CameraPawn);
-	bool bVisualsReady = Ground && Crowd && CameraPawn;
+	auto* Structures = CityScene.SpawnBuildings(*GetWorld());
+	bool bVisualsReady = IsValid(Ground) && IsValid(Crowd) && IsValid(CameraPawn)
+		&& (Plan.CityStructures.IsEmpty() || IsValid(Structures));
 	for (const auto& Pair : Plan.Troops)
 	{
 		if (!bVisualsReady || Pair.Value.VisualAsset.IsNull()) { continue; }
@@ -304,12 +233,26 @@ void AWSFCampaignScenario::ConfirmEncounter()
 		const auto* Visual = Link.LoadSynchronous();
 		bVisualsReady = Visual && Crowd->BindHeroVisual(Hero.HeroId, *Visual, Preset->SkillMontage);
 	}
-	if (!bVisualsReady)
+	if (!bVisualsReady || BattleRevision != Expected || OwnedBattle() != Battle)
 	{
+		// 生成回调可能已经取消并重开。尚未移交的对象只归本次调用，不能塞入新局的回收列表。
+		if (IsValid(Ground)) { Ground->Destroy(); }
+		if (IsValid(Crowd)) { Crowd->Destroy(); }
+		if (IsValid(CameraPawn)) { CameraPawn->Destroy(); }
+		if (IsValid(Structures)) { Structures->Destroy(); }
+		if (BattleRevision != Expected) { return; }
 		CloseEncounter();
 		Notify(TEXT("战场表现装配失败，保留遭遇"));
 		return;
 	}
+	BattleActors.Add(Ground);
+	BattleActors.Add(Crowd);
+	BattleActors.Add(CameraPawn);
+	if (Structures) { BattleActors.Add(Structures); }
+	CityChanges = MoveTemp(CandidateChanges);
+	if (CityChanges.City.IsValid()) { CityTrees = MoveTemp(Plan.VegetationHandles); }
+	bVerticalApproach = Context.LeftRetreatExit.Edge == EWSFRetreatEdge::NegativeY
+		|| Context.LeftRetreatExit.Edge == EWSFRetreatEdge::PositiveY;
 	Roster = MoveTemp(CandidateRoster);
 	for (const auto& Squad : Context.ParticipatingSquads)
 	{
@@ -324,10 +267,40 @@ void AWSFCampaignScenario::ConfirmEncounter()
 	{
 		CameraPawn->GetCameraComponent()->PostProcessSettings = Source->PostProcessSettings;
 	}
-	CameraPawn->FocusWorldPosition2D(FVector2f::ZeroVector, true);
+	CameraPawn->FocusWorldPosition2D(CityChanges.City.IsValid() && PlayerSquad.IsValid()
+		? Deployment : Field.Origin2D + FVector2f(Field.GridWidth, Field.GridHeight) * (.5f * Field.CellSize), true);
+	// 外部结束或替换会话不一定发布战报，仍须移除本局表现并恢复关卡地面。
+	Battle->OnBattlePhaseChanged.AddWeakLambda(this, [this, Expected](EWSFBattlePhase)
+	{
+		if (BattleRevision == Expected && !OwnedBattle()) { CloseEncounter(); }
+	});
 	Battle->OnBattleFinished.AddUObject(this, &AWSFCampaignScenario::FinishEncounter, JourneyId, BattleRevision);
 	SetActorHiddenInGame(true);
 	PC->SetViewTarget(CameraPawn);
+}
+
+void AWSFCampaignScenario::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	if (!BattleRevision || bLeaving) { return; }
+	auto* PC = Cast<APlayerController>(GetController());
+	auto* BattleCamera = PC ? Cast<AWSFBattlePawn>(PC->GetViewTarget()) : nullptr;
+	if (!BattleCamera || !PC->IsLocalController()) { return; }
+	// 同图模式只切换视角，控制器仍持有战略 Pawn。战术相机继续沿用战场的边缘限制和缩放曲线。
+	BattleCamera->AddBroadsidePanInput(float(PC->IsInputKeyDown(EKeys::D)) - PC->IsInputKeyDown(EKeys::A),
+		float(PC->IsInputKeyDown(EKeys::W)) - PC->IsInputKeyDown(EKeys::S));
+	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollUp)) { BattleCamera->AddCameraZoomStep(1); }
+	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollDown)) { BattleCamera->AddCameraZoomStep(-1); }
+	if (PC->WasInputKeyJustPressed(EKeys::Home))
+	{
+		if (const auto* Active = OwnedBattle())
+		{
+			for (const auto& Team : Active->GetSimulation().GetSquads())
+			{
+				if (Team.SquadId == PlayerSquad) { BattleCamera->FocusWorldPosition2D(Team.AnchorPos2D); break; }
+			}
+		}
+	}
 }
 
 void AWSFCampaignScenario::NextDetachment()
@@ -350,7 +323,7 @@ void AWSFCampaignScenario::MoveDeployment(float Delta)
 {
 	auto* Battle = OwnedBattle();
 	if (!Battle || !PlayerSquad.IsValid() || Battle->GetSimulation().GetPhase() != EWSFBattlePhase::PreBattleDeployment) { return; }
-	const FVector2f Target = Deployment + FVector2f(0, Delta);
+	const FVector2f Target = Deployment + (bVerticalApproach ? FVector2f(Delta, 0) : FVector2f(0, Delta));
 	auto& Tactical = Battle->GetSimulation();
 	if (!Tactical.SetSquadDeploymentPosition(PlayerSquad, Target))
 	{
@@ -375,6 +348,17 @@ void AWSFCampaignScenario::AdvanceOrder()
 void AWSFCampaignScenario::HoldOrder()
 {
 	if (auto* Battle = OwnedBattle()) { Battle->GetSimulation().IssueMacroCommand(GetPlayerFaction(), EWSFMacroCommandType::HoldAndBrace); }
+}
+
+void AWSFCampaignScenario::RetreatOrder()
+{
+	if (auto* Battle = OwnedBattle())
+	{
+		if (Battle->GetSimulation().GetPhase() == EWSFBattlePhase::CombatActive)
+		{
+			Battle->GetSimulation().IssueMacroCommand(GetPlayerFaction(), EWSFMacroCommandType::SoundRetreat);
+		}
+	}
 }
 
 void AWSFCampaignScenario::ChangeSpeed()
@@ -406,7 +390,17 @@ void AWSFCampaignScenario::FinishEncounter(const FWSFBattleResult& Report, uint6
 		}
 	}
 	FWSFBattleResult Merged;
-	const bool bAccepted = Roster.Merge(Report, Merged) && SubmitBattle(EncounterSerial, Merged);
+	// 只从仍持有的战局读取稳定标识。战时水、火、弹坑和动态句柄不会进入城市存档。
+	if (CityChanges.City.IsValid())
+	{
+		const auto& Shapes = OwnedBattle()->GetSimulation().GetObstacleField();
+		for (const auto& Pair : CityTrees)
+		{
+			if (!Shapes.FindObstacle(Pair.Value)) { CityChanges.Removed.Add(Pair.Key); }
+		}
+	}
+	const bool bAccepted = Roster.Merge(Report, Merged)
+		&& SubmitBattle(EncounterSerial, Merged, CityChanges.City.IsValid() ? &CityChanges : nullptr);
 	if (!bAccepted)
 	{
 		// 取消入口根据持有的战局版本决定是否通知宿主，不能提前清空版本。
@@ -432,6 +426,9 @@ void AWSFCampaignScenario::CloseEncounter()
 	const uint64 Previous = BattleRevision;
 	BattleRevision = 0;
 	EncounterSerial = 0;
+	CityChanges = {};
+	CityTrees.Reset();
+	bVerticalApproach = false;
 	Roster = {};
 	PlayerSquad.Invalidate();
 	Deployment = FVector2f::ZeroVector;
@@ -444,7 +441,13 @@ void AWSFCampaignScenario::CloseEncounter()
 	BattleActors.Reset();
 	if (auto* Battle = GetWorld()->GetSubsystem<UWSFBattleWorldSubsystem>())
 	{
+		Battle->OnBattlePhaseChanged.RemoveAll(this);
 		Battle->OnBattleFinished.RemoveAll(this);
 		Battle->RequestEndBattleSession(Previous);
+	}
+	if (TerrainRevision == Previous)
+	{
+		TerrainRevision = 0;
+		WSFTerrainTakeover::Refresh(GetWorld());
 	}
 }

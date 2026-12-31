@@ -11,6 +11,27 @@
 /** 以当前高度场和单位通行参数生成积分和方向。查询阶段只读取生成结果。 */
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
+#if WITH_DEV_AUTOMATION_TESTS
+namespace WSFFlowNeighborTests
+{
+	// 仅对照测试当前线程的这次同步建场。其他线程并发生成的战斗流场仍按各自条件选择路径。
+	static thread_local bool bForceDirect = false;
+	static thread_local bool bUsedMasks = false;
+	static thread_local int32* CorridorAudit = nullptr;
+
+	bool BuildForComparison(FWSFFlowField25D& Flow, const FWSFBattleField25D& Field,
+		TConstArrayView<FIntPoint> Goals, const FWSFFlowFieldCostParams& Params, bool bDirect, int32& OutVerifiedCorridors)
+	{
+		TGuardValue<bool> ForceGuard(bForceDirect, bDirect);
+		TGuardValue<bool> UsedGuard(bUsedMasks, false);
+		OutVerifiedCorridors = 0;
+		TGuardValue<int32*> AuditGuard(CorridorAudit, &OutVerifiedCorridors);
+		Flow.GenerateFlowField(Field, Goals, Params);
+		return bUsedMasks;
+	}
+}
+#endif
+
 /**
  * 仅在一次 GenerateFlowField 内借用流场缓冲。代价、邻接和方向生成沿用同一份地表配置与形状索引。
  * 数组仍由流场持有，工作区只保留本次查询需要的视图，不能跨帧复用。
@@ -33,6 +54,14 @@ struct FWSFFlowField25D::FGeneration
 	const float* ActiveFootprintCosts = nullptr;
 	const uint8* NearShape = nullptr;
 	bool bHasShapes = false;
+	uint8* CheckedSteps = nullptr;
+	uint8* PassableSteps = nullptr;
+	int32* BarrierCellState = nullptr;
+	FVector2f MinProbeCenter = FVector2f::ZeroVector;
+	FVector2f MaxProbeCenter = FVector2f::ZeroVector;
+#if WITH_DEV_AUTOMATION_TESTS
+	int32* CorridorAudit = WSFFlowNeighborTests::CorridorAudit;
+#endif
 
 	// 前四项为正交邻居。代价传播和方向生成必须保持相同的邻居次序，最陡下降率相等时取先遇到的方向。
 	static constexpr int32 NeighborDX[8] = { 1, -1, 0, 0, 1, 1, -1, -1 };
@@ -192,6 +221,70 @@ struct FWSFFlowField25D::FGeneration
 		return true;
 	}
 
+	// 复用单格建场时闲置的多格代价缓冲，每格分别用一字节记录已查方向和可通过方向。
+	// 不预扫全图邻接，封闭区域没有访问到的格边无需查询。下一次建场重新清零，目标或环境改变都不会读旧结果。
+	bool PrepareStepMasks()
+	{
+		if (ClearanceK != 1 || NumCells < 4096)
+		{
+			return false;
+		}
+#if WITH_DEV_AUTOMATION_TESTS
+		if (WSFFlowNeighborTests::bForceDirect)
+		{
+			return false;
+		}
+#endif
+		// 无形状的纯平地在原路径只需一次同高比较。遇到首个高度变化即可结束判定。
+		if (!bHasShapes)
+		{
+			int32 Index = 1;
+			while (Index < NumCells && CellData[Index].BaseHeight == CellData[0].BaseHeight) { ++Index; }
+			if (Index == NumCells) { return false; }
+		}
+		static_assert(sizeof(float) == 4);
+		Result.ScratchFootprintCosts.SetNumUninitialized(NumCells / 2 + NumCells % 2, EAllowShrinking::No);
+		// 只访问对象的字节表示，本次不以浮点数读写这段空间。ReserveForGrid 已为它预留每格一个 float。
+		CheckedSteps = reinterpret_cast<uint8*>(Result.ScratchFootprintCosts.GetData());
+		PassableSteps = CheckedSteps + NumCells;
+		FMemory::Memzero(CheckedSteps, 2 * static_cast<SIZE_T>(NumCells));
+#if WITH_DEV_AUTOMATION_TESTS
+		WSFFlowNeighborTests::bUsedMasks = true;
+#endif
+		return true;
+	}
+
+	// 仅缓存单次步进的几何判定。反向传播从邻格出发，正向导向从中心出发，始终按实际起点查位。
+	// 侧翼是否可用仍分阶段检查，传播用地表代价，导向用最终积分，不能合并。
+	template<bool bUseMasks>
+	FORCEINLINE bool CanStep(int32 FromX, int32 FromY, int32 ToX, int32 ToY) const
+	{
+		if constexpr (!bUseMasks)
+		{
+			return CanStepFootprint(FromX, FromY, ToX, ToY);
+		}
+		else
+		{
+			// 按 DY、DX 从 -1 到 +1 排列，位号与 NeighborDX / NeighborDY 一致。调用方已排除越界及原地步进。
+			static constexpr uint8 StepBit[9] = {
+				1 << 7, 1 << 3, 1 << 5,
+				1 << 1,      0, 1 << 0,
+				1 << 6, 1 << 2, 1 << 4
+			};
+			const uint8 Bit = StepBit[(ToY - FromY + 1) * 3 + (ToX - FromX + 1)];
+			const int32 From = FromY * Width + FromX;
+			if ((CheckedSteps[From] & Bit) == 0)
+			{
+				CheckedSteps[From] |= Bit;
+				if (CanStepFootprint(FromX, FromY, ToX, ToY))
+				{
+					PassableSteps[From] |= Bit;
+				}
+			}
+			return (PassableSteps[From] & Bit) != 0;
+		}
+	}
+
 	float SampleFootprintMeanHeight(int32 FX, int32 FY) const
 	{
 		if (ClearanceK == 1)
@@ -261,6 +354,7 @@ struct FWSFFlowField25D::FGeneration
 	}
 
 	// 从目标向外做反向 Dijkstra，积分写回邻居，通行判定和上、下坡代价按邻居通往当前格的方向计算。
+	template<bool bUseMasks>
 	void PropagateCosts()
 	{
 		const float InvCellSize = 1.0f / Field.CellSize;
@@ -299,7 +393,7 @@ struct FWSFFlowField25D::FGeneration
 				}
 
 				// 单位实际行进方向：从 Neighbor (NX, NY) 走向 Curr (CurrX, CurrY)
-				if (!CanStepFootprint(NX, NY, CurrX, CurrY))
+				if (!CanStep<bUseMasks>(NX, NY, CurrX, CurrY))
 				{
 					continue;
 				}
@@ -317,10 +411,10 @@ struct FWSFFlowField25D::FGeneration
 
 					if (ActiveFootprintCosts[FlankAIdx] >= ReachableThreshold
 						|| ActiveFootprintCosts[FlankBIdx] >= ReachableThreshold
-						|| !CanStepFootprint(NX, NY, FlankAX, FlankAY)
-						|| !CanStepFootprint(FlankAX, FlankAY, CurrX, CurrY)
-						|| !CanStepFootprint(NX, NY, FlankBX, FlankBY)
-						|| !CanStepFootprint(FlankBX, FlankBY, CurrX, CurrY))
+						|| !CanStep<bUseMasks>(NX, NY, FlankAX, FlankAY)
+						|| !CanStep<bUseMasks>(FlankAX, FlankAY, CurrX, CurrY)
+						|| !CanStep<bUseMasks>(NX, NY, FlankBX, FlankBY)
+						|| !CanStep<bUseMasks>(FlankBX, FlankBY, CurrX, CurrY))
 					{
 						continue;
 					}
@@ -354,6 +448,87 @@ struct FWSFFlowField25D::FGeneration
 		}
 	}
 
+	// 只在单格掩码路径、Dijkstra 完成后准备。NearShape 存在说明索引已同步，
+	// 此处再要求格长和原点完全一致，保证转向、圆盘和走廊用同一套浮点坐标换算。
+	void PrepareSteeringQueries()
+	{
+		const FWSFObstacleField25D* Obstacles = CostParams.ObstacleField;
+		if (!NearShape || !Obstacles || ClearanceK != 1 || Obstacles->CellSize != Field.CellSize
+			|| Obstacles->Origin2D != Field.Origin2D || CostParams.ObstacleProbeRadius >= 0.5f * Field.CellSize)
+		{
+			return;
+		}
+		// 只证明最多四格的矩形。原精测按 BoxCells < 4 * 障碍数且 BoxCells < 屏障数使用局部桶；
+		// 如可能改走全表，不能凭桶为空跳过精测。
+		if (Obstacles->GetNumObstacles() < 2 || Obstacles->GetNumObstacles() > MAX_int32 / 4 || Obstacles->Barriers.Num() <= 4)
+		{
+			return;
+		}
+		const float Radius = FMath::Max(0.f, CostParams.ObstacleProbeRadius);
+		MinProbeCenter = Field.Origin2D + FVector2f(Radius, Radius);
+		MaxProbeCenter = FVector2f(Field.Origin2D.X + float(Width) * Field.CellSize - Radius,
+			Field.Origin2D.Y + float(Height) * Field.CellSize - Radius);
+		if (MinProbeCenter.ContainsNaN() || MaxProbeCenter.ContainsNaN()) { return; }
+
+		// 堆已排空，后续只写方向，反向槽位可暂存本次同一探针的屏障判定。下次建堆会重置整个槽位表。
+		checkSlow(OpenSet.IsEmpty());
+		BarrierCellState = Result.CellHeapPositions.GetData();
+		FMemory::Memzero(BarrierCellState, sizeof(int32) * static_cast<SIZE_T>(NumCells));
+	}
+
+	// 仅缓存屏障桶的保守结论，0 未查询，1 所有屏障均放行，-1 存在需要按距离精测的屏障。
+	bool IsBarrierBucketClear(int32 Cell, const FWSFMovementBodySpec& Probe) const
+	{
+		int32& State = BarrierCellState[Cell];
+		if (State != 0) { return State > 0; }
+		const FWSFObstacleField25D& Obstacles = *CostParams.ObstacleField;
+		const int32 End = Obstacles.BarrierCellOffsets[Cell + 1];
+		for (int32 I = Obstacles.BarrierCellOffsets[Cell]; I < End; ++I)
+		{
+			if (Obstacles.Barriers[Obstacles.BarrierCellIndices[I]].DoesBlockBodySpec(Probe))
+			{
+				State = -1;
+				return false;
+			}
+		}
+		State = 1;
+		return true;
+	}
+
+	// 非轴向梯度只有在同象限对角线、两条正交绕行都通过后才会进入这里。因此这四格地表均可通行，
+	// 其中任何从中心出发、逐轴单调推进的格序列也已通过坡度判定。此证明不适用于任意两点的走廊。
+	bool CanSkipSteeringCorridor(int32 X, int32 Y, FVector2f Steering, FVector2f Start, FVector2f End,
+		const FWSFMovementBodySpec& Probe) const
+	{
+		const int32 Center = Y * Width + X;
+		if (NearShape[Center] || X <= 0 || Y <= 0 || X >= Width - 1 || Y >= Height - 1) { return false; }
+		// 与 IsFree 相同的圆心边界。大原点下格心可能落入另一格，插值终点也可能因舍入不同于传入终点。
+		auto InBounds = [&](FVector2f P)
+		{
+			return P.X >= MinProbeCenter.X && P.Y >= MinProbeCenter.Y && P.X <= MaxProbeCenter.X && P.Y <= MaxProbeCenter.Y;
+		};
+		if (!InBounds(Start) || !InBounds(End) || Field.WorldToCell(Start) != FIntPoint(X, Y)
+			|| Start + (End - Start) != End)
+		{
+			return false;
+		}
+		// 逐轴单调的 Start + (End - Start) * Alpha 位于两端之间。按精测相同的运算次序，
+		// 要求两个圆盘和整条扫掠胶囊的桶区间都在这四格内，点探针的 DDA 及过角侧翼也不会离开它们。
+		const int32 DX = Steering.X > 0.f ? 1 : -1;
+		const int32 DY = Steering.Y > 0.f ? 1 : -1;
+		const FIntPoint Low = Field.WorldToCell(FVector2f(FMath::Min(Start.X, End.X) - Probe.Radius,
+			FMath::Min(Start.Y, End.Y) - Probe.Radius));
+		const FIntPoint High = Field.WorldToCell(FVector2f(FMath::Max(Start.X, End.X) + Probe.Radius,
+			FMath::Max(Start.Y, End.Y) + Probe.Radius));
+		if (Low.X < FMath::Min(X, X + DX) || High.X > FMath::Max(X, X + DX)
+			|| Low.Y < FMath::Min(Y, Y + DY) || High.Y > FMath::Max(Y, Y + DY))
+		{
+			return false;
+		}
+		return IsBarrierBucketClear(Center, Probe) && IsBarrierBucketClear(Center + DX, Probe)
+			&& IsBarrierBucketClear(Center + DY * Width, Probe) && IsBarrierBucketClear(Center + DY * Width + DX, Probe);
+	}
+
 	// 正交方向和 45° 对角方向已由邻接检测覆盖。其余角度的梯度可能恰好扫过两条
 	// 合法连线之间的细障碍，按足迹逐格检查到主轴下一格中心线为止的实际扫掠。
 	bool IsSteeringCorridorClear(int32 FX, int32 FY, FVector2f Steering) const
@@ -373,7 +548,20 @@ struct FWSFFlowField25D::FGeneration
 			for (int32 SubX = 0; SubX < ClearanceK; ++SubX)
 			{
 				const FVector2f Start = Field.CellToWorldCenter(FX + SubX, FY + SubY);
-				if (!CostParams.ObstacleField->IsCorridorClear(Field, Start, Start + Step, Probe))
+				const FVector2f End = Start + Step;
+				if (BarrierCellState && CanSkipSteeringCorridor(FX, FY, Steering, Start, End, Probe))
+				{
+#if WITH_DEV_AUTOMATION_TESTS
+					// 仅对照用例主动核验每个省略的精测，避免最终方向碰巧相同时漏掉错误放行。
+					if (CorridorAudit && *CorridorAudit >= 0)
+					{
+						*CorridorAudit = CostParams.ObstacleField->IsCorridorClear(Field, Start, End, Probe)
+							? *CorridorAudit + 1 : INDEX_NONE;
+					}
+#endif
+					return true;
+				}
+				if (!CostParams.ObstacleField->IsCorridorClear(Field, Start, End, Probe))
 				{
 					return false;
 				}
@@ -383,6 +571,7 @@ struct FWSFFlowField25D::FGeneration
 	}
 
 	// 积分全部稳定后才生成方向，避免读取仍会被降权的邻格。
+	template<bool bUseMasks>
 	void BuildDirections() const
 	{
 		FVector2f* RESTRICT FlowData = Result.FlowVectors.GetData();
@@ -409,7 +598,7 @@ struct FWSFFlowField25D::FGeneration
 					}
 					const int32 OrthoIndex = OrthoY * Width + OrthoX;
 					const float OrthoCost = CostData[OrthoIndex];
-					if (OrthoCost >= ReachableThreshold || !CanStepFootprint(X, Y, OrthoX, OrthoY))
+					if (OrthoCost >= ReachableThreshold || !CanStep<bUseMasks>(X, Y, OrthoX, OrthoY))
 					{
 						bOutTraversable = false;
 						return CenterCost;
@@ -457,7 +646,7 @@ struct FWSFFlowField25D::FGeneration
 
 					const int32 NeighborIndex = NY * Width + NX;
 					const float NeighborCost = CostData[NeighborIndex];
-					if (NeighborCost >= CenterCost || !CanStepFootprint(X, Y, NX, NY))
+					if (NeighborCost >= CenterCost || !CanStep<bUseMasks>(X, Y, NX, NY))
 					{
 						continue;
 					}
@@ -472,10 +661,10 @@ struct FWSFFlowField25D::FGeneration
 						const int32 FlankBIndex = FlankBY * Width + FlankBX;
 
 						if (CostData[FlankAIndex] >= ReachableThreshold || CostData[FlankBIndex] >= ReachableThreshold
-							|| !CanStepFootprint(X, Y, FlankAX, FlankAY)
-							|| !CanStepFootprint(FlankAX, FlankAY, NX, NY)
-							|| !CanStepFootprint(X, Y, FlankBX, FlankBY)
-							|| !CanStepFootprint(FlankBX, FlankBY, NX, NY))
+							|| !CanStep<bUseMasks>(X, Y, FlankAX, FlankAY)
+							|| !CanStep<bUseMasks>(FlankAX, FlankAY, NX, NY)
+							|| !CanStep<bUseMasks>(X, Y, FlankBX, FlankBY)
+							|| !CanStep<bUseMasks>(FlankBX, FlankBY, NX, NY))
 						{
 							continue;
 						}
@@ -557,10 +746,21 @@ void FWSFFlowField25D::GenerateFlowField(
 
 	FGeneration Generation{*this, Field, CostParams, OpenSet, CostData};
 	Generation.BuildFootprintCosts();
-	Generation.PrepareShapeQueries();
 	Generation.SeedGoals(GoalCells);
-	Generation.PropagateCosts();
-	Generation.BuildDirections();
+	// 目标越界或全被阻挡时，初始积分与零方向就是最终结果。
+	if (OpenSet.IsEmpty()) { return; }
+	Generation.PrepareShapeQueries();
+	if (Generation.PrepareStepMasks())
+	{
+		Generation.PropagateCosts<true>();
+		Generation.PrepareSteeringQueries();
+		Generation.BuildDirections<true>();
+	}
+	else
+	{
+		Generation.PropagateCosts<false>();
+		Generation.BuildDirections<false>();
+	}
 }
 
 WSF_PRAGMA_END_DETERMINISTIC_FLOAT

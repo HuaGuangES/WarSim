@@ -14,6 +14,8 @@ public class WSFEditor : ModuleRules
 		{
 			"CoreUObject",
 			"Engine",
+			// 传统视口组合键回归会构造 FDummyViewport，其虚表继承 FRenderResource。
+			"RenderCore",
 			"GameplayTags",
 			"AssetRegistry",
 			"AssetTools",

@@ -6,6 +6,14 @@
 #include "Determinism/WSFChecksum.h"
 #include "WSFEnvironmentTypes.generated.h"
 
+/** 可选的环境区域掩护。只在场地提供时分配，覆盖和散射概率各按 0～255 存储。 */
+struct WSFENVIRONMENT_API FWSFCellGroundCover
+{
+	uint8 Coverage = 0;
+	uint8 Evasion = 0;
+	uint16 FuelTicks = 0;
+};
+
 /**
  * @file WSFEnvironmentTypes.h
  * @brief 战场环境物理层（WSFEnvironment）专属的单格地表元素、水工屏障与夜战光源紧凑状态结构（8 字节 SoA 并行图层元素）。

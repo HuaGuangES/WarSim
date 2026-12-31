@@ -8,6 +8,7 @@
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/ConstructorHelpers.h"
+#include "WSFCityProjection.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFCampaignPawn)
 
@@ -38,9 +39,11 @@ namespace WSFCampaignView
 	}
 }
 
-FVector AWSFCampaignPawn::CityCellCenter(const FWSFCityGrid2D& Grid, FIntPoint Anchor, FIntPoint Size, float Z)
+FVector AWSFCampaignPawn::CityCellCenter(const FWSFCityGrid2D& Grid, FIntPoint Anchor, FIntPoint Size, float Z) const
 {
-	return WSFCampaignView::CellCenter(Grid, Anchor, Size, Z);
+	if (!bTerrainCity) { return WSFCampaignView::CellCenter(Grid, Anchor, Size, Z); }
+	const FVector2f Center = WSFCityProjection::Center(CityOriginCm, CityCellSizeCm, Anchor, Size);
+	return FVector(Center.X, Center.Y, SampleCityGround(Center) + Z);
 }
 
 AWSFCampaignPawn::AWSFCampaignPawn()
@@ -88,6 +91,11 @@ void AWSFCampaignPawn::AddBlock(int32 Layer, FVector Center, FVector Size, float
 	MapBatches[Layer]->AddInstance(FTransform(FRotator(0, Yaw, 0), Center, Size / 100.0));
 }
 
+void AWSFCampaignPawn::SetMapBatchesVisible(bool bVisible)
+{
+	for (auto& Batch : MapBatches) { Batch->SetVisibility(bVisible); }
+}
+
 FVector2f AWSFCampaignPawn::RoadPoint(const FWSFCampaignGraph& Graph, const FWSFGraphEdge& Road, float Alpha)
 {
 	const auto* A = Graph.FindNode(Road.NodeA);
@@ -130,7 +138,7 @@ FIntPoint AWSFCampaignPawn::LocalToCell(FVector2f Local, const FWSFCityGrid2D& G
 		FMath::FloorToInt(Local.Y / WSFCampaignView::Cell + Grid.GridHeight * 0.5f));
 }
 
-void AWSFCampaignPawn::RefreshScene()
+void AWSFCampaignPawn::RefreshScene(bool bFocusCity)
 {
 	++MapRevision;
 	using namespace WSFCampaignView;
@@ -139,9 +147,39 @@ void AWSFCampaignPawn::RefreshScene()
 		Batch->ClearInstances();
 	}
 	const auto& State = Simulation->GetState();
-	if (const auto* City = Simulation->FindCity(OpenCity))
+	const auto* City = Simulation->FindCity(OpenCity);
+	FVector2f Origin = FVector2f::ZeroVector;
+	float Spacing = Cell;
+	bool bUseTerrain = RefreshCityScene(City, Origin, Spacing) && City;
+	if (bUseTerrain && (Origin.ContainsNaN() || !FMath::IsFinite(Spacing) || Spacing <= 0.f))
+	{
+		// 拒绝异常的坐标系，避免地面与可操作的网格来自不同场景。
+		RefreshCityScene(nullptr, Origin, Spacing);
+		bUseTerrain = false;
+	}
+	bFocusCity = bFocusCity || bUseTerrain != bTerrainCity
+		|| (bUseTerrain && (Origin != CityOriginCm || Spacing != CityCellSizeCm));
+	bTerrainCity = bUseTerrain;
+	CityOriginCm = bUseTerrain ? Origin : FVector2f::ZeroVector;
+	CityCellSizeCm = bUseTerrain ? Spacing : Cell;
+	VisibleGrid = FIntRect(0, 0, 0, 0);
+	if (City)
 	{
 		const auto& Grid = City->Grid;
+		if (bFocusCity)
+		{
+			// 进入或换城时以建设区域为中心。建造、拆除和时段推进保留当前平移与缩放。
+			Focus = bTerrainCity ? WSFCityProjection::Center(CityOriginCm, CityCellSizeCm, {0, 0},
+				{Grid.GridWidth, Grid.GridHeight}) : FVector2f::ZeroVector;
+			Zoom = 1.7f * CityCellSizeCm * FMath::Max(Grid.GridWidth, Grid.GridHeight);
+		}
+		UpdateCamera();
+		if (bTerrainCity)
+		{
+			// 场地与建筑均由宿主提供，预览仍由正式城建规则裁决。
+			PreviewBuilding(Hover, Rotation);
+			return;
+		}
 		for (int32 Y = 0; Y < Grid.GridHeight; ++Y)
 		{
 			for (int32 X = 0; X < Grid.GridWidth; ++X)
@@ -246,6 +284,67 @@ void AWSFCampaignPawn::UpdateArmies()
 	}
 }
 
+void AWSFCampaignPawn::RefreshCityGrid(const FWSFCityGrid2D& Grid)
+{
+	using namespace WSFCampaignView;
+	const FIntPoint Target = Grid.IsValidCell(Hover.X, Hover.Y) ? Hover
+		: WSFCityProjection::CellAt(Focus, CityOriginCm, CityCellSizeCm);
+	const FIntRect Window = WSFCityProjection::Window(VisibleGrid, {Grid.GridWidth, Grid.GridHeight}, Target);
+	if (VisibleGrid == Window) { return; }
+	VisibleGrid = Window;
+
+	// 战略地图批次已清空，借用道路色画细线、敌方色标出禁建格。每条共享边只提交一次。
+	TArray<FTransform> Lines, Blocked;
+	Lines.Reserve(2 * Window.Area() + Window.Width() + Window.Height());
+	const auto Sample = [this](FVector2f XY) { return SampleCityGround(XY); };
+	const FVector2f DX(CityCellSizeCm, 0.f), DY(0.f, CityCellSizeCm);
+	const float Width = CityCellSizeCm * .012f;
+	for (int32 Y = Window.Min.Y; Y <= Window.Max.Y; ++Y)
+	{
+		for (int32 X = Window.Min.X; X <= Window.Max.X; ++X)
+		{
+			const FVector2f P = CityOriginCm + FVector2f(X, Y) * CityCellSizeCm;
+			if (X < Window.Max.X) { WSFCityProjection::AddEdge(Lines, P, P + DX, Width, Width, Sample); }
+			if (Y < Window.Max.Y) { WSFCityProjection::AddEdge(Lines, P, P + DY, Width, Width, Sample); }
+			if (X < Window.Max.X && Y < Window.Max.Y
+				&& (Grid.GetCell(X, Y).TerrainMask & static_cast<uint8>(EWSFGridTerrainMask::Blocked)) != 0)
+			{
+				const FVector2f A = P + (DX + DY) * .25f, B = P + (DX + DY) * .75f;
+				WSFCityProjection::AddEdge(Blocked, A, B, Width * 2.f, Width * 2.f, Sample);
+				WSFCityProjection::AddEdge(Blocked, {A.X, B.Y}, {B.X, A.Y}, Width * 2.f, Width * 2.f, Sample);
+			}
+		}
+	}
+	MapBatches[Road]->ClearInstances();
+	MapBatches[Foreign]->ClearInstances();
+	MapBatches[Road]->AddInstances(Lines, false, false, false);
+	if (!Blocked.IsEmpty()) { MapBatches[Foreign]->AddInstances(Blocked, false, false, false); }
+}
+
+void AWSFCampaignPawn::DrawCityBorder(int32 Layer, FIntPoint Anchor, FIntPoint Size)
+{
+	const auto Sample = [this](FVector2f XY) { return SampleCityGround(XY); };
+	const FVector2f Corner = CityOriginCm + FVector2f(Anchor.X, Anchor.Y) * CityCellSizeCm;
+	const FVector2f DX(CityCellSizeCm * Size.X, 0.f), DY(0.f, CityCellSizeCm * Size.Y);
+	const float Width = CityCellSizeCm * .044f;
+	TArray<FTransform> Lines;
+	// 沿实际旋转后的外轮廓分格采高。异常超大占地也允许显示红框，但限制单边采样段数。
+	auto Sides = [&](FVector2f Along, FVector2f Across, int32 Count)
+	{
+		const int32 Segments = FMath::Min(Count, 256);
+		for (int32 I = 0; I < Segments; ++I)
+		{
+			const FVector2f A = Corner + Along * (float(I) / Segments);
+			const FVector2f B = Corner + Along * (float(I + 1) / Segments);
+			WSFCityProjection::AddEdge(Lines, A, B, Width, Width, Sample);
+			WSFCityProjection::AddEdge(Lines, A + Across, B + Across, Width, Width, Sample);
+		}
+	};
+	Sides(DX, DY, Size.X);
+	Sides(DY, DX, Size.Y);
+	MapBatches[Layer]->AddInstances(Lines, false, false, false);
+}
+
 bool AWSFCampaignPawn::PreviewBuilding(FIntPoint CellIndex, int32 QuarterTurns)
 {
 	using namespace WSFCampaignView;
@@ -255,6 +354,7 @@ bool AWSFCampaignPawn::PreviewBuilding(FIntPoint CellIndex, int32 QuarterTurns)
 	MapBatches[Invalid]->ClearInstances();
 	BuildCheck = EWSFBuildCheck::Invalid;
 	const auto* City = Simulation->FindCity(OpenCity);
+	if (bTerrainCity && City) { RefreshCityGrid(City->Grid); }
 	if (!City || !City->Grid.IsValidCell(Hover.X, Hover.Y) || !Blueprints.IsValidIndex(BlueprintIndex))
 	{
 		return false;
@@ -267,6 +367,11 @@ bool AWSFCampaignPawn::PreviewBuilding(FIntPoint CellIndex, int32 QuarterTurns)
 	{
 		// 用空心边框标记实际占地，避免覆盖已有建筑。红色表示无法提交。
 		const int32 Layer = bMayPlace ? Valid : Invalid;
+		if (bTerrainCity)
+		{
+			DrawCityBorder(Layer, Hover, Size);
+			return bMayPlace;
+		}
 		const auto Center = CellCenter(City->Grid, Hover, Size, 95);
 		for (int32 Side : { -1, 1 })
 		{

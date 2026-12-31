@@ -177,6 +177,7 @@ bool FWSFCampaignSimulation::EnterRoad(FWSFCampaignArmy& Army)
 		return false;
 	}
 	Army.Next = FWSFSettlementId::FromGraphNodeId(Nodes[1]);
+	Army.ArrivalFrom.Invalidate();
 	Army.EdgeId = Edges[0];
 	Army.Progress = 0;
 	return true;
@@ -192,6 +193,7 @@ void FWSFCampaignSimulation::BeginPhase()
 	}
 	for (auto& Army : State.Armies)
 	{
+		Army.ArrivalFrom.Invalidate();
 		if (Army.Soldiers <= 0)
 		{
 			continue;
@@ -344,6 +346,8 @@ void FWSFCampaignSimulation::ContinuePhase()
 			RecentLegs.Add({ Army.Id, Army.EdgeId, Begin, Start - State.RemainingPhase, From, WSFCampaign::AlongEdge(Army, Edge) });
 			if (Army.Progress >= 1.0f - SMALL_NUMBER)
 			{
+				const auto* Site = FindCity(Army.Next);
+				Army.ArrivalFrom = Site && Site->Ground.IsBound() ? Army.Station : FWSFSettlementId();
 				Army.Station = Army.Next;
 				Army.Next.Invalidate();
 				Army.Progress = 0;

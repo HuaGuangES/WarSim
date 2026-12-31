@@ -10,6 +10,7 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "RHITypes.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Terrain/WSFTerrainChunkGrid.h"
 #include "Terrain/WSFTerrainProfile.h"
@@ -104,6 +105,7 @@ bool AWSFDynamicBattleTerrainActor::UsesChunks() const
 
 void AWSFDynamicBattleTerrainActor::SetTerrainLayers(const FWSFTerrainLayers& InLayers)
 {
+	PendingWeightCells = FIntRect(0, 0, 0, 0);
 	const bool bPrevious = UsesChunks();
 	TerrainLayers = InLayers;
 	if (!UsesChunks() && !bPrevious) { return; }
@@ -116,6 +118,98 @@ void AWSFDynamicBattleTerrainActor::SetTerrainLayers(const FWSFTerrainLayers& In
 	}
 }
 
+namespace WSFTerrainChunkGrid
+{
+	/** 纹理上传跨线程执行。命令只持有该矩形的连续副本，下一次笔刷、撤销或关闭预览都可以立即发生。 */
+	struct FWeightUpload
+	{
+		FUpdateTextureRegion2D Region;
+		TArray<FColor> Pixels;
+	};
+
+	static void CopyWeights(const TArray<FColor>& Source, TArray<FColor>& Snapshot, int32 Width,
+		const FIntRect& Rect, UTexture2D* Texture)
+	{
+		if (Source.IsEmpty()) { return; }
+		const uint32 RowBytes = Rect.Width() * sizeof(FColor);
+		TSharedPtr<FWeightUpload, ESPMode::ThreadSafe> Upload;
+		if (Texture && Texture->GetResource())
+		{
+			Upload = MakeShared<FWeightUpload, ESPMode::ThreadSafe>();
+			Upload->Region = FUpdateTextureRegion2D(Rect.Min.X, Rect.Min.Y, 0, 0, Rect.Width(), Rect.Height());
+			Upload->Pixels.SetNumUninitialized(Rect.Width() * Rect.Height());
+		}
+		for (int32 Y = Rect.Min.Y; Y < Rect.Max.Y; ++Y)
+		{
+			const int32 First = Y * Width + Rect.Min.X;
+			FMemory::Memcpy(&Snapshot[First], &Source[First], RowBytes);
+			if (Upload)
+			{
+				FMemory::Memcpy(&Upload->Pixels[(Y - Rect.Min.Y) * Rect.Width()], &Source[First], RowBytes);
+			}
+		}
+		if (Upload)
+		{
+			// 即使渲染资源在提交前失效，回调对象销毁时也能释放像素和区域描述。
+			Texture->UpdateTextureRegions(0, 1, &Upload->Region, RowBytes, sizeof(FColor),
+				reinterpret_cast<uint8*>(Upload->Pixels.GetData()), [Upload](uint8*, const FUpdateTextureRegion2D*) {});
+		}
+	}
+}
+
+void AWSFDynamicBattleTerrainActor::PreviewWeights(const FWSFTerrainLayers& InLayers, const FIntRect& DirtyPixels)
+{
+	const int32 Width = InLayers.MaskWidth;
+	const int32 Height = InLayers.MaskHeight;
+	FIntRect Rect = DirtyPixels;
+	Rect.Clip(FIntRect(0, 0, Width, Height));
+	if (Rect.Width() <= 0 || Rect.Height() <= 0) { return; }
+	const int64 Count = int64(Width) * Height;
+	if ((!InLayers.Weights0.IsEmpty() && InLayers.Weights0.Num() != Count)
+		|| (!InLayers.Weights1.IsEmpty() && InLayers.Weights1.Num() != Count)) { return; }
+	// 增加首组或第二组权重并不改变已有分块的几何。新组之前隐含全零，只有落笔区变色。
+	// 仅接受沿用既有图幅（新建图时与逻辑网格一致）的增量。裁剪、删组和重映射仍走完整快照。
+	const bool bFirstMask = TerrainLayers.Weights0.IsEmpty() && TerrainLayers.Weights1.IsEmpty();
+	const bool bAdded0 = TerrainLayers.Weights0.IsEmpty() && !InLayers.Weights0.IsEmpty();
+	const bool bAdded1 = TerrainLayers.Weights1.IsEmpty() && !InLayers.Weights1.IsEmpty();
+	if ((bAdded0 || bAdded1) && bGroundPreview && bHasBuiltTopology && UsesChunks()
+		&& (bFirstMask ? (Width == CachedGridWidth && Height == CachedGridHeight)
+			: (Width == TerrainLayers.MaskWidth && Height == TerrainLayers.MaskHeight))
+		&& (TerrainLayers.Weights0.IsEmpty() || !InLayers.Weights0.IsEmpty())
+		&& (TerrainLayers.Weights1.IsEmpty() || !InLayers.Weights1.IsEmpty())
+		&& InLayers.LayerSlots == TerrainLayers.LayerSlots)
+	{
+		TerrainLayers.MaskWidth = Width;
+		TerrainLayers.MaskHeight = Height;
+		if (bAdded0) { TerrainLayers.Weights0.SetNumZeroed(int32(Count)); }
+		if (bAdded1) { TerrainLayers.Weights1.SetNumZeroed(int32(Count)); }
+		bChunkMaterialDirty = true;
+	}
+	if (!bGroundPreview || !bHasBuiltTopology || Width != TerrainLayers.MaskWidth || Height != TerrainLayers.MaskHeight
+		|| InLayers.Weights0.Num() != TerrainLayers.Weights0.Num() || InLayers.Weights1.Num() != TerrainLayers.Weights1.Num()
+		|| InLayers.LayerSlots != TerrainLayers.LayerSlots)
+	{
+		// 从普通地面切到分块，或从 1×1 空纹理切到有内容的通道组，需要重新分配对应资源。
+		SetTerrainLayers(InLayers);
+		return;
+	}
+
+	// 多次提交后才刷新视口时，待重建的旧纹理可能尺寸不同；只更新快照，让新材质从快照初始化。
+	WSFTerrainChunkGrid::CopyWeights(InLayers.Weights0, TerrainLayers.Weights0, Width, Rect,
+		bChunkMaterialDirty ? nullptr : WeightTextures[0].Get());
+	WSFTerrainChunkGrid::CopyWeights(InLayers.Weights1, TerrainLayers.Weights1, Width, Rect,
+		bChunkMaterialDirty ? nullptr : WeightTextures[1].Get());
+
+	// 每个像素在相邻像素中心之间都有贡献。低分辨率图上半像素可能跨过多个逻辑格甚至分块。
+	const double DX = double(CachedGridWidth) / Width;
+	const double DY = double(CachedGridHeight) / Height;
+	FIntRect Cells(FMath::FloorToInt((Rect.Min.X - .5) * DX), FMath::FloorToInt((Rect.Min.Y - .5) * DY),
+		FMath::CeilToInt((Rect.Max.X + .5) * DX), FMath::CeilToInt((Rect.Max.Y + .5) * DY));
+	Cells.Clip(FIntRect(0, 0, CachedGridWidth, CachedGridHeight));
+	if (PendingWeightCells.IsEmpty()) { PendingWeightCells = Cells; }
+	else { PendingWeightCells.Union(Cells); }
+}
+
 void AWSFDynamicBattleTerrainActor::ResetChunks()
 {
 	for (auto& Chunk : ChunkMeshes)
@@ -126,6 +220,9 @@ void AWSFDynamicBattleTerrainActor::ResetChunks()
 	ChunkScales.Reset();
 	ChangedChunks.Reset();
 	ChunkMaterial = nullptr;
+	WeightTextures[0].Reset();
+	WeightTextures[1].Reset();
+	PendingWeightCells = FIntRect(0, 0, 0, 0);
 	bChunkMaterialDirty = true;
 }
 
@@ -133,11 +230,13 @@ void AWSFDynamicBattleTerrainActor::RefreshChunkMaterial()
 {
 	if (!bChunkMaterialDirty) { return; }
 	bChunkMaterialDirty = false;
+	WeightTextures[0].Reset();
+	WeightTextures[1].Reset();
 	UMaterialInterface* Base = GroundMeshComponent->GetMaterial(0);
 	ChunkMaterial = Base;
 	if (!Base) { return; }
 	UMaterialInstanceDynamic* Dynamic = nullptr;
-	auto Bind = [&](FName Parameter, const TArray<FColor>& Pixels)
+	auto Bind = [&](FName Parameter, const TArray<FColor>& Pixels, int32 Group)
 	{
 		UTexture* Existing = nullptr;
 		if (!Base->GetTextureParameterValue(Parameter, Existing)) { return; }
@@ -149,6 +248,7 @@ void AWSFDynamicBattleTerrainActor::RefreshChunkMaterial()
 		UTexture2D* Texture = UTexture2D::CreateTransient(bEmpty ? 1 : TerrainLayers.MaskWidth,
 			bEmpty ? 1 : TerrainLayers.MaskHeight, PF_B8G8R8A8, NAME_None, TConstArrayView64<uint8>(Bytes, NumBytes));
 		if (!Texture) { return; }
+		Texture->NeverStream = true;
 		Texture->SRGB = false;
 		Texture->AddressX = TA_Clamp;
 		Texture->AddressY = TA_Clamp;
@@ -160,9 +260,16 @@ void AWSFDynamicBattleTerrainActor::RefreshChunkMaterial()
 			ChunkMaterial = Dynamic;
 		}
 		Dynamic->SetTextureParameterValue(Parameter, Texture);
+		WeightTextures[Group] = Texture;
 	};
-	Bind(TEXT("WSFWeights0"), TerrainLayers.Weights0);
-	Bind(TEXT("WSFWeights1"), TerrainLayers.Weights1);
+	Bind(TEXT("WSFWeights0"), TerrainLayers.Weights0, 0);
+	Bind(TEXT("WSFWeights1"), TerrainLayers.Weights1, 1);
+	// 新通道组使用新的纹理资源。未被此次笔刷触及的分块也必须同步材质，
+	// 否则远端仍引用上次的纹理，之后的局部上传不能在该处显现。
+	for (const auto& Chunk : ChunkMeshes)
+	{
+		if (Chunk && Chunk->GetMaterial(0) != ChunkMaterial) { Chunk->SetMaterial(0, ChunkMaterial); }
+	}
 }
 
 void AWSFDynamicBattleTerrainActor::UpdatePreviewView(const FWSFBattleField25D& Field,
@@ -300,7 +407,13 @@ void AWSFDynamicBattleTerrainActor::UpdateChunks(const FWSFBattleField25D& Field
 	};
 
 	FIntRect Dirty = DirtyCells ? *DirtyCells : FIntRect(0, 0, 0, 0);
+	const bool bPaint = !Simulation && !bAll && DirtyCells && !PendingWeightCells.IsEmpty();
+	if (bPaint) { Dirty.Union(PendingWeightCells); }
 	if (DirtyCells) { Dirty.InflateRect(2); }
+	// 规则分块只与细分后的行列数有关。在本次更新内借用第一个已建块的拓扑，
+	// 避免百万格场地为相同网格反复增补边、三角形和三套属性索引。
+	// 只留弱借用到循环结束。复制后的属性和顶点由各块独立持有，不跨块共享写入。
+	TMap<FIntPoint, const FDynamicMesh3*> Rectangles;
 	for (int32 I = 0; I < Scales.Num(); ++I)
 	{
 		const FIntRect Tile = WSFTerrainChunkGrid::Bounds(Field, Size, I);
@@ -323,36 +436,67 @@ void AWSFDynamicBattleTerrainActor::UpdateChunks(const FWSFBattleField25D& Field
 		UDynamicMeshComponent* Component = ChunkMeshes[I];
 		if (Component->GetMaterial(0) != ChunkMaterial) { Component->SetMaterial(0, ChunkMaterial); }
 		auto& Mesh = *Component->GetMesh();
-		if (bRebuild) { BuildMesh(Mesh, Field, Tile, Scales[I], Edges); }
+		int32 CopiedStride = 0;
+		if (bRebuild)
+		{
+			const FIntPoint Shape = Tile.Size() * Scales[I];
+			const bool bPlain = Edges.West + Edges.East + Edges.South + Edges.North == 4;
+			const auto* Template = bPlain ? Rectangles.FindRef(Shape) : nullptr;
+			if (Template)
+			{
+				Mesh.Copy(*Template);
+				CopiedStride = Shape.X + 1;
+			}
+			else
+			{
+				BuildMesh(Mesh, Field, Tile, Scales[I], Edges);
+				if (bPlain) { Rectangles.Add(Shape, &Mesh); }
+			}
+		}
 
 		auto* Colors = Mesh.Attributes()->PrimaryColors();
 		auto* UVs = Mesh.Attributes()->PrimaryUV();
 		auto* Normals = Mesh.Attributes()->PrimaryNormals();
+		// 单纯涂绘复用上次的顶点和法线。因视距或接缝重建的块仍须写入完整几何。
+		const bool bColorsOnly = bPaint && !bRebuild;
 		for (int32 Id = 0; Id < Mesh.VertexCount(); ++Id)
 		{
 			FVector3d P = Mesh.GetVertex(Id);
+			if (CopiedStride)
+			{
+				// 首尾半格不能靠整体平移复现。使用建网时相同的区间坐标，重新定位并写全图 UV。
+				const float GX = GridCoord(Tile.Min.X + float(Id % CopiedStride) / Scales[I], Field.GridWidth);
+				const float GY = GridCoord(Tile.Min.Y + float(Id / CopiedStride) / Scales[I], Field.GridHeight);
+				P.X = Field.Origin2D.X + double(GX) * Field.CellSize;
+				P.Y = Field.Origin2D.Y + double(GY) * Field.CellSize;
+				UVs->SetElement(Id, FVector2f(GX / Field.GridWidth, GY / Field.GridHeight));
+			}
 			const float X = float((P.X - Field.Origin2D.X) / Field.CellSize);
 			const float Y = float((P.Y - Field.Origin2D.Y) / Field.CellSize);
 			if (!bRebuild && !bAll && DirtyCells && (X < Dirty.Min.X || Y < Dirty.Min.Y || X > Dirty.Max.X || Y > Dirty.Max.Y))
 			{
 				continue;
 			}
-			P.Z = Height(X, Y);
-			Mesh.SetVertex(Id, P);
-			// 使用与细分档位无关的固定采样跨度。共享边界的几何、法线和颜色均按同一组坐标计算。
-			const float DX = (Height(X + .25f, Y) - Height(X - .25f, Y)) / (.5f * Field.CellSize);
-			const float DY = (Height(X, Y + .25f) - Height(X, Y - .25f)) / (.5f * Field.CellSize);
-			const FVector3f Normal = FVector3f(-DX, -DY, 1.f).GetSafeNormal();
-			Normals->SetElement(Id, Normal);
+			if (!bColorsOnly)
+			{
+				P.Z = Height(X, Y);
+				Mesh.SetVertex(Id, P);
+				// 使用与细分档位无关的固定采样跨度。共享边界的几何、法线和颜色均按同一组坐标计算。
+				const float DX = (Height(X + .25f, Y) - Height(X - .25f, Y)) / (.5f * Field.CellSize);
+				const float DY = (Height(X, Y + .25f) - Height(X, Y - .25f)) / (.5f * Field.CellSize);
+				Normals->SetElement(Id, FVector3f(-DX, -DY, 1.f).GetSafeNormal());
+			}
 			FVector4f Color = Shade(X, Y, UVs->GetElement(Id));
 			if (bLight)
 			{
+				const FVector3f Normal = Normals->GetElement(Id);
 				Color *= FMath::Clamp(Normal.Z - .85f * Normal.X - .55f * Normal.Y, .36f, 1.45f);
 				Color.W = 1.f;
 			}
 			Colors->SetElement(Id, Color);
 		}
 		if (bRebuild) { Component->NotifyMeshUpdated(); }
+		else if (bColorsOnly) { Component->FastNotifyColorsUpdated(); }
 		else { Component->FastNotifyPositionsUpdated(true, true, false); }
 		if (!Component->IsRegistered()) { Component->RegisterComponent(); }
 	}

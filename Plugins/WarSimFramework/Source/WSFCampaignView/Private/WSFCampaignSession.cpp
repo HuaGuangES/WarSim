@@ -12,7 +12,7 @@
 
 bool AWSFCampaignPawn::InitializeCampaign(FWSFCampaignState Scenario, FWSFFactionId Player)
 {
-	if (!Player.IsValid() || !Simulation->Initialize(MoveTemp(Scenario)))
+	if (!CanReplaceCampaign() || !Player.IsValid() || !Simulation->Initialize(MoveTemp(Scenario)))
 	{
 		return false;
 	}
@@ -23,16 +23,19 @@ bool AWSFCampaignPawn::InitializeCampaign(FWSFCampaignState Scenario, FWSFFactio
 
 bool AWSFCampaignPawn::RestoreCampaign(TConstArrayView<uint8> Bytes)
 {
-	if (!bReady || !Simulation->Load(Bytes))
+	FWSFCampaignSimulation Candidate;
+	if (!CanReplaceCampaign() || !bReady || !Candidate.Load(Bytes) || !CanRestoreState(Candidate.GetState()))
 	{
 		return false;
 	}
+	*Simulation = MoveTemp(Candidate);
 	ResetView();
 	return true;
 }
 
 void AWSFCampaignPawn::AttachCampaign(TSharedRef<FWSFCampaignSimulation> Session, FWSFFactionId Player)
 {
+	if (!CanReplaceCampaign()) { return; }
 	Simulation = MoveTemp(Session);
 	PlayerFaction = Player;
 	ResetView();
@@ -154,9 +157,9 @@ bool AWSFCampaignPawn::SetControl(FWSFSettlementId Site, int32 Group)
 	return true;
 }
 
-bool AWSFCampaignPawn::SubmitBattle(int64 Serial, const FWSFBattleResult& Result)
+bool AWSFCampaignPawn::SubmitBattle(int64 Serial, const FWSFBattleResult& Result, const FWSFCityBattleChanges* Changes)
 {
-	if (!Simulation->ResolveBattle(Serial, Result))
+	if (!Simulation->ResolveBattle(Serial, Result, Changes))
 	{
 		return false;
 	}

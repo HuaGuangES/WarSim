@@ -67,6 +67,13 @@ bool FWSFTerrainServiceTest::RunTest(const FString& Parameters)
 		&& FBase64::Decode(Result.GetStringField(TEXT("png")), PNG) && PNG.Num() > 8 && PNG[0] == 137 && PNG[1] == 'P');
 	TestTrue(TEXT("整批撤销"), ExecuteTerrainCommand(*Asset, TEXT("undo"), Empty, Error)
 		&& ExecuteTerrainCommand(*Asset, TEXT("validate"), Before, Error));
+	Paint->SetBoolField(TEXT("weights"), true);
+	Paint->SetNumberField(TEXT("strength"), .25);
+	TestTrue(TEXT("显式视觉涂绘保留逻辑编号"), ExecuteTerrainCommand(*Asset, TEXT("paint"), Paint, Error)
+		&& Asset->Layers.Weights0.Num() == 11 * 7 && Asset->Layers.Weights0[38].B == 64
+		&& Asset->Field.Cells[38].TerrainPaletteIndex == 0);
+	TestTrue(TEXT("涂绘可单独撤销并恢复原版本"), ExecuteTerrainCommand(*Asset, TEXT("undo"), Empty, Error)
+		&& ExecuteTerrainCommand(*Asset, TEXT("validate"), Before, Error) && !Asset->Layers.HasImages());
 	TestTrue(TEXT("手工操作随后入栈"), ResizeField(*Asset, {14, 8, 100.f}));
 	TestFalse(TEXT("工具不能撤销上一笔手工调整"), ExecuteTerrainCommand(*Asset, TEXT("undo"), Empty, Error));
 	TestEqual(TEXT("尺寸保持"), Asset->Field.GridWidth, 14);

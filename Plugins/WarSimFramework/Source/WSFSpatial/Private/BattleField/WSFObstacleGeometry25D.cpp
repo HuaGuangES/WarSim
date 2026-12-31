@@ -193,6 +193,8 @@ void FWSFObstacleShape25D::AppendChecksum(FWSFChecksum& Checksum) const
 	Checksum.AddFloat(TopZ);
 	Checksum.AddUInt8(CollisionLayerMask);
 	Checksum.AddBool(bEnabled);
+	// 旧形状保持原有字节序列。只有跟随高度场的形状需要记录会影响后续形变的参数。
+	if (GroundHeightCm > 0.f) { Checksum.AddFloat(GroundHeightCm); }
 }
 
 // 先按物理通道和垂直区间剔除形状，再检测水平投影。正半径的外切允许通行，点探针把边界算作命中。

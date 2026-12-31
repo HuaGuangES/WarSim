@@ -30,9 +30,16 @@ bool FWSFEditorFieldBrushTest::RunTest(const FString& Parameters)
 	TestNotNull(TEXT("内容浏览器注册战术剧本"), Cast<UAssetDefinition_WSFBattleScenario>(
 		Registry->GetAssetDefinitionForClass(UWSFBattleScenarioAsset::StaticClass())));
 
-	auto* Asset = CastChecked<UWSFBattleFieldAsset>(NewObject<UWSFBattleFieldFactory>()->FactoryCreateNew(
+	// 地形面板将自定义尺寸交给工厂。确认工厂完成初始化后无需再次创建或覆盖地表。
+	auto* Factory = NewObject<UWSFBattleFieldFactory>();
+	Factory->InitialSize = {7, 5, 120.f};
+	auto* Created = CastChecked<UWSFBattleFieldAsset>(Factory->FactoryCreateNew(
 		UWSFBattleFieldAsset::StaticClass(), GetTransientPackage(), NAME_None, RF_Transient, nullptr, GWarn));
-	TestTrue(TEXT("场地进入撤销历史"), Asset->HasAnyFlags(RF_Transactional));
+	TestTrue(TEXT("工厂使用指定尺寸并支持撤销"), Created->HasAnyFlags(RF_Transactional)
+		&& Created->Field.GridWidth == 7 && Created->Field.GridHeight == 5 && Created->Field.CellSize == 120.f
+		&& Created->Palette.Num() == 3 && Created->Field.CellToWorldCenter(3, 2).IsNearlyZero());
+	// 旧资产可能没有任何地表，仍要覆盖手工从零配置的边界。
+	auto* Asset = NewObject<UWSFBattleFieldAsset>(GetTransientPackage(), NAME_None, RF_Transient | RF_Transactional);
 	FBrush Brush;
 	FString Error;
 	TestFalse(TEXT("缺少地表时禁止创建"), Brush.Apply(*Asset, EEdit::Initialize, Error));

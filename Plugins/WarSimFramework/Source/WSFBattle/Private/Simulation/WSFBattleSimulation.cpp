@@ -63,7 +63,7 @@ void FWSFBattleSimulation::ReleaseSession()
 	CombatMarchUnits.Reset();
 	ResetTactics();
 	bMovedDuringDeployment = false;
-	bDeploymentTerrainDirty = false;
+	bTerrainGeometryDirty = false;
 	ActiveRuleConfig = nullptr;
 	ReactionMatrix = nullptr;
 	TerrainPalette.Reset();
@@ -83,6 +83,7 @@ void FWSFBattleSimulation::ReleaseSession()
 	TorchPositions.Reset();
 	BattleField = FWSFBattleField25D();
 	ObstacleField.Reset();
+	CombustibleObstacles.Empty();
 	EnvironmentSimulator.ReserveBuffers(0);
 	Environment = FWSFBattleEnvironmentState();
 	FeelFeedback = FWSFBattleFeelFeedback();
@@ -93,6 +94,8 @@ void FWSFBattleSimulation::ReleaseSession()
 	InitialOverlapCount = 0;
 	LeftFactionId.Invalidate();
 	RightFactionId.Invalidate();
+	LeftExit = {};
+	RightExit = {};
 }
 
 void FWSFBattleSimulation::SetOpponentAIDirector(TUniquePtr<IWSFBattleAIDirector> InAIDirector)
@@ -203,6 +206,9 @@ void FWSFBattleSimulation::AdvanceFixedTick(float FixedDt)
 	// 同一帧中多个命中可能逐格点火，统一在索敌前和结算后更新光照，避免按命中次数重铺整张图。
 	TGuardValue<bool> TickGuard(bInFixedTick, true);
 	++ObservationFrame;
+
+	// 技能、视线和流场都可能先于行军访问障碍。无军令的布阵和交战也须使用本步的新地形。
+	SynchronizeTerrainGeometry();
 
 	// 在任何位移发生前保留插值起点，表现层只读取相邻两步的快照。
 	if (Units.NumUnits > 0)

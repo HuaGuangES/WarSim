@@ -17,6 +17,8 @@ void FWSFEnvironmentSimulator::ReserveBuffers(int32 NumCells)
 	++LightSourceRevision;
 	ElementCells.Reset();
 	ElementCells.SetNum(SafeCells);
+	GroundCover.Empty();
+	++GroundCoverRevision;
 	bHasSmoke = false;
 	++HazardCostRevision;
 	RecordHazardSettings();
@@ -38,12 +40,37 @@ void FWSFEnvironmentSimulator::EnsureSized(int32 NumCells)
 	{
 		ElementCells.SetNum(SafeCells);
 		++LightSourceRevision;
+		GroundCover.Empty();
+		++GroundCoverRevision;
 	}
 	if (CellHazardCosts.Num() != SafeCells)
 	{
 		++HazardCostRevision;
 		bHazardCostsDirty = true;
 		CellHazardCosts.SetNumZeroed(SafeCells);
+	}
+}
+
+bool FWSFEnvironmentSimulator::SetGroundCover(TConstArrayView<FWSFCellGroundCover> InCover)
+{
+	if (!InCover.IsEmpty() && InCover.Num() != ElementCells.Num()) { return false; }
+	if (InCover.IsEmpty() && GroundCover.IsEmpty()) { return true; }
+	if (InCover.GetData() == GroundCover.GetData() && InCover.Num() == GroundCover.Num()) { return true; }
+	GroundCover.Empty(InCover.Num());
+	if (!InCover.IsEmpty()) { GroundCover.Append(InCover.GetData(), InCover.Num()); }
+	++GroundCoverRevision;
+	return true;
+}
+
+void FWSFEnvironmentSimulator::AppendGroundCoverChecksum(FWSFChecksum& Sum) const
+{
+	if (GroundCover.IsEmpty()) { return; }
+	Sum.AddInt32(GroundCover.Num());
+	for (const auto& Cell : GroundCover)
+	{
+		Sum.AddUInt8(Cell.Coverage);
+		Sum.AddUInt8(Cell.Evasion);
+		Sum.AddUInt16(Cell.FuelTicks);
 	}
 }
 
@@ -303,7 +330,8 @@ FWSFEnvironmentStepResult FWSFEnvironmentSimulator::Step5Hz(
 			RandomStream,
 			StepParams,
 			bElemVisualChanged,
-			bElemTopologyChanged);
+			bElemTopologyChanged,
+			GroundCover);
 
 		Result.bVisualChanged |= bElemVisualChanged;
 		Result.bTopologyChanged |= bElemTopologyChanged;

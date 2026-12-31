@@ -68,7 +68,40 @@ struct WSFCAMPAIGN_API FWSFConstruction
 	int32 Remaining = 0;
 };
 
-/** 据点内政。每个时段只推进队首施工中的项目。 */
+/** 仅保存按城变化的数据。原始场地由场景模块按签名重新绑定。 */
+USTRUCT()
+struct WSFCAMPAIGN_API FWSFCityGround
+{
+	GENERATED_BODY()
+
+	/** 城市底图和建设网格的版本签名。空串表示沿用普通战略据点。 */
+	UPROPERTY(SaveGame)
+	FString Layout;
+
+	/** 每个建设格的原始平均高度。开工时将整个旋转足迹改为同一高度，拆除保留地基。 */
+	UPROPERTY(SaveGame)
+	TArray<float> Levels;
+
+	/** 与 Levels 同序，已施工的格同时永久清除植被。 */
+	UPROPERTY(SaveGame)
+	TArray<uint8> Cleared;
+
+	/** 正常战报确认的砍伐、焚毁实例。只记录有稳定标识的实体，升序且不重复。 */
+	UPROPERTY(SaveGame)
+	TArray<uint64> Removed;
+
+	bool IsBound() const { return !Layout.IsEmpty(); }
+};
+
+/** 战斗结算只允许追加本城变更，不替换根资产、其他城市或施工数据。 */
+struct WSFCAMPAIGN_API FWSFCityBattleChanges
+{
+	FWSFSettlementId City;
+	FString Layout;
+	TArray<uint64> Removed;
+};
+
+/** 据点经济与城建状态。 */
 USTRUCT()
 struct WSFCAMPAIGN_API FWSFCampaignCity
 {
@@ -97,6 +130,9 @@ struct WSFCAMPAIGN_API FWSFCampaignCity
 	/** 按开工顺序排列的施工队列与完工建筑。 */
 	UPROPERTY(EditAnywhere, SaveGame, Category = "WSF|Campaign")
 	TArray<FWSFConstruction> Buildings;
+
+	UPROPERTY(SaveGame)
+	FWSFCityGround Ground;
 };
 
 /** 集团军行军状态。路段上的进度始终从出发节点向下一节点递增。 */
@@ -128,6 +164,10 @@ struct WSFCAMPAIGN_API FWSFCampaignArmy
 	/** 驻扎据点或当前路段的出发据点。 */
 	UPROPERTY(EditAnywhere, SaveGame, Category = "WSF|Campaign")
 	FWSFSettlementId Station;
+
+	/** 仅在抵达绑定城池的本时段保留。挂起遭遇读档后仍可沿原路部署。 */
+	UPROPERTY(SaveGame)
+	FWSFSettlementId ArrivalFrom;
 
 	/** 最终目的地，无效表示待命。 */
 	UPROPERTY(EditAnywhere, SaveGame, Category = "WSF|Campaign")

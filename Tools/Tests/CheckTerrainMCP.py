@@ -46,7 +46,8 @@ def main():
 
     try:
         rpc("initialize", protocolVersion="2025-06-18", clientInfo={"name": "WSF-check", "version": "1"})
-        assert len(rpc("tools/list")["tools"]) == 17
+        names = {tool["name"] for tool in rpc("tools/list")["tools"]}
+        assert len(names) == 20 and {"terrain.vegetation", "terrain.vegetation_setup", "terrain.vegetation_clear"} <= names
         if args.asset:
             print(call("describe"))
             call("preview")
@@ -66,7 +67,21 @@ def main():
         assert call("sample", x=0, y=0)["slot"] == 2
         call("smooth", x=0, y=0, radiusCm=250)
         call("render", bChunked=True, renderScale=2)
-        call("preview")
+        call("vegetation_setup", fail=True, library="../outside")
+        call("vegetation_setup", defaults=True, seed=853)
+        checkpoint = revision
+        spray = dict(type="Grass", x=0, y=0, radiusCm=400, strength=1)
+        call("batch", fail=True, steps=[dict(op="vegetation", **spray), dict(op="vegetation_clear", type="Missing")])
+        assert call("describe")["revision"] == checkpoint
+        call("vegetation", **spray)
+        assert call("sample", x=0, y=0)["density"]["Grass"] == 1
+        call("vegetation", erase=True, **spray)
+        assert call("sample", x=0, y=0)["density"]["Grass"] == 0
+        call("undo")
+        assert "Grass" in call("preview")["instances"]
+        call("vegetation_clear", type="Grass")
+        assert call("describe")["revision"] == checkpoint
+        call("vegetation", **spray)
         manifest = "mcp_" + uuid.uuid4().hex + ".json"
         exchange = Path(call("export", manifest=manifest)["exchange"])
         bad = exchange / (manifest + ".png")

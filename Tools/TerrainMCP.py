@@ -38,13 +38,18 @@ def schemas():
     add("describe", "读取场地尺寸、原点、高程范围、地表编号表、交换目录和当前 revision。")
     add("create", "创建尚未保存的新场地，宽高为正整数格数，格长使用厘米，不覆盖已有资产。", size)
     add("validate", "校验地形尺寸、地表引用、图层映射和采样数据。")
-    add("preview", "返回地形俯视 PNG，图像上方为正 Y，颜色近似显示各层覆盖与坡向。")
-    add("sample", "读取世界坐标 x、y 处的地表、高度和坡度。坐标使用厘米。", point, point)
+    add("preview", "返回地形俯视 PNG，图像上方为正 Y。默认叠加植被并按类型返回筛选后实例数，vegetation=false 时关闭。",
+        dict(vegetation=flag))
+    add("sample", "按世界厘米坐标读地表、高度、坡度、八通道视觉权重及各类植被的格密度。", point, point)
     add("export", "导出至 Saved/WSFTerrain，单传 manifest 文件名即可导出 JSON 和地形图。默认禁止覆盖。",
         dict(**images, overwrite=flag))
     add("resize", "修改格数或格长，固定左下角，缩小时裁剪右侧和上方。", size, edit=True)
     add("apply_palette", "绑定共享地表库，palette 也使用 Content 下的无后缀相对路径。",
         dict(palette=string), ["palette"], True)
+    add("vegetation_setup", "设置植被种子或植被库。defaults=true 使用内嵌 Grass、Shrub、Tree，"
+        "library 为 Content 下已有植被库无后缀相对路径。两者互斥，保留现有密度层。",
+        dict(defaults=flag, library=string, seed=dict(integer, minimum=-(2**31), maximum=2**31-1)), edit=True)
+    add("vegetation_clear", "移除指定 type 的整层植被密度，不改变其他类型。", dict(type=string), ["type"], True)
     add("render", "调整分块、每轴近景细分、细节上限和 LOD 距离。",
         dict(bChunked=flag, renderScale={"enum": [1, 2, 4]}, detailLimitCm=number, lodDistanceCm=number), edit=True)
     add("import", "从 Saved/WSFTerrain 导入 manifest 或单项 height/indices/mask0/mask1/mask。"
@@ -56,9 +61,12 @@ def schemas():
         ("sculpt", "雕刻，lower 为真时下沉", {"lower": flag}),
         ("flatten", "平整至 targetCm 高度", {"targetCm": number}),
         ("smooth", "平滑笔刷", {}),
-        ("paint", "将逻辑地表涂为本地 slot 编号", {"slot": integer}),
+        ("paint", "按 slot 涂绘，默认改逻辑编号，weights=true 混合视觉权重，可选 erase 擦除或 smooth 平滑",
+         dict(slot=integer, weights=flag, erase=flag, smooth=flag)),
+        ("vegetation", "按植被标识 type 喷刷，density 控制密度上限，可选 erase 擦除或 smooth 平滑",
+         dict(type=string, density=dict(number, minimum=0, maximum=1), erase=flag, smooth=flag)),
     ]:
-        required = ["x", "y", "radiusCm", *(k for k in extra if k != "lower")]
+        required = ["x", "y", "radiusCm", *(k for k in extra if k not in ("lower", "weights", "erase", "smooth", "density"))]
         add(op, text + "，世界坐标和半径使用厘米，强度和衰减取 0～1。", dict(**brush, **extra), required, True)
     edits = []
     for tool in tools:

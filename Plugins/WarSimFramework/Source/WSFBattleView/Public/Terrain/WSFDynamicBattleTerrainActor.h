@@ -12,6 +12,7 @@
 class UDynamicMeshComponent;
 class UMaterialInterface;
 class USceneComponent;
+class UTexture2D;
 class UWSFTerrainProfile;
 class FWSFBattleSimulation;
 struct FWSFBattleCell;
@@ -48,6 +49,14 @@ public:
 
 	/** 接收一次外观快照。导入、撤销或修改设置后重送，普通笔刷只提交脏格。 */
 	void SetTerrainLayers(const FWSFTerrainLayers& InLayers);
+
+	/**
+	 * 在下一次 PreviewField 前同步权重笔刷改过的像素，矩形左闭右开，原点在左下。
+	 * 仅用于不改变高程的笔画。按行复制并自行扩展双线性采样影响区，不持有场地数据。
+	 * 已分块的显示网格可直接新增权重组。更改分辨率或通道布局时自动切换完整快照。
+	 * 撤销及其他外观设置变化仍使用 SetTerrainLayers。
+	 */
+	void PreviewWeights(const FWSFTerrainLayers& InLayers, const FIntRect& DirtyPixels);
 
 	/** 编辑模式显式转发当前视口位置。仅在距离档位变化时改建对应区块，不保留场地或调色板指针。 */
 	void UpdatePreviewView(const FWSFBattleField25D& Field, const TArray<TObjectPtr<UWSFTerrainProfile>>& Palette,
@@ -140,6 +149,9 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> ChunkMaterial;
 
+	/** 动态材质持有纹理。这里只定位自己创建的两张临时图，绝不写入宿主材质的默认贴图。 */
+	TWeakObjectPtr<UTexture2D> WeightTextures[2];
+	FIntRect PendingWeightCells = FIntRect(0, 0, 0, 0);
 	FWSFTerrainLayers TerrainLayers;
 	TArray<uint8> ChunkScales;
 	TBitArray<> ChangedChunks;

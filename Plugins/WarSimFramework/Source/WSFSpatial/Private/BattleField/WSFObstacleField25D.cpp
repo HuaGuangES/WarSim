@@ -9,6 +9,59 @@
 /** 障碍场负责唯一的对象池、屏障与形状索引。所有修改在这里同步派生缓存，查询代码只读已发布的场。 */
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
+namespace WSFObstacleBinding
+{
+	static void Align(const FWSFBattleField25D& Field, FWSFObstacleShape25D& Shape)
+	{
+		if (Shape.GroundHeightCm > 0.f && Field.IsValidGrid())
+		{
+			Shape.BottomZ = Field.SampleGroundHeight(Shape.Center2D);
+			Shape.TopZ = Shape.BottomZ + Shape.GroundHeightCm;
+		}
+	}
+
+	/** 预检与建桶共用半开格矩形。贴着格线的形状同时登记两侧，场外形状不消耗引用。 */
+	struct FShapeGrid
+	{
+		int32 Width, Height;
+		float Step;
+		FVector2f Origin;
+
+		bool GetBounds(const FWSFObstacleShape25D& Shape, FIntRect& Out) const
+		{
+			FVector2f Min, Max;
+			Shape.ComputeWorldAABB2D(Min, Max);
+			if (Min.ContainsNaN() || Max.ContainsNaN()) { return false; }
+			if (!Shape.bEnabled || Max.X < Origin.X || Max.Y < Origin.Y
+				|| Min.X > Origin.X + float(Width) * Step || Min.Y > Origin.Y + float(Height) * Step)
+			{
+				Out = FIntRect(0, 0, 0, 0);
+				return true;
+			}
+
+			// 先按场地边界裁剪再转整数，避免横跨全场的超大形状在转换时回绕。
+			const auto Cell = [](float Local, int32 Count)
+			{
+				if (Local <= 0.f) { return 0; }
+				if (Local >= float(Count)) { return Count - 1; }
+				return FMath::FloorToInt(Local);
+			};
+			const float InvStep = 1.f / Step;
+			Out.Min.X = Cell((Min.X - Origin.X) * InvStep - 1.e-3f, Width);
+			Out.Min.Y = Cell((Min.Y - Origin.Y) * InvStep - 1.e-3f, Height);
+			Out.Max.X = Cell((Max.X - Origin.X) * InvStep + 1.e-3f, Width) + 1;
+			Out.Max.Y = Cell((Max.Y - Origin.Y) * InvStep + 1.e-3f, Height) + 1;
+			return true;
+		}
+	};
+}
+
+void FWSFObstacleShape25D::RefreshForField(const FWSFBattleField25D& Field)
+{
+	RefreshDerivedGeometry();
+	WSFObstacleBinding::Align(Field, *this);
+}
+
 void FWSFObstacleField25D::Reset()
 {
 	GridWidth = 0;
@@ -68,6 +121,12 @@ void FWSFObstacleField25D::RebuildFromField(
 	CellSize = Field.CellSize;
 	Origin2D = Field.Origin2D;
 
+	// 逻辑形变只更新显式跟随地面的形状。固定墙、门和悬空障碍继续使用初始世界高程。
+	Obstacles.ForEachAlive([&](FWSFObstacleId, FWSFObstacleShape25D& Shape)
+	{
+		WSFObstacleBinding::Align(Field, Shape);
+	});
+
 	// 场实例独立计数，复制后分别修改或 Reset 后重建都可能产生相同版本号。
 	// 净空还取决于脚下高程与静态禁行边界，在重建屏障时一次性记录这些输入。
 	FWSFChecksum TerrainHash;
@@ -104,7 +163,7 @@ void FWSFObstacleField25D::RefreshShapeIndex(const FWSFBattleField25D& Field)
 FWSFObstacleId FWSFObstacleField25D::AddObstacle(const FWSFBattleField25D& Field, const FWSFObstacleShape25D& InShape)
 {
 	FWSFObstacleShape25D Sanitized = InShape;
-	Sanitized.RefreshDerivedGeometry();
+	Sanitized.RefreshForField(Field);
 
 	const FWSFObstacleId NewId = Obstacles.Emplace(Sanitized);
 	RefreshAliveHandleCache();
@@ -112,15 +171,100 @@ FWSFObstacleId FWSFObstacleField25D::AddObstacle(const FWSFBattleField25D& Field
 	return NewId;
 }
 
-bool FWSFObstacleField25D::RemoveObstacle(const FWSFBattleField25D& Field, FWSFObstacleId ObstacleId)
+bool FWSFObstacleField25D::AddObstacles(const FWSFBattleField25D& Field,
+	TConstArrayView<FWSFObstacleShape25D> Shapes, TArray<FWSFObstacleId>& Out)
 {
-	if (!Obstacles.Release(ObstacleId))
+	Out.Reset();
+	if (Shapes.IsEmpty()) { return true; }
+	if (Shapes.Num() > 131072 || !Field.IsValidGrid() || !FMath::IsFinite(Field.CellSize) || Field.Origin2D.ContainsNaN()
+		|| Shapes.Num() > MAX_int32 - Obstacles.NumAlive()) { return false; }
+
+	// 已同步时沿用现有索引的网格参数和引用总数，和 RefreshShapeIndex 的选择一致。
+	// 换网格会改变每个旧形状的覆盖格数，必须先按目标场重新计数，再决定能否分配新槽位。
+	constexpr int64 MaxEntries = 8 * 1024 * 1024;
+	const bool bReuseGrid = IsSynchronizedWithField(Field);
+	const auto Grid = bReuseGrid
+		? WSFObstacleBinding::FShapeGrid{GridWidth, GridHeight, CellSize, Origin2D}
+		: WSFObstacleBinding::FShapeGrid{Field.GridWidth, Field.GridHeight, Field.CellSize, Field.Origin2D};
+	int64 Entries = bReuseGrid ? ShapeCellHandles.Num() : 0;
+	const auto Fits = [&](const FWSFObstacleShape25D& Shape)
 	{
-		return false;
+		FIntRect Bounds;
+		if (!Grid.GetBounds(Shape, Bounds) || !FMath::IsFinite(Shape.BottomZ) || !FMath::IsFinite(Shape.TopZ))
+		{
+			return false;
+		}
+		Entries += int64(Bounds.Width()) * Bounds.Height();
+		return Entries <= MaxEntries;
+	};
+	if (!bReuseGrid)
+	{
+		for (const auto Handle : AliveObstacleHandles)
+		{
+			auto Existing = Obstacles.GetChecked(Handle);
+			WSFObstacleBinding::Align(Field, Existing);
+			if (!Fits(Existing)) { return false; }
+		}
 	}
+
+	// 先在独立缓冲内规范化全部形状。通过前不触碰世代池，失败也无需回滚已分配过的世代。
+	TArray<FWSFObstacleShape25D> Prepared;
+	Prepared.Reserve(Shapes.Num());
+	for (const auto& Shape : Shapes)
+	{
+		if (Shape.Center2D.ContainsNaN() || Shape.HalfExtents2D.ContainsNaN()
+			|| !FMath::IsFinite(Shape.Radius) || !FMath::IsFinite(Shape.YawRadians)
+			|| !FMath::IsFinite(Shape.BottomZ) || !FMath::IsFinite(Shape.TopZ)
+			|| !FMath::IsFinite(Shape.GroundHeightCm) || Shape.GroundHeightCm < 0.f
+			|| uint8(Shape.Kind) > uint8(EWSFObstacleShapeKind::Capsule)) { return false; }
+		auto& Item = Prepared.Add_GetRef(Shape);
+		Item.RefreshForField(Field);
+		if (!Fits(Item)) { return false; }
+	}
+	Out.Reserve(Shapes.Num());
+	Obstacles.Reserve(Obstacles.NumAlive() + Shapes.Num());
+	for (const auto& Shape : Prepared) { Out.Add(Obstacles.Emplace(Shape)); }
 	RefreshAliveHandleCache();
 	RefreshShapeIndex(Field);
+	GeometryRevision += uint64(Shapes.Num() - 1);
 	return true;
+}
+
+bool FWSFObstacleField25D::RemoveObstacle(const FWSFBattleField25D& Field, FWSFObstacleId ObstacleId)
+{
+	return RemoveObstacles(Field, MakeArrayView(&ObstacleId, 1)) == 1;
+}
+
+int32 FWSFObstacleField25D::RemoveObstacles(const FWSFBattleField25D& Field,
+	TConstArrayView<FWSFObstacleId> Handles)
+{
+	if (Handles.IsEmpty() || !Obstacles.NumAlive()) { return 0; }
+	int32 Released = 0;
+	if (Handles.Num() == 1)
+	{
+		Released = Obstacles.Release(Handles[0]) ? 1 : 0;
+	}
+	else
+	{
+		// 先校验世代再按槽位去重，旧句柄不得误删同槽的新对象。批量回收只重排一次空闲栈，
+		// 避免按槽位升序破障时逐个插到降序栈头，反复搬移所有已释放下标。
+		TBitArray<> Pending(false, Obstacles.GetMaxSlotSpan());
+		for (const auto Handle : Handles)
+		{
+			if (Obstacles.IsValidHandle(Handle)) { Pending[Handle.GetIndex()] = true; }
+		}
+		Released = Obstacles.ReleaseIf([&](FWSFObstacleId Handle, const FWSFObstacleShape25D&)
+		{
+			return bool(Pending[Handle.GetIndex()]);
+		});
+	}
+	if (Released)
+	{
+		RefreshAliveHandleCache();
+		RefreshShapeIndex(Field);
+		GeometryRevision += uint64(Released - 1);
+	}
+	return Released;
 }
 
 bool FWSFObstacleField25D::SetObstacleEnabled(const FWSFBattleField25D& Field, FWSFObstacleId ObstacleId, bool bNewEnabled)
@@ -150,7 +294,7 @@ bool FWSFObstacleField25D::UpdateObstacle(const FWSFBattleField25D& Field, FWSFO
 	}
 
 	*ShapePtr = NewShape;
-	ShapePtr->RefreshDerivedGeometry();
+	ShapePtr->RefreshForField(Field);
 	RefreshShapeIndex(Field);
 	return true;
 }
@@ -329,28 +473,7 @@ void FWSFObstacleField25D::RebuildShapeSpatialIndexAndPrefixSum()
 {
 	const int32 NumCells = GridWidth * GridHeight;
 	ShapeCellOffsets.Init(0, NumCells + 1);
-	const float InvCellSize = 1.0f / CellSize;
-
-	auto ComputeShapeCellBounds = [&](const FWSFObstacleShape25D& Shape, int32& OutMinX, int32& OutMaxX, int32& OutMinY, int32& OutMaxY) -> bool
-	{
-		FVector2f AABBMin, AABBMax;
-		Shape.ComputeWorldAABB2D(AABBMin, AABBMax);
-
-		const FVector2f GridMaxWorld(
-			Origin2D.X + static_cast<float>(GridWidth) * CellSize,
-			Origin2D.Y + static_cast<float>(GridHeight) * CellSize);
-
-		if (AABBMax.X < Origin2D.X || AABBMax.Y < Origin2D.Y || AABBMin.X > GridMaxWorld.X || AABBMin.Y > GridMaxWorld.Y)
-		{
-			return false;
-		}
-
-		OutMinX = FMath::Clamp(FMath::FloorToInt(((AABBMin.X - Origin2D.X) * InvCellSize) - 1.0e-3f), 0, GridWidth - 1);
-		OutMaxX = FMath::Clamp(FMath::FloorToInt(((AABBMax.X - Origin2D.X) * InvCellSize) + 1.0e-3f), 0, GridWidth - 1);
-		OutMinY = FMath::Clamp(FMath::FloorToInt(((AABBMin.Y - Origin2D.Y) * InvCellSize) - 1.0e-3f), 0, GridHeight - 1);
-		OutMaxY = FMath::Clamp(FMath::FloorToInt(((AABBMax.Y - Origin2D.Y) * InvCellSize) + 1.0e-3f), 0, GridHeight - 1);
-		return true;
-	};
+	const WSFObstacleBinding::FShapeGrid Grid{GridWidth, GridHeight, CellSize, Origin2D};
 
 	FWSFChecksum GeometryHash;
 	GeometryHash.AddUInt64(ClearanceTerrainHash);
@@ -363,15 +486,12 @@ void FWSFObstacleField25D::RebuildShapeSpatialIndexAndPrefixSum()
 		}
 		Shape.AppendChecksum(GeometryHash);
 		ActiveShapeLayers |= Shape.CollisionLayerMask;
-		int32 X0 = 0, X1 = 0, Y0 = 0, Y1 = 0;
-		if (!ComputeShapeCellBounds(Shape, X0, X1, Y0, Y1))
-		{
-			return;
-		}
-		for (int32 Y = Y0; Y <= Y1; ++Y)
+		FIntRect Bounds;
+		if (!Grid.GetBounds(Shape, Bounds)) { return; }
+		for (int32 Y = Bounds.Min.Y; Y < Bounds.Max.Y; ++Y)
 		{
 			const int32 RowOff = Y * GridWidth;
-			for (int32 X = X0; X <= X1; ++X)
+			for (int32 X = Bounds.Min.X; X < Bounds.Max.X; ++X)
 			{
 				++ShapeCellOffsets[RowOff + X + 1];
 			}
@@ -393,15 +513,12 @@ void FWSFObstacleField25D::RebuildShapeSpatialIndexAndPrefixSum()
 		{
 			return;
 		}
-		int32 X0 = 0, X1 = 0, Y0 = 0, Y1 = 0;
-		if (!ComputeShapeCellBounds(Shape, X0, X1, Y0, Y1))
-		{
-			return;
-		}
-		for (int32 Y = Y0; Y <= Y1; ++Y)
+		FIntRect Bounds;
+		if (!Grid.GetBounds(Shape, Bounds)) { return; }
+		for (int32 Y = Bounds.Min.Y; Y < Bounds.Max.Y; ++Y)
 		{
 			const int32 RowOff = Y * GridWidth;
-			for (int32 X = X0; X <= X1; ++X)
+			for (int32 X = Bounds.Min.X; X < Bounds.Max.X; ++X)
 			{
 				const int32 CellIdx = RowOff + X;
 				ShapeCellHandles[WriteCursors[CellIdx]++] = Handle;

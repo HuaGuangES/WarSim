@@ -556,12 +556,13 @@ bool FWSFBattleSimulation::TryPlaceObstacle(const FWSFObstacleShape25D& Candidat
 		return false;
 	}
 	// 水深、地表和抓地力都可能在本次逻辑步内改变。规划与出口验收须读取同一份最新代价。
+	SynchronizeTerrainGeometry();
 	RefreshNavigationCosts();
 	EnvironmentSimulator.RefreshHazardCosts(BattleField);
 	// 先在旧场上规划，全部成功后一次提交。只检查与本次形状真实相交的单位，
 	// 防止地图另一端的既有嵌入或边界净空不足被误当作本次造墙造成的问题。
 	FWSFObstacleShape25D Shape = Candidate;
-	Shape.RefreshDerivedGeometry();
+	Shape.RefreshForField(BattleField);
 	TArray<int32> Affected;
 	TArray<FWSFOccupiedDisc2D> Occupied;
 	Occupied.Reserve(Units.NumUnits);
@@ -661,7 +662,7 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(
 					Key.DurationTicks,
 					ReactionMatrix,
 					TerrainPalette,
-					Params, &ReactionEvents, Key.TargetElementOrWeatherTag);
+					Params, &ReactionEvents, Key.TargetElementOrWeatherTag, EnvironmentSimulator.GetGroundCoverCells());
 			}
 			else
 			{
@@ -683,7 +684,7 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(
 								Key.DurationTicks,
 								ReactionMatrix,
 								TerrainPalette,
-								Params, &ReactionEvents, Key.TargetElementOrWeatherTag);
+								Params, &ReactionEvents, Key.TargetElementOrWeatherTag, EnvironmentSimulator.GetGroundCoverCells());
 						}
 					}
 				}

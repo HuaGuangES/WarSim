@@ -8,6 +8,12 @@
 
 namespace WSFTerrainEditor
 {
+	/** 同一编号在默认库和从未绑定场地复制的库中必须得到相同的稳定标识。 */
+	inline FName DefaultSurfaceId(int32 Index)
+	{
+		return FName(*FString::Printf(TEXT("Surface_%03d"), Index));
+	}
+
 	/**
 	 * 在新建的库中收录当前场地的地表配置。原本独立的地表资产保留共享关系。
 	 * 场地私有的配置复制到库后须对外可见，才能被其他场地包的本地槽位引用。
@@ -21,7 +27,7 @@ namespace WSFTerrainEditor
 		{
 			auto& Entry = Library.Entries.AddDefaulted_GetRef();
 			auto* Profile = Profiles[I].Get();
-			Entry.Id = Asset.PaletteIds.IsValidIndex(I) ? Asset.PaletteIds[I] : FName(*FString::Printf(TEXT("Surface_%03d"), I));
+			Entry.Id = Asset.PaletteIds.IsValidIndex(I) ? Asset.PaletteIds[I] : DefaultSurfaceId(I);
 			if (Profile->IsAsset())
 			{
 				Entry.Profile = Profile;

@@ -1,0 +1,199 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#include "Terrain/WSFTerrainBrush.h"
+
+#include "Battle/WSFScenarioAssets.h"
+#include "Terrain/WSFTerrainMaskRows.h"
+#include "Terrain/WSFTerrainStrokeChange.h"
+
+namespace WSFTerrainBrush
+{
+	int32 PaintChannel(const UWSFBattleFieldAsset& Asset, int32 PaletteIndex)
+	{
+		for (int32 K = 0; K < 8; ++K)
+		{
+			if (Asset.Layers.Slot(K) == PaletteIndex) { return K; }
+		}
+		return INDEX_NONE;
+	}
+
+	/**
+	 * 沿用渲染层的混合规则。总量不足 255 的余量是逻辑底色，超量的导入像素先按比例归一。
+	 * 选中通道向满权重靠拢，其余七层和底色按相同比例让出权重。按累计值量化后再作差，
+	 * 避免逐层独立取整使总量偏离 255 或让本应为零的未绑定通道染色。
+	 */
+	static void BlendPixel(FColor& A, FColor& B, int32 Channel, double Alpha)
+	{
+		uint8 Values[] = { A.R, A.G, A.B, A.A, B.R, B.G, B.B, B.A };
+		const int32 Total = A.R + A.G + A.B + A.A + B.R + B.G + B.B + B.A;
+		const double Scale = (1.0 - Alpha) * 255.0 / FMath::Max(255, Total);
+		double Sum = Alpha * 255.0 + Values[Channel] * Scale;
+		int32 Previous = FMath::RoundToInt(Sum);
+		Values[Channel] = uint8(Previous);
+		for (int32 K = 0; K < 8; ++K)
+		{
+			if (K == Channel || Values[K] == 0) { continue; }
+			Sum += Values[K] * Scale;
+			const int32 Cumulative = FMath::RoundToInt(Sum);
+			Values[K] = uint8(Cumulative - Previous);
+			Previous = Cumulative;
+		}
+		A = FColor(Values[0], Values[1], Values[2], Values[3]);
+		B = FColor(Values[4], Values[5], Values[6], Values[7]);
+	}
+
+	/** 擦除只减去所选通道的原始权重。其余通道保持不变，释放出的余量自然显露逻辑底色。 */
+	static void ErasePixel(FColor& A, FColor& B, int32 Channel, double Alpha)
+	{
+		FColor& Color = Channel < 4 ? A : B;
+		uint8* Components[] = { &Color.R, &Color.G, &Color.B, &Color.A };
+		uint8& Value = *Components[Channel % 4];
+		if (Value > 0)
+		{
+			// 连续轻擦不会因为字节取整而在 1 附近留下残值。
+			Value = uint8(FMath::Min(int32(Value) - 1, FMath::RoundToInt32(Value * (1. - Alpha))));
+		}
+	}
+
+	/** 以 255 为总量上限，余量即底色；导入图可含超量像素，按与渲染相同的规则归一。 */
+	struct FMaskSample
+	{
+		double Layers[8];
+
+		static FMaskSample Read(FColor A, FColor B)
+		{
+			const double Scale = 255. / FMath::Max(255, A.R + A.G + A.B + A.A + B.R + B.G + B.B + B.A);
+			return { { A.R * Scale, A.G * Scale, A.B * Scale, A.A * Scale, B.R * Scale, B.G * Scale, B.B * Scale, B.A * Scale } };
+		}
+	};
+
+	/**
+	 * 平滑所选通道与周边地表的过渡。只处理含该通道的邻域，同时插值整个混合比例，
+	 * 避免在原本完全覆盖底色的两种材质之间擦出一条露底的缝。取样全部来自本章写入前。
+	 */
+	static void SmoothPixel(FColor& A, FColor& B, int32 Channel, double Alpha, const TMaskRows<FMaskSample>& Rows, int32 X, int32 Y)
+	{
+		double Sum[8] = {};
+		const int32 Total = Rows.Accumulate(X, Y, [&Sum](const FMaskSample& Sample, int32 Weight)
+		{
+			for (int32 K = 0; K < 8; ++K) { Sum[K] += Sample.Layers[K] * Weight; }
+		});
+		if (Sum[Channel] == 0.) { return; }
+		const auto Original = FMaskSample::Read(A, B);
+		uint8 Values[8];
+		double Cumulative = 0.;
+		int32 Previous = 0;
+		for (int32 K = 0; K < 8; ++K)
+		{
+			Cumulative += FMath::Lerp(Original.Layers[K], Sum[K] / Total, Alpha);
+			const int32 Rounded = FMath::RoundToInt32(Cumulative);
+			Values[K] = uint8(Rounded - Previous);
+			Previous = Rounded;
+		}
+		A = FColor(Values[0], Values[1], Values[2], Values[3]);
+		B = FColor(Values[4], Values[5], Values[6], Values[7]);
+	}
+
+	bool PaintWeights(UWSFBattleFieldAsset& Asset, const FSettings& Settings, FVector2f Center,
+		FIntRect& OutDirty, FIntRect* OutDirtyPixels, WSFTerrainEditor::FStrokeChange* Change)
+	{
+		const auto& Field = Asset.Field;
+		auto& L = Asset.Layers;
+		const int32 Channel = PaintChannel(Asset, Settings.PaletteIndex);
+		const bool bNew = L.Weights0.IsEmpty() && L.Weights1.IsEmpty();
+		const int32 W = bNew ? Field.GridWidth : L.MaskWidth;
+		const int32 H = bNew ? Field.GridHeight : L.MaskHeight;
+		if ((Settings.bErase || Settings.bSmooth) && (Channel < 4 ? L.Weights0.IsEmpty() : L.Weights1.IsEmpty()))
+		{
+			return false;
+		}
+		if (Channel == INDEX_NONE || W <= 0 || H <= 0 || W > 16384 || H > 16384 || int64(W) * H > 16777216
+			|| (!L.LayerSlots.IsEmpty() && L.LayerSlots.Num() != 8)
+			|| (!L.Weights0.IsEmpty() && L.Weights0.Num() != W * H)
+			|| (!L.Weights1.IsEmpty() && L.Weights1.Num() != W * H))
+		{
+			return false;
+		}
+
+		// 像素可以是长方形。包围盒按各轴独立换算，距离仍在世界厘米下计算，笔形始终为圆。
+		const double DX = double(Field.CellSize) * Field.GridWidth / W;
+		const double DY = double(Field.CellSize) * Field.GridHeight / H;
+		const double CX = double(Center.X) - Field.Origin2D.X;
+		const double CY = double(Center.Y) - Field.Origin2D.Y;
+		const double R = Settings.Radius;
+		const double Band = R * Settings.Falloff;
+		const FIntRect Bounds(
+			int32(FMath::Clamp((CX - R) / DX, 0.0, double(W))),
+			int32(FMath::Clamp((CY - R) / DY, 0.0, double(H))),
+			FMath::CeilToInt(FMath::Clamp((CX + R) / DX, 0.0, double(W))),
+			FMath::CeilToInt(FMath::Clamp((CY + R) / DY, 0.0, double(H))));
+		if (Bounds.IsEmpty()) { return false; }
+		FIntRect Dirty(Bounds.Max, Bounds.Min);
+		const FColor Empty(0, 0, 0, 0);
+		// 预先收集受保护通道。平滑与混合会同时写多个通道，若任一锁定字节会改变则保留整个旧像素。
+		TArray<int32, TInlineAllocator<8>> Protected;
+		for (int32 K = 0; K < 8; ++K)
+		{
+			if (Settings.LockedSurfaces.Contains(L.Slot(K))) { Protected.Add(K); }
+		}
+		bool bChanged = false;
+		TMaskRows<FMaskSample> Samples;
+		if (Settings.bSmooth) { Samples.Initialize(Bounds, W, H); }
+		for (int32 Y = Bounds.Min.Y; Y < Bounds.Max.Y; ++Y)
+		{
+			if (Settings.bSmooth)
+			{
+				Samples.Prepare(Y, [&](int32 X, int32 Row)
+				{
+					const int32 I = Row * W + X;
+					return FMaskSample::Read(L.Weights0.IsEmpty() ? Empty : L.Weights0[I], L.Weights1.IsEmpty() ? Empty : L.Weights1[I]);
+				});
+			}
+			const double Y2 = FMath::Square((Y + .5) * DY - CY);
+			for (int32 X = Bounds.Min.X; X < Bounds.Max.X; ++X)
+			{
+				const double D2 = FMath::Square((X + .5) * DX - CX) + Y2;
+				if (D2 >= R * R) { continue; }
+				const double Fade = Band > 0.0 ? FMath::SmoothStep(0.0, Band, R - FMath::Sqrt(D2)) : 1.0;
+				const double Alpha = Settings.Strength * Fade;
+				if (Alpha * 255.0 < .5) { continue; }
+				const int32 I = Y * W + X;
+				const FColor OldA = L.Weights0.IsEmpty() ? Empty : L.Weights0[I];
+				const FColor OldB = L.Weights1.IsEmpty() ? Empty : L.Weights1[I];
+				FColor A = OldA, B = OldB;
+				if (Settings.bSmooth) { SmoothPixel(A, B, Channel, Alpha, Samples, X, Y); }
+				else if (Settings.bErase) { ErasePixel(A, B, Channel, Alpha); }
+				else { BlendPixel(A, B, Channel, Alpha); }
+				if (A == OldA && B == OldB) { continue; }
+				if (!Protected.IsEmpty())
+				{
+					const uint8 Before[] = { OldA.R, OldA.G, OldA.B, OldA.A, OldB.R, OldB.G, OldB.B, OldB.A };
+					const uint8 After[] = { A.R, A.G, A.B, A.A, B.R, B.G, B.B, B.A };
+					if (Protected.ContainsByPredicate([&](int32 K) { return Before[K] != After[K]; })) { continue; }
+				}
+				if (!bChanged)
+				{
+					// 确认有实际变化之后才创建新图。撤销记录必须先看到原有尺寸和缺失的通道组。
+					if (Change) { Change->Capture(Asset, FIntRect(), Bounds); }
+					L.MaskWidth = W;
+					L.MaskHeight = H;
+					auto& Group = Channel < 4 ? L.Weights0 : L.Weights1;
+					if (Group.IsEmpty()) { Group.SetNumZeroed(W * H); }
+					bChanged = true;
+				}
+				if (!L.Weights0.IsEmpty()) { L.Weights0[I] = A; }
+				if (!L.Weights1.IsEmpty()) { L.Weights1[I] = B; }
+				Dirty.Union(FIntRect(X, Y, X + 1, Y + 1));
+			}
+		}
+		if (!bChanged) { return false; }
+		if (OutDirtyPixels) { *OutDirtyPixels = Dirty; }
+		// 预览还会根据双线性采样的支撑范围补刷相邻分块。
+		OutDirty = FIntRect(
+			int32(int64(Dirty.Min.X) * Field.GridWidth / W),
+			int32(int64(Dirty.Min.Y) * Field.GridHeight / H),
+			int32((int64(Dirty.Max.X) * Field.GridWidth + W - 1) / W),
+			int32((int64(Dirty.Max.Y) * Field.GridHeight + H - 1) / H));
+		return true;
+	}
+}

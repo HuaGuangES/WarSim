@@ -11,6 +11,7 @@
 #include "Organization/WSFGroupDefinition.h"
 #include "Terrain/WSFTerrainLayers.h"
 #include "Terrain/WSFTerrainPalette.h"
+#include "Terrain/WSFVegetation.h"
 #include "WSFBattleEnvironmentState.h"
 #include "WSFScenarioAssets.generated.h"
 
@@ -72,6 +73,10 @@ public:
 	/** 视觉图层独立于基础高度场，旧资产缺省不产生任何附加绘制。 */
 	UPROPERTY(EditAnywhere, Category="WSF|Presentation")
 	FWSFTerrainLayers Layers;
+
+	/** 植被分布与视觉图层分开存储，旧场地缺省为空。 */
+	UPROPERTY(EditAnywhere, Category="WSF|Field", meta=(DisplayName="植被"))
+	FWSFVegetationData Vegetation;
 
 	bool ApplyPalette(UWSFTerrainPalette* Library, FString& Error);
 	bool ResolveSurfaces(TArray<TObjectPtr<UWSFTerrainProfile>>& Profiles,

@@ -19,6 +19,7 @@
 #include "Misc/ScopeExit.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
+#include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "WSFBattleWorldSubsystem.h"
 #include "WSFCampaignSimulation.h"
@@ -281,6 +282,79 @@ namespace WSFEncounterAssemblyTests
 		TestTrue(TEXT("换为默认平原使用默认材质"), Fixture.Press(EKeys::Enter)
 			&& Material != DefaultMaterial && UsesMaterial(DefaultMaterial));
 		Fixture.Press(EKeys::End);
+		return true;
+	}
+
+	/** 让关卡地面与遭遇预设刻意使用不同的场地。装配中断、取消及外部关闭都必须归还原显示。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEncounterPlacedTerrain, "WarSim.M2.Scenario.EncounterPlacedTerrain", Flags)
+
+	bool FEncounterPlacedTerrain::RunTest(const FString&)
+	{
+		FEncounterWorld Fixture;
+		if (!TestTrue(TEXT("准备战略遭遇"), Fixture.Initialize(1))) { return false; }
+		auto* Battle = Fixture.Battle;
+		auto* Field = NewObject<UWSFBattleFieldAsset>(Fixture.Preset.Get());
+		Field->Field.Initialize(7, 5, 100.f, FVector2f(-350.f, -250.f));
+		Field->Palette.Add(NewObject<UWSFTerrainProfile>(Field));
+		auto Place = [&Fixture, Field]()
+		{
+			auto* Actor = Fixture.World->SpawnActor<AWSFTerrainActor>();
+			Actor->SetFieldAsset(Field);
+			Actor->DispatchBeginPlay();
+			return Actor;
+		};
+		auto GroundCount = [&Fixture]()
+		{
+			int32 Count = 0;
+			for (TActorIterator<AWSFDynamicBattleTerrainActor> It(Fixture.World); It; ++It) { ++Count; }
+			return Count;
+		};
+		auto* Placed = Place();
+		if (!TestTrue(TEXT("遭遇前只显示关卡地面"), Placed->GetTerrainRenderer() && GroundCount() == 1)) { return false; }
+
+		// 首次通知发生在动态网格生成之前。此时流入的地形也应等待本次接管完成或撤销。
+		AWSFTerrainActor* Late = nullptr;
+		bool bSuppressed = false;
+		const auto Abort = Battle->OnBattlePhaseChanged.AddLambda([&](EWSFBattlePhase Phase)
+		{
+			if (Phase != EWSFBattlePhase::PreBattleDeployment) { return; }
+			Late = Place();
+			bSuppressed = !Placed->GetTerrainRenderer() && !Late->GetTerrainRenderer() && GroundCount() == 0;
+			Battle->EndBattleSession();
+		});
+		Fixture.Press(EKeys::Enter);
+		Battle->OnBattlePhaseChanged.Remove(Abort);
+		if (!TestTrue(TEXT("首次通知中止后归还全部静态地面"), bSuppressed && !Battle->IsBattleActive()
+			&& Placed->GetTerrainRenderer() && Late && Late->GetTerrainRenderer() && GroundCount() == 2)) { return false; }
+		Late->Destroy();
+
+		if (!TestTrue(TEXT("重试后只保留遭遇预设地面"), Fixture.Press(EKeys::Enter) && Battle->IsBattleActive()
+			&& !Placed->GetTerrainRenderer() && GroundCount() == 1
+			&& Battle->GetSimulation().GetBattleField().GridWidth == 40)) { return false; }
+		Late = Place();
+		TestTrue(TEXT("战中载入的地形不遮挡战局"), !Late->GetTerrainRenderer() && GroundCount() == 1);
+		TestTrue(TEXT("主动取消恢复原场地及战中载入的地面"), Fixture.Press(EKeys::End) && !Battle->IsBattleActive()
+			&& Placed->FieldAsset == Field && Placed->GetTerrainRenderer() && Late->GetTerrainRenderer() && GroundCount() == 2);
+
+		// 旧调用栈返回时新局已经完成接管，旧局的失败清理不能提前恢复静态显示。
+		Fixture.Entry->Settings.EncounterPreset.Reset();
+		bool bRetried = false;
+		const auto Replace = Battle->OnBattlePhaseChanged.AddLambda([&](EWSFBattlePhase Phase)
+		{
+			if (Phase != EWSFBattlePhase::PreBattleDeployment || bRetried) { return; }
+			bRetried = true;
+			Battle->EndBattleSession();
+			Fixture.Press(EKeys::Enter);
+		});
+		Fixture.Press(EKeys::Enter);
+		Battle->OnBattlePhaseChanged.Remove(Replace);
+		TestTrue(TEXT("回调重开默认平原后仍由新局独占地面"), bRetried && Battle->IsBattleActive()
+			&& Battle->GetSimulation().GetBattleField().GridWidth == 48 && GroundCount() == 1
+			&& !Placed->GetTerrainRenderer() && !Late->GetTerrainRenderer());
+		Battle->EndBattleSession();
+		TestTrue(TEXT("外部结束战局也恢复显示并保留遭遇"), Fixture.Entry->GetSimulation().HasEncounter()
+			&& !Fixture.Entry->HasDynamicTerrain() && !Fixture.Entry->IsHidden() && Field->Field.GridWidth == 7
+			&& Placed->GetTerrainRenderer() && Late->GetTerrainRenderer() && GroundCount() == 2);
 		return true;
 	}
 

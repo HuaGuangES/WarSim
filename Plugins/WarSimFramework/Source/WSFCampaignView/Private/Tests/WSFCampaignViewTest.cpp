@@ -4,8 +4,11 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Camera/CameraComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
+#include "WSFCityProjection.h"
 
 /**
  * @file WSFCampaignViewTest.cpp
@@ -99,13 +102,65 @@ bool FWSFCampaignViewCityTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("左下边缘属于首格"), AWSFCampaignPawn::LocalToCell(FVector2f(-200, -150), Grid) == FIntPoint(0, 0));
 	TestTrue(TEXT("负值越界不截断到首格"), AWSFCampaignPawn::LocalToCell(FVector2f(-201, -150), Grid).X == -1);
 	TestFalse(TEXT("敌城不可建造"), Pawn->EnterCity(FWSFSettlementId(1)));
+	auto* Camera = Pawn->FindComponentByClass<UCameraComponent>();
+	if (!TestNotNull(TEXT("战略与城建共用相机"), Camera)) { return false; }
+	const auto MapCamera = Camera->GetRelativeTransform();
 	TestTrue(TEXT("进入己城"), Pawn->EnterCity(FWSFSettlementId(0)));
+	const auto CityCamera = Camera->GetRelativeTransform();
+	TestTrue(TEXT("未指定地形时沿用居中的百厘米网格"),
+		(CityCamera.GetTranslation() + CityCamera.GetRotation().GetForwardVector() * 680.).IsNearlyZero(.001));
+	TInlineComponentArray<UInstancedStaticMeshComponent*> Batches(Pawn);
+	int32 Tiles = 0;
+	for (const auto* Batch : Batches) { Tiles += Batch->GetInstanceCount(); }
+	TestEqual(TEXT("默认城市保留一格一块的底板"), Tiles, 12);
 	TestFalse(TEXT("水平超界"), Pawn->PreviewBuilding({3, 0}, 0));
 	TestTrue(TEXT("旋转后可放置"), Pawn->PreviewBuilding({3, 0}, 1) && Pawn->PlaceBuilding());
 	TestFalse(TEXT("重叠预览不可提交"), Pawn->PreviewBuilding({3, 0}, 1) || Pawn->PlaceBuilding());
 	TestTrue(TEXT("通过占地第二格拆除"), Pawn->RemoveBuilding({3, 1}));
 	Pawn->LeaveCity();
-	TestFalse(TEXT("离开城市清空视图"), Pawn->GetOpenCity().IsValid());
+	TestTrue(TEXT("离开城市恢复战略镜头"), !Pawn->GetOpenCity().IsValid() && Camera->GetRelativeTransform().Equals(MapCamera));
+	TArray<uint8> Bytes;
+	TestTrue(TEXT("在城市中读档回到战略视图"), Pawn->GetSimulation().Save(Bytes)
+		&& Pawn->EnterCity(FWSFSettlementId(0)) && Pawn->RestoreCampaign(Bytes)
+		&& !Pawn->GetOpenCity().IsValid() && Camera->GetRelativeTransform().Equals(MapCamera));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFCampaignCityProjectionTest, "WarSim.M2.CampaignView.CityProjection",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFCampaignCityProjectionTest::RunTest(const FString&)
+{
+	using namespace WSFCityProjection;
+	const FVector2f Origin(-250.f, 125.f);
+	constexpr float Spacing = 400.f;
+	const FIntPoint Size(4, 3);
+	const FTransform Pawn(FVector(1300., -700., 230.));
+	auto Pick = [&](double X, double Y, double Z)
+	{
+		return HitCell(Pawn.TransformPosition(FVector(X, Y, Z)), Pawn, Origin, Spacing, Size);
+	};
+	TestTrue(TEXT("首格边缘按偏移和真实间距取格"), Pick(-250., 125., 8.) == FIntPoint(0, 0)
+		&& Pick(-250.25, 125., 8.) == FIntPoint(-1, -1));
+	TestTrue(TEXT("相邻建设格左闭右开，末边不属于城市"), Pick(150., 525., 360.) == FIntPoint(1, 1)
+		&& Pick(1350., 800., -30.) == FIntPoint(-1, -1));
+	TestTrue(TEXT("纵向两格建筑的标注中心使用同一局部坐标"),
+		Center(Origin, Spacing, {2, 0}, {1, 2}) == FVector2f(750.f, 525.f));
+
+	// 中点比两端高 50 厘米。两段斜线必须接在同一山脊上，不能用一条水平线穿过山体。
+	TArray<FTransform> Lines;
+	AddEdge(Lines, {0.f, 0.f}, {400.f, 0.f}, 4.f, 6.f,
+		[](FVector2f P) { return 50.f - FMath::Abs(P.X - 200.f) * .25f; });
+	TestTrue(TEXT("地形网格与预览框沿坡分段并保留抬升"), Lines.Num() == 2
+		&& Lines[0].GetTranslation().Equals(FVector(100., 0., 31.))
+		&& Lines[1].GetTranslation().Equals(FVector(300., 0., 31.))
+		&& Lines[0].GetRotation().GetForwardVector().Z > 0. && Lines[1].GetRotation().GetForwardVector().Z < 0.);
+
+	const FIntPoint Large(1024, 512);
+	const FIntRect Mid = Window(FIntRect(0, 0, 0, 0), Large, {512, 256});
+	const FIntRect End = Window(Mid, Large, {1023, 511});
+	TestTrue(TEXT("大城按操作区域显示细网格，区内移动保留原批次"), Mid.Area() == 32 * 32
+		&& Window(Mid, Large, {520, 250}) == Mid && End.Max == Large && End.Area() == Mid.Area());
 	return true;
 }
 

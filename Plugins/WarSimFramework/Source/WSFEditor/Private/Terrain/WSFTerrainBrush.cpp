@@ -4,6 +4,7 @@
 
 #include "Battle/WSFScenarioAssets.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFTerrainStrokeChange.h"
 
 namespace WSFTerrainBrush
 {
@@ -32,10 +33,35 @@ namespace WSFTerrainBrush
 			return FMath::IsFinite(FlattenHeight);
 		case ETool::Paint:
 			return Asset.Palette.Num() <= MAX_uint8 + 1 && Asset.Palette.IsValidIndex(Settings.PaletteIndex)
-				&& IsValid(Asset.Palette[Settings.PaletteIndex]);
+				&& IsValid(Asset.Palette[Settings.PaletteIndex]) && !Settings.LockedSurfaces.Contains(Settings.PaletteIndex);
+		case ETool::Vegetation:
+			return FMath::IsFinite(Settings.VegetationDensity) && Settings.VegetationDensity >= 0.f
+				&& Settings.VegetationDensity <= 1.f && IsValid(Asset.Vegetation.Library) && !Settings.VegetationId.IsNone()
+				&& IsValid(Asset.Vegetation.Library->Find(Settings.VegetationId));
 		default:
 			return false;
 		}
+	}
+
+	/**
+	 * 单层高度场固定格心 XY。将局部切平面沿单位法线平移 d，同一 XY 的交点升高 d / N.z。
+	 * 用格长和两轴每格高差直接求格长 / N.z，避免在陡坡上除以很小的法线分量。
+	 * 每轴用 minmod 限制斜率，取同号单侧差分中较缓的一侧。峰谷、台阶断点和场地边界
+	 * 不外推陡坡，避免反复盖章时放大尖刺。所有邻格都取自本次盖章前的高度场。
+	 */
+	static double NormalStepHeight(const FWSFBattleField25D& Field, int32 X, int32 Y, double Height)
+	{
+		auto Rise = [Height](double Before, double After)
+		{
+			const double Left = Height - Before;
+			const double Right = After - Height;
+			return Left * Right > 0.0 ? FMath::Min(FMath::Abs(Left), FMath::Abs(Right)) : 0.0;
+		};
+		const double DX = X > 0 && X + 1 < Field.GridWidth
+			? Rise(Field.GetCell(X - 1, Y).BaseHeight, Field.GetCell(X + 1, Y).BaseHeight) : 0.0;
+		const double DY = Y > 0 && Y + 1 < Field.GridHeight
+			? Rise(Field.GetCell(X, Y - 1).BaseHeight, Field.GetCell(X, Y + 1).BaseHeight) : 0.0;
+		return FMath::Sqrt(FMath::Square(double(Field.CellSize)) + DX * DX + DY * DY);
 	}
 
 	/** 用 1、2、1 的二维乘积做邻域加权。边界只累加存在的邻格并重新归一化，避免边缘向零塌陷。 */
@@ -56,12 +82,22 @@ namespace WSFTerrainBrush
 	}
 
 	bool Apply(UWSFBattleFieldAsset& Asset, const FSettings& Settings, FVector2f Center,
-		bool bLower, float FlattenHeight, FIntRect& OutDirty)
+		bool bLower, float FlattenHeight, FIntRect& OutDirty, FIntRect* OutDirtyPixels,
+		WSFTerrainEditor::FStrokeChange* Change)
 	{
 		OutDirty = FIntRect();
+		if (OutDirtyPixels) { *OutDirtyPixels = FIntRect(); }
 		if (!CanApply(Asset, Settings, Center, FlattenHeight))
 		{
 			return false;
+		}
+		if (Settings.Tool == ETool::Paint && Settings.bPaintWeights)
+		{
+			return PaintWeights(Asset, Settings, Center, OutDirty, OutDirtyPixels, Change);
+		}
+		if (Settings.Tool == ETool::Vegetation)
+		{
+			return PaintVegetation(Asset, Settings, Center, OutDirty, Change);
 		}
 
 		// 用双精度将格心转换到整数坐标系。先裁剪再转整数，超远处的笔刷不能让索引回绕。
@@ -106,7 +142,7 @@ namespace WSFTerrainBrush
 				{
 					// 地表编号离散，强度控制衰减带中通过阈值的区域。至少覆盖圆内距笔心半个
 					// 对角线以内的格心，保证小笔刷在格子交点处连续涂绘，重复盖章也不会随机扩散。
-					if (Cell.TerrainPaletteIndex == Settings.PaletteIndex
+				if (Cell.TerrainPaletteIndex == Settings.PaletteIndex || Settings.LockedSurfaces.Contains(Cell.TerrainPaletteIndex)
 						|| (DistSq > 0.5 && Weight < 1.0 - Settings.Strength))
 					{
 						continue;
@@ -117,7 +153,7 @@ namespace WSFTerrainBrush
 					const double Alpha = Weight * Settings.Strength;
 					if (Settings.Tool == ETool::Sculpt)
 					{
-						Height += (bLower ? -0.5 : 0.5) * Field.CellSize * Alpha;
+						Height += (bLower ? -0.5 : 0.5) * Alpha * NormalStepHeight(Field, X, Y, Height);
 					}
 					else
 					{
@@ -142,6 +178,7 @@ namespace WSFTerrainBrush
 		{
 			return false;
 		}
+		if (Change) { Change->Capture(Asset, Dirty); }
 		for (const FEdit& Edit : Edits)
 		{
 			auto& Cell = Field.Cells[Edit.Index];

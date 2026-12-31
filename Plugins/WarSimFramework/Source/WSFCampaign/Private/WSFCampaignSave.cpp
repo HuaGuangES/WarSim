@@ -19,15 +19,29 @@ namespace WSFCampaignSave
 {
 	static constexpr uint32 Magic = 0x57434631;
 	// 使用定序属性流，不逐格重复写入字段名。结构布局或字段顺序变化必须升级版本。
-	static constexpr uint32 Version = 2;
+	static constexpr uint32 Legacy = 2;
+	static constexpr uint32 Version = 3;
 
 	struct FSnapshotArchive final : FNameAsStringProxyArchive
 	{
-		explicit FSnapshotArchive(FArchive& Inner)
-			: FNameAsStringProxyArchive(Inner)
+		explicit FSnapshotArchive(FArchive& Inner, uint32 Format)
+			: FNameAsStringProxyArchive(Inner), bLegacy(Format == Legacy)
 		{
 			SetWantBinaryPropertySerialization(true);
 		}
+
+		// 普通剧本继续读写原有二版布局。只跳过确切的新增字段，不按同名成员全局过滤。
+		virtual bool ShouldSkipProperty(const FProperty* Property) const override
+		{
+			return (bLegacy && Property &&
+				((Property->GetOwnerStruct() == FWSFCampaignCity::StaticStruct()
+					&& Property->GetFName() == GET_MEMBER_NAME_CHECKED(FWSFCampaignCity, Ground))
+				|| (Property->GetOwnerStruct() == FWSFCampaignArmy::StaticStruct()
+					&& Property->GetFName() == GET_MEMBER_NAME_CHECKED(FWSFCampaignArmy, ArrivalFrom))))
+				|| FNameAsStringProxyArchive::ShouldSkipProperty(Property);
+		}
+
+		bool bLegacy;
 	};
 
 	static constexpr int32 HeaderSize = 4 * sizeof(uint32);
@@ -40,6 +54,24 @@ namespace WSFCampaignSave
 			return false;
 		}
 		// 由足迹重放占地，检测同格重叠、越界和孤立单元。只修改临时网格。
+		const auto& Ground = City.Ground;
+		const int32 Count = Ground.IsBound() ? City.Grid.Cells.Num() : 0;
+		if (Ground.Levels.Num() != Count || Ground.Cleared.Num() != Count
+			|| (!Ground.IsBound() && !Ground.Removed.IsEmpty())) { return false; }
+		for (int32 I = 1; I < Ground.Removed.Num(); ++I)
+		{
+			if (Ground.Removed[I - 1] >= Ground.Removed[I]) { return false; }
+		}
+		for (int32 I = 0; I < Count; ++I)
+		{
+			if (!FMath::IsFinite(Ground.Levels[I]) || Ground.Cleared[I] > 1) { return false; }
+			const auto* Placement = City.Grid.FindPlacedBuilding(City.Grid.Cells[I].BuildingInstanceId);
+			if (Placement && (!Ground.Cleared[I] || !City.Grid.IsValidCell(Placement->AnchorCell)
+				|| Ground.Levels[I] != Ground.Levels[Placement->AnchorCell.Y * City.Grid.GridWidth + Placement->AnchorCell.X]))
+			{
+				return false;
+			}
+		}
 		FWSFCityGrid2D Grid;
 		Grid.Initialize(City.Grid.GridWidth, City.Grid.GridHeight);
 		for (int32 Index = 0; Index < Grid.Cells.Num(); ++Index)
@@ -139,6 +171,17 @@ bool FWSFCampaignSimulation::Initialize(FWSFCampaignState Initial)
 			return false;
 		}
 		Last = Army.Id;
+		if (Army.ArrivalFrom.IsValid() && (Army.EdgeId != INDEX_NONE || Army.Station == Army.ArrivalFrom
+			|| !Graph.FindNode(Army.ArrivalFrom.ToGraphNodeId())
+			|| !Initial.Cities.ContainsByPredicate([&](const auto& City) { return City.Id == Army.Station && City.Ground.IsBound(); })
+			|| !Graph.GetEdges().ContainsByPredicate([&](const auto& Edge)
+			{
+				const auto A = Army.ArrivalFrom.ToGraphNodeId(), B = Army.Station.ToGraphNodeId();
+				return (Edge.NodeA == A && Edge.NodeB == B) || (Edge.bBidirectional && Edge.NodeA == B && Edge.NodeB == A);
+			})))
+		{
+			return false;
+		}
 		// 空间图归属分组只存槽位，同一剧本禁止两代阵营共享同一分组。
 		if (Generations.FindOrAdd(Army.Faction.Value, Army.Faction.Generation) != Army.Faction.Generation)
 		{
@@ -225,7 +268,9 @@ bool FWSFCampaignSimulation::Save(TArray<uint8>& Bytes) const
 	FMemoryWriter Writer(Output, true);
 	Output.AddZeroed(WSFCampaignSave::HeaderSize);
 	Writer.Seek(WSFCampaignSave::HeaderSize);
-	WSFCampaignSave::FSnapshotArchive Archive(Writer);
+	uint32 Version = State.Cities.ContainsByPredicate([](const auto& City) { return City.Ground.IsBound(); })
+		? WSFCampaignSave::Version : WSFCampaignSave::Legacy;
+	WSFCampaignSave::FSnapshotArchive Archive(Writer, Version);
 	// 保存完整配置，包含 Core 时钟的每时段秒数和 Spatial 的通行倍率。快照中没有对象指针。
 	FWSFCampaignState::StaticStruct()->SerializeItem(Archive, const_cast<FWSFCampaignState*>(&State), nullptr);
 	if (Archive.IsError())
@@ -233,7 +278,6 @@ bool FWSFCampaignSimulation::Save(TArray<uint8>& Bytes) const
 		return false;
 	}
 	uint32 Magic = WSFCampaignSave::Magic;
-	uint32 Version = WSFCampaignSave::Version;
 	uint32 Length = Output.Num() - WSFCampaignSave::HeaderSize;
 	uint32 Checksum = FCrc::MemCrc32(Output.GetData() + WSFCampaignSave::HeaderSize, Length);
 	Writer.Seek(0);
@@ -251,13 +295,13 @@ bool FWSFCampaignSimulation::Load(TConstArrayView<uint8> Bytes)
 	FMemoryReaderView Reader(FMemoryView(Bytes.GetData(), Bytes.Num()), true);
 	uint32 Magic, Version, Length, Checksum;
 	Reader << Magic << Version << Length << Checksum;
-	if (Magic != WSFCampaignSave::Magic || Version != WSFCampaignSave::Version
+	if (Magic != WSFCampaignSave::Magic || (Version != WSFCampaignSave::Version && Version != WSFCampaignSave::Legacy)
 		|| Length != static_cast<uint32>(Bytes.Num() - WSFCampaignSave::HeaderSize)
 		|| Checksum != FCrc::MemCrc32(Bytes.GetData() + WSFCampaignSave::HeaderSize, Length))
 	{
 		return false;
 	}
-	WSFCampaignSave::FSnapshotArchive Archive(Reader);
+	WSFCampaignSave::FSnapshotArchive Archive(Reader, Version);
 	FWSFCampaignState Candidate;
 	FWSFCampaignState::StaticStruct()->SerializeItem(Archive, &Candidate, nullptr);
 	return !Archive.IsError() && Reader.AtEnd() && Initialize(MoveTemp(Candidate));

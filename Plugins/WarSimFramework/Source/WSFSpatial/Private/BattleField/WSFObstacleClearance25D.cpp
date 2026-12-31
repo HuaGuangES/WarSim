@@ -10,6 +10,16 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 namespace WSFObstacleGeometryInternal
 {
+	/** 宿主可以直接预放尚未入池的贴地形状。只在这种查询中复制并采高，不改写输入或已发布的场。 */
+	template <typename TTest>
+	static bool TestCandidate(const FWSFBattleField25D& Field, const FWSFObstacleShape25D& Shape, TTest&& Test)
+	{
+		if (Shape.GroundHeightCm <= 0.f) { return Test(Shape); }
+		auto Aligned = Shape;
+		Aligned.RefreshForField(Field);
+		return Test(Aligned);
+	}
+
 	/**
 	 * 零半径走廊的禁行格检测。起终点已通过 IsFree，沿线按 DDA 逐格检查地表与外部动态代价。
 	 * 点探针没有可供侧翼扫掠的面积，即使只穿过格角极短一段也要检查该格。
@@ -186,7 +196,7 @@ bool FWSFObstacleField25D::IsFree(
 		return DoesShapeBlockDisc25D(Shape, WorldPos2D, SafeRadius, GroundZ + BodySpec.BottomClearance,
 			GroundZ + FMath::Max(BodySpec.BottomClearance, BodySpec.BodyHeight), BodySpec.BodyHeight <= 0.f, BodySpec.BlockingLayerMask);
 	};
-	if (ExtraCandidateShape && HitsShape(*ExtraCandidateShape)) { return false; }
+	if (ExtraCandidateShape && WSFObstacleGeometryInternal::TestCandidate(Field, *ExtraCandidateShape, HitsShape)) { return false; }
 
 	if (!IsSynchronizedWithField(Field))
 	{
@@ -356,10 +366,14 @@ bool FWSFObstacleField25D::IsCorridorClear(
 	const float SegmentMinBottomZ = MinGroundZ + BodySpec.BottomClearance;
 	const float SegmentMaxTopZ = MaxGroundZ + FMath::Max(BodySpec.BottomClearance, BodySpec.BodyHeight);
 
-	if (ExtraCandidateShape
-		&& DoesShapeBlockCapsule25D(*ExtraCandidateShape, Start2D, End2D, SafeRadius, SegmentMinBottomZ, SegmentMaxTopZ, bInfiniteHeight, BodySpec.BlockingLayerMask))
+	if (ExtraCandidateShape)
 	{
-		return false;
+		const auto HitsSegment = [&](const FWSFObstacleShape25D& Shape)
+		{
+			return DoesShapeBlockCapsule25D(Shape, Start2D, End2D, SafeRadius, SegmentMinBottomZ, SegmentMaxTopZ,
+				bInfiniteHeight, BodySpec.BlockingLayerMask);
+		};
+		if (WSFObstacleGeometryInternal::TestCandidate(Field, *ExtraCandidateShape, HitsSegment)) { return false; }
 	}
 
 	if (!bIndexed) { return true; }
@@ -546,7 +560,8 @@ bool FWSFObstacleField25D::IsCellCenterBlockedByShapes(
 	float ProbeRadiusCm,
 	float UnitBottomClearanceCm,
 	float UnitBodyHeightCm,
-	uint8 BlockingLayerMask) const
+	uint8 BlockingLayerMask,
+	bool bSkipOwnVisual) const
 {
 	if (!Field.IsValidGrid() || !Field.IsValidCell(CellX, CellY))
 	{
@@ -559,6 +574,11 @@ bool FWSFObstacleField25D::IsCellCenterBlockedByShapes(
 	const float AgentBottomZ = GroundZ + UnitBottomClearanceCm;
 	const float AgentTopZ = GroundZ + FMath::Max(UnitBottomClearanceCm, UnitBodyHeightCm);
 	const float SafeRadius = FMath::Max(0.0f, ProbeRadiusCm);
+	const auto Blocks = [&](const FWSFObstacleShape25D& Shape)
+	{
+		return !(bSkipOwnVisual && Shape.bHasOwnVisual)
+			&& DoesShapeBlockDisc25D(Shape, CenterPos, SafeRadius, AgentBottomZ, AgentTopZ, bInfiniteHeight, BlockingLayerMask);
+	};
 
 	if (IsSynchronizedWithField(Field))
 	{
@@ -577,7 +597,7 @@ bool FWSFObstacleField25D::IsCellCenterBlockedByShapes(
 				for (int32 Cursor = ShapeCellOffsets[CellIdx]; Cursor < ShapeCellOffsets[CellIdx + 1]; ++Cursor)
 				{
 					const FWSFObstacleShape25D* ShapePtr = Obstacles.TryGet(ShapeCellHandles[Cursor]);
-					if (ShapePtr && DoesShapeBlockDisc25D(*ShapePtr, CenterPos, SafeRadius, AgentBottomZ, AgentTopZ, bInfiniteHeight, BlockingLayerMask))
+					if (ShapePtr && Blocks(*ShapePtr))
 					{
 						return true;
 					}
@@ -590,7 +610,7 @@ bool FWSFObstacleField25D::IsCellCenterBlockedByShapes(
 	bool bBlocked = false;
 	ForEachObstacle([&](FWSFObstacleId /*Handle*/, const FWSFObstacleShape25D& Shape)
 	{
-		if (!bBlocked && DoesShapeBlockDisc25D(Shape, CenterPos, SafeRadius, AgentBottomZ, AgentTopZ, bInfiniteHeight, BlockingLayerMask))
+		if (!bBlocked && Blocks(Shape))
 		{
 			bBlocked = true;
 		}

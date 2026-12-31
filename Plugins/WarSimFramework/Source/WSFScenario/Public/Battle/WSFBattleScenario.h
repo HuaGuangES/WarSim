@@ -160,6 +160,9 @@ public:
 
 	AWSFBattleCrowdRendererActor* GetCrowd() const;
 
+	/** 动态战场接管地面时，后来加载的关卡地形也应暂停静态显示。 */
+	bool HasDynamicTerrain() const { return bHasDynamicTerrain; }
+
 	/** 运行中只读取本局采用的配置。编辑器可修改下一次启动的 Preset，预检失败不会替换此快照。 */
 	UFUNCTION(BlueprintPure, Category = "WSF|Scenario")
 	const UWSFBattleScenarioAsset* GetActivePreset() const { return ActivePreset.Get(); }
@@ -299,6 +302,7 @@ private:
 
 	bool Assemble(const FWSFScenarioOptions& Settings, FWSFScenarioPlan& Plan, FString& Error) const;
 	bool StartPresentation(const FWSFScenarioPlan& Plan);
+	void SetDynamicTerrainActive(bool bActive);
 	void ReleaseSession();
 	void DetachSession();
 	void HandlePhaseChanged(EWSFBattlePhase Phase);
@@ -360,6 +364,9 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<AWSFDynamicBattleTerrainActor> Terrain;
+
+	/** 包含生成和释放渲染器的过渡阶段，防止重开时短暂重建整张关卡地形。 */
+	bool bHasDynamicTerrain = false;
 
 	UPROPERTY(Transient)
 	TArray<FWSFScenarioGateState> GateStates;

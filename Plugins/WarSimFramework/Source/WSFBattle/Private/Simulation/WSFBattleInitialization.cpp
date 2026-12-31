@@ -41,6 +41,7 @@ struct FWSFBattleSimulation::FInitialDeployment
 	TSet<FWSFSquadId> ReservedSquadIds;
 	TSet<FWSFHeroId> ReservedIds;
 	TArray<TArray<FVector2f>> InitialSlots;
+	FRetreatZone LeftExit, RightExit;
 	int32 ExpectedTotalUnits = 0;
 
 	bool Prepare(const FWSFBattleInitContext& InContext, const FWSFBattleField25D& InField,
@@ -57,6 +58,10 @@ bool FWSFBattleSimulation::FInitialDeployment::Prepare(
 	const bool bPreview = !Left.IsValid() && !Right.IsValid()
 		&& InContext.ParticipatingSquads.IsEmpty() && InContext.ParticipatingHeroes.IsEmpty();
 	if (!bPreview && (!Left.IsValid() || !Right.IsValid() || Left == Right))
+	{
+		return false;
+	}
+	if (!LeftExit.Prepare(InContext.LeftRetreatExit, InField) || !RightExit.Prepare(InContext.RightRetreatExit, InField))
 	{
 		return false;
 	}
@@ -138,7 +143,7 @@ bool FWSFBattleSimulation::InitializeBattle(
 	}
 
 	// 从这里开始替换会话。军团先于武将入场，武将锚点依赖友军位置。
-	BeginBattleSession(InContext, InField, InReactionMatrix, Plan.ExpectedTotalUnits);
+	BeginBattleSession(InContext, InField, InReactionMatrix, Plan);
 	DeployInitialSquads(InContext, InTroopTable, Plan);
 	DeployInitialHeroes(InContext, InHeroTable, Plan);
 	IndexInitialUnits(Plan.ExpectedTotalUnits, InContext.bStrictDeployment);
@@ -147,15 +152,18 @@ bool FWSFBattleSimulation::InitializeBattle(
 
 void FWSFBattleSimulation::BeginBattleSession(
 	const FWSFBattleInitContext& InContext, const FWSFBattleField25D& InField,
-	const UWSFElementReactionMatrix* InReactionMatrix, int32 ExpectedTotalUnits)
+	const UWSFElementReactionMatrix* InReactionMatrix, const FInitialDeployment& Plan)
 {
+	const int32 ExpectedTotalUnits = Plan.ExpectedTotalUnits;
+	LeftExit = Plan.LeftExit;
+	RightExit = Plan.RightExit;
 	// 只有通过全部初始化校验的战局才更换会话标识。失败重开时仍可继续上一局。
 	MarchSession = MakeShared<FWSFSquadMarch::FSession>();
 	MarchOrders.Reset();
 	CombatMarchUnits.Reset();
 	ResetTactics();
 	bMovedDuringDeployment = false;
-	bDeploymentTerrainDirty = false;
+	bTerrainGeometryDirty = false;
 	CurrentPhase = EWSFBattlePhase::EnvironmentSetup;
 	RandomStream.Initialize(InContext.RandomSeed, 1);
 	EnvironmentRandomStream.Initialize(InContext.RandomSeed, 2);
@@ -186,6 +194,7 @@ void FWSFBattleSimulation::BeginBattleSession(
 	}
 
 	ObstacleField.Reset();
+	CombustibleObstacles.Empty();
 	ObstacleField.RebuildFromField(BattleField, /*MinSlopeBarrierHeightStep=*/0.0f);
 
 	Units.Reset(ExpectedTotalUnits);
@@ -216,6 +225,7 @@ void FWSFBattleSimulation::BeginBattleSession(
 	bUnlimitedCombat = InContext.bUnlimitedCombat;
 	bDisableScatter = InContext.bDisableScatter;
 	TerrainRenderRevision = 1;
+	GroundHeightRevision = 1;
 	NextDynamicSquadSerial = 1000;
 	FeelFeedback = FWSFBattleFeelFeedback();
 	FinalResult = FWSFBattleResult();
@@ -455,12 +465,21 @@ FVector2f FWSFBattleSimulation::FindInitialHeroPosition(
 	}
 
 	FVector2f HeroSpawnPos;
+	const auto& Exit = ExitFor(bIsLeftHero);
 	const float FacingDirX = bIsLeftHero ? 1.0f : -1.0f;
 	if (AlliedSquadCount > 0)
 	{
 		const FVector2f MeanSquadPos = SumSquadPos / static_cast<float>(AlliedSquadCount);
 		const float LateralOffset = static_cast<float>((OrdinalOnSide % 2 == 0) ? OrdinalOnSide : -OrdinalOnSide) * 140.0f;
-		HeroSpawnPos = MeanSquadPos + FVector2f(FacingDirX * 220.0f, LateralOffset);
+		HeroSpawnPos = Exit.IsSet()
+			? MeanSquadPos + Exit.Inward * 220.f + Exit.Lateral() * LateralOffset
+			: MeanSquadPos + FVector2f(FacingDirX * 220.0f, LateralOffset);
+	}
+	else if (Exit.IsSet())
+	{
+		// 独立武将沿本方来路向内布置，纵深和横向错位均采用该边的局部坐标。
+		const float Span = Exit.Inward.X != 0.f ? WorldWidth : WorldHeight;
+		HeroSpawnPos = Exit.Border + Exit.Inward * (Span * .25f) + Exit.Lateral() * (float(OrdinalOnSide) * 160.f);
 	}
 	else
 	{
@@ -579,7 +598,9 @@ void FWSFBattleSimulation::DeployInitialHeroes(const FWSFBattleInitContext& InCo
 		Units.PrevPos2D[HeroUnitIdx] = HeroSpawnPos;
 		Units.Pos2D[HeroUnitIdx] = HeroSpawnPos;
 		Units.Vel2D[HeroUnitIdx] = FVector2f::ZeroVector;
-		Units.FacingRad[HeroUnitIdx] = bIsLeftHero ? 0.0f : UE_PI;
+		const auto& Exit = ExitFor(bIsLeftHero);
+		Units.FacingRad[HeroUnitIdx] = Exit.IsSet()
+			? WSFFloatMath::Atan2Rad(Exit.Inward.Y, Exit.Inward.X) : (bIsLeftHero ? 0.0f : UE_PI);
 		Units.MaxAngularSpeed[HeroUnitIdx] = FMath::DegreesToRadians(HeroRow.MaxAngularSpeed);
 		Units.AngularAcceleration[HeroUnitIdx] = FMath::DegreesToRadians(HeroRow.AngularAcceleration);
 		Units.AttackArcCos[HeroUnitIdx] = WSFFloatMath::CosRad(FMath::DegreesToRadians(HeroRow.AttackArcDegrees * 0.5f));

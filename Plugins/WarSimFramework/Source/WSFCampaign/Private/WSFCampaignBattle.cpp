@@ -44,7 +44,8 @@ void FWSFCampaignSimulation::Retreat(FWSFCampaignArmy& Army)
 		{
 			continue;
 		}
-		const float Distance = City.Id == Army.Station ? -1.0f : FVector2f::DistSquared(Node->MapPos2D, Position);
+		const auto Home = Army.ArrivalFrom.IsValid() ? Army.ArrivalFrom : Army.Station;
+		const float Distance = City.Id == Home ? -1.0f : FVector2f::DistSquared(Node->MapPos2D, Position);
 		if (Distance < Best)
 		{
 			Best = Distance;
@@ -62,10 +63,11 @@ void FWSFCampaignSimulation::Retreat(FWSFCampaignArmy& Army)
 	Army.EdgeId = INDEX_NONE;
 	Army.Progress = 0;
 	Army.Next.Invalidate();
+	Army.ArrivalFrom.Invalidate();
 	Army.Destination.Invalidate();
 }
 
-bool FWSFCampaignSimulation::ResolveBattle(int64 Serial, const FWSFBattleResult& Result)
+bool FWSFCampaignSimulation::ResolveBattle(int64 Serial, const FWSFBattleResult& Result, const FWSFCityBattleChanges* Changes)
 {
 	if (!HasEncounter() || Serial != State.Encounter.Serial || Result.EndReason == EWSFBattleEndReason::None
 		|| Result.SquadOutcomes.Num() != 2)
@@ -84,6 +86,25 @@ bool FWSFCampaignSimulation::ResolveBattle(int64 Serial, const FWSFBattleResult&
 	if (Winner.IsValid() && Winner != Left.Faction && Winner != Right.Faction)
 	{
 		return false;
+	}
+
+	if (Changes)
+	{
+		auto* Site = State.Cities.FindByPredicate([&](const auto& Item) { return Item.Id == Changes->City; });
+		if (!Site || !Site->Ground.IsBound() || Changes->Layout != Site->Ground.Layout
+			|| Left.EdgeId != INDEX_NONE || Right.EdgeId != INDEX_NONE || Left.Station != Site->Id || Right.Station != Site->Id)
+		{
+			return false;
+		}
+		// 先合并到局部集合。稳定标识只追加，重复报告不会把树种回去。
+		if (!Changes->Removed.IsEmpty())
+		{
+			TSet<uint64> Unique;
+			Unique.Append(Site->Ground.Removed);
+			Unique.Append(Changes->Removed);
+			Site->Ground.Removed = Unique.Array();
+			Site->Ground.Removed.Sort();
+		}
 	}
 
 	// 人数和胜方都经校验后才提交。续行不能重复领粮或推进生产，据点平局由下方的留守规则处理。

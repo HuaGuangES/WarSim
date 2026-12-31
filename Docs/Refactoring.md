@@ -56,6 +56,16 @@
 
 ## 人工维护规范
 
+**城建与读档**　[战略存档](../Plugins/WarSimFramework/Source/WSFCampaign/Private/WSFCampaignSave.cpp)使用定序属性。保留旧版字段顺序，二版按成员所属结构与字段名跳过新增的 Ground 和 ArrivalFrom。修改战报、场地版本或会话接管时，同时检查 [CityEncounterSession](../Plugins/WarSimFramework/Source/WSFScenario/Private/Tests/WSFCityEncounterSessionTest.cpp) 的首次通知、取消、重开和自然结算分支。新增自动化测试类名要在各模块间保持唯一，执行完整套件后用 `CheckRegression.py --host main` 对照源码声明。
+
+**植被与游戏目标**　[内置植被网格](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFVegetationMesh.cpp)创建 `FStaticMaterial` 时只传材质和槽名。带导入槽名的三参数构造在游戏目标不可用。修改运行时网格时同时编译 WarSim 和 WarSimEditor。
+
+**分布与贴地**　开局预检后冻结各株的筛选结果。场景阶段回调仍可能在首帧前改变地形，表现层应按高程版本重采高度，保留原来的株位和实体阻挡。水文更新不应引发整图植被刷新。参见[分布冻结与高程版本测试](../Plugins/WarSimFramework/Source/WSFScenario/Private/Tests/WSFVegetationTest.cpp)。
+
+**大图复测**　[笔刷计时用例](../Plugins/WarSimFramework/Source/WSFEditor/Private/Tests/WSFTerrainBrushTimingTest.cpp)按档退出预览并间隔数帧再加载下一张，给渲染线程时间释放旧资源。一次更新内连续创建多张大图会把未回收的显存计入后续测试。具体参数见[规模实测](TerrainScale.md)。
+
+**UE 5.9 资产保存窗口**　最近创建目录可能是带尾斜杠的宿主内容根，直接转换为包目录会触发内容浏览器的路径检查。地形面板用 [SuggestTerrainAsset](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainToolkit.cpp) 先转换完整包名并生成唯一名称，再取父目录交给显式指定目录的 `CreateAssetWithDialog`。需要专用初始化的资产选择器显式设 `AllowCreate(false)`，保留专用创建按钮。回归见 [TerrainField.AssetDirectory](../Plugins/WarSimFramework/Source/WSFEditor/Private/Tests/WSFTerrainFieldTest.cpp)。
+
 1. **从入口能读懂执行顺序。** 一个函数负责一件可描述的事。先写清校验、准备、提交、通知的边界。长于 150 行的函数或超过 800 行的文件优先复核职责，不按行数机械切分。连续算法、测试矩阵和反射声明可保留完整结构。
 2. **用中文说明约束。** 文件说明职责与相邻模块分工，公共类型说明所有权和有效期，命令说明可用阶段、失败是否保留旧状态和重入规则。算法解释先后顺序、输入快照、写入范围、失效条件及为什么需要重复检查。修改时同步核实并汉化所在职责的英文说明。保留 UE 标识符和版权声明。
 3. **名字消除歧义。** 区分句柄、编号、下标和世代，区分世界厘米、格号、度、弧度、秒、逻辑步和环境刻。混合编码只在一个位置转换。布尔量写清哪一侧生效，复杂条件拆成有名称的判断，保留短路顺序。

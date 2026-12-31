@@ -1,6 +1,7 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Campaign/WSFCampaignScenario.h"
+#include "Campaign/WSFCityBattle.h"
 
 #include "Components/InputComponent.h"
 #include "Engine/Canvas.h"
@@ -33,6 +34,16 @@ bool AWSFCampaignScenario::LoadOpening()
 		auto& City = Initial.Cities.AddDefaulted_GetRef();
 		City.Id = FWSFSettlementId::FromGraphNodeId(Site.Node.NodeId);
 		City.Grid.Initialize(Site.GridSize.X, Site.GridSize.Y);
+		if (!Site.CityPreset.IsNull())
+		{
+			FString Error;
+			if (!GetActorQuat().IsIdentity() || !GetActorScale3D().Equals(FVector::OneVector)
+				|| !FWSFCityBattle::Bind(City, Site, Error))
+			{
+				UE_LOG(LogWSFScenario, Warning, TEXT("同城场地初始化失败（战略入口只支持平移） %s %s"), *Site.Label, *Error);
+				return false;
+			}
+		}
 		City.Grain = Site.Grain;
 		City.Materials = Site.Materials;
 		for (const FIntPoint Cell : Site.BlockedCells)
@@ -116,6 +127,7 @@ void AWSFCampaignScenario::SetupPlayerInputComponent(UInputComponent* Input)
 	Input->BindKey(EKeys::One, IE_Pressed, this, &AWSFCampaignScenario::AdvanceOrder);
 	Input->BindKey(EKeys::Two, IE_Pressed, this, &AWSFCampaignScenario::HoldOrder);
 	Input->BindKey(EKeys::Three, IE_Pressed, this, &AWSFCampaignScenario::ChangeSpeed);
+	Input->BindKey(EKeys::Four, IE_Pressed, this, &AWSFCampaignScenario::RetreatOrder);
 }
 
 FString AWSFCampaignScenario::SettlementName(FWSFSettlementId Id) const
@@ -161,7 +173,7 @@ void AWSFCampaignScenario::DrawStatus(AHUD* HUD, UCanvas* Canvas)
 		}
 		HUD->DrawText(Tactical.GetPhase() == EWSFBattlePhase::PreBattleDeployment
 			? FString::Printf(TEXT("布阵    本方军团 #%d    N 切换    ↑ / ↓ 移动    Enter 开战    End 取消返回"), PlayerSquad.Value)
-			: TEXT("1 冲锋    2 结阵    3 切换四倍速    结算后返回    End 取消返回"),
+			: TEXT("1 冲锋    2 结阵    3 四倍速    4 鸣金撤离    WASD / 滚轮 镜头    Home 回队    End 取消"),
 			FLinearColor::White, 22*Scale, 43*Scale, GEngine->GetMediumFont(), Scale);
 		return;
 	}

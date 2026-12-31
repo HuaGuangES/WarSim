@@ -106,6 +106,16 @@ bool FWSFTerrainChunkPreviewTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("中景细分降为二倍，边界同步"), First.TriangleCount() == 64 * 10 * 2 * 4 && SameSeam(First, Middle, 21));
 	Terrain->UpdatePreviewView(Field, {}, FVector(0, 0, 6000));
 	TestTrue(TEXT("远景保留全部格心"), First.TriangleCount() == 64 * 10 * 2 && SameSeam(First, Middle, 11));
+	// 远景前两块的长宽相同，第二块走拓扑拷贝。首块含半格，拷贝块只有整格。
+	TestTrue(TEXT("复用索引后使用目标格坐标和全图纹理坐标"),
+		Middle.GetVertex(1) == FVector3d(6450, 0, 7)
+		&& Middle.Attributes()->PrimaryUV()->GetElement(1).Equals(FVector2f(64.5f / 129.f, 0.f)));
+	Field.GetCellMutable(64, 4).BaseHeight = -37.f;
+	const FIntRect Adjacent(64, 4, 65, 5);
+	Terrain->PreviewField(Field, {}, &Adjacent);
+	TestTrue(TEXT("拷贝块独立响应后续形变，两块不共享高程与属性"),
+		Middle.GetVertex(5 * 65 + 1).Z == -30. && First.GetVertex(5 * 65 + 1).Z == 7.
+		&& SameSeam(First, Middle, 11));
 	Field.Initialize(130, 9, 125.f, FVector2f(50, 75));
 	Terrain->PreviewField(Field, {});
 	Blocks = Display(*Terrain);
@@ -135,6 +145,87 @@ bool FWSFTerrainChunkPreviewTest::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("接缝开销已计入 300 万三角形预算，优先保留近处精度"),
 		Triangles <= WSFBattleGroundPatch::PreviewTriangleBudget && Scales[0] == 4 && Scales.Last() == 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainWeightPaintPreviewTest,
+	"WarSim.M2.BattleView.TerrainWeightPaintPreview", WSFTerrainChunkTests::Flags)
+
+bool FWSFTerrainWeightPaintPreviewTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFTerrainChunkTests;
+	auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+	auto* Terrain = World->SpawnActor<AWSFDynamicBattleTerrainActor>();
+	FWSFBattleField25D Field;
+	Field.Initialize(128, 6, 100.f, FVector2f::ZeroVector);
+	Terrain->SetGroundAppearance(nullptr, { FLinearColor::Green, FLinearColor::Red, FLinearColor::Blue });
+	Terrain->PreviewField(Field, {});
+
+	FWSFTerrainLayers Layers;
+	Layers.RenderScale = 1;
+	Layers.MaskWidth = Layers.MaskHeight = 2;
+	Layers.LayerSlots = { 0, 2, 0, 0, 0, 0, 0, 1 };
+	Layers.Weights0.Init(FColor(0, 0, 0, 0), 4);
+	Layers.Weights1.Init(FColor(0, 0, 0, 0), 4);
+	Layers.Weights1[0].A = 64;
+	const FIntRect Brush(0, 0, 1, 1);
+	Terrain->PreviewWeights(Layers, Brush);
+	Terrain->PreviewField(Field, {}, &Brush);
+	auto Blocks = Display(*Terrain);
+	if (!TestEqual(TEXT("首次涂绘自动切换到两个显示分块"), Blocks.Num(), 2)) { return false; }
+	const auto& First = *Blocks[0]->GetMesh();
+	const auto& Last = *Blocks[1]->GetMesh();
+	TestTrue(TEXT("空余权重由绿色逻辑底色补足"), First.Attributes()->PrimaryColors()->GetElement(0)
+		.Equals(FVector4f(64.f / 255.f, 191.f / 255.f, 0, 1), .0001f));
+
+	// 刻意让脏区外的源像素与快照不同，随后全刷网格，验证这一笔没有覆盖未提交的区域。
+	Layers.Weights0[0].G = 48;
+	Layers.Weights1[0].A = 192;
+	Layers.Weights1[1].A = 255;
+	Terrain->PreviewWeights(Layers, FIntRect(-1, -1, 1, 1));
+	Terrain->PreviewField(Field, {}, &Brush);
+	TestTrue(TEXT("两组权重局部叠加，保留连续过渡"), First.Attributes()->PrimaryColors()->GetElement(0)
+		.Equals(FVector4f(192.f / 255.f, 15.f / 255.f, 48.f / 255.f, 1), .0001f));
+	const float Alpha = 1.5f - 63.5f / 64.f;
+	TestTrue(TEXT("低分辨率权重的双线性影响跨越分块，边界两侧同步"),
+		SameSeam(First, Last, 8) && FMath::IsNearlyEqual(Last.Attributes()->PrimaryColors()->GetElement(0).X,
+			Alpha * 192.f / 255.f, .0001f));
+	Terrain->PreviewField(Field, {});
+	TestTrue(TEXT("重绘后仍仅保留已提交的像素"), Last.Attributes()->PrimaryColors()->GetElement(65)
+		.Equals(FVector4f(0, 1, 0, 1), .0001f));
+	Field.GetCellMutable(0, 0).BaseHeight = 10.f;
+	Terrain->PreviewField(Field, {}, &Brush);
+	TestEqual(TEXT("下一笔雕刻恢复高程更新"), First.GetVertex(0).Z, 10.);
+
+	// 编辑模式对空图只预建显示分块。首组和次组权重都只能提交笔刷矩形。
+	// 刻意给未提交的远端写入红色，检查它不会随新增通道组提前显现。
+	FWSFTerrainLayers Prepared;
+	Prepared.bChunked = true;
+	Prepared.RenderScale = 1;
+	Prepared.LayerSlots = Layers.LayerSlots;
+	Terrain->SetTerrainLayers(Prepared);
+	Terrain->PreviewField(Field, {});
+	auto PreparedBlocks = Display(*Terrain);
+	if (!TestEqual(TEXT("空白显示准备完毕"), PreparedBlocks.Num(), 2)) { return false; }
+	Prepared.MaskWidth = 128;
+	Prepared.MaskHeight = 6;
+	Prepared.Weights0.SetNumZeroed(128 * 6);
+	Prepared.Weights0[0].G = 64;
+	Prepared.Weights0.Last().G = 255;
+	Terrain->PreviewWeights(Prepared, Brush);
+	Terrain->PreviewField(Field, {}, &Brush);
+	Prepared.Weights1.SetNumZeroed(128 * 6);
+	Prepared.Weights1[0].A = 64;
+	Prepared.Weights1.Last().A = 255;
+	Terrain->PreviewWeights(Prepared, Brush);
+	Terrain->PreviewField(Field, {}, &Brush);
+	Terrain->PreviewField(Field, {});
+	const auto Current = Display(*Terrain);
+	if (!TestTrue(TEXT("新增通道组沿用两个分块"), Current == PreparedBlocks)) { return false; }
+	auto* Distant = Current.Last()->GetMesh();
+	TestTrue(TEXT("新组矩形外的未提交值不能污染快照"), Distant->Attributes()->PrimaryColors()
+		->GetElement(Distant->VertexCount() - 1).Equals(FVector4f(0, 1, 0, 1), .0001f));
 	return true;
 }
 

@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "WSFCampaignPawn.h"
+#include "BattleField/WSFObstacleField25D.h"
 #include "WSFBattleResult.h"
 #include "WSFMapScenario.h"
 #include "Campaign/WSFEncounterRoster.h"
@@ -33,6 +34,22 @@ struct FWSFScenarioSettlement
 
 	UPROPERTY(EditAnywhere, Category = "WSF|Campaign")
 	FIntPoint GridSize = FIntPoint(6, 4);
+
+	/** 可选。同城遭遇直接使用此预设的整张场地，建设区位于场地中央。 */
+	UPROPERTY(EditAnywhere, Category = "WSF|City", meta = (DisplayName = "同城战场预设"))
+	TSoftObjectPtr<class UWSFBattleScenarioAsset> CityPreset;
+
+	/** 一个建设格的边长占多少个战术格。 */
+	UPROPERTY(EditAnywhere, Category = "WSF|City", meta = (ClampMin = "1", ClampMax = "32", DisplayName = "建设格边长（战术格）"))
+	int32 CellsPerPlot = 4;
+
+	/** 底图地形或植被规则发生不兼容变更时由作者递增。 */
+	UPROPERTY(EditAnywhere, Category = "WSF|City", meta = (ClampMin = "1", DisplayName = "底图版本"))
+	int32 LayoutVersion = 1;
+
+	/** 键为建筑模板 Type。完工模型按原始占地等比调整高度、按双轴贴合占地，未配置时使用体块。 */
+	UPROPERTY(EditAnywhere, Category = "WSF|City", meta = (DisplayName = "建筑模型"))
+	TMap<FName, TSoftObjectPtr<class UStaticMesh>> BuildingMeshes;
 };
 
 /** 可在关卡中编辑的战略初态。道路、军团与阵营直接沿用战略层的强类型句柄。 */
@@ -107,6 +124,9 @@ public:
 	AWSFCampaignScenario();
 	virtual bool IsMapReady() const override { return GetPlayerFaction().IsValid(); }
 	virtual bool IsMapLeaving() const override { return bLeaving; }
+	bool HasDynamicTerrain() const { return TerrainRevision != 0; }
+	const class AWSFTerrainActor* GetCitySurface() const;
+	virtual void Tick(float DeltaSeconds) override;
 	virtual FString DescribeMap() const override { return Settings.Title; }
 	virtual void SetupPlayerInputComponent(UInputComponent* Input) override;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
@@ -116,9 +136,26 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+	/** 首次阶段通知时尚未登记战报归属，地形接管版本也必须阻止同序号存档替换原遭遇。 */
+	virtual bool CanReplaceCampaign() const override { return !BattleRevision && !TerrainRevision && !bLeaving; }
 	virtual void OnMarchOrder(bool bAccepted, FWSFSettlementId Target) override;
+	virtual bool RefreshCityScene(const FWSFCampaignCity* City, FVector2f& OutOriginCm, float& OutCellSizeCm) override;
+	virtual float SampleCityGround(FVector2f Local) const override;
+	virtual bool CanRestoreState(const FWSFCampaignState& Candidate) const override;
+	virtual bool TraceCityGround(const FVector& WorldStart, const FVector& WorldDirection, FVector& WorldHit) const override;
+	FWSFSettlementId VisibleCity;
+	int32 VisibleNextId = 0;
+	int32 VisibleBuildings = 0;
+	int32 VisibleFinished = 0;
+	FVector2f VisibleOrigin = FVector2f::ZeroVector;
+	float VisiblePitch = 0;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	// 临时世界没有跨地图旅程。测试直接触发本入口的开局与确认，战报仍由战局子系统正式派发。
+	friend class FWSFCityEncounterSessionTest;
+#endif
+
 	/** 稳定句柄到地图标签的索引，避免逐帧为每座城遍历全图。 */
 	TMap<FWSFSettlementId, FString> Names;
 
@@ -136,12 +173,20 @@ private:
 	FString SettlementName(FWSFSettlementId Id) const;
 	/** 只回收本入口创建的战局与表现。遭遇序号校验战略状态，版本号校验世界战局。 */
 	uint64 BattleRevision = 0;
+	/** 部署完成即让静态场地退出。首次阶段回调可能中止或替换战局，故接管版本先于战报归属生效。 */
+	uint64 TerrainRevision = 0;
 	int64 EncounterSerial = 0;
 	TArray<TWeakObjectPtr<AActor>> BattleActors;
 	class UWSFBattleWorldSubsystem* OwnedBattle() const;
 	void ConfirmEncounter();
 	void FinishEncounter(const FWSFBattleResult& Report, uint64 ExpectedJourney, uint64 ExpectedBattle);
 	void CloseEncounter();
+	void RetreatOrder();
+	TWeakObjectPtr<class AWSFTerrainActor> CitySurface;
+	TWeakObjectPtr<AActor> CityBuildings;
+	FWSFCityBattleChanges CityChanges;
+	TMap<uint64, FWSFObstacleId> CityTrees;
+	bool bVerticalApproach = false;
 	void AdvanceOrder();
 	void HoldOrder();
 	void ChangeSpeed();

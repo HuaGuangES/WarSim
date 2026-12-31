@@ -58,6 +58,44 @@ bool FWSFTerrainBrushHeightTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainBrushNormalTest, "WarSim.M2.Editor.TerrainBrush.Normal",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFTerrainBrushNormalTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFTerrainBrush;
+	auto* Asset = WSFTerrainBrushTests::MakeField();
+	auto& Field = Asset->Field;
+	const FVector2f Center = Field.CellToWorldCenter(4, 3);
+	FSettings Brush;
+	Brush.Radius = 300.f;
+	Brush.Falloff = 0.f;
+	FIntRect Dirty;
+
+	// 双轴斜面每格高差为 +80、-90 cm，向上单位法线的 Z 分量为 120/170。
+	// 沿法线偏移 30 cm 时，原 XY 处的高度应增加 42.5 cm，整笔内的切平面保持平行。
+	for (int32 Y = 0; Y < Field.GridHeight; ++Y)
+	{
+		for (int32 X = 0; X < Field.GridWidth; ++X)
+		{
+			Field.GetCellMutable(X, Y).BaseHeight = 80.f * (X - 4) - 90.f * (Y - 3);
+		}
+	}
+	TestTrue(TEXT("沿斜坡法线雕刻"), Apply(*Asset, Brush, Center, false, 0.f, Dirty));
+	TestEqual(TEXT("中心沿法线抬升四分之一格"), Field.GetCell(4, 3).BaseHeight, 42.5f);
+	TestEqual(TEXT("同一笔读取相同的原始斜率"), Field.GetCell(5, 3).BaseHeight, 122.5f);
+	TestEqual(TEXT("斜坡圆外格心保持原值"), Field.GetCell(7, 3).BaseHeight, 240.f);
+	TestTrue(TEXT("反向沿法线下沉"), Apply(*Asset, Brush, Center, true, 0.f, Dirty));
+	TestEqual(TEXT("斜率未变处反向等距复原"), Field.GetCell(4, 3).BaseHeight, 0.f);
+
+	Field.Initialize(3, 1, 120.f);
+	Field.GetCellMutable(1, 0).BaseHeight = 50000.f;
+	TestTrue(TEXT("单行孤峰仍可雕刻"), Apply(*Asset, Brush, Field.CellToWorldCenter(1, 0), false, 0.f, Dirty));
+	TestEqual(TEXT("孤峰不会放大自身高度差"), Field.GetCell(1, 0).BaseHeight, 50030.f);
+	TestEqual(TEXT("场地边缘不外推陡坡"), Field.GetCell(0, 0).BaseHeight, 30.f);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainBrushSmoothTest, "WarSim.M2.Editor.TerrainBrush.Smooth",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
 
@@ -101,6 +139,7 @@ bool FWSFTerrainBrushPaintTest::RunTest(const FString& Parameters)
 	Field.GetCellMutable(4, 3).BaseHeight = -81.f;
 	FSettings Brush;
 	Brush.Tool = ETool::Paint;
+	Brush.bPaintWeights = false;
 	Brush.Radius = 480.f;
 	Brush.Strength = 0.25f;
 	Brush.Falloff = 1.f;
@@ -126,6 +165,114 @@ bool FWSFTerrainBrushPaintTest::RunTest(const FString& Parameters)
 	Asset->Palette.Add(nullptr);
 	TestFalse(TEXT("拒绝空地表配置"), Apply(*Asset, Brush, Center, false, 0.f, Dirty));
 	TestEqual(TEXT("无效涂绘保留原地表"), Field.GetCell(4, 3).TerrainPaletteIndex, uint8(1));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainBrushWeightsTest, "WarSim.M2.Editor.TerrainBrush.Weights",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFTerrainBrushWeightsTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFTerrainBrush;
+	auto* Asset = WSFTerrainBrushTests::MakeField();
+	auto& Field = Asset->Field;
+	auto& L = Asset->Layers;
+	const FVector2f Center = Field.CellToWorldCenter(4, 3);
+	FSettings Brush;
+	Brush.Tool = ETool::Paint;
+	Brush.PaletteIndex = 1;
+	Brush.Strength = .25f;
+	Brush.Falloff = 1.f;
+	Brush.Radius = 4.f * Field.CellSize;
+	FIntRect Cells, Pixels;
+	auto Stamp = [&]() { return Apply(*Asset, Brush, Center, false, 0.f, Cells, &Pixels); };
+	if (!TestTrue(TEXT("无图时按场地尺寸创建需要的一组"), Stamp() && L.MaskWidth == 9
+		&& L.MaskHeight == 7 && L.Weights0.Num() == 63 && L.Weights1.IsEmpty())) { return false; }
+	const int32 I = Field.GetCellIndex(4, 3);
+	TestTrue(TEXT("中心和半径中点按强度及平滑衰减混入，边界不变"),
+		L.Weights0[I].G == 64 && L.Weights0[I + 2].G == 32 && L.Weights0[I + 4].G == 0);
+	TestTrue(TEXT("再次涂绘逐渐加深，保留底色及原有逻辑地表"), Stamp()
+		&& L.Weights0[I].G == 112 && Field.Cells[I].TerrainPaletteIndex == 0);
+
+	// 独立分辨率、非方形像素和重新映射的第二组 Alpha。第一组两层的原始总量超过 1。
+	L.MaskWidth = 27;
+	L.LayerSlots = {0, 0, 2, 3, 4, 5, 6, 1};
+	L.Weights0.Init(FColor(180, 180, 0, 0), 27 * 7);
+	Brush.Radius = Field.CellSize;
+	Brush.Strength = .5f;
+	Brush.Falloff = 0.f;
+	const int32 J = 3 * 27 + 13;
+	// 每像素 40 × 120 cm。120 cm 半径内为中心及左右各两个像素，正好压线的像素不参与。
+	if (!TestTrue(TEXT("原分辨率下覆盖五个横向像素，横跨三格"), Stamp() && Pixels == FIntRect(11, 3, 16, 4)
+		&& Cells == FIntRect(3, 3, 6, 4) && L.Weights1.Num() == 27 * 7)) { return false; }
+	TestTrue(TEXT("等比例混入第二组 A，保留旧层比例和圆外数据"),
+		L.Weights1[J] == FColor(0, 0, 0, 128) && L.Weights0[J].R + L.Weights0[J].G == 127
+		&& FMath::Abs(int32(L.Weights0[J].R) - L.Weights0[J].G) == 1
+		&& L.Weights0[J + 3] == FColor(180, 180, 0, 0) && L.Weights1[J + 3] == FColor(0, 0, 0, 0));
+	Brush.Strength = 1.f;
+	TestTrue(TEXT("满强度清除其他权重，饱和后不重复提交"), Stamp() && L.Weights1[J].A == 255
+		&& L.Weights0[J] == FColor(0, 0, 0, 0) && !Stamp() && Pixels == FIntRect() && Cells == FIntRect());
+	FString Error;
+	TestTrue(TEXT("混合后地表配置有效"), Asset->ValidateField(Error));
+	L.LayerSlots[7] = 0;
+	TestFalse(TEXT("未映射的槽不写入其他通道"), Stamp());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainWeightModifiersTest, "WarSim.M2.Editor.TerrainBrush.WeightModifiers",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFTerrainWeightModifiersTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFTerrainBrush;
+	auto* Asset = WSFTerrainBrushTests::MakeField();
+	auto& Field = Asset->Field;
+	auto& L = Asset->Layers;
+	const FVector2f Center = Field.CellToWorldCenter(4, 3);
+	FSettings Brush;
+	Brush.Tool = ETool::Paint;
+	Brush.PaletteIndex = 1;
+	Brush.Falloff = 0.f;
+	Brush.Strength = 1.f;
+	Brush.Radius = 2.f * Field.CellSize;
+	FIntRect Cells, Pixels;
+	auto Stamp = [&]() { return Apply(*Asset, Brush, Center, false, 0.f, Cells, &Pixels); };
+	Brush.bErase = true;
+	TestTrue(TEXT("空场地擦除不分配权重图"), !Stamp() && !L.HasImages());
+	Brush.bSmooth = true;
+	TestTrue(TEXT("空场地平滑不分配权重图"), !Stamp() && !L.HasImages());
+
+	// 两组各有一个不透明材质。平滑后每个像素仍应刚好覆盖底色，不能引入第三种材质。
+	L.MaskWidth = Field.GridWidth;
+	L.MaskHeight = Field.GridHeight;
+	L.LayerSlots = {0, 2, 3, 4, 5, 6, 7, 1};
+	L.Weights0.Init(FColor(255, 0, 0, 0), Field.Cells.Num());
+	L.Weights1.SetNumZeroed(Field.Cells.Num());
+	const int32 I = Field.GetCellIndex(4, 3);
+	L.Weights0[I].R = 0;
+	L.Weights1[I].A = 255;
+	if (!TestTrue(TEXT("Shift 优先于 Alt 并处理重映射通道"), Stamp() && L.Weights1[I].A == 64
+		&& Pixels == FIntRect(3, 2, 6, 5) && Cells == Pixels)) { return false; }
+	TestTrue(TEXT("平滑读取盖章之前的三行，四个方向对称"), L.Weights1[I - 1].A == 32
+		&& L.Weights1[I + 1].A == 32 && L.Weights1[I - 9].A == 32 && L.Weights1[I + 9].A == 32
+		&& L.Weights1[I + 10].A == 16 && L.Weights1[I - 10].A == 16);
+	for (int32 K = 0; K < Field.Cells.Num(); ++K)
+	{
+		if (!TestTrue(TEXT("两层之间不露底，逻辑地表不变"), L.Weights0[K].R + L.Weights1[K].A == 255
+			&& Field.Cells[K].TerrainPaletteIndex == 0)) { return false; }
+	}
+
+	Brush.bSmooth = false;
+	Brush.Strength = .5f;
+	Brush.Radius = Field.CellSize;
+	TestTrue(TEXT("擦除只减所选通道并还给底色"), Stamp() && L.Weights1[I].A == 32 && L.Weights0[I].R == 191);
+	for (int32 N = 0; N < 6; ++N) { Stamp(); }
+	TestTrue(TEXT("重复轻擦能擦净，空白处不提交"), L.Weights1[I].A == 0 && !Stamp() && Cells.IsEmpty() && Pixels.IsEmpty());
+	Brush.bSmooth = true;
+	L.Weights0.Init(FColor(125, 0, 0, 0), Field.Cells.Num());
+	L.Weights1.Init(FColor(0, 0, 0, 90), Field.Cells.Num());
+	Brush.Radius = Field.CellSize * 12;
+	TestFalse(TEXT("平坦密度在整幅图及边缘不变"), Stamp());
 	return true;
 }
 

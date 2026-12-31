@@ -57,6 +57,7 @@ struct FWSFBattleSimulation::FUnitMotion
 	bool bIsLeft;
 	bool bIsHeroUnit;
 	bool bMarch;
+	bool bExit = false;
 
 	float DesiredFacing;
 	FVector2f DesiredDir = FVector2f::ZeroVector;
@@ -106,13 +107,25 @@ void FWSFBattleSimulation::UpdateUnitVelocities(float FixedDt, bool bDeployment,
 		Motion.bIsHeroUnit = Units.bIsHero[UnitIdx] != 0;
 		Motion.SqIdx = Units.SquadIndex[UnitIdx];
 		Motion.bMarch = bDeployment || IsCombatMarching(UnitIdx);
-		if (Motion.bMarch)
+		Motion.bExit = !Motion.bMarch && UsesRetreatExit(UnitIdx);
+		if (Motion.bMarch || Motion.bExit)
 		{
-			Motion.DesiredDir = Step.MarchOffsets[UnitIdx].GetSafeNormal();
 			if (Squads.IsValidIndex(Motion.SqIdx))
 			{
 				Motion.MoveTypeTag = Squads[Motion.SqIdx].MovementTypeTag;
 				Motion.bIsCavalry = WSFBattleSimInternal::IsCavalrySquad(Squads[Motion.SqIdx]);
+			}
+			if (Motion.bMarch)
+			{
+				Motion.DesiredDir = Step.MarchOffsets[UnitIdx].GetSafeNormal();
+			}
+			else
+			{
+				// 武将和士兵沿同一出口撤出，各通行组按自身半径、坡度与水深绕障。
+				Motion.bUnitRouting = Motion.bIsHeroUnit ? CurrentPhase == EWSFBattlePhase::Pursuit
+					: Squads[Motion.SqIdx].bIsRouting;
+				Motion.DesiredDir = RetreatDirection(UnitIdx);
+				Motion.DesiredSpeedRatio = Motion.bIsHeroUnit ? 1.f : (Motion.bUnitRouting ? 1.08f : .95f);
 			}
 		}
 		else if (Motion.bIsHeroUnit)
@@ -277,7 +290,17 @@ void FWSFBattleSimulation::SelectHeroMovement(int32 UnitIdx, const FMovementStep
 		// 失去接触时沿本方进军方向搜索，仍服从主将随军纪律。
 		if (BestTargetDistSq == MAX_FLT)
 		{
-			BestTargetPos.X = Motion.bIsLeft ? Step.FieldMax.X - 80.0f : Step.FieldMin.X + 80.0f;
+			const auto& Exit = ExitFor(Motion.bIsLeft);
+			if (Exit.IsSet())
+			{
+				BestTargetPos = Exit.Inward == ExitFor(!Motion.bIsLeft).Inward
+					? BattleField.Origin2D + FVector2f(BattleField.GridWidth, BattleField.GridHeight) * (.5f * BattleField.CellSize)
+					: Exit.AdvanceGoal(BattleField, Motion.CurPos, 80.f);
+			}
+			else
+			{
+				BestTargetPos.X = Motion.bIsLeft ? Step.FieldMax.X - 80.0f : Step.FieldMin.X + 80.0f;
+			}
 			BestTargetDistSq = FVector2f::DistSquared(Motion.CurPos, BestTargetPos);
 		}
 		if (BestTargetDistSq > 0.0f)
@@ -287,26 +310,23 @@ void FWSFBattleSimulation::SelectHeroMovement(int32 UnitIdx, const FMovementStep
 			if (Motion.FactionCmd != EWSFMacroCommandType::HeroSoloAssault && Motion.FactionCmd != EWSFMacroCommandType::AllOutCharge
 				&& !TacticalGroups.ContainsByPredicate([UnitIdx](const auto& Group) { return Group.Leader == UnitIdx; }))
 			{
-				float FriendlyVanguardX = Motion.bIsLeft ? -MAX_FLT : MAX_FLT;
+				const auto Forward = AdvanceAxis(Motion.bIsLeft);
+				float FriendlyVanguard = -MAX_FLT;
 				bool bHasFriendlyInfantryLine = false;
 				for (const FWSFSquadRuntime& AlliedSq : Squads)
 				{
 					if (AlliedSq.FactionId == Motion.UnitFaction && AlliedSq.AliveCount > 0 && !AlliedSq.bIsRouting)
 					{
 						bHasFriendlyInfantryLine = true;
-						FriendlyVanguardX = Motion.bIsLeft
-							? FMath::Max(FriendlyVanguardX, AlliedSq.AnchorPos2D.X)
-							: FMath::Min(FriendlyVanguardX, AlliedSq.AnchorPos2D.X);
+						FriendlyVanguard = FMath::Max(FriendlyVanguard, FVector2f::DotProduct(Forward, AlliedSq.AnchorPos2D));
 					}
 				}
 				if (bHasFriendlyInfantryLine)
 				{
 					const float LeadMargin = 95.0f;
-					if ((Motion.bIsLeft && Motion.CurPos.X > FriendlyVanguardX + LeadMargin && BestTargetPos.X > Motion.CurPos.X)
-						|| (!Motion.bIsLeft && Motion.CurPos.X < FriendlyVanguardX - LeadMargin && BestTargetPos.X < Motion.CurPos.X))
-					{
-						bHoldWithVanguard = true;
-					}
+					const float HeroDepth = FVector2f::DotProduct(Forward, Motion.CurPos);
+					bHoldWithVanguard = HeroDepth > FriendlyVanguard + LeadMargin
+						&& FVector2f::DotProduct(Forward, BestTargetPos) > HeroDepth;
 				}
 			}
 
@@ -469,7 +489,8 @@ void FWSFBattleSimulation::ApplyMovementOrders(int32 UnitIdx, FUnitMotion& Motio
 		else
 		{
 			ApplyTacticalMovement(UnitIdx, Motion.DesiredDir, Motion.DesiredSpeedRatio, Motion.bWantsBrace);
-			if (!Motion.bWantsBrace && Motion.FactionCmd != EWSFMacroCommandType::HoldAndBrace)
+			// 仍由战术层检查移动授权，撤离期间不再用追击半径把成员拉回旧槽位。
+			if (!Motion.bExit && !Motion.bWantsBrace && Motion.FactionCmd != EWSFMacroCommandType::HoldAndBrace)
 			{
 				ConstrainTacticalMovement(UnitIdx, Motion.DesiredDir, Motion.DesiredSpeedRatio);
 			}

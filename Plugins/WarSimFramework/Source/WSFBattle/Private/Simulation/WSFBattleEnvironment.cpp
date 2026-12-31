@@ -16,6 +16,7 @@ void FWSFBattleSimulation::StepEnvironmentAutomata(float EnvDt)
 	}
 
 	const float DownwindBoost = ActiveRuleConfig ? ActiveRuleConfig->DownwindFireSpreadBoost : 2.5f;
+	const uint64 PreviousCover = EnvironmentSimulator.GetGroundCoverRevision();
 	const FWSFEnvironmentStepResult StepResult = EnvironmentSimulator.Step5Hz(
 		BattleField,
 		Environment,
@@ -30,6 +31,32 @@ void FWSFBattleSimulation::StepEnvironmentAutomata(float EnvDt)
 	if (StepResult.bTopologyChanged)
 	{
 		bFlowFieldsDirty = true;
+	}
+
+	if (!CombustibleObstacles.IsEmpty() && PreviousCover != EnvironmentSimulator.GetGroundCoverRevision())
+	{
+		// 水淹、蒸汽和短暂起火不清除实体。只有首次成为焦土才清除格内仍存活的可燃障碍。
+		TArray<FWSFObstacleId, TInlineAllocator<32>> Burned;
+		int32 Kept = 0;
+		for (const auto Handle : CombustibleObstacles)
+		{
+			const auto* Shape = ObstacleField.FindObstacle(Handle);
+			if (!Shape) { continue; }
+			const FIntPoint Cell = BattleField.WorldToCell(Shape->Center2D);
+			if (BattleField.IsValidCell(Cell) && GetCellElement(Cell).bScorchedInert)
+			{
+				Burned.Add(Handle);
+			}
+			else
+			{
+				CombustibleObstacles[Kept++] = Handle;
+			}
+		}
+		CombustibleObstacles.SetNum(Kept, EAllowShrinking::No);
+		if (ObstacleField.RemoveObstacles(BattleField, Burned))
+		{
+			bFlowFieldsDirty = true;
+		}
 	}
 
 	// 周期灼烧与即时反应共用环境伤亡结算。灼烧沿用每队至少十人的士气折算基数。
@@ -175,7 +202,7 @@ void FWSFBattleSimulation::ApplySurfaceElementCircle(
 		DurationTicks,
 		ReactionMatrix,
 		TerrainPalette,
-		EnvironmentSimulator.GetElementalStepParams(), &ReactionEvents, SourceTag))
+		EnvironmentSimulator.GetElementalStepParams(), &ReactionEvents, SourceTag, EnvironmentSimulator.GetGroundCoverCells()))
 	{
 		// 先结算本次地表反应再刷新通行代价，逻辑步外的操作还需立即更新视野。
 		ResolveReactionEvents();
@@ -187,6 +214,14 @@ void FWSFBattleSimulation::ApplySurfaceElementCircle(
 			RefreshVisibility();
 		}
 	}
+}
+
+void FWSFBattleSimulation::SynchronizeTerrainGeometry()
+{
+	if (!bTerrainGeometryDirty) { return; }
+	// 屏障保留全部正高差，查询时才按兵种与地表抓地力判断能否通过。贴地障碍在同一次重建中重新采高。
+	ObstacleField.RebuildFromField(BattleField, /*MinSlopeBarrierHeightStep=*/0.0f);
+	bTerrainGeometryDirty = false;
 }
 
 void FWSFBattleSimulation::DeformTerrainCircle(FVector2f Center2D, float Radius, float HeightDelta)
@@ -214,8 +249,10 @@ bool FWSFBattleSimulation::DeformTerrainCircles(TConstArrayView<FVector2f> Cente
 	if (bChanged)
 	{
 		// 高度改变会影响相邻格的坡度屏障，导航与表现必须使用同一份新地形。
-		ObstacleField.RebuildFromField(BattleField, /*MinSlopeBarrierHeightStep=*/0.0f);
+		bTerrainGeometryDirty = true;
+		SynchronizeTerrainGeometry();
 		++TerrainRenderRevision;
+		++GroundHeightRevision;
 		bFlowFieldsDirty = true;
 	}
 	return bChanged;
@@ -258,10 +295,7 @@ void FWSFBattleSimulation::BreachObstacleRect(FVector2f WorldMin, FVector2f Worl
 		}
 	});
 
-	for (const FWSFObstacleId Handle : ShapesToRemove)
-	{
-		bAnyChanged |= ObstacleField.RemoveObstacle(BattleField, Handle);
-	}
+	bAnyChanged |= ObstacleField.RemoveObstacles(BattleField, ShapesToRemove) != 0;
 
 	if (bAnyChanged)
 	{

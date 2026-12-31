@@ -109,6 +109,7 @@ void AWSFDynamicBattleTerrainActor::PreviewField(const FWSFBattleField25D& Field
 	{
 		// 分块预览没有拾取碰撞，无需再生成全图地面或水面。
 		UpdateChunks(Field, Palette, nullptr, DirtyCells, bNewGrid || bGroundPaletteDirty || !DirtyCells);
+		PendingWeightCells = FIntRect(0, 0, 0, 0);
 		CachedGridWidth = Field.GridWidth;
 		CachedGridHeight = Field.GridHeight;
 		CachedOrigin = Field.Origin2D;

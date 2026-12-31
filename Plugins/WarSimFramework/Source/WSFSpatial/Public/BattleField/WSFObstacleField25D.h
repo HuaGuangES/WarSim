@@ -108,6 +108,14 @@ struct WSFSPATIAL_API FWSFObstacleShape25D
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|Obstacle")
 	bool bEnabled = true;
 
+	/** 正值表示障碍底面始终贴合中心点地表，重建后保持指定垂直厚度。默认零值沿用固定世界高程。 */
+	UPROPERTY(EditAnywhere, SaveGame, Category = "WSF|Obstacle", meta=(ClampMin="0", Units="cm"))
+	float GroundHeightCm = 0.f;
+
+	/** 已有独立外观的障碍无需再用地形抬高来表示。此标志只供表现查询过滤，不改变碰撞和仿真指纹。 */
+	UPROPERTY(EditAnywhere, SaveGame, Category = "WSF|Obstacle")
+	bool bHasOwnVisual = false;
+
 	/** 由 WSFFloatMath::SinCosRad(YawRadians) 预计算的确定性局部 X 单位轴。 */
 	FVector2f CachedAxisX = FVector2f(1.0f, 0.0f);
 
@@ -117,6 +125,9 @@ struct WSFSPATIAL_API FWSFObstacleShape25D
 public:
 	/** 根据当前 YawRadians 使用跨平台确定性 WSFFloatMath::SinCosRad 刷新局部正交基并规范化尺寸区间。 */
 	void RefreshDerivedGeometry();
+
+	/** 预检、逃逸规划与入场共用的规范化入口。刷新局部轴和尺寸后，按中心点地表更新贴地形状的世界高程。 */
+	void RefreshForField(const FWSFBattleField25D& Field);
 
 	/** 计算形状在世界 XY 平面上的紧密外接轴对齐包围盒 [OutMin, OutMax]。 */
 	void ComputeWorldAABB2D(FVector2f& OutMin, FVector2f& OutMax) const;
@@ -314,7 +325,16 @@ public:
 	// -------------------------------------------------------------------------
 
 	FWSFObstacleId AddObstacle(const FWSFBattleField25D& Field, const FWSFObstacleShape25D& InShape);
+	/**
+	 * 按输入顺序分配，返回句柄、世代、版本与逐个 AddObstacle 一致，只重建一次索引。
+	 * 用于场地批量装配，每批不超过 131072 个形状，目标网格内新旧形状合计不超过 8388608 条桶引用。
+	 * 无效网格、非有限几何、索引容量超限时清空 Out 且不改动本场。
+	 */
+	bool AddObstacles(const FWSFBattleField25D& Field, TConstArrayView<FWSFObstacleShape25D> Shapes,
+		TArray<FWSFObstacleId>& Out);
 	bool RemoveObstacle(const FWSFBattleField25D& Field, FWSFObstacleId ObstacleId);
+	/** 跳过重复和失效项，返回实际释放数量。批量回收后的世代与空闲槽位顺序等同逐个释放。 */
+	int32 RemoveObstacles(const FWSFBattleField25D& Field, TConstArrayView<FWSFObstacleId> Handles);
 	bool SetObstacleEnabled(const FWSFBattleField25D& Field, FWSFObstacleId ObstacleId, bool bNewEnabled);
 	bool UpdateObstacle(const FWSFBattleField25D& Field, FWSFObstacleId ObstacleId, const FWSFObstacleShape25D& NewShape);
 	const FWSFObstacleShape25D* FindObstacle(FWSFObstacleId ObstacleId) const;
@@ -363,6 +383,7 @@ public:
 		uint8 BlockingLayerMask = WSFToObstacleMask(EWSFObstacleCollisionLayer::Movement),
 		float MaxInteractClimbHeightDelta = 150.0f) const;
 
+	/** 地形表现可跳过已有独立外观的形状。所有通行和碰撞查询默认保留它们。 */
 	bool IsCellCenterBlockedByShapes(
 		const FWSFBattleField25D& Field,
 		int32 CellX,
@@ -370,7 +391,8 @@ public:
 		float ProbeRadiusCm,
 		float UnitBottomClearanceCm,
 		float UnitBodyHeightCm,
-		uint8 BlockingLayerMask) const;
+		uint8 BlockingLayerMask,
+		bool bSkipOwnVisual = false) const;
 
 	bool IsCellStepBlockedByShapes(
 		const FWSFBattleField25D& Field,

@@ -36,9 +36,12 @@ void FWSFBattleSimulation::EvaluatePhaseTransitions(float FixedDt)
 		const int32 SqIdx = Units.SquadIndex[UnitIdx];
 		const float Distance = bLeft ? Units.Pos2D[UnitIdx].X - BattleField.Origin2D.X
 			: BattleField.Origin2D.X + WorldWidth - Units.Pos2D[UnitIdx].X;
-		// 鸣金撤出按个人越线提交。移出在场集合后不再阻塞后排，也不能因改令返回战场。
-		if (CurrentPhase == EWSFBattlePhase::CombatActive && Distance <= ExitDepth
-			&& (bLeft ? LeftMacroCommand : RightMacroCommand) == EWSFMacroCommandType::SoundRetreat)
+		// 指定出口时鸣金与溃逃均须逐人抵达可通行的出口。未配置时保留原本仅交战鸣金越线的规则。
+		const bool bLeave = ExitFor(bLeft).IsSet()
+			? UsesRetreatExit(UnitIdx) && ReachedRetreatExit(UnitIdx)
+			: CurrentPhase == EWSFBattlePhase::CombatActive && Distance <= ExitDepth
+				&& (bLeft ? LeftMacroCommand : RightMacroCommand) == EWSFMacroCommandType::SoundRetreat;
+		if (bLeave)
 		{
 			Units.bWithdrawn[UnitIdx] = 1;
 			Units.bAlive[UnitIdx] = 0;

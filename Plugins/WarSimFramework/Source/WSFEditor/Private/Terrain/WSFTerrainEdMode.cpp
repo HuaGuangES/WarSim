@@ -5,23 +5,27 @@
 #include "Battle/WSFScenarioAssets.h"
 #include "ContentBrowserModule.h"
 #include "Editor.h"
+#include "EditorModeManager.h"
+#include "Engine/Selection.h"
 #include "Engine/World.h"
-#include "FileHelpers.h"
+#include "EngineUtils.h"
 #include "IContentBrowserSingleton.h"
 #include "InputRouter.h"
 #include "LevelEditorViewport.h"
 #include "Styling/AppStyle.h"
-#include "Tags/WSFEnvironmentTags.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
+#include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFTerrainService.h"
+#include "Terrain/WSFVegetation.h"
+#include "Terrain/WSFVegetationView.h"
 #include "Tools/EdModeInteractiveToolsContext.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFTerrainEdMode)
 
 /**
  * @file WSFTerrainEdMode.cpp
- * @brief 模式生命周期、资产切换与临时预览。编辑的唯一持久对象是场地资产，
- *        在编辑器世界创建预览时关闭事务记录、外部包和场景大纲入口。
+ * @brief 场地资产管理笔画与撤销。关卡已有实例时就地编辑，否则显示不写入地图的临时预览。
  */
 
 const FEditorModeID UWSFTerrainEdMode::ModeId(TEXT("EM_WSFTerrain"));
@@ -32,48 +36,58 @@ UWSFTerrainEdMode::UWSFTerrainEdMode()
 		FSlateIcon(FAppStyle::GetAppStyleSetName(), TEXT("LevelEditor.LandscapeMode")), true, 6500);
 }
 
-bool WSFTerrainEditor::FFieldSize::Validate(FString& Error) const
+namespace WSFTerrainEditor
 {
-	Error.Reset();
-	if (Width < 1 || Height < 1 || !FMath::IsFinite(CellSize) || CellSize < 1.f)
+	/** 保持像素密度并取最近整数。先检查单边再相乘，防止中间值溢出。 */
+	static bool ScaledImage(const TCHAR* Name, int32 W, int32 H, FIntPoint Before, FIntPoint After,
+		FIntPoint& Out, FString& Error)
 	{
-		Error = TEXT("宽和高至少为 1 格，格长至少为 1 cm。");
-		return false;
+		auto Extent = [](int32 Pixels, int32 OldCount, int32 NewCount)
+		{
+			return Pixels ? FMath::Max<int64>(1, (int64(Pixels) * NewCount + OldCount / 2) / OldCount) : int64(0);
+		};
+		if (Before.X <= 0 || Before.Y <= 0) { Error = TEXT("原场地尺寸无效。"); return false; }
+		const int64 X = Extent(W, Before.X, After.X);
+		const int64 Y = Extent(H, Before.Y, After.Y);
+		if (X > 16384 || Y > 16384 || X * Y > 16777216)
+		{
+			Error = FString::Printf(TEXT("%s将放大至 %lld × %lld 像素，超过单边 16384 或总计 16777216 像素的上限。请减小格数或降低源图分辨率。"),
+				Name, X, Y);
+			return false;
+		}
+		Out = FIntPoint(int32(X), int32(Y));
+		return true;
 	}
-	if (!AWSFDynamicBattleTerrainActor::CanPreviewGrid(Width, Height))
+
+	static bool ImageSizes(const FWSFTerrainLayers& Layers, FIntPoint Before, FIntPoint After,
+		FIntPoint& Detail, FIntPoint& Mask, FString& Error)
 	{
-		Error = TEXT("基础网格超过 300 万个三角形的预览上限，请减少格数。");
-		return false;
+		return ScaledImage(TEXT("细节图"), Layers.DetailWidth, Layers.DetailHeight, Before, After, Detail, Error)
+			&& ScaledImage(TEXT("权重图"), Layers.MaskWidth, Layers.MaskHeight, Before, After, Mask, Error);
 	}
-	if (double(FMath::Max(Width, Height)) * CellSize > WORLD_MAX)
-	{
-		Error = TEXT("场地跨度超出世界范围，请减小格长或格数。");
-		return false;
-	}
-	return true;
 }
 
-bool WSFTerrainEditor::InitializeFlatField(UWSFBattleFieldAsset& Asset, const FFieldSize& Size)
+bool WSFTerrainEditor::CheckResize(const UWSFBattleFieldAsset& Asset, const FFieldSize& Size, FString& Error, FString* Summary)
 {
-	FString Error;
-	if (!Asset.Field.Cells.IsEmpty() || !Asset.Palette.IsEmpty() || !Size.Validate(Error))
+	if (Summary) { Summary->Reset(); }
+	if (!Size.Validate(Error)) { return false; }
+	FIntPoint Detail, Mask;
+	if (!ImageSizes(Asset.Layers, FIntPoint(Asset.Field.GridWidth, Asset.Field.GridHeight),
+		FIntPoint(Size.Width, Size.Height), Detail, Mask, Error)) { return false; }
+	const int32 Count = Asset.Vegetation.Layers.Num();
+	const int64 Bytes = int64(Size.Width) * Size.Height * Count;
+	if (Bytes > WSFVegetation::MaxDensityBytes)
 	{
+		Error = FString::Printf(TEXT("%d 层植被将占 %.2f MiB，超过 64 MiB 上限。请减小格数或移除不用的层。"),
+			Count, Bytes / 1048576.);
 		return false;
 	}
-	auto Add = [&](FName Name, const TCHAR* Label, FGameplayTag Tag, const FLinearColor& Color)
+	if (Summary)
 	{
-		auto* Profile = NewObject<UWSFTerrainProfile>(&Asset, Name, RF_Transactional);
-		Profile->DisplayName = FText::FromString(Label);
-		Profile->TerrainTag = Tag;
-		Asset.Palette.Add(Profile);
-		Asset.PaletteColors.Add(Color);
-	};
-	Add(TEXT("Plain"), TEXT("草地"), WSFTags::Terrain::Plain, FLinearColor(.22f, .38f, .13f));
-	Add(TEXT("Forest"), TEXT("林地"), WSFTags::Terrain::Forest, FLinearColor(.038f, .145f, .080f));
-	Add(TEXT("HighPlateau"), TEXT("岩地"), WSFTags::Terrain::HighPlateau, FLinearColor(.46f, .35f, .24f));
-	const FVector2f Origin = FVector2f(-.5f * Size.Width, -.5f * Size.Height) * Size.CellSize;
-	Asset.Field.Initialize(Size.Width, Size.Height, Size.CellSize, Origin);
-	Asset.MarkPackageDirty();
+		if (Detail.X) { *Summary += FString::Printf(TEXT("\n细节图 %d × %d 像素"), Detail.X, Detail.Y); }
+		if (Mask.X) { *Summary += FString::Printf(TEXT("\n权重图 %d × %d 像素"), Mask.X, Mask.Y); }
+		if (Count) { *Summary += FString::Printf(TEXT("\n植被 %d 层，%.2f / 64 MiB"), Count, Bytes / 1048576.); }
+	}
 	return true;
 }
 
@@ -82,20 +96,9 @@ bool WSFTerrainEditor::ResizeLayerImages(FWSFTerrainLayers& Layers, int32 OldWid
 {
 	if (OldWidth <= 0 || OldHeight <= 0 || Width <= 0 || Height <= 0) { return false; }
 	if (!Layers.HasImages() || (Width == OldWidth && Height == OldHeight)) { return true; }
-	// 先在 64 位范围内验证两组目标图，全部可容纳才写入。保持左下原点和像素密度。
-	auto Extent = [](int32 Pixels, int32 Before, int32 After) -> int64
-	{
-		return Pixels ? FMath::Max<int64>(1, (int64(Pixels) * After + Before / 2) / Before) : 0;
-	};
-	const int64 DW = Extent(Layers.DetailWidth, OldWidth, Width);
-	const int64 DH = Extent(Layers.DetailHeight, OldHeight, Height);
-	const int64 MW = Extent(Layers.MaskWidth, OldWidth, Width);
-	const int64 MH = Extent(Layers.MaskHeight, OldHeight, Height);
-	if (DW > 16384 || DH > 16384 || MW > 16384 || MH > 16384 || DW * DH > 16777216 || MW * MH > 16777216)
-	{
-		Error = TEXT("调整后附加图层将超过单边 16384 或 16777216 像素上限");
-		return false;
-	}
+	FIntPoint Detail, Mask;
+	if (!ImageSizes(Layers, FIntPoint(OldWidth, OldHeight), FIntPoint(Width, Height), Detail, Mask, Error)) { return false; }
+	const int32 DW = Detail.X, DH = Detail.Y, MW = Mask.X, MH = Mask.Y;
 	auto Copy = [](auto& Data, int32 W, int32 H, int32 NewW, int32 NewH)
 	{
 		if (Data.IsEmpty() || (W == NewW && H == NewH)) { return; }
@@ -121,7 +124,7 @@ bool WSFTerrainEditor::ResizeField(UWSFBattleFieldAsset& Asset, const FFieldSize
 {
 	auto& Field = Asset.Field;
 	FString Error;
-	if (!Size.Validate(Error) || !Asset.ValidateField(Error)
+	if (!CheckResize(Asset, Size, Error) || !Asset.ValidateField(Error)
 		|| (Size.Width == Field.GridWidth && Size.Height == Field.GridHeight && Size.CellSize == Field.CellSize)
 		|| (Field.Origin2D + FVector2f(Size.Width, Size.Height) * Size.CellSize).ContainsNaN())
 	{
@@ -144,6 +147,9 @@ bool WSFTerrainEditor::ResizeField(UWSFBattleFieldAsset& Asset, const FFieldSize
 
 	FWSFTerrainLayers Resized = Asset.Layers;
 	if (!ResizeLayerImages(Resized, Field.GridWidth, Field.GridHeight, Size.Width, Size.Height, Error)) { return false; }
+	// 与逻辑高程使用同一左下角。校验完所有层的预算才允许写入场地。
+	auto Vegetation = Asset.Vegetation;
+	if (!Vegetation.Resize(Field.GridWidth, Field.GridHeight, Size.Width, Size.Height)) { return false; }
 	const FScopedTransaction Transaction(NSLOCTEXT("WSFEditor", "ResizeField", "调整战术场地尺寸"), bTransaction);
 	if (bTransaction)
 	{
@@ -152,6 +158,7 @@ bool WSFTerrainEditor::ResizeField(UWSFBattleFieldAsset& Asset, const FFieldSize
 	}
 	Field = MoveTemp(Updated);
 	Asset.Layers = MoveTemp(Resized);
+	Asset.Vegetation = MoveTemp(Vegetation);
 	if (bTransaction) { Asset.PostEditChange(); }
 	return true;
 }
@@ -159,14 +166,24 @@ bool WSFTerrainEditor::ResizeField(UWSFBattleFieldAsset& Asset, const FFieldSize
 void UWSFTerrainEdMode::Enter()
 {
 	Super::Enter();
+	SetPanelTab(WSFTerrainEditor::EPanelTab::Config);
 	bSuspended = GEditor->PlayWorld != nullptr;
 	RegisterInput();
 	// BeginPIE 与 EndPIE 成对。更早的预检查可能被宿主取消，不能在此之前撤掉预览。
 	FEditorDelegates::BeginPIE.AddUObject(this, &UWSFTerrainEdMode::BeforePlay);
 	FEditorDelegates::EndPIE.AddUObject(this, &UWSFTerrainEdMode::AfterPlay);
 	FCoreUObjectDelegates::OnObjectPropertyChanged.AddUObject(this, &UWSFTerrainEdMode::OnPropertyChanged);
+	WSFTerrainEditor::OnMCPFieldEdited().AddUObject(this, &UWSFTerrainEdMode::FollowMCPField);
+	GEngine->OnLevelActorAdded().AddUObject(this, &UWSFTerrainEdMode::OnTerrainActorChanged);
+	GEngine->OnLevelActorDeleted().AddUObject(this, &UWSFTerrainEdMode::OnTerrainActorChanged);
 
-	// 只自动接收内容浏览器中唯一选中的场地，避免误改批量选中的资产。
+	// 大纲中明确选择的地形优先于内容浏览器保留的历史选中项。
+	if (auto* Terrain = SelectedTerrain())
+	{
+		SetField(Terrain->FieldAsset);
+		FocusField();
+		return;
+	}
 	TArray<FAssetData> Assets;
 	FModuleManager::LoadModuleChecked<FContentBrowserModule>("ContentBrowser").Get().GetSelectedAssets(Assets);
 	if (Assets.Num() == 1 && Assets[0].IsInstanceOf<UWSFBattleFieldAsset>())
@@ -178,6 +195,9 @@ void UWSFTerrainEdMode::Enter()
 
 void UWSFTerrainEdMode::Exit()
 {
+	GEngine->OnLevelActorAdded().RemoveAll(this);
+	GEngine->OnLevelActorDeleted().RemoveAll(this);
+	WSFTerrainEditor::OnMCPFieldEdited().RemoveAll(this);
 	if (UEditorInteractiveToolsContext* Context = GetInteractiveToolsContext())
 	{
 		Context->OnRender.RemoveAll(this);
@@ -195,6 +215,18 @@ void UWSFTerrainEdMode::Exit()
 	Target = nullptr;
 	Profiles.Reset();
 	Colors.Reset();
+	bLockMCPField = false;
+	bSoloVegetation = false;
+	bPickSurface = false;
+	RenderedSolo = NAME_None;
+	Dependencies.Reset();
+	FailedSaves.Reset();
+	PreviousMCPField.Reset();
+	MCPNotice.Reset();
+	InspectLayer = 0;
+	LockedPlants.Reset();
+	LockedSurfaces.Reset();
+	bSelectionChanged = false;
 	bNeedsRefresh = false;
 	Status.Reset();
 	Super::Exit();
@@ -229,8 +261,36 @@ void UWSFTerrainEdMode::PostUndo()
 	bNeedsRefresh = true;
 }
 
+AWSFTerrainActor* UWSFTerrainEdMode::SelectedTerrain() const
+{
+	USelection* Selection = GEditor ? GEditor->GetSelectedActors() : nullptr;
+	auto* Terrain = Selection && Selection->Num() == 1 ? Cast<AWSFTerrainActor>(Selection->GetSelectedObject(0)) : nullptr;
+	return IsValid(Terrain) && Terrain->GetWorld() == GetWorld() && !Terrain->HasAnyFlags(RF_Transient) ? Terrain : nullptr;
+}
+
+void UWSFTerrainEdMode::ActorSelectionChangeNotify()
+{
+	// 大纲选择和原生放置可能发生在事务内部，等选择稳定后再接管预览。
+	bSelectionChanged = true;
+}
+
+void UWSFTerrainEdMode::OnTerrainActorChanged(AActor* Actor)
+{
+	if (Actor && Actor->IsA<AWSFTerrainActor>() && !Actor->HasAnyFlags(RF_Transient) && Actor->GetWorld() == GetWorld())
+	{
+		bNeedsRefresh = true;
+	}
+}
+
 void UWSFTerrainEdMode::OnPropertyChanged(UObject* Object, FPropertyChangedEvent&)
 {
+	if (Object && Object->IsA<AWSFTerrainActor>())
+	{
+		OnTerrainActorChanged(CastChecked<AActor>(Object));
+		return;
+	}
+	const auto* Plants = Target ? Target->Vegetation.Library.Get() : nullptr;
+	if (Plants && (Object == Plants || Plants->Types.Contains(Object))) { bNeedsRefresh = true; }
 	if (Target && (Object == Target || Object == Target->PaletteLibrary || Profiles.Contains(Object)
 		|| (Target->PaletteLibrary && Target->PaletteLibrary->Entries.ContainsByPredicate(
 			[Object](const FWSFTerrainEntry& Entry) { return Entry.Style.Get() == Object; }))))
@@ -239,9 +299,67 @@ void UWSFTerrainEdMode::OnPropertyChanged(UObject* Object, FPropertyChangedEvent
 	}
 }
 
+void UWSFTerrainEdMode::FollowMCPField(UWSFBattleFieldAsset* Asset)
+{
+	// 队列本身在手工事务期间暂停。这里再保护模式切换和 PIE 边界，不能为跟随而提前收笔。
+	if (!IsValid(Asset) || Transaction || bSuspended || !GEditor || GEditor->PlayWorld
+		|| !GetModeManager() || GetModeManager()->GetActiveScriptableMode(ModeId) != this)
+	{
+		return;
+	}
+	if (Asset != Target)
+	{
+		if (bLockMCPField && IsValid(Target))
+		{
+			MCPNotice = FString::Printf(TEXT("MCP 已更新 %s，仍在编辑 %s。"), *Asset->GetName(), *Target->GetName());
+			return;
+		}
+		// 仅在切换场地时重新取景，不保存或重载之前的资产。
+		const TWeakObjectPtr<UWSFBattleFieldAsset> Previous = Target.Get();
+		SetField(Asset);
+		PreviousMCPField = Previous;
+		MCPNotice = Previous.IsValid()
+			? FString::Printf(TEXT("MCP 切图   %s → %s，请核对图层后落笔。"), *Previous->GetName(), *Asset->GetName())
+			: FString::Printf(TEXT("MCP 已打开 %s。"), *Asset->GetName());
+		FocusField();
+		return;
+	}
+
+	// 同图连续命令与属性回调合并到下一帧刷新，保留用户的视角、笔刷和逻辑预览设置。
+	bNeedsRefresh = true;
+}
+
+void UWSFTerrainEdMode::ReturnFromMCP()
+{
+	if (CanReturnFromMCP() && !bSuspended && GEditor && !GEditor->PlayWorld)
+	{
+		SetField(PreviousMCPField.Get());
+		bLockMCPField = true;
+		FocusField();
+	}
+}
+
 void UWSFTerrainEdMode::ModeTick(float DeltaTime)
 {
 	Super::ModeTick(DeltaTime);
+	if (bSuspended || GEditor->PlayWorld || Transaction) { return; }
+	if (bSelectionChanged)
+	{
+		bSelectionChanged = false;
+		if (auto* Terrain = SelectedTerrain(); Terrain && (Terrain != Placement.Get() || Terrain->FieldAsset != Target))
+		{
+			SetField(Terrain->FieldAsset);
+		}
+	}
+	// 删除实例或换关卡时，不应留下一个外观相同的独立预览。详情面板改绑时同步当前资产。
+	if (Placement.IsStale() || (Placement.IsValid() && Placement->GetWorld() != GetWorld()))
+	{
+		SetField(nullptr);
+	}
+	else if (Placement.IsValid() && Placement->FieldAsset != Target)
+	{
+		SetField(Placement->FieldAsset);
+	}
 	if (!IsValid(Target))
 	{
 		if (Preview.IsValid())
@@ -250,25 +368,62 @@ void UWSFTerrainEdMode::ModeTick(float DeltaTime)
 		}
 		return;
 	}
-	if (!bSuspended && !GEditor->PlayWorld && !Transaction
-		&& (bNeedsRefresh || Preview.IsStale() || (Preview.IsValid() && Preview->GetWorld() != GetWorld())))
+	if (bNeedsRefresh || Preview.IsStale() || (Preview.IsValid() && Preview->GetWorld() != GetWorld()))
 	{
 		Refresh();
 	}
-	if (IsReady() && !Transaction && GCurrentLevelEditingViewportClient
+	if (IsReady() && RenderedSolo != SoloType())
+	{
+		RefreshVegetation();
+		GEditor->RedrawLevelEditingViewports();
+	}
+	if (IsReady() && GCurrentLevelEditingViewportClient
 		&& GCurrentLevelEditingViewportClient->GetWorld() == GetWorld())
 	{
 		Preview->UpdatePreviewView(Target->Field, Profiles, GCurrentLevelEditingViewportClient->GetViewLocation());
 	}
 }
 
+void UWSFTerrainEdMode::SetPanelTab(WSFTerrainEditor::EPanelTab Tab)
+{
+	using WSFTerrainEditor::EPanelTab;
+	// 一次拖动只能属于一种工具。不能通过键盘切页中断正在捕获的笔画或另开事务。
+	if (Transaction || PanelTab == Tab) { return; }
+	if (PanelTab == EPanelTab::Sculpt) { LastSculptTool = Brush.Tool; }
+	bPickSurface = false;
+	ClearBrushNotice();
+	PanelTab = Tab;
+	if (Tab == EPanelTab::Paint) { Brush.Tool = WSFTerrainBrush::ETool::Paint; }
+	else if (Tab == EPanelTab::Vegetation) { Brush.Tool = WSFTerrainBrush::ETool::Vegetation; }
+	else { Brush.Tool = LastSculptTool; }
+	// 清除旧页的悬停圈。等鼠标再次进入地形再显示，不触发地形网格重建。
+	bOverField = false;
+	GEditor->RedrawLevelEditingViewports();
+}
+
 void UWSFTerrainEdMode::SetField(UWSFBattleFieldAsset* Asset)
 {
 	EndStroke();
+	bSelectionChanged = false;
+	bPickSurface = false;
+	if (Target != Asset)
+	{
+		bSoloVegetation = false;
+		RenderedSolo = NAME_None;
+		PreviousMCPField.Reset();
+		MCPNotice.Reset();
+		FailedSaves.Reset();
+		if (!Asset) { bLockMCPField = false; }
+		InspectLayer = 0;
+		LockedPlants.Reset();
+		LockedSurfaces.Reset();
+	}
 	Target = Asset;
 	bLogicOnly = false;
 	bNeedsRefresh = false;
 	Brush.PaletteIndex = 0;
+	Brush.VegetationId = NAME_None;
+	Brush.VegetationId = GetVegetationId();
 	Refresh();
 }
 
@@ -281,10 +436,20 @@ bool UWSFTerrainEdMode::IsReady() const
 void UWSFTerrainEdMode::DropPreview()
 {
 	bOverField = false;
-	if (AWSFDynamicBattleTerrainActor* Actor = Preview.Get())
+	if (Placement.IsValid())
 	{
-		Actor->Destroy(false, false);
+		Placement->SetEditorPreviewState(false, false);
 	}
+	else if (Placement.IsExplicitlyNull() && Preview.IsValid())
+	{
+		Preview->Destroy(false, false);
+	}
+	for (const auto& Other : SuppressedTerrains)
+	{
+		if (Other.IsValid()) { Other->SetEditorPreviewState(false, false); }
+	}
+	SuppressedTerrains.Reset();
+	Placement.Reset();
 	Preview.Reset();
 }
 
@@ -292,6 +457,7 @@ void UWSFTerrainEdMode::Refresh()
 {
 	bNeedsRefresh = false;
 	Status.Reset();
+	RefreshDependencies();
 	bOverField = false;
 	UWorld* World = GetWorld();
 	if (bSuspended || !World || World->WorldType != EWorldType::Editor || !IsValid(Target)
@@ -311,9 +477,42 @@ void UWSFTerrainEdMode::Refresh()
 	}
 	Brush.PaletteIndex = FMath::Clamp(Brush.PaletteIndex, 0, Target->Palette.Num() - 1);
 	Brush.Radius = FMath::Clamp(Brush.Radius, Field.CellSize, Field.CellSize * WSFTerrainBrush::MaxRadiusCells);
-	if (!Preview.IsValid() || Preview->GetWorld() != World)
+	// 一个世界共用一套战术坐标。优先借用选中实例，其余场地只在编辑期间暂时隐藏。
+	AWSFTerrainActor* Match = SelectedTerrain();
+	if (Match && Match->FieldAsset != Target) { Match = nullptr; }
+	TArray<AWSFTerrainActor*> Instances;
+	for (TActorIterator<AWSFTerrainActor> It(World); It; ++It)
+	{
+		if (It->HasAnyFlags(RF_Transient) || It->IsActorBeingDestroyed()) { continue; }
+		Instances.Add(*It);
+		if (!Match && It->FieldAsset == Target) { Match = *It; }
+	}
+	if (Placement.Get() != Match || Placement.IsStale() || (Preview.IsValid() && Preview->GetWorld() != World))
 	{
 		DropPreview();
+	}
+	for (auto* Other : Instances)
+	{
+		if (Other != Match)
+		{
+			Other->SetEditorPreviewState(false, true);
+			SuppressedTerrains.AddUnique(Other);
+		}
+	}
+	if (Match)
+	{
+		Placement = Match;
+		Match->SetEditorPreviewState(true, false);
+		Preview = Match->GetTerrainRenderer();
+		if (!Preview.IsValid())
+		{
+			DropPreview();
+			Status = TEXT("当前关卡无法显示已放置的地形");
+			return;
+		}
+	}
+	else if (!Preview.IsValid())
+	{
 		FActorSpawnParameters Params;
 		Params.OverrideLevel = World->PersistentLevel;
 		Params.ObjectFlags = RF_Transient | RF_DuplicateTransient | RF_TextExportTransient;
@@ -323,6 +522,7 @@ void UWSFTerrainEdMode::Refresh()
 		Preview = World->SpawnActor<AWSFDynamicBattleTerrainActor>(Params);
 		if (!Preview.IsValid())
 		{
+			DropPreview();
 			Status = TEXT("当前关卡无法创建地形预览");
 			return;
 		}
@@ -330,13 +530,39 @@ void UWSFTerrainEdMode::Refresh()
 	}
 	Preview->SetGroundAppearance(bLogicOnly ? nullptr : Target->ResolveGroundMaterial(), Colors);
 	if (bLogicOnly) { Preview->SetTerrainLayers({}); }
+	else if (!Target->Layers.bChunked && !Target->Layers.HasImages())
+	{
+		// 空白场地直接建立可局部涂绘的编辑网格。仅对编辑器的显示副本启用分块，
+		// 不修改场地的运行时设置，也不提前创建任何权重图或占用撤销空间。
+		FWSFTerrainLayers Editable = Target->Layers;
+		Editable.bChunked = true;
+		Preview->SetTerrainLayers(Editable);
+	}
 	else { Preview->SetTerrainLayers(Target->Layers); }
 	if (GCurrentLevelEditingViewportClient && GCurrentLevelEditingViewportClient->GetWorld() == World)
 	{
 		Preview->UpdatePreviewView(Field, Profiles, GCurrentLevelEditingViewportClient->GetViewLocation());
 	}
 	Preview->PreviewField(Field, Profiles);
+	RefreshVegetation();
 	GEditor->RedrawLevelEditingViewports();
+}
+
+FName UWSFTerrainEdMode::SoloType() const
+{
+	return bSoloVegetation && PanelTab == WSFTerrainEditor::EPanelTab::Vegetation ? GetVegetationId() : NAME_None;
+}
+
+void UWSFTerrainEdMode::RefreshVegetation(const FIntRect* Dirty)
+{
+	if (IsValid(Target) && Preview.IsValid())
+	{
+		const FName Current = SoloType();
+		if (Current != RenderedSolo) { Dirty = nullptr; }
+		RenderedSolo = Current;
+		if (Current.IsNone()) { WSFVegetationView::Refresh(*Preview, *Target, Dirty, false, bLogicOnly); }
+		else { WSFVegetationView::RefreshType(*Preview, *Target, Current, Dirty, bLogicOnly); }
+	}
 }
 
 void UWSFTerrainEdMode::FocusField()
@@ -350,32 +576,4 @@ void UWSFTerrainEdMode::FocusField()
 		}
 		Client->FocusViewportOnBox(Preview->GetComponentsBoundingBox(true), true);
 	}
-}
-
-void UWSFTerrainEdMode::SaveField()
-{
-	if (IsReady() && !Transaction)
-	{
-		Status = UEditorLoadingAndSavingUtils::SavePackages({ Target->GetOutermost() }, true)
-			? TEXT("已保存场地") : TEXT("保存未完成，请检查资产写入权限");
-	}
-}
-
-FText UWSFTerrainEdMode::GetStatus() const
-{
-	if (bSuspended)
-	{
-		return FText::FromString(TEXT("运行期间暂停地形编辑"));
-	}
-	if (!Target)
-	{
-		return FText::FromString(TEXT("选择已有场地，或新建平地并指定尺寸。"));
-	}
-	if (!Status.IsEmpty())
-	{
-		return FText::FromString(Status);
-	}
-	const auto& Field = Target->Field;
-	return FText::FromString(FString::Printf(TEXT("%d × %d 格    ·    %g cm / 格    ·    %s"),
-		Field.GridWidth, Field.GridHeight, Field.CellSize, Target->GetOutermost()->IsDirty() ? TEXT("未保存") : TEXT("已保存")));
 }

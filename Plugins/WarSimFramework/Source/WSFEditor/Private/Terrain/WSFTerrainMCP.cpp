@@ -66,6 +66,16 @@ namespace WSFTerrainEditor::Bridge
 
 	bool Prepare(const FString& Op, const TSharedRef<FJsonObject>& Args, FString& Error)
 	{
+		if (Op == TEXT("vegetation_setup") && Args->HasField(TEXT("library")))
+		{
+			FString Name, Package;
+			if (!Args->TryGetStringField(TEXT("library"), Name) || !ResolvePackage(Name, Package, Error))
+			{
+				Error = TEXT("需要项目内容目录内的植被库相对路径");
+				return false;
+			}
+			Args->SetStringField(TEXT("library"), Package + TEXT(".") + FPackageName::GetShortName(Package));
+		}
 		if (Op == TEXT("apply_palette"))
 		{
 			FString Name, Package;
@@ -167,6 +177,12 @@ namespace WSFTerrainEditor::Bridge
 	}
 }
 
+WSFTerrainEditor::FOnMCPFieldEdited& WSFTerrainEditor::OnMCPFieldEdited()
+{
+	static FOnMCPFieldEdited Edited;
+	return Edited;
+}
+
 bool WSFTerrainEditor::DispatchTerrainRequest(const TSharedRef<FJsonObject>& Request, FJsonObject& Result, FString& Error)
 {
 	using namespace Bridge;
@@ -179,7 +195,9 @@ bool WSFTerrainEditor::DispatchTerrainRequest(const TSharedRef<FJsonObject>& Req
 	}
 	if (!ResolvePackage(Name, Package, Error)) { return false; }
 	UWSFBattleFieldAsset* Asset = nullptr;
-	if (Op == TEXT("create"))
+	// 创建后借用 describe 生成响应，保留原始意图以区分主动创建和后台查询。
+	const bool bCreate = Op == TEXT("create");
+	if (bCreate)
 	{
 		if (!Create(Package, Request, Asset, Error)) { return false; }
 		Op = TEXT("describe");
@@ -199,8 +217,9 @@ bool WSFTerrainEditor::DispatchTerrainRequest(const TSharedRef<FJsonObject>& Req
 			return false;
 		}
 	}
-	if (Op != TEXT("describe") && Op != TEXT("sample") && Op != TEXT("validate")
-		&& Op != TEXT("preview") && Op != TEXT("export") && !Request->HasField(TEXT("revision")))
+	const bool bReadOnly = Op == TEXT("describe") || Op == TEXT("sample") || Op == TEXT("validate")
+		|| Op == TEXT("preview") || Op == TEXT("export");
+	if (!bReadOnly && !Request->HasField(TEXT("revision")))
 	{
 		Error = TEXT("修改和保存必须提供最新的 revision，请先 describe");
 		return false;
@@ -241,6 +260,11 @@ bool WSFTerrainEditor::DispatchTerrainRequest(const TSharedRef<FJsonObject>& Req
 	}
 	Result.SetStringField(TEXT("asset"), Name);
 	Result.SetStringField(TEXT("exchange"), ExchangeDir());
+	// 只发布最终提交的资产。批量命令共享一笔事务，失败的草稿和中间步骤均不能切换视口。
+	if (bCreate || (!bReadOnly && Op != TEXT("save")))
+	{
+		OnMCPFieldEdited().Broadcast(Asset);
+	}
 	return true;
 }
 

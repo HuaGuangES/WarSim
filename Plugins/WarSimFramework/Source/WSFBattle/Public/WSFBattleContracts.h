@@ -160,6 +160,32 @@ struct WSFBATTLE_API FWSFSquadSpawnSnapshot
 	EWSFFormationType InitialFormation = EWSFFormationType::CloseLine;
 };
 
+/** 战场世界轴上的撤离边。未配置时沿用左右阵营各自的横轴撤退规则。 */
+UENUM(BlueprintType)
+enum class EWSFRetreatEdge : uint8
+{
+	Default,
+	NegativeX,
+	PositiveX,
+	NegativeY,
+	PositiveY
+};
+
+/** 阵营的撤离出口。由宿主将来路换算为战场边和场内坐标，仿真层无需持有战略图或地图资产。 */
+USTRUCT(BlueprintType)
+struct WSFBATTLE_API FWSFRetreatExit
+{
+	GENERATED_BODY()
+
+	/** 决定离场方向和判定使用的场地边界。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Setup")
+	EWSFRetreatEdge Edge = EWSFRetreatEdge::Default;
+
+	/** 场内的出口点（世界厘米）。沿边坐标决定出口中心，垂直于边的坐标会限制在场内撤离带。 */
+	UPROPERTY(EditAnywhere, Category = "WSF|Battle|Setup")
+	FVector2f Point2D = FVector2f::ZeroVector;
+};
+
 /**
  * 战局初始化快照。复现同一战局时需保持随机种子、参战顺序及外部配置一致。
  */
@@ -220,4 +246,12 @@ struct WSFBATTLE_API FWSFBattleInitContext
 	/** 关闭本局远程武器的随机散布，风偏和提前量仍按物理规则生效。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle")
 	bool bDisableScatter = false;
+
+	/** 左侧阵营可选的鸣金与溃逃出口，独立于右侧阵营设置。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Init")
+	FWSFRetreatExit LeftRetreatExit;
+
+	/** 右侧阵营可选的鸣金与溃逃出口。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WSF|Battle|Init")
+	FWSFRetreatExit RightRetreatExit;
 };

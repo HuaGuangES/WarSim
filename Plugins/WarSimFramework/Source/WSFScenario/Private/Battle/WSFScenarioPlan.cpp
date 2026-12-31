@@ -152,7 +152,7 @@ TArray<FName> AWSFBattleScenario::GetTroopNames() const
 	return Source ? Source->CollectTroopNames() : TArray<FName>();
 }
 
-bool FWSFScenarioPlan::BindField(const UWSFBattleScenarioAsset& Preset, FString& Error)
+bool FWSFScenarioPlan::BindField(const UWSFBattleScenarioAsset& Preset, FString& Error, bool bEncounter)
 {
 	if (!Preset.ValidateFieldInputs(Error))
 	{
@@ -171,7 +171,10 @@ bool FWSFScenarioPlan::BindField(const UWSFBattleScenarioAsset& Preset, FString&
 	GroundMaterial = Preset.FieldAsset->ResolveGroundMaterial();
 	Retain(GroundMaterial);
 	GroundLayers = Preset.FieldAsset->Layers;
-	return true;
+	VegetationField = Preset.FieldAsset->Vegetation.Layers.IsEmpty() ? nullptr : Preset.FieldAsset.Get();
+	Retain(VegetationField);
+	// 战略遭遇始终创建动态地面，关卡入口则遵循剧本的动态地形开关。
+	return VegetationBake.Bake(*Preset.FieldAsset, Error, bEncounter || Preset.bDynamicTerrain);
 }
 
 bool FWSFScenarioPlan::ValidateDamGates(FString& Error) const
@@ -194,7 +197,7 @@ bool FWSFScenarioPlan::PrepareEncounterField(const UWSFBattleScenarioAsset* Pres
 	{
 		// 战略层已经锁定时辰。预设只补充风、天气及昼夜窗口，不能修改出征名单、阵营或随机序列。
 		const float CampaignTime = Context.Environment.FixedTimeOfDayNormalized;
-		if (!BindField(*Preset, Error))
+		if (!BindField(*Preset, Error, true))
 		{
 			return false;
 		}
@@ -566,6 +569,15 @@ bool FWSFScenarioPlan::Deploy(FWSFBattleSimulation& Sim, FString& Error, int32* 
 	}
 	GateHandles.SetNum(Gates.Num());
 	const auto& Field = Sim.GetBattleField();
+	if (!CityStructures.IsEmpty())
+	{
+		TArray<FWSFObstacleId> Buildings;
+		if (!Sim.GetObstacleFieldMutable().AddObstacles(Field, CityStructures, Buildings))
+		{
+			Error = TEXT("城建占地无法加入战术障碍");
+			return false;
+		}
+	}
 	for (auto& Wall : Walls)
 	{
 		Wall.Handles.Reset();
@@ -585,6 +597,9 @@ bool FWSFScenarioPlan::Deploy(FWSFBattleSimulation& Sim, FString& Error, int32* 
 			}
 		}
 	}
+
+	// 预检、战略遭遇和战术关卡共用同一入口。沿用各兵种实际半径与高度检查树干净空。
+	if (!VegetationBake.Deploy(Sim, VegetationHandles, Error)) { return false; }
 
 	// 战局已经按最终阵型和朝向生成全部槽位。此处只核对场景添加的障碍、地表与整批部署结果。
 	const auto& Units = Sim.GetUnits();

@@ -230,7 +230,8 @@ bool FWSFElementalSurfaceSolver::ApplySurfaceElementCircle(
 	TConstArrayView<TObjectPtr<UWSFTerrainProfile>> TerrainPalette,
 	const FWSFElementalStepParams& Params,
 	TArray<FWSFElementReactionEvent>* OutEvents,
-	FGameplayTag SourceTag)
+	FGameplayTag SourceTag,
+	TConstArrayView<FWSFCellGroundCover> GroundCover)
 {
 	if (!Field.IsValidGrid() || ElementCells.Num() < Field.GetNumCells() || Radius <= 0.0f)
 	{
@@ -327,6 +328,11 @@ bool FWSFElementalSurfaceSolver::ApplySurfaceElementCircle(
 				{
 					EffectiveFireTicks = static_cast<uint16>(FMath::Clamp(TerrainPalette[Cell.TerrainPaletteIndex]->DefaultFuelTicks, 1, 65535));
 				}
+				// 反应表已经在上面截获显式规则，技能明确给定时长时也无需叠加区域燃料。
+				if (DurationTicks <= 0 && GroundCover.IsValidIndex(CellIdx))
+				{
+					EffectiveFireTicks = uint16(FMath::Min(65535, int32(EffectiveFireTicks) + GroundCover[CellIdx].FuelTicks));
+				}
 
 				Elem.bSuppressScorch = 0;
 				Elem.ElementIndex = static_cast<uint8>(EWSFBuiltinElementType::Fire);
@@ -397,7 +403,8 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 	FWSFDeterministicRng& RandomStream,
 	const FWSFElementalStepParams& Params,
 	bool& bOutVisualChanged,
-	bool& bOutTopologyChanged)
+	bool& bOutTopologyChanged,
+	TConstArrayView<FWSFCellGroundCover> GroundCover)
 {
 	bOutVisualChanged = false;
 	bOutTopologyChanged = false;
@@ -471,6 +478,12 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 					&& TerrainPalette[Neighbor.TerrainPaletteIndex] != nullptr)
 				{
 					bFlammableTerrain = TerrainPalette[Neighbor.TerrainPaletteIndex]->bFlammable;
+				}
+				// 有燃料的地表覆盖物可独立传火。冰面上的地面覆盖物仍受原来的积水判定约束。
+				if (!bFlammableTerrain && NeighborWaterDepth <= KINDA_SMALL_NUMBER
+					&& GroundCover.IsValidIndex(NeighborIdx) && GroundCover[NeighborIdx].FuelTicks > 0)
+				{
+					bFlammableTerrain = true;
 				}
 
 				if (!bHasOil && !bFlammableTerrain)
@@ -573,7 +586,11 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 				const uint16 FuelDecay = bHeavyRainWetness ? 3 : 1;
 				if (Elem.RemainingTicks <= FuelDecay)
 				{
-					Elem.bScorchedInert |= !Elem.bSuppressScorch;
+					if (!Elem.bScorchedInert && !Elem.bSuppressScorch)
+					{
+						Elem.bScorchedInert = 1;
+						++ScorchRevision;
+					}
 					Elem.ClearActiveElement();
 					Elem.bObscuredBySmoke = 0;
 					bOutVisualChanged = true;
@@ -657,6 +674,10 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 			}
 		}
 
+		if (GroundCover.IsValidIndex(CellIdx))
+		{
+			FuelTicks = FMath::Min(65535, FuelTicks) + GroundCover[CellIdx].FuelTicks;
+		}
 		FWSFCellElementState& TargetElem = ElementCells[CellIdx];
 		TargetElem.bSuppressScorch = 0;
 		TargetElem.ElementIndex = static_cast<uint8>(EWSFBuiltinElementType::Fire);

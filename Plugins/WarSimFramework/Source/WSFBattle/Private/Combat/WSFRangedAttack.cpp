@@ -274,6 +274,12 @@ void FWSFBattleSimulation::FireAtTarget(
 	{
 		AccuracyPenalty += TerrainPalette[TargetCell.TerrainPaletteIndex]->RangedEvasionBonus;
 	}
+	// 区域掩护影响瞄准散布；视线由原有的地形、障碍、照明与烟雾检测继续决定。
+	if (BattleField.IsValidCell(TargetCellCoord))
+	{
+		const auto Cover = EnvironmentSimulator.GetGroundCover(BattleField.GetCellIndex(TargetCellCoord));
+		if (Cover.Evasion) { AccuracyPenalty += float(Cover.Evasion) / 255.f; }
+	}
 
 	AccuracyPenalty = FMath::Clamp(AccuracyPenalty, 0.0f, 0.85f);
 

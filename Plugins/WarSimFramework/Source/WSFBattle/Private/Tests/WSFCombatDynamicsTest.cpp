@@ -468,6 +468,53 @@ namespace WSFCombatDynamicsTests
 		return true;
 	}
 
+	/** 对照同值的地表闪避。使用真实弹道、伤害和焦土标记，验证区域覆盖只参与瞄准时的散布。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVegetationDispersion, "WarSim.M2.Battle.Combat.VegetationDispersion", Flags)
+
+	bool FVegetationDispersion::RunTest(const FString&)
+	{
+		for (const auto Path : {EPath::DirectFlat, EPath::ParabolicArc})
+		{
+			struct FVolley
+			{
+				TArray<FVector3f> Velocities;
+				float Damage = 0.f;
+			};
+			auto Fire = [&](FVolley& Out, float TerrainEvasion, bool bVegetation, bool bScorched)
+			{
+				FTrial Trial;
+				if (!Trial.Start(*this, Path, {600, 0}, 1800, 0.2f, 703, TerrainEvasion)) { return false; }
+				if (bVegetation)
+				{
+					const auto& Field = Trial.Sim.GetBattleField();
+					const int32 Index = Field.GetCellIndex(Field.WorldToCell(FVector2f(600, 0)));
+					TArray<FWSFCellGroundCover> Cover;
+					Cover.SetNum(Field.GetNumCells());
+					Cover[Index].Coverage = 255;
+					Cover[Index].Evasion = 128;
+					auto& Environment = Trial.Sim.GetEnvironmentSimulator();
+					if (!TestTrue(TEXT("为靶位设置区域掩护"), Environment.SetGroundCover(Cover))) { return false; }
+					if (bScorched) { Environment.GetCellElementMutable(Index).bScorchedInert = 1; }
+				}
+				for (int32 I = 0; I < 360; ++I)
+				{
+					if (const auto* Shot = Trial.Step()) { Out.Velocities.Add(Shot->Vel3D); }
+				}
+				Out.Damage = Trial.Damage();
+				return true;
+			};
+			FVolley Clear, Terrain, Vegetation, Scorched;
+			if (!Fire(Clear, 0.f, false, false) || !Fire(Terrain, 128.f / 255.f, false, false)
+				|| !Fire(Vegetation, 0.f, true, false) || !Fire(Scorched, 0.f, true, true)) { return false; }
+			TestTrue(TEXT("地表闪避与同值区域掩护逐发等价，命中伤害低于裸地"), Vegetation.Velocities.Num() >= 30
+				&& Terrain.Velocities == Vegetation.Velocities && Terrain.Damage == Vegetation.Damage
+				&& Vegetation.Damage < Clear.Damage);
+			TestTrue(TEXT("焦土散布恢复到裸地状态"), Clear.Velocities == Scorched.Velocities
+				&& Clear.Damage == Scorched.Damage);
+		}
+		return true;
+	}
+
 	/** 双方引用同一兵种。固定受击者正朝 +X，只改变进攻方的相对方位并让其始终正对受击者。 */
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMeleeBearing, "WarSim.M2.Battle.Combat.MeleeBearing", Flags)
 

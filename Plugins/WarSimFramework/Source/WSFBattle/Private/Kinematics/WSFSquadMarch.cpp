@@ -571,7 +571,7 @@ bool FWSFBattleSimulation::PlanSquadMarch(FWSFSquadId Id, FVector2f Goal, FWSFSq
 bool FWSFBattleSimulation::PlanSquadMarch(FWSFSquadId Id, FVector2f Goal, FWSFSquadMarch& March) const
 {
 	if (CurrentPhase != EWSFBattlePhase::PreBattleDeployment || bInFixedTick || bDispatchingSkill
-		|| bDeploymentTerrainDirty || EnvironmentSimulator.AreHazardCostsDirty() || !IsMarchPaletteCurrent())
+		|| bTerrainGeometryDirty || EnvironmentSimulator.AreHazardCostsDirty() || !IsMarchPaletteCurrent())
 	{
 		return false;
 	}

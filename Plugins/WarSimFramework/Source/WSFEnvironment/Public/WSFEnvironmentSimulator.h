@@ -122,6 +122,10 @@ private:
 	/** SoA 单格地表元素、冰封、浓烟、固定篝火与水工屏障状态数组。 */
 	TArray<FWSFCellElementState> ElementCells;
 
+	/** 可选的开局覆盖数据，缺省没有额外格数组，燃尽状态由元素层统一决定。 */
+	TArray<FWSFCellGroundCover> GroundCover;
+	uint32 GroundCoverRevision = 0;
+
 	/** 派生单格寻路外部代价数组（喂给 FWSFNavTerrainCostProfile::ExternalCellCostPenalties：< 0 禁行，> 0 附加代价）。 */
 	TArray<float> CellHazardCosts;
 
@@ -131,6 +135,23 @@ public:
 
 	/** 确保所有平行环境图层数组长度等于 NumCells（已有数据时保留原内容）。 */
 	void EnsureSized(int32 NumCells);
+
+	/** 复制已烘焙的区域覆盖，空输入清除。尺寸不匹配时不覆盖原值。 */
+	bool SetGroundCover(TConstArrayView<FWSFCellGroundCover> InCover);
+	TConstArrayView<FWSFCellGroundCover> GetGroundCoverCells() const { return GroundCover; }
+
+	/** 返回当前仍然生效的覆盖，越界或已经烧成焦土时返回零值。 */
+	FWSFCellGroundCover GetGroundCover(int32 CellIndex) const
+	{
+		return GroundCover.IsValidIndex(CellIndex) && !ElementCells[CellIndex].bScorchedInert
+			? GroundCover[CellIndex] : FWSFCellGroundCover{};
+	}
+	uint64 GetGroundCoverRevision() const
+	{
+		return (uint64(GroundCoverRevision) << 32) | ElementalSolver.GetScorchRevision();
+	}
+	/** 与元素格当前状态分别记录。旧地图没有区域数据时不追加任何字节。 */
+	void AppendGroundCoverChecksum(FWSFChecksum& Sum) const;
 
 	/** 根据当前水深、冰封、水坝/岸壁与活跃元素刷新派生寻路代价表 CellHazardCosts。 */
 	void RefreshHazardCosts(

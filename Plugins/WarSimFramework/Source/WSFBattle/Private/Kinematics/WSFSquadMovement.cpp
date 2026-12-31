@@ -11,14 +11,14 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 struct FWSFBattleSimulation::FSquadMovementStep
 {
 	float FixedDt;
-	float WorldHeight;
+	FVector2f WorldSize;
 	FVector2f FieldMin;
 	FVector2f FieldMax;
-	float FieldCenterY;
+	FVector2f FieldCenter;
 	int32 LeftArmySquads = 0;
 	int32 RightArmySquads = 0;
-	float LeftMeanY;
-	float RightMeanY;
+	FVector2f LeftMean;
+	FVector2f RightMean;
 };
 
 void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
@@ -27,14 +27,14 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 	const float WorldWidth = static_cast<float>(BattleField.GridWidth) * BattleField.CellSize;
 	FSquadMovementStep Step;
 	Step.FixedDt = FixedDt;
-	Step.WorldHeight = static_cast<float>(BattleField.GridHeight) * BattleField.CellSize;
+	Step.WorldSize = FVector2f(WorldWidth, static_cast<float>(BattleField.GridHeight) * BattleField.CellSize);
 	Step.FieldMin = BattleField.Origin2D;
-	Step.FieldMax = BattleField.Origin2D + FVector2f(WorldWidth, Step.WorldHeight);
-	Step.FieldCenterY = (Step.FieldMin.Y + Step.FieldMax.Y) * 0.5f;
+	Step.FieldMax = BattleField.Origin2D + Step.WorldSize;
+	Step.FieldCenter = (Step.FieldMin + Step.FieldMax) * 0.5f;
 
-	// 先按在场成员重算军团重心与人数，再汇总阵营纵向中心，避免离场成员继续牵引队形。
-	float LeftArmySumY = 0.0f;
-	float RightArmySumY = 0.0f;
+	// 两军来路可能分属不同世界轴，分别汇总在场军团的二维中心。
+	FVector2f LeftArmySum = FVector2f::ZeroVector;
+	FVector2f RightArmySum = FVector2f::ZeroVector;
 
 	for (FWSFSquadRuntime& Squad : Squads)
 	{
@@ -62,12 +62,12 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 
 		if (Squad.FactionId == LeftFactionId)
 		{
-			LeftArmySumY += Squad.AnchorPos2D.Y;
+			LeftArmySum += Squad.AnchorPos2D;
 			++Step.LeftArmySquads;
 		}
 		else
 		{
-			RightArmySumY += Squad.AnchorPos2D.Y;
+			RightArmySum += Squad.AnchorPos2D;
 			++Step.RightArmySquads;
 		}
 
@@ -120,8 +120,12 @@ void FWSFBattleSimulation::StepSquadTacticsAndMorale(float FixedDt)
 		}
 	}
 
-	Step.LeftMeanY = (Step.LeftArmySquads > 0) ? (LeftArmySumY / static_cast<float>(Step.LeftArmySquads)) : Step.FieldCenterY;
-	Step.RightMeanY = (Step.RightArmySquads > 0) ? (RightArmySumY / static_cast<float>(Step.RightArmySquads)) : Step.FieldCenterY;
+	// 沿用标量除法，避免向量除法先取倒数再乘造成旧横轴战局的翼侧判定发生舍入变化。
+	for (int32 Axis = 0; Axis < 2; ++Axis)
+	{
+		Step.LeftMean[Axis] = Step.LeftArmySquads > 0 ? LeftArmySum[Axis] / float(Step.LeftArmySquads) : Step.FieldCenter[Axis];
+		Step.RightMean[Axis] = Step.RightArmySquads > 0 ? RightArmySum[Axis] / float(Step.RightArmySquads) : Step.FieldCenter[Axis];
+	}
 
 	// 基于本轮视野和军令更新目标锚点，单兵在后续步骤追随各自的槽位。
 	for (int32 SquadIdx = 0; SquadIdx < Squads.Num(); ++SquadIdx)
@@ -140,13 +144,15 @@ void FWSFBattleSimulation::UpdateSquadAnchor(int32 SquadIdx, const FSquadMovemen
 
 	const bool bIsLeft = (Squad.FactionId == LeftFactionId);
 	const float FriendlyRetreatX = bIsLeft ? (Step.FieldMin.X + 160.0f) : (Step.FieldMax.X - 160.0f);
+	const auto& Exit = ExitFor(bIsLeft);
 
-	// 溃兵朝己方所在的横轴边界撤出。
-	if (Squad.bIsRouting)
+	// 自定义出口的鸣金与溃逃共用阵心朝向，单兵在移动阶段按各自净空选路。
+	if (Squad.bIsRouting || (Exit.IsSet() && CurrentPhase == EWSFBattlePhase::CombatActive
+		&& GetFactionMacroCommand(Squad.FactionId) == EWSFMacroCommandType::SoundRetreat))
 	{
 		Squad.bIsBracing = false;
 		Squad.TargetEnemySquadIndex = INDEX_NONE;
-		const FVector2f RetreatGoal(FriendlyRetreatX, Squad.AnchorPos2D.Y);
+		const FVector2f RetreatGoal = Exit.IsSet() ? Exit.Point : FVector2f(FriendlyRetreatX, Squad.AnchorPos2D.Y);
 		const FVector2f FleeDir = (RetreatGoal - Squad.AnchorPos2D).GetSafeNormal();
 		if (!FleeDir.IsNearlyZero())
 		{
@@ -168,7 +174,13 @@ void FWSFBattleSimulation::UpdateSquadAnchor(int32 SquadIdx, const FSquadMovemen
 	// 优先搜索可见的敌方军团，没有合适军团时再考虑独立武将。
 	int32 BestEnemySquadIdx = INDEX_NONE;
 	float BestDistSq = MAX_FLT;
-	FVector2f EnemyGoalPos = FVector2f(bIsLeft ? (Step.FieldMax.X - 300.0f) : (Step.FieldMin.X + 300.0f), Squad.AnchorPos2D.Y);
+	FVector2f EnemyGoalPos = Exit.IsSet() ? Exit.AdvanceGoal(BattleField, Squad.AnchorPos2D, 300.f)
+		: FVector2f(bIsLeft ? (Step.FieldMax.X - 300.0f) : (Step.FieldMin.X + 300.0f), Squad.AnchorPos2D.Y);
+	// 两路军队由同一侧进城又没有敌情时向公共城心搜索，避免保持横向间距平行穿城。
+	if (Exit.IsSet() && Exit.Inward == ExitFor(!bIsLeft).Inward)
+	{
+		EnemyGoalPos = (Step.FieldMin + Step.FieldMax) * .5f;
+	}
 
 	// 先服从上一轮整队目视结果。没有本队目视时仍允许按阵营情报行军，
 	// 但不得把全局最近阵心当作已达射击线的证据。只读上次观察位置，不读取视野外敌人的新坐标。
@@ -340,18 +352,19 @@ void FWSFBattleSimulation::ApplySquadManeuver(int32 SquadIdx, const FSquadMoveme
 	case EWSFMacroCommandType::FlankManeuver:
 	{
 		Squad.bIsBracing = false;
-		const float AlliedCenterY = bIsLeft ? Step.LeftMeanY : Step.RightMeanY;
-		const float OffsetFromCenterY = Squad.AnchorPos2D.Y - AlliedCenterY;
-		const bool bIsOuterWing = (FMath::Abs(OffsetFromCenterY) > 120.0f)
+		const int32 SideAxis = AdvanceAxis(bIsLeft).Y != 0.f ? 0 : 1;
+		const float AlliedCenter = (bIsLeft ? Step.LeftMean : Step.RightMean)[SideAxis];
+		const float OffsetFromCenter = Squad.AnchorPos2D[SideAxis] - AlliedCenter;
+		const bool bIsOuterWing = (FMath::Abs(OffsetFromCenter) > 120.0f)
 			|| ((SquadIdx & 1) == 0 && (bIsLeft ? Step.LeftArmySquads : Step.RightArmySquads) >= 2);
 
 		FVector2f ManeuverDir = FlowSteer;
-		if (bIsOuterWing && FMath::Abs(Squad.AnchorPos2D.X - EnemyGoalPos.X) > 420.0f)
+		if (bIsOuterWing && FMath::Abs(Squad.AnchorPos2D[1 - SideAxis] - EnemyGoalPos[1 - SideAxis]) > 420.0f)
 		{
-			const float FlankSign = (OffsetFromCenterY >= 0.0f) ? 1.0f : -1.0f;
-			const float WingLaneY = FMath::Clamp(
-				Step.FieldCenterY + FlankSign * (Step.WorldHeight * 0.36f), Step.FieldMin.Y + 180.0f, Step.FieldMax.Y - 180.0f);
-			const FVector2f Waypoint(EnemyGoalPos.X, WingLaneY);
+			const float FlankSign = (OffsetFromCenter >= 0.0f) ? 1.0f : -1.0f;
+			FVector2f Waypoint = EnemyGoalPos;
+			Waypoint[SideAxis] = FMath::Clamp(Step.FieldCenter[SideAxis] + FlankSign * (Step.WorldSize[SideAxis] * .36f),
+				Step.FieldMin[SideAxis] + 180.f, Step.FieldMax[SideAxis] - 180.f);
 			ManeuverDir = ((Waypoint - Squad.AnchorPos2D).GetSafeNormal() * 0.65f + FlowSteer * 0.35f).GetSafeNormal();
 		}
 

@@ -1,5 +1,61 @@
 # WarSimFramework 主干交接
 
+## 2026-12-31 · T11 同城开战原型与地形评审收尾
+
+**先验收**　从[同城开战试用](CityBattle.md)配置两个据点、一条道路和一个战术预设。开局在本城旋转建造，等敌方抵达。Enter 布阵，再按 Enter 开战。先试 End 取消后重开，再试 4 鸣金。普通据点和野战路径保留。主工程仍为空白宿主，地图和建筑模型由接入方提供。
+
+**场景与存档**　见[同城边界](Architecture.md#t11-同城开战与存档边界)。旋转足迹生成地基、永久清理和建筑模型，共用世界坐标和三维障碍。整张城市支持跨区绕行。入口按上一站方向分配，受阻时在同边试排。战中或切图时拒绝替换会话，取消不回写，正常结算一次性合并战报与已毁实体。普通剧本保留 v2，带绑定的城市使用 v3。底图版本失配时拒绝恢复，不提供自动迁移。
+
+**编辑器**　[画笔检查与修复](Terrain.md#t95-画笔检查和修复)增加吸管、锁层、悬停检查、热力图、独显、阻挡预览和失效层修复。首次绑定共享地表库可逐项核对映射。MCP 默认跟随，可锁定视口目标。单笔外部操作改为分块撤销，批量命令仍整批回滚。关卡地面在城建和遭遇中交接，退出后恢复。贴地障碍按真实高度检测，独立模型不再重复画成土丘。
+
+**复验**　UE 5.9 Win64 Development 的 WarSim 与 WarSimEditor 均构建通过。保留现有试用编辑器窗口，最终完整编辑器构建使用 `-NoEngineChanges -UsePrecompiled`。主工程 D3D12 离屏专项 94/94、全量 412/412，均退出 0。保留 396 项并新增 16 项，三组 1,600 人、2,700 步的串并行指纹与上轮一致。启动时保留基线已有的 13 条条件检查日志。空白宿主检查逐字节核对 421 份文件，保持 11 个模块。隔离工程重新加载 6,564 个植被实例，验证面板及类型弹窗，真实 stdio MCP 33 次请求通过。日志留在本机 `Saved/TerrainDay/T11`，包括 `check03.log`、`full01.log`、`scale01.log`、`soak01.log`、`trialUi02.log` 与 `trialMcp01.log`。
+
+**规模与后续**　[同城千人逻辑](TerrainScale.md#t11-同城千人专项)在 256² 底图上使用 4 栋建筑和 64 株实体树，预热后 90 步 P95 为 20.33 ms，全量回归复测为 19.76 ms。未计入渲染。独立的 256² 野战带画面长测推进 2,700 步，预热后的逻辑步 P95 为 22.78 ms，未超过 33.33 ms。512² 与 1024² 保留为优化和探索目标，流场重算仍有明显停顿。后续专项包括大图导航与环境活跃区、建筑破坏、墙顶与桥面、植被生态和独立攻城规则。
+
+## 2026-12-31 · 地形编辑、T9 植被与 T10 实测
+
+**试用**　[地形编辑](Terrain.md#t9-植被试用)现有配置、雕刻、绘制、植被四页。植被类型和植被库在内容浏览器「WSF → 地形」创建。支持默认内嵌库、共享库、类型设置、固定种子、喷刷、渐擦、平滑、小块撤销重做以及 [MCP](TerrainMCP.md) 实时跟随。权重新增渐擦和平滑，方括号调半径，配合 Shift 调强度。空白场地提前准备分块预览，避免首笔涂绘重建全图。关卡放置对象和编辑预览共用显示目标。
+
+**运行时**　沿用 11 个模块。[装配与渲染边界](Architecture.md#t9t10-的数据契约与模块边界)区分表现、区域、实体三类。战局开局冻结分布，随后同步贴地、清障和焦土。实体树干参与阻挡，区域掩护和燃料按格结算。分块画质限额只影响显示。旧场地无需迁移。
+
+**规模**　见 [T10 测量与复测命令](TerrainScale.md)。复用规则分块拓扑、流场有向邻接与转向走廊检查后，256² 千人短测仿真步 P95 由 76.50 降到 23.14 ms，复测 22.00 ms。两次 90 秒长测各取预热后 2,688 步，分别有 2 步和 1 步超过 33.33 ms。512²、1024² 的千人仿真与静态表现分测，流场重算仍有明显停顿。1024² 含三层密度及双倍分辨率图层的场地保存约 6.63 秒。后续优先分析大图流场和场地序列化。当时的野战样本未计入建筑负载。
+
+**验收**　UE 5.9 Win64 Development 的 WarSim、WarSimEditor 均已链接。D3D12 离屏专项 50/50，主工程全量 396/396，退出码 0。保留 377 项基线并新增 19 项，三组 1,600 人 2,700 步指纹均与基线一致。用例发现前仍有基线共有的 13 条条件检查错误。将 404 份同源文件逐字节核对后，空白宿主结构检查通过。隔离试用关卡使用 MCP 制作的山谷，验证过重开场地、编辑模式和 352 人战局。试用资产、脚本与报告仅在本机 `Saved/TerrainNight/20261231`，未写入主工程 Content。
+
+## 地形试用反馈 · 关卡放置
+
+2026-12-31，地形面板「配置 → 新建平地」默认在当前关卡放置并选中 [WSF 地形 Actor](../Plugins/WarSimFramework/Source/WSFScenario/Public/Terrain/WSFTerrainActor.h)。取消勾选、右键创建和 MCP 创建只生成场地资产。已有战术场地可通过[放置工厂](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainActorFactory.cpp)拖入关卡，锁定世界坐标，同一关卡重复拖入同一资产不叠放。场地资产和关卡分别保存。选中大纲中的地形可就地编辑，退出模式后继续显示。动态战局按剧本接管地面，停止后恢复。见[试用步骤](Terrain.md#试用步骤)和[拖放及重载测试](../Plugins/WarSimFramework/Source/WSFEditor/Private/Tests/WSFTerrainPlacementTest.cpp)。
+
+主工程调试会话占用插件 DLL，采用 UE 5.9 Win64 Development `-NoLink` 检查，62 个编译步骤通过。主工程正常链接需先退出该编辑器。同源独立工程已完整编译链接，D3D12 离屏专项 32/32，包含选中后 MCP 更新、临时预览切换、普通选择模式自动生成与删除。主工程编译记录在 `Saved/TerrainBrush/place-main-compile.log`，专项在 `Saved/TerrainBrush/place-final-check.log`。最终全量 `Saved/TerrainBrush/place-final-full.log` 为 377/377，退出码 0。与上一轮 375 项对照，无缺失，新增关卡放置和战局接管两项，三组长测指纹不变。队列启动前仍有与基线相同的 13 条条件检查错误。
+
+## 地形试用反馈 · 内容浏览器新建菜单
+
+2026-12-30，内容浏览器右键「WSF → 地形」新增共享地表库、地表配置和地表外观，原战术场地也移到该子菜单。其他七类入口归入「WSF → 战场配置」。新建场地默认为 64 × 32 格，地形面板保留自定义尺寸。默认共享库可直接绑定到新场地。已有资产路径与数据不变。见[新建方法](Terrain.md#从内容浏览器创建)和[菜单注册测试](../Plugins/WarSimFramework/Source/WSFEditor/Private/Tests/WSFTerrainAssetMenuTest.cpp)。
+
+主工程 UE 5.9 Win64 Development 编译通过。D3D12 离屏专项 29/29，全量 375/375，均退出码 0。上一轮 374 项全部保留，三组长测指纹一致。测试队列前仍有 13 条历史条件检查错误。日志见 `Saved/TerrainBrush/menu-check.log` 和 `Saved/TerrainBrush/menu-full.log`。同源空白宿主边界检查通过。
+
+## 地形试用反馈 · 配置、雕刻、绘制
+
+2026-12-30，WSF 地形编辑面板改为三个独立滚动的标签页。场地选择、聚焦、保存常驻。默认配置页不落笔，雕刻页记住上次的雕刻工具，绘制页保留地表与权重模式。切页不重建网格，MCP 可在任意页跟随场地。操作见[试用步骤](Terrain.md#试用步骤)，覆盖范围见[地形模式测试](../Plugins/WarSimFramework/Source/WSFEditor/Private/Tests/WSFTerrainModeTest.cpp)。
+
+主工程已重新编译，包含上一轮 MCP 自动跟随和创建目录修复。地形离屏专项通过 26/26，含[山谷清单](Terrain/Valley/Valley.json)实测。三页截图在 `Saved/TerrainT8/Mode.png`、`Saved/TerrainT8/Sculpt.png`、`Saved/TerrainT8/Paint.png`，专项日志为 `Saved/TerrainBrush/tabs-check.log`。
+
+首轮全量遇到慢帧，固定等待 0.2 秒的检查早于 UE 的模式退出。测试现显式推进一次模式管理器更新，检查预览数量和关卡脏状态。重编后主工程 D3D12 离屏全量 374/374，退出码 0，三组长测指纹与上轮一致。复测仅在测试进程传入 `-ini:Engine:[ConsoleVariables]:HomeScreen.EnableHomeScreen=0`，未再出现首页联网超时。队列前仍有 13 条历史条件检查错误。日志为 `Saved/TerrainBrush/tabs-final.log`。
+
+## 地形试用反馈 · MCP 自动跟随和资产创建
+
+2026-12-30，进入 WSF 地形编辑模式，开启[本地地形 MCP](TerrainMCP.md) 即自动跟随下一次成功创建、修改或撤销的场地。换场地时自动聚焦，同图编辑保留镜头和笔刷。单批只显示最终结果，演示绘制过程时分阶段提交。查询、保存和失败请求不切图，退出模式后不抢视口。另修复了 UE 5.9 创建地形资产时内容根目录尾斜杠触发路径检查的问题，见[维护规范](Refactoring.md)。
+
+在 `Saved/TerrainBrush/Host` 用相同源码编译 UE 5.9 Win64 Development 并通过空白宿主边界检查。D3D12 离屏专项 26/26，全量 374/374，均退出码 0。保留前一轮 373 项，新增 [TerrainFollowMCP](../Plugins/WarSimFramework/Source/WSFEditor/Private/Tests/WSFTerrainFollowTest.cpp)。三组长测指纹一致，队列前仍有 13 条历史条件检查错误。日志见 `Saved/TerrainBrush/follow-check.log` 和 `Saved/TerrainBrush/follow-full.log`。当时主工程 DLL 由调试会话占用，已在后续面板改版时重编。
+
+## 地形试用反馈 · 雕刻、权重和落笔开销
+
+2026-12-30，`codex/terrain-t1-t4` 基于 `d29387d`。雕刻按落笔时左键、Alt + 左键、Shift + 左键分别沿法线正向、反向、临时平滑。涂绘默认混合视觉权重，另可按格改逻辑地表。外部命令为兼容旧脚本，需显式传 `weights=true` 才改权重。见[试用步骤](Terrain.md#试用步骤)。
+
+主工程 UE 5.9 Win64 Development 编译及 D3D12 离屏专项 24/24 通过，含山谷清单导入。为避开试用时的 DLL 占用，另在 `Saved/TerrainBrush/Host` 用同一份插件及宿主源码做空白宿主边界检查和离屏全量回归，372/372 通过，保留原有 367 项。三组长测指纹与 R7 一致。队列前仍有 13 条历史条件检查错误。两轮退出码均为 0，日志在 `Saved/TerrainBrush/main-target.log`、`Saved/TerrainBrush/full.log`，面板截图在 `Saved/TerrainT8/Mode.png`。
+
+主工程按山谷同尺寸内存数据测 5 次取中位数，旧整图撤销快照 78.9153 ms，新版雕刻局部备份 0.0089 ms、权重局部备份 0.0030 ms。此对照只计落笔时的撤销数据准备，不含拾取、盖章、网格刷新和 GPU。首次建图及新增通道组仍有完整刷新。手动连续绘制的体感和战斗窗口性能需分别复核。
+
 ## T5～T8 通用地形与编辑工具待试用
 
 2026-12-29，在 `codex/terrain-t1-t4` 的 `25eefd8` 上先以 `558044a` 记录[四条共识和 T5～T11 计划](Terrain.md)，再以 `cf4cf9d` 完成 T5 共享地表库、T6 高度图和分层权重交换、T7 分块和渲染细分、T8 统一编辑服务和 MCP。等制作人试用反馈后再启动 T9 植被、T10 大图验收、T11 城池原图开战。

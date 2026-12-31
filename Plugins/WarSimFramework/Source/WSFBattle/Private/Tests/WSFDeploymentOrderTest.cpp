@@ -421,6 +421,89 @@ bool FWSFDeploymentNavigationTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFObstacleGroundPlacementTest,
+	"WarSim.M2.Battle.ObstacleGroundPlacement", WSFDeploymentOrderTests::Flags)
+
+bool FWSFObstacleGroundPlacementTest::RunTest(const FString&)
+{
+	using namespace WSFDeploymentOrderTests;
+	FDeployment Scene;
+	Scene.Context.ParticipatingSquads.Add({Scene.Second, Scene.Context.RightSideFactionId, Scene.RowName, 1, Scene.Goal, 180});
+	for (auto& Cell : Scene.Field.Cells) { Cell.BaseHeight = 500.f; }
+	FWSFBattleSimulation Sim;
+	if (!TestTrue(TEXT("初始化高台战局"), Scene.Initialize(Sim))) { return false; }
+
+	// 输入仍是默认的 0 到 300 厘米。预检须使用提交后的 500 到 750 厘米，否则会把单位压在障碍内。
+	const auto& Units = Sim.GetUnits();
+	const auto& Obstacles = Sim.GetObstacleField();
+	const auto Revision = Obstacles.GetGeometryRevision();
+	const auto Before = Units.Pos2D;
+	FWSFObstacleShape25D Candidate;
+	Candidate.Center2D = Before[0];
+	Candidate.GroundHeightCm = 250.f;
+	Candidate.Radius = 5000.f;
+	TestFalse(TEXT("高台全封闭时拒绝贴地障碍"), Sim.TryPlaceObstacle(Candidate));
+	TestTrue(TEXT("失败不移动单位或发布障碍"), Units.Pos2D == Before && Obstacles.GetNumObstacles() == 0
+		&& Obstacles.GetGeometryRevision() == Revision);
+
+	Candidate.Radius = 110.f;
+	if (!TestTrue(TEXT("缩小障碍后可以腾出合法出口"), Sim.TryPlaceObstacle(Candidate))) { return false; }
+	FWSFNavTerrainCostProfile Costs;
+	const auto Body = Sim.GetMovementBody(0, Costs);
+	TestTrue(TEXT("只移动被覆盖者，当前位置和插值起点都已离开新障碍"), Units.Pos2D[1] == Before[1]
+		&& Units.Pos2D[0] == Units.PrevPos2D[0] && !Obstacles.IsFree(Sim.GetBattleField(), Before[0], Body)
+		&& Obstacles.IsFree(Sim.GetBattleField(), Units.Pos2D[0], Body));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFObstacleGroundTickTest,
+	"WarSim.M2.Battle.ObstacleGroundTick", WSFDeploymentOrderTests::Flags)
+
+bool FWSFObstacleGroundTickTest::RunTest(const FString&)
+{
+	using namespace WSFDeploymentOrderTests;
+	FDeployment Scene;
+	Scene.Context.Environment.FixedTimeOfDayNormalized = .5f;
+	Scene.Context.ParticipatingSquads.Add({Scene.Second, Scene.Context.RightSideFactionId, Scene.RowName, 1, Scene.Goal, 180});
+	FWSFBattleSimulation Sim;
+	if (!TestTrue(TEXT("初始化无行军令战局"), Scene.Initialize(Sim))) { return false; }
+	Sim.SetOpponentAIDirector(nullptr);
+	FWSFObstacleShape25D Shape;
+	Shape.GroundHeightCm = 250.f;
+	const auto Handle = Sim.GetObstacleFieldMutable().AddObstacle(Sim.GetBattleField(), Shape);
+	const auto& Obstacles = Sim.GetObstacleField();
+	const auto& Field = Sim.GetBattleField();
+
+	// 整场等量抬高，排除陡坡屏障本身造成不可达的可能。两次取得写引用也只需重建一次。
+	auto Raise = [&](float Height)
+	{
+		const auto Revision = Obstacles.GetGeometryRevision();
+		for (auto& Cell : Sim.GetBattleFieldMutable().Cells) { Cell.BaseHeight = Height; }
+		Sim.GetBattleFieldMutable().GetCellMutable(25, 12).BaseHeight = Height;
+		Sim.StepFixedTick(0.f);
+		TestEqual(TEXT("无效步不提前发布几何"), Obstacles.GetGeometryRevision(), Revision);
+		Sim.StepFixedTick(Dt);
+		const auto* Updated = Obstacles.FindObstacle(Handle);
+		TestTrue(TEXT("无行军令也在第一步同步一次障碍底顶"), Obstacles.GetGeometryRevision() == Revision + 1
+			&& Updated && Updated->BottomZ == Height && Updated->TopZ == Height + Shape.GroundHeightCm);
+		FWSFSpatialRayHit3D Hit;
+		TestTrue(TEXT("高处射线命中原句柄且两军眼线被挡"), Obstacles.RaycastShapes3D(
+			{-200.f, 0.f, Height + 100.f}, {200.f, 0.f, Height + 100.f},
+			WSFToObstacleMask(EWSFObstacleCollisionLayer::Vision), Hit) && Hit.HitObstacleId == Handle
+			&& !Sim.HasUnitSight(0, 1));
+	};
+	Raise(500.f);
+	if (!TestTrue(TEXT("无预设行军令开战"), Sim.StartCombat())) { return false; }
+	Raise(1000.f);
+	const auto& Flow = Sim.GetSquadFlowField(Scene.First);
+	TestTrue(TEXT("首个交战步的流场已经采用新高程"), Flow.IsValidForField(Field)
+		&& !Flow.IsWorldPosReachable(Field, Shape.Center2D) && Flow.IsWorldPosReachable(Field, {400.f, 0.f}));
+	const auto Revision = Obstacles.GetGeometryRevision();
+	Sim.StepFixedTick(Dt);
+	TestEqual(TEXT("下一步没有编辑时不重建"), Obstacles.GetGeometryRevision(), Revision);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFDeploymentTransitionTest,
 	"WarSim.M2.Battle.DeploymentTransition", WSFDeploymentOrderTests::Flags)
 

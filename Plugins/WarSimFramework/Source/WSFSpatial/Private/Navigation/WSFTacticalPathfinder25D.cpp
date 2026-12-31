@@ -671,7 +671,9 @@ EWSFEscapeOutcome FWSFTacticalPathfinder25D::PlanEscapeFromShape(
 	FWSFEscapePlan25D& OutEscapePlan)
 {
 	FWSFObstacleShape25D SanitizedShape = CandidateNewShape;
-	SanitizedShape.RefreshDerivedGeometry();
+	SanitizedShape.RefreshForField(Field);
+	// 本次搜索只读同一份场地，临时副本固定为已经采好的世界高度，避免每个候选点和每条边反复采高。
+	SanitizedShape.GroundHeightCm = 0.f;
 	return PlanEscapeInternal(
 		Field,
 		CurrentObstacles,

@@ -6,6 +6,7 @@
 #include "Components/InputComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
+#include "WSFCityProjection.h"
 
 /**
  * @file WSFCampaignInput.cpp
@@ -44,6 +45,11 @@ void AWSFCampaignPawn::UnPossessed()
 
 void AWSFCampaignPawn::EndPlay(const EEndPlayReason::Type Reason)
 {
+	if (bTerrainCity)
+	{
+		bTerrainCity = false;
+		RefreshCityScene(nullptr, CityOriginCm, CityCellSizeCm);
+	}
 	RestoreCursor();
 	OnEncounter.Clear();
 	Super::EndPlay(Reason);
@@ -78,8 +84,7 @@ void AWSFCampaignPawn::UpdateLocalInput(float DeltaSeconds)
 	}
 	if (const auto* City = Simulation->FindCity(OpenCity))
 	{
-		FVector2f Local;
-		const FIntPoint Cell = CursorLocal(Local) ? LocalToCell(Local, City->Grid) : FIntPoint(-1, -1);
+		const FIntPoint Cell = CursorCityCell(City->Grid);
 		if (Cell != Hover)
 		{
 			PreviewBuilding(Cell, Rotation);
@@ -90,7 +95,8 @@ void AWSFCampaignPawn::UpdateLocalInput(float DeltaSeconds)
 void AWSFCampaignPawn::UpdateCamera()
 {
 	const FRotator Look(OpenCity.IsValid() ? -76 : -55, -90, 0);
-	Camera->SetRelativeLocationAndRotation(FVector(Focus.X, Focus.Y, 0) - Look.Vector() * Zoom, Look);
+	const float Height = bTerrainCity && OpenCity.IsValid() ? SampleCityGround(Focus) : 0.f;
+	Camera->SetRelativeLocationAndRotation(FVector(Focus.X, Focus.Y, Height) - Look.Vector() * Zoom, Look);
 }
 
 void AWSFCampaignPawn::ZoomIn()
@@ -128,6 +134,25 @@ bool AWSFCampaignPawn::CursorLocal(FVector2f& Local, float Height) const
 	const FVector Point = Origin - Direction * ((Origin.Z - Height) / Direction.Z);
 	Local = FVector2f(Point.X, Point.Y);
 	return true;
+}
+
+FIntPoint AWSFCampaignPawn::CursorCityCell(const FWSFCityGrid2D& Grid) const
+{
+	if (!bTerrainCity)
+	{
+		FVector2f Local;
+		return CursorLocal(Local) ? LocalToCell(Local, Grid) : FIntPoint(-1, -1);
+	}
+
+	// 悬浮、开工和拆除都取射线在真实地面的第一个交点，不使用可能遮挡格子的模型碰撞。
+	const auto* PC = Cast<APlayerController>(GetController());
+	FVector Start, Direction, Hit;
+	if (!PC || !PC->DeprojectMousePositionToWorld(Start, Direction) || !TraceCityGround(Start, Direction, Hit))
+	{
+		return FIntPoint(-1, -1);
+	}
+	return WSFCityProjection::HitCell(Hit, GetActorTransform(), CityOriginCm, CityCellSizeCm,
+		FIntPoint(Grid.GridWidth, Grid.GridHeight));
 }
 
 FWSFSettlementId AWSFCampaignPawn::PickNode(FVector2f Local) const
@@ -183,10 +208,7 @@ bool AWSFCampaignPawn::EnterCity(FWSFSettlementId Id)
 	Hover = FIntPoint(-1, -1);
 	BlueprintIndex = 0;
 	Rotation = 0;
-	Focus = FVector2f::ZeroVector;
-	Zoom = 170.0f * FMath::Max(City->Grid.GridWidth, City->Grid.GridHeight);
-	UpdateCamera();
-	RefreshScene();
+	RefreshScene(/*bFocusCity=*/true);
 	return true;
 }
 
@@ -245,20 +267,21 @@ void AWSFCampaignPawn::NextPlan()
 
 void AWSFCampaignPawn::Primary()
 {
-	FVector2f Local;
-	if (!bReady || Simulation->HasEncounter() || !CursorLocal(Local))
+	if (!bReady || Simulation->HasEncounter())
 	{
 		return;
 	}
 	if (const auto* City = Simulation->FindCity(OpenCity))
 	{
-		if (PreviewBuilding(LocalToCell(Local, City->Grid), Rotation))
+		if (PreviewBuilding(CursorCityCell(City->Grid), Rotation))
 		{
 			PlaceBuilding();
 		}
 		return;
 	}
 	// 命中柱体与底座使用各自的投影高度。同一据点按稳定顺序轮换驻军，最后进入内政。
+	FVector2f Local;
+	if (!CursorLocal(Local)) { return; }
 	FVector2f Marker = Local;
 	CursorLocal(Marker, 96.0f);
 	const auto Id = PickNode(Local);
@@ -300,16 +323,15 @@ void AWSFCampaignPawn::Primary()
 
 void AWSFCampaignPawn::Secondary()
 {
-	FVector2f Local;
-	if (!bReady || Simulation->HasEncounter() || !CursorLocal(Local))
+	if (!bReady || Simulation->HasEncounter())
 	{
 		return;
 	}
 	if (const auto* City = Simulation->FindCity(OpenCity))
 	{
-		RemoveBuilding(LocalToCell(Local, City->Grid));
+		RemoveBuilding(CursorCityCell(City->Grid));
 	}
-	else
+	else if (FVector2f Local; CursorLocal(Local))
 	{
 		OrderMarch(PickNode(Local));
 	}

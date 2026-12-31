@@ -11,6 +11,8 @@
 #include "EngineUtils.h"
 #include "Rendering/WSFBattleCrowdRendererActor.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
+#include "Terrain/WSFTerrainTakeover.h"
+#include "Terrain/WSFVegetationView.h"
 #include "WSFBattleWorldSubsystem.h"
 #include "WSFScenarioModule.h"
 
@@ -181,7 +183,22 @@ AWSFDynamicBattleTerrainActor* FWSFScenarioPlan::SpawnTerrain(UWorld& World) con
 			Ground->SetTerrainLayers(GroundLayers);
 		};
 	}
-	return World.SpawnActor<AWSFDynamicBattleTerrainActor>(Parameters);
+	auto* TerrainActor = World.SpawnActor<AWSFDynamicBattleTerrainActor>(Parameters);
+	if (TerrainActor && VegetationField)
+	{
+		// 绑定本局已经装配的障碍句柄，战时地面不需要保留场地资产指针。
+		const auto* Session = World.GetSubsystem<UWSFBattleWorldSubsystem>();
+		const auto& Field = Session && Session->IsBattleActive() ? Session->GetSimulation().GetBattleField() : VegetationField->Field;
+		WSFVegetationView::RefreshBattle(*TerrainActor, Field, GroundLayers, VegetationBake, VegetationHandles);
+	}
+	return TerrainActor;
+}
+
+void AWSFBattleScenario::SetDynamicTerrainActive(bool bActive)
+{
+	if (bHasDynamicTerrain == bActive) { return; }
+	bHasDynamicTerrain = bActive;
+	WSFTerrainTakeover::Refresh(GetWorld());
 }
 
 bool AWSFBattleScenario::StartPresentation(const FWSFScenarioPlan& Plan)
@@ -317,6 +334,8 @@ void AWSFBattleScenario::DetachSession()
 	}
 	Terrain = nullptr;
 	Crowd = nullptr;
+	// 重开时由新局统一决定是否恢复。普通停止及外部结束会话时，在战局地面释放后立即恢复。
+	if (!bChangingSession) { SetDynamicTerrainActive(false); }
 }
 
 void AWSFBattleScenario::StopScenario()
@@ -357,6 +376,8 @@ bool AWSFBattleScenario::RestartScenario(FWSFScenarioOptions NewOptions)
 	{
 		TGuardValue<bool> Guard(bChangingSession, true);
 		ReleaseSession();
+		// 静态地面先退出，避免新战局的阶段回调和网格初始化同时作用于两套地面。
+		SetDynamicTerrainActive(Candidate->bDynamicTerrain);
 
 		// 业务编号只表达关卡中的军团。世界会话号提供世代，旧局留下的延迟命令不能命中新局同号军团。
 		const uint64 Expected = Battle->GetSessionRevision() + 1;
@@ -392,6 +413,8 @@ bool AWSFBattleScenario::RestartScenario(FWSFScenarioOptions NewOptions)
 				ReleaseSession();
 			}
 		}
+		// 部署或表现创建失败后没有接管方，关卡仍应显示原先的静态场地。
+		if (!bReady) { SetDynamicTerrainActive(false); }
 	}
 	if (!bReady)
 	{

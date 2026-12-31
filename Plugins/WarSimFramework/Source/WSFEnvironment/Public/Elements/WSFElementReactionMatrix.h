@@ -140,6 +140,9 @@ public:
 	/** 预分配每格一个字节的点火缓冲，供后续环境步复用。 */
 	void ReserveBuffers(int32 NumCells);
 
+	/** 只在格子首次成为焦土时递增。表现可用它跳过没有覆盖变化的环境刻。 */
+	uint32 GetScorchRevision() const { return ScorchRevision; }
+
 	/** 原生标签及其后代优先，其余标签只按完整叶名匹配旧别名。未识别时返回 None，不影响宿主按原标签匹配矩阵。 */
 	static uint8 ResolveElementTagToIndex(const FGameplayTag& ElementTag);
 
@@ -164,7 +167,8 @@ public:
 		TConstArrayView<TObjectPtr<UWSFTerrainProfile>> TerrainPalette = {},
 		const FWSFElementalStepParams& Params = FWSFElementalStepParams(),
 		TArray<FWSFElementReactionEvent>* OutEvents = nullptr,
-		FGameplayTag SourceTag = FGameplayTag());
+		FGameplayTag SourceTag = FGameplayTag(),
+		TConstArrayView<FWSFCellGroundCover> GroundCover = {});
 
 	/** 推进一刻水火反应、雨天地表软化、顺风蔓延和燃料消耗，分别报告表现与导航变化。 */
 	void StepElementalAutomata(
@@ -176,9 +180,12 @@ public:
 		FWSFDeterministicRng& RandomStream,
 		const FWSFElementalStepParams& Params,
 		bool& bOutVisualChanged,
-		bool& bOutTopologyChanged);
+		bool& bOutTopologyChanged,
+		TConstArrayView<FWSFCellGroundCover> GroundCover = {});
 
 private:
+	uint32 ScorchRevision = 0;
+
 	/** 待点火类型（0 无、1 地表、2 火油）。同一目标有多个来源时优先保留火油。 */
 	TArray<uint8> ScratchNextElementBuffer;
 };

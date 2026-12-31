@@ -20,10 +20,10 @@ public class WSFScenario : ModuleRules
 			"WSFBattleView", "WSFCampaign", "WSFCampaignView", "InputCore"
 		});
 
-		// 装配测试读取动态地面的材质和实际顶点色，正式入口只调用战场表现接口。
+		// 装配测试读取顶点色，大图专项采集 GPU 帧计时。正式入口只调用战场表现接口。
 		if (Target.WithAutomationTests)
 		{
-			PrivateDependencyModuleNames.AddRange(new string[] { "GeometryCore", "GeometryFramework" });
+			PrivateDependencyModuleNames.AddRange(new string[] { "GeometryCore", "GeometryFramework", "RHI" });
 		}
 	}
 }

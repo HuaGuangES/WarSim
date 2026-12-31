@@ -97,7 +97,7 @@ public:
 	bool PrepareBattle(FWSFBattleInitContext& Context) const;
 
 	/** 校验双方阵营、编制与战报人数守恒。旧序列号、缺项或重复项不改变战略状态。 */
-	bool ResolveBattle(int64 Serial, const FWSFBattleResult& Result);
+	bool ResolveBattle(int64 Serial, const FWSFBattleResult& Result, const FWSFCityBattleChanges* Changes = nullptr);
 
 	/** 含版本及校验值的内存存档。读取失败不覆盖现有战局。 */
 	bool Save(TArray<uint8>& Bytes) const;

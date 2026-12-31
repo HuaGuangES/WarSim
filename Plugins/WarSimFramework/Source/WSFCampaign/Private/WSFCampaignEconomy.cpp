@@ -60,6 +60,29 @@ int32 FWSFCampaignSimulation::Build(FWSFSettlementId Id, const FWSFConstructionS
 	Project.Spec = Spec;
 	Project.Remaining = Spec.Phases;
 	City.Materials -= Spec.Cost;
+	if (City.Ground.IsBound())
+	{
+		// 只遍历已通过网格检查的旋转足迹，按固定行序求均值，避免边界重复取样。
+		const FIntPoint Size = City.Grid.FindPlacedBuilding(Project.Id)->GetRotatedSize();
+		auto Visit = [&](auto&& Apply)
+		{
+			for (int32 Y = 0; Y < Size.Y; ++Y)
+			{
+				for (int32 X = 0; X < Size.X; ++X)
+				{
+					Apply((Anchor.Y + Y) * City.Grid.GridWidth + Anchor.X + X);
+				}
+			}
+		};
+		double Sum = 0;
+		Visit([&](int32 I) { Sum += City.Ground.Levels[I]; });
+		const float Level = static_cast<float>(Sum / (Size.X * Size.Y));
+		Visit([&](int32 I)
+		{
+			City.Ground.Levels[I] = Level;
+			City.Ground.Cleared[I] = 1;
+		});
+	}
 	City.Buildings.Add(Project);
 	return Project.Id;
 }

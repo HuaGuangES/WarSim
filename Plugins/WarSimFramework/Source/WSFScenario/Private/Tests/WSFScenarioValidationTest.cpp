@@ -14,6 +14,7 @@
 #include "Misc/AutomationTest.h"
 #include "Tags/WSFUnitTags.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
+#include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "WSFBattleWorldSubsystem.h"
 
@@ -139,6 +140,68 @@ namespace WSFScenarioValidationTests
 		Battle->GetSimulation().GetBattleField().AppendChecksum(After);
 		TestTrue(TEXT("清除外观不改变高度场指纹或地表配置"), Before.Finalize() == After.Finalize()
 			&& Battle->GetSimulation().GetTerrainPalette() == Asset.Palette);
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPlacedTerrain, "WarSim.M2.Scenario.PlacedTerrain", Flags)
+
+	bool FPlacedTerrain::RunTest(const FString&)
+	{
+		FFixture Scene;
+		auto& Entry = *Scene.Entry;
+		auto* Battle = Entry.GetBattle();
+		// 关卡摆放场地与剧本刻意使用不同尺寸，确认接管显示不会篡改任一资产或更换仿真场地。
+		auto* Field = NewObject<UWSFBattleFieldAsset>(Scene.Preset);
+		Field->Field.Initialize(7, 5, 100, FVector2f(-350, -250));
+		Field->Palette.Add(NewObject<UWSFTerrainProfile>(Field));
+		auto Place = [&Scene, Field]()
+		{
+			auto* Actor = Scene.World->SpawnActor<AWSFTerrainActor>();
+			Actor->SetFieldAsset(Field);
+			Actor->DispatchBeginPlay();
+			return Actor;
+		};
+		auto HasOneGround = [&Scene]()
+		{
+			int32 Count = 0;
+			for (TActorIterator<AWSFDynamicBattleTerrainActor> It(Scene.World); It; ++It) { ++Count; }
+			return Count == 1;
+		};
+		auto* Placed = Place();
+		auto* Initial = Placed->GetTerrainRenderer();
+		if (!TestTrue(TEXT("单独摆放即可看到静态地形"), IsValid(Initial) && HasOneGround())) { return false; }
+		TestTrue(TEXT("关闭动态地形的剧本沿用静态显示"), Entry.RestartScenario({})
+			&& !Entry.HasDynamicTerrain() && Placed->GetTerrainRenderer() == Initial && HasOneGround());
+		Scene.Preset->bDynamicTerrain = true;
+		if (!TestTrue(TEXT("动态战场接管后仅保留一份地面"), Entry.RestartScenario({}) && Entry.HasDynamicTerrain()
+			&& !Placed->GetTerrainRenderer() && HasOneGround()
+			&& Battle->GetSimulation().GetBattleField().GridWidth == Scene.Preset->FieldAsset->Field.GridWidth))
+		{
+			return false;
+		}
+		TestTrue(TEXT("动态重开不重复生成地面"), Entry.RestartScenario({}) && HasOneGround() && !Placed->GetTerrainRenderer());
+		Entry.StopScenario();
+		TestTrue(TEXT("停止后恢复原场地"), !Entry.HasDynamicTerrain() && HasOneGround()
+			&& IsValid(Placed->GetTerrainRenderer()) && Placed->FieldAsset == Field && Field->Field.GridWidth == 7);
+
+		// 首次阶段通知中止战局，覆盖已撤下静态地面、尚未创建战场表现的失败路径。
+		const auto Ticket = Battle->OnBattlePhaseChanged.AddLambda([Battle](EWSFBattlePhase Phase)
+		{
+			if (Phase == EWSFBattlePhase::PreBattleDeployment) { Battle->EndBattleSession(); }
+		});
+		const bool bStarted = Entry.RestartScenario({});
+		Battle->OnBattlePhaseChanged.Remove(Ticket);
+		TestTrue(TEXT("接管中断后恢复静态地面"), !bStarted && !Entry.HasDynamicTerrain()
+			&& IsValid(Placed->GetTerrainRenderer()) && HasOneGround());
+
+		// 模拟先开战、后加载关卡地形。释放时也应恢复后来加入的摆放实例。
+		Placed->Destroy();
+		if (!TestTrue(TEXT("无关卡地形也可启动"), Entry.RestartScenario({}))) { return false; }
+		auto* Late = Place();
+		TestTrue(TEXT("后加载的地形让出显示权"), !Late->GetTerrainRenderer() && HasOneGround());
+		Battle->EndBattleSession();
+		TestTrue(TEXT("外部结束会话也释放接管"), !Entry.HasDynamicTerrain()
+			&& IsValid(Late->GetTerrainRenderer()) && HasOneGround());
 		return true;
 	}
 

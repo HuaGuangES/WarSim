@@ -277,17 +277,21 @@ public:
 	/** 只读访问当前高度场，不触发地形刷新。 */
 	const FWSFBattleField25D& GetBattleField() const { return BattleField; }
 
-	/** 获取可写高度场时提前标记地形表现与导航流场需要刷新。 */
+	/** 可集中修改格高或地表索引。每批修改须重新取得引用，最迟在下一有效逻辑步开始时同步贴地障碍与坡度屏障。 */
 	FWSFBattleField25D& GetBattleFieldMutable()
 	{
 		++TerrainRenderRevision;
+		++GroundHeightRevision;
 		bFlowFieldsDirty = true;
-		bDeploymentTerrainDirty = true;
+		bTerrainGeometryDirty = true;
 		return BattleField;
 	}
 
 	/** 只读访问当前障碍场，不改变流场状态。 */
 	const FWSFObstacleField25D& GetObstacleField() const { return ObstacleField; }
+
+	/** 场景在部署时登记可燃障碍。本局只保留世代句柄，已被移除的旧句柄不会误伤后来的对象。 */
+	void SetCombustibleObstacles(TArray<FWSFObstacleId>&& Handles) { CombustibleObstacles = MoveTemp(Handles); }
 
 	/** 获取可写障碍场时同步使地形表现与流场缓存失效。 */
 	FWSFObstacleField25D& GetObstacleFieldMutable()
@@ -299,6 +303,9 @@ public:
 
 	/** 返回地形表现修订号，供宿主判断是否需要更新网格。 */
 	uint32 GetTerrainRenderRevision() const { return TerrainRenderRevision; }
+
+	/** 只跟踪逻辑高度场写入。水深、火焰和障碍变化不应让地面附着物重新采高。 */
+	uint32 GetGroundHeightRevision() const { return GroundHeightRevision; }
 
 	/** 表现缓存用的可见性快照序号。暂停中修改照明也会递增，不参与战斗规则或复演校验。 */
 	uint64 GetVisibilityRevision() const { return VisibilityRevision; }
@@ -852,7 +859,7 @@ private:
 	/** 预检通过后才允许替换旧局。准备数据只在开局调用栈内有效。 */
 	struct FInitialDeployment;
 	void BeginBattleSession(const FWSFBattleInitContext& InContext, const FWSFBattleField25D& InField,
-		const UWSFElementReactionMatrix* InReactionMatrix, int32 ExpectedTotalUnits);
+		const UWSFElementReactionMatrix* InReactionMatrix, const FInitialDeployment& Plan);
 	void DeployInitialSquads(const FWSFBattleInitContext& InContext,
 		const TMap<FName, FWSFTroopTableRow>& InTroopTable, FInitialDeployment& Plan);
 	void DeployInitialHeroes(const FWSFBattleInitContext& InContext,
@@ -970,6 +977,9 @@ private:
 	/** 就近调整单军团的临时集结位置。多军团保持共享锚点，由原校验统一裁决。 */
 	float AdjustMarchGoal(const FWSFSquadRuntime& Squad, FVector2f& Goal) const;
 
+	/** 在空间查询前一次性发布宿主通过可写高度场提交的修改。 */
+	void SynchronizeTerrainGeometry();
+
 	/** 合并同帧地形和水文修改，只在输入有变时重建屏障与代价。 */
 	void PrepareMarchNavigation();
 	bool IsMarchPaletteCurrent() const;
@@ -988,7 +998,7 @@ private:
 	TSharedPtr<FWSFSquadMarch::FSession> MarchSession;
 	TArray<FWSFSquadMarch> MarchOrders;
 	uint64 PaletteRevision = 0;
-	bool bDeploymentTerrainDirty = false;
+	bool bTerrainGeometryDirty = false;
 	bool bManagedByWorld = false;
 
 	/** 仅用于通知世界子系统处理暂停期间的结束请求，独立仿真不绑定。 */
@@ -1040,6 +1050,32 @@ private:
 	/** 战场右侧阵营句柄。 */
 	FWSFFactionId RightFactionId;
 
+	/** 将来路换算为场内坐标。朝内向量为零时，完全保留原有横轴布阵、行军与撤离规则。 */
+	struct FRetreatZone
+	{
+		FVector2f Inward = FVector2f::ZeroVector;
+		FVector2f Border = FVector2f::ZeroVector;
+		FVector2f Point = FVector2f::ZeroVector;
+		float Depth = 0.f;
+		float HalfWidth = 0.f;
+
+		bool Prepare(const FWSFRetreatExit& Exit, const FWSFBattleField25D& Field);
+		bool IsSet() const { return Depth > 0.f; }
+		FVector2f Lateral() const { return {-Inward.Y, Inward.X}; }
+		FVector2f AdvanceGoal(const FWSFBattleField25D& Field, FVector2f From, float Margin) const;
+		FVector2f Target(const FWSFBattleField25D& Field, float Radius) const;
+		bool Contains(FVector2f Position, float Radius) const;
+	};
+	FRetreatZone LeftExit, RightExit;
+	const FRetreatZone& ExitFor(bool bLeft) const { return bLeft ? LeftExit : RightExit; }
+	FVector2f AdvanceAxis(bool bLeft) const
+	{
+		return ExitFor(bLeft).IsSet() ? ExitFor(bLeft).Inward : FVector2f(bLeft ? 1.f : -1.f, 0.f);
+	}
+	bool UsesRetreatExit(int32 Unit) const;
+	bool ReachedRetreatExit(int32 Unit) const;
+	FVector2f RetreatDirection(int32 Unit);
+
 	/** 战斗判定使用的随机流，与环境演进分离。 */
 	FWSFDeterministicRng RandomStream;
 
@@ -1051,6 +1087,9 @@ private:
 
 	/** 与当前高度场配套的连续障碍场。 */
 	FWSFObstacleField25D ObstacleField;
+
+	/** 只在本局首次新增焦土时检查清单。战局外和无可燃物的场地不分配。 */
+	TArray<FWSFObstacleId> CombustibleObstacles;
 
 	/** 本局时刻、天气和能见度参数。 */
 	FWSFBattleEnvironmentState Environment;
@@ -1123,6 +1162,15 @@ private:
 	/** 完成入场部署时记录的重叠单位对数。 */
 	int32 InitialOverlapCount = 0;
 
+	/** 溃兵与仍在交战的同兵种可以并存。只在首次撤退时生成独立流场，不覆盖索敌流场。 */
+	struct FRetreatFlow
+	{
+		FWSFFlowField25D Flow;
+		uint64 GeometryRevision = MAX_uint64;
+		uint64 HazardRevision = MAX_uint64;
+		uint64 PaletteRevision = MAX_uint64;
+	};
+
 	/** 按首次出现顺序分组。只持有数组，查询时才构造视图，避免重建后留下悬垂引用。 */
 	struct FNavigationGroup
 	{
@@ -1143,6 +1191,9 @@ private:
 
 		/** 右侧阵营面向左侧目标的流场。 */
 		FWSFFlowField25D ToLeft;
+
+		/** 两个阵营可能走同一侧的不同出口，不能以世界轴方向作为缓存键。 */
+		FRetreatFlow LeftRetreat, RightRetreat;
 
 		/** 周期刷新只重算种子变化的一侧。任一通行条件变化都必须使双向缓存失效。 */
 		TArray<FIntPoint> RightSeeds;
@@ -1218,6 +1269,8 @@ private:
 
 	/** 供表现层识别地形与障碍变更的修订号。 */
 	uint32 TerrainRenderRevision = 1;
+	/** 不参与仿真指纹。通过可写网格入口或实际形变递增，换局时重置。 */
+	uint32 GroundHeightRevision = 1;
 
 	/** 动态生成军团句柄时使用的下一候选序号。 */
 	int32 NextDynamicSquadSerial = 1000;

@@ -704,12 +704,12 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 			const FWSFBattleCell& Cell = Field.GetCell(Cx, Cy);
 			const int32 VertId = Vy * NumVertsX + Vx;
 
-			// 高程与实体阻挡共同决定可拾取的地面，火焰、光照和普通涨水只改变着色或水面。
+			// 只有缺少独立表现的路障才借地面抬高和着色。树干等已有模型的障碍不能改变拾取高度。
 			FVector3d GroundPosition = GroundMesh->GetVertex(VertId);
 			const FWSFCellElementState& Element = Simulation.GetCellElement(Cx, Cy);
 			const bool bBlocked = !Element.HasHydraulicStructure()
 				&& Simulation.GetObstacleField().IsCellCenterBlockedByShapes(Field, Cx, Cy, 0.0f, 0.0f, 180.0f,
-					WSFToObstacleMask(EWSFObstacleCollisionLayer::Movement));
+					WSFToObstacleMask(EWSFObstacleCollisionLayer::Movement), /*bSkipOwnVisual=*/true);
 			double Height = Cell.BaseHeight;
 			if (Element.bHydraulicWall)
 			{

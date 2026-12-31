@@ -10,12 +10,15 @@
 #include "ImageUtils.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/Base64.h"
+#include "Misc/ITransaction.h"
 #include "Misc/PackageName.h"
 #include "ScopedTransaction.h"
 #include "Terrain/WSFTerrainEdMode.h"
 #include "Terrain/WSFTerrainIO.h"
 #include "Terrain/WSFTerrainPalette.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFTerrainStrokeChange.h"
+#include "Terrain/WSFVegetationCommands.h"
 
 namespace WSFTerrainEditor::Commands
 {
@@ -78,6 +81,7 @@ namespace WSFTerrainEditor::Commands
 		Blob(L.Weights0);
 		Blob(L.Weights1);
 		Blob(L.DetailCm);
+		Plants::AppendVersion(Asset.Vegetation, Hash);
 		return FString::Printf(TEXT("%016llx"), static_cast<unsigned long long>(Hash.Finalize()));
 	}
 
@@ -126,10 +130,11 @@ namespace WSFTerrainEditor::Commands
 			Slots.Add(MakeShared<FJsonValueNumber>(L.Slot(Channel)));
 		}
 		Out.SetArrayField(TEXT("slots"), MoveTemp(Slots));
+		Plants::Describe(Asset.Vegetation, Out);
 	}
 
 	/** 纯 CPU 制图预览。沿正 Y 向上绘制，可在无视口的编辑器自动化中返回图像。 */
-	void Preview(const UWSFBattleFieldAsset& Asset, FJsonObject& Out)
+	void Preview(const UWSFBattleFieldAsset& Asset, FJsonObject& Out, bool bVegetation)
 	{
 		const auto& F = Asset.Field;
 		const float Scale = FMath::Min(4.f, 768.f / FMath::Max(F.GridWidth, F.GridHeight));
@@ -174,13 +179,30 @@ namespace WSFTerrainEditor::Commands
 				Pixels.Add(Color.ToFColorSRGB());
 			}
 		}
+		if (bVegetation) { Plants::Overlay(Asset, Pixels, W, H, Out); }
 		TArray64<uint8> Bytes;
 		FImageUtils::PNGCompressImageArray(W, H, Pixels, Bytes);
 		Out.SetStringField(TEXT("png"), FBase64::Encode(Bytes.GetData(), uint32(Bytes.Num())));
 	}
 
-	bool Edit(UWSFBattleFieldAsset& Draft, const FString& Op, const FArgs& Args, FString& Error)
+	bool Edit(UWSFBattleFieldAsset& Draft, const FString& Op, const FArgs& Args, FString& Error,
+		WSFTerrainEditor::FStrokeChange* Stroke = nullptr)
 	{
+		if (Op == TEXT("vegetation_setup"))
+		{
+			return Plants::Configure(Draft, *Args, Error);
+		}
+		if (Op == TEXT("vegetation_clear"))
+		{
+			FName Id;
+			if (!Plants::Select(Draft.Vegetation, *Args, Id, Error)) { return false; }
+			if (!Draft.Vegetation.Layers.RemoveAll([Id](const FWSFVegetationLayer& Layer) { return Layer.TypeId == Id; }))
+			{
+				Error = TEXT("该植被类型还没有密度层");
+				return false;
+			}
+			return true;
+		}
 		if (Op == TEXT("import"))
 		{
 			return ImportTerrain(Draft, Args, Error);
@@ -223,7 +245,14 @@ namespace WSFTerrainEditor::Commands
 		}
 
 		WSFTerrainBrush::FSettings Settings;
-		if (Op == TEXT("paint")) { Settings.Tool = WSFTerrainBrush::ETool::Paint; }
+		// 旧脚本的 paint 始终写入逻辑编号。只有显式请求时才操作独立的视觉图层。
+		Settings.bPaintWeights = false;
+		if (Op == TEXT("vegetation"))
+		{
+			Settings.Tool = WSFTerrainBrush::ETool::Vegetation;
+			if (!Plants::Select(Draft.Vegetation, *Args, Settings.VegetationId, Error)) { return false; }
+		}
+		else if (Op == TEXT("paint")) { Settings.Tool = WSFTerrainBrush::ETool::Paint; }
 		else if (Op == TEXT("flatten")) { Settings.Tool = WSFTerrainBrush::ETool::Flatten; }
 		else if (Op == TEXT("smooth")) { Settings.Tool = WSFTerrainBrush::ETool::Smooth; }
 		else if (Op != TEXT("sculpt"))
@@ -238,24 +267,41 @@ namespace WSFTerrainEditor::Commands
 			&& Number(Args, TEXT("radiusCm"), Settings.Radius, true) && Number(Args, TEXT("strength"), Settings.Strength)
 			&& Number(Args, TEXT("falloff"), Settings.Falloff) && Flag(Args, TEXT("lower"), bLower)
 			&& Number(Args, TEXT("slot"), Settings.PaletteIndex, Op == TEXT("paint"))
+			&& Flag(Args, TEXT("weights"), Settings.bPaintWeights)
+			&& Flag(Args, TEXT("erase"), Settings.bErase) && Flag(Args, TEXT("smooth"), Settings.bSmooth)
+			&& Number(Args, TEXT("density"), Settings.VegetationDensity)
+			&& Settings.VegetationDensity >= 0.f && Settings.VegetationDensity <= 1.f
 			&& Number(Args, TEXT("targetCm"), Height, Op == TEXT("flatten")))
 		{
+			if ((Settings.bErase && Settings.bSmooth) || ((Settings.bErase || Settings.bSmooth)
+				&& !(Op == TEXT("vegetation") || (Op == TEXT("paint") && Settings.bPaintWeights))))
+			{
+				Error = TEXT("擦除和平滑互斥，且只适用于视觉权重或植被密度");
+				return false;
+			}
 			FIntRect Dirty;
-			if (WSFTerrainBrush::Apply(Draft, Settings, Center, bLower, Height, Dirty))
+			if (WSFTerrainBrush::Apply(Draft, Settings, Center, bLower, Height, Dirty, nullptr, Stroke))
 			{
 				return true;
 			}
 		}
-		Error = TEXT("笔刷参数无效、未覆盖格心或没有变化");
+		Error = Settings.bPaintWeights ? TEXT("请检查地表通道映射、笔刷参数及覆盖范围，权重没有变化")
+			: TEXT("笔刷参数无效、未覆盖格心或没有变化");
 		return false;
 	}
 }
 
 bool WSFTerrainEditor::ExecuteTerrainCommand(UWSFBattleFieldAsset& Asset, const FString& Command,
-	const TSharedRef<FJsonObject>& Options, FString& Error, FJsonObject* Result)
+	const TSharedRef<FJsonObject>& Options, FString& Error, FJsonObject* Result, const TArray<FName>* FirstPaletteIds)
 {
 	using namespace Commands;
 	Error.Reset();
+	if (FirstPaletteIds && (Command != TEXT("apply_palette") || Asset.PaletteLibrary || !Asset.PaletteIds.IsEmpty()
+		|| FirstPaletteIds->IsEmpty() || FirstPaletteIds->Num() > 256))
+	{
+		Error = TEXT("仅首次绑定共享地表库允许指定编号顺序。请重新选择地表库。");
+		return false;
+	}
 	if (!IsInGameThread() || !GEditor || GEditor->PlayWorld || GEditor->IsTransactionActive() || GIsTransacting || IsGarbageCollecting())
 	{
 		Error = TEXT("编辑器事务、PIE 或垃圾回收期间暂不可调用地形服务");
@@ -307,6 +353,13 @@ bool WSFTerrainEditor::ExecuteTerrainCommand(UWSFBattleFieldAsset& Asset, const 
 			Result->SetNumberField(TEXT("row"), Cell.Y);
 			Result->SetNumberField(TEXT("heightCm"), F.SampleGroundHeight(P));
 			Result->SetNumberField(TEXT("slot"), F.GetCell(Cell.X, Cell.Y).TerrainPaletteIndex);
+			Plants::Sample(Asset.Vegetation, F.GetCellIndex(Cell.X, Cell.Y), *Result);
+			float Values[8] = {};
+			Asset.Layers.SampleWeights((P.X - F.Origin2D.X) / (F.GridWidth * F.CellSize),
+				(P.Y - F.Origin2D.Y) / (F.GridHeight * F.CellSize), Values);
+			TArray<TSharedPtr<FJsonValue>> Weights;
+			for (float Value : Values) { Weights.Add(MakeShared<FJsonValueNumber>(Value)); }
+			Result->SetArrayField(TEXT("weights"), MoveTemp(Weights));
 			const float R = F.CellSize * .5f;
 			const float Dx = F.SampleGroundHeight(P + FVector2f(R, 0)) - F.SampleGroundHeight(P - FVector2f(R, 0));
 			const float Dy = F.SampleGroundHeight(P + FVector2f(0, R)) - F.SampleGroundHeight(P - FVector2f(0, R));
@@ -315,7 +368,32 @@ bool WSFTerrainEditor::ExecuteTerrainCommand(UWSFBattleFieldAsset& Asset, const 
 	}
 	else if (Command == TEXT("preview"))
 	{
-		if (Result) { Preview(Asset, *Result); }
+		bool bVegetation = true;
+		if (!Flag(Options, TEXT("vegetation"), bVegetation)) { Error = TEXT("vegetation 应为布尔值"); return false; }
+		if (Result) { Preview(Asset, *Result, bVegetation); }
+	}
+	else if (Command == TEXT("sculpt") || Command == TEXT("flatten") || Command == TEXT("smooth")
+		|| Command == TEXT("paint") || Command == TEXT("vegetation"))
+	{
+		// 单笔只可能改变高度、通行编号、权重或密度。沿用视口的按块撤销，
+		// 不为几十个格子的修改深拷贝整张底图。批处理和改尺寸仍在隔离草稿上原子执行。
+		Asset.SetFlags(RF_Transactional);
+		FScopedTransaction Transaction(Context, NSLOCTEXT("WSFEditor", "TerrainSingleStroke", "地形服务笔画"), &Asset);
+		if (!Transaction.IsOutstanding() || !GUndo)
+		{
+			Error = TEXT("无法启动地形笔画撤销事务");
+			return false;
+		}
+		auto Stroke = MakeUnique<FStrokeChange>(Asset);
+		if (!Edit(Asset, Command, Options, Error, Stroke.Get()) || !Asset.ValidateField(Error))
+		{
+			Stroke->Revert(&Asset);
+			Transaction.Cancel();
+			return false;
+		}
+		GUndo->StoreUndo(&Asset, MoveTemp(Stroke));
+		Asset.MarkPackageDirty();
+		Asset.PostEditChange();
 	}
 	else if (Command != TEXT("describe") && Command != TEXT("validate"))
 	{
@@ -323,9 +401,11 @@ bool WSFTerrainEditor::ExecuteTerrainCommand(UWSFBattleFieldAsset& Asset, const 
 		TStrongObjectPtr<UWSFBattleFieldAsset> Draft(NewObject<UWSFBattleFieldAsset>(GetTransientPackage(), NAME_None, RF_Transient));
 		Draft->Field = Asset.Field;
 		Draft->Layers = Asset.Layers;
+		Draft->Vegetation = Asset.Vegetation;
 		Draft->GroundMaterial = Asset.GroundMaterial;
 		Draft->Palette = Asset.Palette;
-		Draft->PaletteIds = Asset.PaletteIds;
+		// 用户在确认窗口交换的是槽位与标识的对应关系，禁止迁移格号和权重像素。
+		Draft->PaletteIds = FirstPaletteIds ? *FirstPaletteIds : Asset.PaletteIds;
 		Draft->PaletteColors = Asset.PaletteColors;
 		Draft->PaletteLibrary = Asset.PaletteLibrary;
 		if (Command == TEXT("batch"))
@@ -352,11 +432,18 @@ bool WSFTerrainEditor::ExecuteTerrainCommand(UWSFBattleFieldAsset& Asset, const 
 		{
 			return false;
 		}
+		// 仅新创建的内嵌库需要转移所有权。外部共享库与原场地的内嵌对象始终保留引用。
+		if (auto* Library = Draft->Vegetation.Library.Get(); Library && Library->GetOuter() == Draft.Get())
+		{
+			Draft->Vegetation.Library = WSFVegetation::CreateDefaultLibrary(&Asset);
+			if (!Draft->Vegetation.Library) { Error = TEXT("无法在场地中保存默认植被库"); return false; }
+		}
 		Asset.SetFlags(RF_Transactional);
 		const FScopedTransaction Transaction(Context, NSLOCTEXT("WSFEditor", "TerrainCommand", "地形编辑服务"), &Asset);
 		Asset.Modify();
 		Asset.Field = MoveTemp(Draft->Field);
 		Asset.Layers = MoveTemp(Draft->Layers);
+		Asset.Vegetation = MoveTemp(Draft->Vegetation);
 		Asset.Palette = MoveTemp(Draft->Palette);
 		Asset.PaletteIds = MoveTemp(Draft->PaletteIds);
 		Asset.PaletteColors = MoveTemp(Draft->PaletteColors);

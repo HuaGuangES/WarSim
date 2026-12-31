@@ -14,12 +14,7 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 void FWSFBattleSimulation::PrepareMarchNavigation()
 {
-	if (bDeploymentTerrainDirty)
-	{
-		// 高度场的可写入口允许直接修改格高或地表索引。批量编辑完成后再重建屏障和净空缓存。
-		ObstacleField.RebuildFromField(BattleField, 0.0f);
-		bDeploymentTerrainDirty = false;
-	}
+	SynchronizeTerrainGeometry();
 	if (EnvironmentSimulator.AreHazardCostsDirty())
 	{
 		EnvironmentSimulator.RefreshHazardCosts(BattleField);
@@ -30,7 +25,7 @@ void FWSFBattleSimulation::PrepareMarchNavigation()
 
 bool FWSFBattleSimulation::IsMarchRouteDirty(const FWSFSquadMarch& March) const
 {
-	return bDeploymentTerrainDirty || EnvironmentSimulator.AreHazardCostsDirty()
+	return bTerrainGeometryDirty || EnvironmentSimulator.AreHazardCostsDirty()
 		|| March.GeometryRevision != ObstacleField.GetGeometryRevision()
 		|| March.HazardCostRevision != EnvironmentSimulator.GetHazardCostRevision()
 		|| March.PaletteRevision != PaletteRevision;

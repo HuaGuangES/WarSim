@@ -27,6 +27,33 @@
  * @brief 以解析交点核对关卡视口拾取。独立临时包验证从初始平地到真实写盘、重载的制作流程。
  */
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainAssetDirectoryTest, "WarSim.M2.Editor.TerrainField.AssetDirectory",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFTerrainAssetDirectoryTest::RunTest(const FString& Parameters)
+{
+	// 使用宿主的实际挂载目录模拟首次建图和后续创建地表库，不创建资产或改变编辑器的上次目录。
+	const FString Content = FPaths::ProjectContentDir();
+	const FString BaseName = TEXT("WSFDirectory_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	const FString Root = FPackageName::GetLongPackagePath(FPackageName::FilenameToLongPackageName(Content / BaseName));
+	auto CheckFolder = [this, &BaseName](const FString& Input, const FString& Expected)
+	{
+		FString Folder, Name;
+		WSFTerrainEditor::SuggestTerrainAsset(Input, BaseName, Folder, Name);
+		TestEqual(TEXT("保留有效目录，失效目录回到内容根"), Folder, Expected);
+		TestFalse(TEXT("传给资产浏览器的目录没有尾斜杠"), Folder.EndsWith(TEXT("/")));
+		TestTrue(TEXT("建议名称构成合法包名"), !Name.IsEmpty() && FPackageName::IsValidLongPackageName(Folder / Name));
+	};
+	CheckFolder(Content, Root);
+	CheckFolder(FPaths::ConvertRelativePathToFull(Content), Root);
+	CheckFolder(Root, Root);
+	CheckFolder(Root / TEXT("Terrain/"), Root / TEXT("Terrain"));
+	CheckFolder(Content / TEXT("Terrain/"), Root / TEXT("Terrain"));
+	CheckFolder(FString(), Root);
+	CheckFolder(FPaths::ProjectSavedDir(), Root);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainFieldTraceTest, "WarSim.M2.Editor.TerrainField.Trace",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
 
@@ -288,8 +315,13 @@ bool FWSFTerrainFieldRoundTripTest::RunTest(const FString& Parameters)
 	const FVector2f Center = Field.CellToWorldCenter(32, 16);
 	TestTrue(TEXT("创建后直接雕刻"), WSFTerrainBrush::Apply(*Asset, Brush, Center, false, 0.f, Dirty));
 	Brush.Tool = WSFTerrainBrush::ETool::Paint;
+	Brush.bPaintWeights = false;
 	Brush.PaletteIndex = 1;
 	TestTrue(TEXT("涂绘内嵌地表"), WSFTerrainBrush::Apply(*Asset, Brush, Center, false, 0.f, Dirty));
+	Brush.bPaintWeights = true;
+	const FVector2f PixelCenter = Field.Origin2D + FVector2f(Field.GridWidth * .25f, Field.GridHeight * .5f) * Field.CellSize;
+	TestTrue(TEXT("在已有第二组的低分辨率图上补绘第一组"), WSFTerrainBrush::Apply(*Asset, Brush, PixelCenter, false, 0.f, Dirty)
+		&& Asset->Layers.Weights0.Num() == 2 && Asset->Layers.Weights0[0].G == 128);
 	FWSFChecksum Expected;
 	Field.AppendChecksum(Expected);
 	WSFTerrainEditor::InitializeFlatField(*Asset);
@@ -322,7 +354,8 @@ bool FWSFTerrainFieldRoundTripTest::RunTest(const FString& Parameters)
 		&& Copy->Field.Origin2D == Field.Origin2D && Copy->Field.GetCell(32, 16).TerrainPaletteIndex == 1);
 	TestTrue(TEXT("保留自定义地表颜色"), Copy->PaletteColors == Asset->PaletteColors);
 	TestTrue(TEXT("独立分辨率的细节、通道顺序与近景细分写入同一资产"),
-		Copy->Layers.Weights1 == Asset->Layers.Weights1 && Copy->Layers.LayerSlots == Asset->Layers.LayerSlots
+		Copy->Layers.Weights0 == Asset->Layers.Weights0 && Copy->Layers.Weights1 == Asset->Layers.Weights1
+		&& Copy->Layers.LayerSlots == Asset->Layers.LayerSlots
 		&& Copy->Layers.DetailCm == Asset->Layers.DetailCm && Copy->Layers.RenderScale == 4);
 	for (int32 Index = 0; Index < Copy->Palette.Num(); ++Index)
 	{
