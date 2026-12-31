@@ -58,6 +58,12 @@ def main():
         call("sculpt", x=0, y=0, radiusCm=100, strength=1)
         assert call("sample", x=0, y=0)["heightCm"] == 50
         call("resize", fail=True, revision=before, width=20)
+        # 外部拼错 weights 时不能走默认逻辑涂绘。末步校验失败要保留已有高度、宽度和撤销记录。
+        typo = dict(x=0, y=0, radiusCm=100, slot=1, weight=True)
+        call("paint", fail=True, **typo)
+        call("batch", fail=True, steps=[dict(op="resize", width=22), dict(op="paint", **typo)])
+        call("batch", fail=True, steps=[dict(op="sculpt", x=0, y=0)])
+        call("batch", fail=True, steps=[dict(op="resize", height=True)])
         call("batch", fail=True, steps=[dict(op="resize", width=22), dict(op="paint", x=0, y=0, radiusCm=100, slot=900)])
         assert call("describe")["width"] == 33
         call("undo")
@@ -88,6 +94,7 @@ def main():
         bad.write_bytes(b"invalid")
         try:
             checkpoint = revision
+            call("batch", fail=True, steps=[dict(op="import", manifest=manifest, onyl="weights")])
             call("import", fail=True, height=bad.name)
             call("import", fail=True, height="../outside.png")
             assert call("describe")["revision"] == checkpoint

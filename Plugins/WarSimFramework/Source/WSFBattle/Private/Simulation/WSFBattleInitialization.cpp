@@ -2,6 +2,7 @@
 
 // 开局分预检与替换两段。校验不访问旧局，成功后才按名单顺序装配单位。
 #include "Simulation/WSFBattleSimulation.h"
+#include "Simulation/WSFHeroDeployment.h"
 #include "Determinism/WSFFloatDeterminism.h"
 #include "Simulation/WSFBattleSimulationInternal.h"
 #include "WSFBattleModule.h"
@@ -274,6 +275,43 @@ void FWSFBattleSimulation::DeployInitialSquads(const FWSFBattleInitContext& InCo
 	}
 }
 
+FVector2f WSFHeroDeployment::FormationPoint(FVector2f Mean, FVector2f Inward, FVector2f Lateral, int32 Ordinal)
+{
+	const float LateralOffset = static_cast<float>((Ordinal % 2 == 0) ? Ordinal : -Ordinal) * 140.f;
+	return Mean + Inward * 220.f + Lateral * LateralOffset;
+}
+
+FVector2f WSFHeroDeployment::ClampPoint(const FWSFBattleField25D& Field, FVector2f Point, float Radius)
+{
+	const FVector2f Max = Field.Origin2D + FVector2f(Field.GridWidth, Field.GridHeight) * Field.CellSize;
+	Point.X = FMath::Clamp(Point.X, Field.Origin2D.X + Radius + 10.f, Max.X - Radius - 10.f);
+	Point.Y = FMath::Clamp(Point.Y, Field.Origin2D.Y + Radius + 10.f, Max.Y - Radius - 10.f);
+	return Point;
+}
+
+FVector2f WSFHeroDeployment::NearestFree(const FWSFBattleField25D& Field, FVector2f Origin,
+	TFunctionRef<bool(FVector2f)> IsFree)
+{
+	const FIntPoint Center = Field.WorldToCell(Origin);
+	float BestDistanceSq = MAX_flt;
+	FVector2f Best = Origin;
+	for (int32 Y = Center.Y - 8; Y <= Center.Y + 8; ++Y)
+	{
+		for (int32 X = Center.X - 8; X <= Center.X + 8; ++X)
+		{
+			if (!Field.IsValidCell(X, Y)) { continue; }
+			const FVector2f Point = Field.CellToWorldCenter(X, Y);
+			const float DistanceSq = FVector2f::DistSquared(Point, Origin);
+			if (DistanceSq < BestDistanceSq && IsFree(Point))
+			{
+				Best = Point;
+				BestDistanceSq = DistanceSq;
+			}
+		}
+	}
+	return Best;
+}
+
 void FWSFBattleSimulation::ResolveInitialHeroOverlaps()
 {
 	// 军团槽位来自宿主，武将坐标则由战局推导。只处理推导出来的重叠，不移动任何士兵。
@@ -301,27 +339,11 @@ void FWSFBattleSimulation::ResolveInitialHeroOverlaps()
 		// 找不到空位时保留原坐标，交给后续部署检查报错，不能取消整局的重叠校验。
 		FWSFNavTerrainCostProfile Costs;
 		const auto Body = GetMovementBody(Unit, Costs);
-		const FIntPoint Center = BattleField.WorldToCell(Origin);
-		float BestDistanceSq = MAX_flt;
-		FVector2f Best = Origin;
-		for (int32 Y = Center.Y - 8; Y <= Center.Y + 8; ++Y)
+		const FVector2f Best = WSFHeroDeployment::NearestFree(BattleField, Origin, [&](FVector2f Point)
 		{
-			for (int32 X = Center.X - 8; X <= Center.X + 8; ++X)
-			{
-				if (!BattleField.IsValidCell(X, Y))
-				{
-					continue;
-				}
-				const FVector2f Point = BattleField.CellToWorldCenter(X, Y);
-				const float DistanceSq = FVector2f::DistSquared(Point, Origin);
-				if (DistanceSq < BestDistanceSq && !OverlapsUnit(Point) && ObstacleField.IsFree(BattleField, Point, Body))
-				{
-					Best = Point;
-					BestDistanceSq = DistanceSq;
-				}
-			}
-		}
-		if (BestDistanceSq < MAX_flt)
+			return !OverlapsUnit(Point) && ObstacleField.IsFree(BattleField, Point, Body);
+		});
+		if (Best != Origin)
 		{
 			Units.Pos2D[Unit] = Best;
 			Units.PrevPos2D[Unit] = Best;
@@ -470,10 +492,9 @@ FVector2f FWSFBattleSimulation::FindInitialHeroPosition(
 	if (AlliedSquadCount > 0)
 	{
 		const FVector2f MeanSquadPos = SumSquadPos / static_cast<float>(AlliedSquadCount);
-		const float LateralOffset = static_cast<float>((OrdinalOnSide % 2 == 0) ? OrdinalOnSide : -OrdinalOnSide) * 140.0f;
-		HeroSpawnPos = Exit.IsSet()
-			? MeanSquadPos + Exit.Inward * 220.f + Exit.Lateral() * LateralOffset
-			: MeanSquadPos + FVector2f(FacingDirX * 220.0f, LateralOffset);
+		HeroSpawnPos = WSFHeroDeployment::FormationPoint(MeanSquadPos,
+			Exit.IsSet() ? Exit.Inward : FVector2f(FacingDirX, 0.f),
+			Exit.IsSet() ? Exit.Lateral() : FVector2f(0.f, 1.f), OrdinalOnSide);
 	}
 	else if (Exit.IsSet())
 	{
@@ -490,8 +511,7 @@ FVector2f FWSFBattleSimulation::FindInitialHeroPosition(
 
 	HeroRuntime.NavigationGroup = RegisterNavigationGroup(
 		FGameplayTag(), WSFBattleSimInternal::DefaultMaxClimbDelta, HeroRadius);
-	HeroSpawnPos.X = FMath::Clamp(HeroSpawnPos.X, FieldMin.X + HeroRadius + 10.0f, FieldMax.X - HeroRadius - 10.0f);
-	HeroSpawnPos.Y = FMath::Clamp(HeroSpawnPos.Y, FieldMin.Y + HeroRadius + 10.0f, FieldMax.Y - HeroRadius - 10.0f);
+	HeroSpawnPos = WSFHeroDeployment::ClampPoint(BattleField, HeroSpawnPos, HeroRadius);
 
 	// 若候选点受阻或位于不可通行的深水区，先寻找可用位置。
 	const FIntPoint SpawnCell = BattleField.WorldToCell(HeroSpawnPos);

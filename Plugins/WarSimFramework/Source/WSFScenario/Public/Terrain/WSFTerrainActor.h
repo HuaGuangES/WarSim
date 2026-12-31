@@ -33,6 +33,7 @@ public:
 	/** 战局的动态地形由场景统一创建，保留摆放实例及其资产引用。 */
 	void SetBattleActive(bool bActive);
 	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Destroyed() override;
 	virtual FBox GetComponentsBoundingBox(bool bNonColliding = false, bool bIncludeFromChildActors = false) const override;
@@ -51,6 +52,8 @@ public:
 
 private:
 	void AlignToField();
+	/** 仅驱动运行时静态地面的距离细分。战局接管后动态地面自行跟随相机。 */
+	void UpdateGameView(AWSFDynamicBattleTerrainActor& Ground);
 	AWSFDynamicBattleTerrainActor* EnsureRenderer(UWorld& World);
 	void ReleaseTerrain();
 

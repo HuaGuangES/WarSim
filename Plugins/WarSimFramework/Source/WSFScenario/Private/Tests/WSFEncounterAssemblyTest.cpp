@@ -17,6 +17,7 @@
 #include "Materials/Material.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "Rendering/WSFBattleCrowdRendererActor.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFTerrainActor.h"
@@ -355,6 +356,45 @@ namespace WSFEncounterAssemblyTests
 		TestTrue(TEXT("外部结束战局也恢复显示并保留遭遇"), Fixture.Entry->GetSimulation().HasEncounter()
 			&& !Fixture.Entry->HasDynamicTerrain() && !Fixture.Entry->IsHidden() && Field->Field.GridWidth == 7
 			&& Placed->GetTerrainRenderer() && Late->GetTerrainRenderer() && GroundCount() == 2);
+		return true;
+	}
+
+	/** 入口或控制器可能在第一次布阵通知中离开。此时尚未登记战报，不能留下暂停的战局或隐藏原场地。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEncounterEntryLifetime, "WarSim.M2.Scenario.EncounterEntryLifetime", Flags)
+
+	bool FEncounterEntryLifetime::RunTest(const FString&)
+	{
+		for (bool bDestroy : {false, true})
+		{
+			FEncounterWorld Fixture;
+			if (!TestTrue(TEXT("准备入口生命周期测试"), Fixture.Initialize(1))) { return false; }
+			auto* Placed = Fixture.World->SpawnActor<AWSFTerrainActor>();
+			Placed->SetFieldAsset(Fixture.Preset->FieldAsset);
+			Placed->DispatchBeginPlay();
+			auto* Entry = Fixture.Entry;
+			auto* Battle = Fixture.Battle;
+			auto* Controller = CastChecked<APlayerController>(Entry->GetController());
+			bool bNotified = false;
+			const auto Ticket = Battle->OnBattlePhaseChanged.AddLambda([&](EWSFBattlePhase Phase)
+			{
+				if (Phase != EWSFBattlePhase::PreBattleDeployment) { return; }
+				bNotified = Entry->HasDynamicTerrain() && !Placed->GetTerrainRenderer();
+				if (bDestroy) { Entry->Destroy(); }
+				else { Controller->UnPossess(); }
+			});
+			Fixture.Press(EKeys::Enter);
+			Battle->OnBattlePhaseChanged.Remove(Ticket);
+			if (!TestTrue(TEXT("销毁入口或失去控制器时释放本局并恢复关卡地面"),
+				bNotified && !Battle->IsBattleActive() && Placed->GetTerrainRenderer()
+				&& !TActorIterator<AWSFBattleCrowdRendererActor>(Fixture.World))) { return false; }
+			if (!bDestroy)
+			{
+				Controller->Possess(Entry);
+				TestTrue(TEXT("重新接管后仍能从原遭遇入战并取消"), Entry->GetSimulation().HasEncounter()
+					&& Fixture.Press(EKeys::Enter) && Battle->IsBattleActive() && Fixture.Press(EKeys::End)
+					&& !Battle->IsBattleActive());
+			}
+		}
 		return true;
 	}
 

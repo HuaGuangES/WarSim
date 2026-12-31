@@ -6,6 +6,7 @@
 #include "Misc/AutomationTest.h"
 #include "Terrain/WSFTerrainBrush.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFTerrainStrokeChange.h"
 #include <limits>
 
 /** 以内存场地校验单次盖章。工具状态、撤销和场地选择属于关卡编辑模式。 */
@@ -273,6 +274,52 @@ bool FWSFTerrainWeightModifiersTest::RunTest(const FString& Parameters)
 	L.Weights1.Init(FColor(0, 0, 0, 90), Field.Cells.Num());
 	Brush.Radius = Field.CellSize * 12;
 	TestFalse(TEXT("平坦密度在整幅图及边缘不变"), Stamp());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainRepeatedSlotsTest, "WarSim.M2.Editor.TerrainBrush.RepeatedSlots",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFTerrainRepeatedSlotsTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFTerrainBrush;
+	auto* Asset = WSFTerrainBrushTests::MakeField();
+	const auto& Field = Asset->Field;
+	auto& L = Asset->Layers;
+	L.MaskWidth = Field.GridWidth;
+	L.MaskHeight = Field.GridHeight;
+	L.LayerSlots = {1, 0, 0, 0, 0, 1, 0, 0};
+	L.Weights1.SetNumZeroed(Field.Cells.Num());
+	const int32 I = Field.GetCellIndex(4, 3);
+	L.Weights1[I].G = 255;
+	FSettings Brush;
+	Brush.Tool = ETool::Paint;
+	Brush.PaletteIndex = 1;
+	Brush.Radius = 2.f * Field.CellSize;
+	Brush.Falloff = 0.f;
+	Brush.Strength = 1.f;
+	FIntRect Dirty;
+	auto Stamp = [&](WSFTerrainEditor::FStrokeChange* Change = nullptr)
+	{
+		return Apply(*Asset, Brush, Field.CellToWorldCenter(4, 3), false, 0.f, Dirty, nullptr, Change);
+	};
+	Brush.bSmooth = true;
+	if (!TestTrue(TEXT("只导入后组时仍可平滑，前组保持未分配"), Stamp() && L.Weights0.IsEmpty()
+		&& L.Weights1[I].G == 64 && L.Weights1[I + 1].G == 32)) { return false; }
+	Brush.bSmooth = false;
+	Brush.bErase = true;
+	TestTrue(TEXT("只擦除后组不创建前组"), Stamp() && L.Weights0.IsEmpty() && L.Weights1[I].G == 0);
+	L.Weights0.SetNumZeroed(Field.Cells.Num());
+	L.Weights0[I] = FColor(80, 30, 0, 0);
+	L.Weights1[I] = FColor(20, 110, 0, 0);
+	WSFTerrainEditor::FStrokeChange Change(*Asset);
+	TestTrue(TEXT("同时擦除两个同编号通道，其余通道和逻辑格不动"), Stamp(&Change)
+		&& L.Weights0[I] == FColor(0, 30, 0, 0) && L.Weights1[I] == FColor(20, 0, 0, 0)
+		&& Field.Cells[I].TerrainPaletteIndex == 0);
+	Change.Revert(Asset);
+	TestTrue(TEXT("撤销恢复各通道原始值"), L.Weights0[I].R == 80 && L.Weights1[I].G == 110);
+	Brush.LockedSurfaces.Add(1);
+	TestFalse(TEXT("锁层后两个通道都不可擦除"), Stamp());
 	return true;
 }
 

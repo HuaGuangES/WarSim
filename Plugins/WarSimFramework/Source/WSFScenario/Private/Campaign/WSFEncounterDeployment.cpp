@@ -4,7 +4,9 @@
 #include "Battle/WSFScenarioPlan.h"
 #include "Determinism/WSFFloatDeterminism.h"
 #include "Simulation/WSFBattleRoster.h"
+#include "Simulation/WSFHeroDeployment.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "WSFEnvironmentSimulator.h"
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
@@ -13,6 +15,8 @@ namespace WSFEncounterDeployment
 	/** 在正式战局创建前用同一批树干、建筑和兵种参数试排。只在选择来路时保留临时障碍场。 */
 	struct FEntryProbe
 	{
+		/** 候选阵心或单个武将的世界位置。士兵槽位始终相对阵心，保持和正式部署相同的加法顺序。 */
+		FVector2f Anchor = FVector2f::ZeroVector;
 		TArray<FVector2f> Slots;
 		TArray<float> Traversal;
 		TArray<float> Climb;
@@ -28,14 +32,21 @@ namespace WSFEncounterDeployment
 			}
 		}
 
-		bool Fits(const FWSFBattleField25D& Field, const FWSFObstacleField25D& Obstacles,
-			FVector2f Delta, FVector2f Exit) const
+		FWSFMovementBodySpec Movement(FWSFNavTerrainCostProfile& Costs) const
 		{
-			FWSFNavTerrainCostProfile Costs;
 			Costs.PaletteTraversalCosts = Traversal;
 			Costs.PaletteMaxClimbScales = Climb;
 			auto Probe = Body;
 			Probe.TerrainCostProfile = &Costs;
+			return Probe;
+		}
+
+		bool Fits(const FWSFBattleField25D& Field, const FWSFObstacleField25D& Obstacles,
+			TConstArrayView<float> Hazards, FVector2f Exit) const
+		{
+			FWSFNavTerrainCostProfile Costs;
+			Costs.ExternalCellCostPenalties = Hazards;
+			const auto Probe = Movement(Costs);
 			const float Margin = Probe.Radius + 1.f;
 			const FVector2f Max = Field.Origin2D + FVector2f(Field.GridWidth, Field.GridHeight) * Field.CellSize;
 			Exit.X = FMath::Clamp(Exit.X, Field.Origin2D.X + Margin, Max.X - Margin);
@@ -43,11 +54,65 @@ namespace WSFEncounterDeployment
 			if (!Obstacles.IsFree(Field, Exit, Probe)) { return false; }
 			for (const auto& Slot : Slots)
 			{
-				if (!Obstacles.IsFree(Field, Slot + Delta, Probe)) { return false; }
+				if (!Obstacles.IsFree(Field, Anchor + Slot, Probe)) { return false; }
 			}
 			return true;
 		}
 	};
+
+	/** 先生成本方全部武将，再按正式出场顺序解决重叠。士兵、武将和出口均须通过最终水层与障碍检查。 */
+	bool FitHeroes(const FWSFBattleField25D& Field, const FWSFObstacleField25D& Obstacles,
+		TUniquePtr<FWSFObstacleField25D>& TerrainOnly, TConstArrayView<float> Hazards,
+		TArrayView<FEntryProbe> Probes, int32 Squads, FVector2f Inward)
+	{
+		if (Squads == Probes.Num()) { return true; }
+		FVector2f Mean = FVector2f::ZeroVector;
+		for (int32 I = 0; I < Squads; ++I) { Mean += Probes[I].Anchor; }
+		Mean /= static_cast<float>(Squads);
+		for (int32 I = Squads; I < Probes.Num(); ++I)
+		{
+			const auto Point = WSFHeroDeployment::FormationPoint(Mean, Inward, {-Inward.Y, Inward.X}, I - Squads);
+			Probes[I].Anchor = WSFHeroDeployment::ClampPoint(Field, Point, Probes[I].Body.Radius);
+		}
+		for (int32 I = Squads; I < Probes.Num(); ++I)
+		{
+			auto& Hero = Probes[I];
+			const auto Overlaps = [&](FVector2f Point)
+			{
+				for (const auto& Other : Probes)
+				{
+					if (&Hero == &Other) { continue; }
+					const float Limit = FMath::Square(Hero.Body.Radius + Other.Body.Radius);
+					if (Other.Slots.IsEmpty() && FVector2f::DistSquared(Point, Other.Anchor) < Limit) { return true; }
+					for (const FVector2f Slot : Other.Slots)
+					{
+						if (FVector2f::DistSquared(Point, Other.Anchor + Slot) < Limit) { return true; }
+					}
+				}
+				return false;
+			};
+			FWSFNavTerrainCostProfile Costs;
+			const auto Body = Hero.Movement(Costs);
+			if (Overlaps(Hero.Anchor))
+			{
+				// 正式战局先处理单位重叠，之后才安装城市建筑、树干和水区。按需构造一次裸地并跨候选复用。
+				if (!TerrainOnly)
+				{
+					TerrainOnly = MakeUnique<FWSFObstacleField25D>();
+					TerrainOnly->RebuildFromField(Field, 0.f);
+				}
+				const auto Best = WSFHeroDeployment::NearestFree(Field, Hero.Anchor, [&](FVector2f Point)
+				{
+					return !Overlaps(Point) && TerrainOnly->IsFree(Field, Point, Body);
+				});
+				if (Best == Hero.Anchor) { return false; }
+				Hero.Anchor = Best;
+			}
+			Costs.ExternalCellCostPenalties = Hazards;
+			if (!Obstacles.IsFree(Field, Hero.Anchor, Body)) { return false; }
+		}
+		return true;
+	}
 
 	/** 占地相对阵心，允许的阵心范围及候选位置均为世界厘米。 */
 	struct FFootprint
@@ -85,7 +150,7 @@ namespace WSFEncounterDeployment
 				{
 					return false;
 				}
-				if (Probe) { Probe->Slots.Add(Spawn.DeployOffset2D + Offset); }
+				if (Probe) { Probe->Slots.Add(Offset); }
 				Bounds += Offset;
 			}
 			Bounds = Bounds.ExpandBy(Radius);
@@ -170,8 +235,13 @@ bool FWSFCityBattle::DeployFromRoads(const FWSFCampaignSimulation& Campaign, FWS
 	const bool bSharedEdge = Out[0] == Out[1];
 	const FVector2f Size = FVector2f(Field.GridWidth, Field.GridHeight) * Field.CellSize;
 	const FVector2f Middle = Field.Origin2D + Size * .5f;
+	// 水区和障碍与来路无关，即使整条边均不可通行，也不为每次平移重复创建整张场地。
+	FWSFEnvironmentSimulator Water;
+	Plan.ApplyInitialWater(Field, Water);
+	const auto Hazards = Water.GetCellHazardCosts();
+	TUniquePtr<FWSFObstacleField25D> TerrainOnly;
 	FWSFObstacleField25D Obstacles;
-	Obstacles.RebuildFromField(Field, .001f);
+	Obstacles.RebuildFromField(Field, 0.f);
 	TArray<FWSFObstacleId> Temporary;
 	if ((!Plan.CityStructures.IsEmpty() && !Obstacles.AddObstacles(Field, Plan.CityStructures, Temporary))
 		|| (!Plan.VegetationBake.GetTrunks().IsEmpty() && !Obstacles.AddObstacles(Field, Plan.VegetationBake.GetTrunks(), Temporary))) { return false; }
@@ -244,10 +314,13 @@ bool FWSFCityBattle::DeployFromRoads(const FWSFCampaignSimulation& Campaign, FWS
 				{
 					return Box.Intersect(FBox2f(Shape.Center2D - Shape.HalfExtents2D, Shape.Center2D + Shape.HalfExtents2D));
 				})) { continue; }
+			const FVector2f Delta = Goal - Bounds.GetCenter();
+			for (int32 I = 0; I < Group.Num(); ++I) { Probes[I].Anchor = Group[I]->DeployOffset2D + Delta; }
 			if (Probes.ContainsByPredicate([&](const auto& Probe)
-				{ return !Probe.Fits(Field, Obstacles, Goal - Bounds.GetCenter(), Exit.Point2D + Along * Shift); })) { continue; }
+				{ return !Probe.Fits(Field, Obstacles, Hazards, Exit.Point2D + Along * Shift); })
+				|| !WSFEncounterDeployment::FitHeroes(Field, Obstacles, TerrainOnly, Hazards, Probes, Group.Num(), -Axis)) { continue; }
 			Used.Add(Box);
-			for (auto* Squad : Group) { Squad->DeployOffset2D += Goal - Bounds.GetCenter(); }
+			for (int32 I = 0; I < Group.Num(); ++I) { Group[I]->DeployOffset2D = Probes[I].Anchor; }
 			Exit.Point2D += Along * Shift;
 			bFound = true;
 			break;

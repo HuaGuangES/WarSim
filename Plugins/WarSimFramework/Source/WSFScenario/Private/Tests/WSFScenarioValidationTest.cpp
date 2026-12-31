@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Battle/WSFBattleScenario.h"
+#include "Battle/WSFScenarioPlan.h"
 #include "Components/DynamicMeshComponent.h"
 #include "Data/WSFTroopTypes.h"
 #include "DynamicMesh/DynamicMesh3.h"
@@ -86,6 +87,27 @@ namespace WSFScenarioValidationTests
 			return INDEX_NONE;
 		}
 	};
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDynamicGroundCapacity, "WarSim.M2.Scenario.DynamicGroundCapacity", Flags)
+
+	bool FDynamicGroundCapacity::RunTest(const FString& Parameters)
+	{
+		FFixture Scene;
+		// 加上首尾半格后的尺寸为 1500 × 1000，恰好占满三百万面。只做预检，不启动百万格战局。
+		auto& Field = Scene.Preset->FieldAsset->Field;
+		FString Error;
+		FWSFScenarioPlan Plan;
+		Scene.Preset->bDynamicTerrain = true;
+		Field.Initialize(1499, 999);
+		TestTrue(TEXT("边界容量允许动态地面"), Plan.BindField(*Scene.Preset, Error));
+		Field.Initialize(1500, 999);
+		TestFalse(TEXT("超出基础预算在创建网格前拒绝"), Plan.BindField(*Scene.Preset, Error));
+		TestTrue(TEXT("提供具体尺寸与原因"), Error.Contains(TEXT("1500")) && Error.Contains(TEXT("预算")));
+		Scene.Preset->bDynamicTerrain = false;
+		TestFalse(TEXT("遭遇使用动态地面，不能通过剧本开关绕过"), Plan.BindField(*Scene.Preset, Error, true));
+		TestTrue(TEXT("使用自有地面的普通剧本仍可装配"), Plan.BindField(*Scene.Preset, Error));
+		return true;
+	}
 
 	/** 首次阶段通知允许宿主改动下一局外观，本局地形仍应使用装配时与地表一起取得的材质和配色。 */
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGroundAppearance, "WarSim.M2.Scenario.GroundAppearance", Flags)
@@ -202,6 +224,51 @@ namespace WSFScenarioValidationTests
 		Battle->EndBattleSession();
 		TestTrue(TEXT("外部结束会话也释放接管"), !Entry.HasDynamicTerrain()
 			&& IsValid(Late->GetTerrainRenderer()) && HasOneGround());
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPlacedTerrainRuntimeLod, "WarSim.M2.Scenario.PlacedTerrainLod", Flags)
+
+	bool FPlacedTerrainRuntimeLod::RunTest(const FString&)
+	{
+		FFixture Scene;
+		// 城建地面和关卡地面都通过同一个静态实例生成。故意偏离世界原点，
+		// 让遗漏初次取景或恢复视角时的错误必然退回一倍网格。
+		auto* Asset = Scene.Preset->FieldAsset.Get();
+		Asset->Field.Initialize(41, 17, 100.f, FVector2f(48000, 46000));
+		Asset->Layers.bChunked = true;
+		Asset->Layers.RenderScale = 4;
+		Asset->Layers.LodDistanceCm = 1000.f;
+		auto& Eyes = Scene.World->ViewLocationsRenderedLastFrame;
+		Eyes = { FVector(50000, 47000, 500) };
+		auto* Placed = Scene.World->SpawnActor<AWSFTerrainActor>();
+		Placed->SetFieldAsset(Asset);
+		Placed->DispatchBeginPlay();
+		auto Triangles = [&]() -> int32
+		{
+			auto* Ground = Placed->GetTerrainRenderer();
+			if (!Ground) { return INDEX_NONE; }
+			TInlineComponentArray<UDynamicMeshComponent*> Meshes(Ground);
+			int32 Result = 0;
+			for (auto* Mesh : Meshes)
+			{
+				if (Mesh->IsVisible()) { Result += Mesh->GetMesh()->TriangleCount(); }
+			}
+			return Result;
+		};
+		constexpr int32 Base = 2 * 42 * 18;
+		TestTrue(TEXT("运行时静态地面第一次建图使用当前近景"), Placed->IsActorTickEnabled() && Triangles() == Base * 16);
+		Eyes[0].Z = 1500;
+		Placed->Tick(.03f);
+		TestEqual(TEXT("拉远到中景改为二倍网格"), Triangles(), Base * 4);
+		Eyes[0].X = 100;
+		Placed->Tick(.03f);
+		TestEqual(TEXT("平移到场地外改为一倍网格"), Triangles(), Base);
+		Placed->SetBattleActive(true);
+		TestTrue(TEXT("战斗接管后停止更新静态地形"), !Placed->IsActorTickEnabled() && !Placed->GetTerrainRenderer());
+		Eyes[0] = FVector(50000, 47000, 500);
+		Placed->SetBattleActive(false);
+		TestTrue(TEXT("恢复时重新读取近景位置"), Placed->IsActorTickEnabled() && Triangles() == Base * 16);
 		return true;
 	}
 

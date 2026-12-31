@@ -118,22 +118,22 @@ bool FWSFBattlePreviewTriangleBudgetTest::RunTest(const FString& Parameters)
 	Counts.Init(0, MaxLevel + 1);
 	Counts[MaxLevel] = 1023 * 1023;
 	TestEqual(TEXT("百万格全图极端高差时仅保留基础拓扑"),
-		int32(ChoosePreviewLimit(1024, 1024, Counts)), 0);
+		int32(ChooseMeshLimit(1024, 1024, Counts)), 0);
 
 	Counts[0] = Counts[MaxLevel] - 4;
 	Counts[MaxLevel] = 4;
 	TestEqual(TEXT("同尺寸大图仅有局部高峰时恢复最高精度"),
-		int32(ChoosePreviewLimit(1024, 1024, Counts)), MaxLevel);
+		int32(ChooseMeshLimit(1024, 1024, Counts)), MaxLevel);
 
 	Counts[0] = 0;
 	Counts[MaxLevel] = 511 * 511;
-	const uint8 Limit = ChoosePreviewLimit(512, 512, Counts);
+	const uint8 Limit = ChooseMeshLimit(512, 512, Counts);
 	const auto Cost = [&](uint8 Level)
 	{
 		return 4096 + int64(Counts[MaxLevel]) * GetPattern(Level).Triangles.Num();
 	};
 	TestTrue(TEXT("含外圈半格后采用预算内的最高可用细分档位"),
-		Limit > 0 && Limit < MaxLevel && Cost(Limit) <= PreviewTriangleBudget && Cost(Limit + 1) > PreviewTriangleBudget);
+		Limit > 0 && Limit < MaxLevel && Cost(Limit) <= MeshTriangleBudget && Cost(Limit + 1) > MeshTriangleBudget);
 	return true;
 }
 

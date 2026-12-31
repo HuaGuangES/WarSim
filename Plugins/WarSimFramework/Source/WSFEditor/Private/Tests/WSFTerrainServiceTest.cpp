@@ -9,6 +9,7 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/Base64.h"
 #include "Misc/ScopeExit.h"
+#include "Tags/WSFEnvironmentTags.h"
 #include "Terrain/WSFTerrainEdMode.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "Terrain/WSFTerrainService.h"
@@ -82,6 +83,91 @@ bool FWSFTerrainServiceTest::RunTest(const FString& Parameters)
 	UnsafeRequest->SetStringField(TEXT("op"), TEXT("create"));
 	UnsafeRequest->SetStringField(TEXT("asset"), TEXT("../Traversal"));
 	TestFalse(TEXT("拒绝在内容目录之外建图"), DispatchTerrainRequest(UnsafeRequest, Result, Error));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainProfileRevisionTest, "WarSim.M2.Editor.TerrainService.ProfileRevision",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFTerrainProfileRevisionTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFTerrainEditor;
+	TStrongObjectPtr<UWSFBattleFieldAsset> Asset(NewObject<UWSFBattleFieldAsset>());
+	if (!InitializeFlatField(*Asset.Get(), {3, 3, 100.f})) { return false; }
+	// 保持对象路径和格子不变，只修改同一份配置，确认外部写请求仍会失效。
+	auto& Profile = *Asset->Palette[0];
+	auto& Costs = Profile.TraversalCostByMoveType;
+	const FGameplayTag First = WSFTags::Terrain::Plain;
+	const FGameplayTag Second = WSFTags::Terrain::Forest;
+	Costs.Add(First, 1.f);
+	Costs.Add(Second, 2.f);
+	FString Error;
+	FJsonObject Result;
+	if (!ExecuteTerrainCommand(*Asset.Get(), TEXT("describe"), MakeShared<FJsonObject>(), Error, &Result)) { return false; }
+	auto Prior = MakeShared<FJsonObject>();
+	Prior->SetStringField(TEXT("revision"), Result.GetStringField(TEXT("revision")));
+	auto Matches = [&]() { return ExecuteTerrainCommand(*Asset.Get(), TEXT("validate"), Prior, Error); };
+	Costs.Empty();
+	Costs.Add(Second, 2.f);
+	Costs.Add(First, 1.f);
+	TestTrue(TEXT("通行代价插入顺序不改变版本"), Matches());
+	Costs[First] = 0.f;
+	TestFalse(TEXT("同一配置改禁行后拒绝旧版本"), Matches());
+	Costs[First] = 1.f;
+	Profile.MaxClimbScale = .2f;
+	TestFalse(TEXT("地表抓地力变化使旧版本失效"), Matches());
+	Profile.MaxClimbScale = 1.f;
+	Profile.bFlammable = true;
+	TestFalse(TEXT("燃烧属性变化使旧版本失效"), Matches());
+	Profile.bFlammable = false;
+	TestTrue(TEXT("玩法恢复后再次匹配原版本"), Matches());
+	Profile.DisplayName = FText::FromString(TEXT("调整后的地表"));
+	TestFalse(TEXT("同一路径修改地表名称后需要重新读取"), Matches());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainRequestFieldsTest, "WarSim.M2.Editor.TerrainService.RequestFields",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFTerrainRequestFieldsTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFTerrainEditor;
+	FString Error;
+	auto Paint = MakeShared<FJsonObject>();
+	Paint->SetStringField(TEXT("op"), TEXT("paint"));
+	Paint->SetStringField(TEXT("asset"), TEXT("Terrain/Trial"));
+	Paint->SetStringField(TEXT("revision"), TEXT("trial"));
+	Paint->SetNumberField(TEXT("x"), 0);
+	Paint->SetNumberField(TEXT("y"), 0);
+	Paint->SetNumberField(TEXT("radiusCm"), 100);
+	Paint->SetNumberField(TEXT("slot"), 1);
+	Paint->SetBoolField(TEXT("weight"), true);
+	TestFalse(TEXT("单笔命令拒绝拼错的权重参数"), ValidateTerrainRequest(*Paint, Error));
+	Paint->RemoveField(TEXT("weight"));
+	Paint->SetBoolField(TEXT("weights"), true);
+	TestTrue(TEXT("单笔允许显式修改权重"), ValidateTerrainRequest(*Paint, Error));
+	FJsonObject Batch;
+	Batch.SetStringField(TEXT("op"), TEXT("batch"));
+	Batch.SetStringField(TEXT("asset"), TEXT("Terrain/Trial"));
+	Batch.SetStringField(TEXT("revision"), TEXT("trial"));
+	auto Import = MakeShared<FJsonObject>();
+	Import->SetStringField(TEXT("op"), TEXT("import"));
+	Import->SetStringField(TEXT("manifest"), TEXT("trial.json"));
+	Import->SetStringField(TEXT("onyl"), TEXT("weights"));
+	TArray<TSharedPtr<FJsonValue>> Steps;
+	Steps.Add(MakeShared<FJsonValueObject>(Paint));
+	Steps.Add(MakeShared<FJsonValueObject>(Import));
+	Batch.SetArrayField(TEXT("steps"), Steps);
+	TestFalse(TEXT("批量步骤不能覆盖所属场地或版本"), ValidateTerrainRequest(Batch, Error));
+	Paint->RemoveField(TEXT("asset"));
+	Paint->RemoveField(TEXT("revision"));
+	TestTrue(TEXT("批量导入拒绝拼错的选择字段并定位步骤"), !ValidateTerrainRequest(Batch, Error)
+		&& Error.Contains(TEXT("第 2 步")) && Error.Contains(TEXT("onyl")));
+	Import->RemoveField(TEXT("onyl"));
+	Import->SetStringField(TEXT("only"), TEXT("weights"));
+	TestTrue(TEXT("批量内的合法步骤可通过"), ValidateTerrainRequest(Batch, Error));
+	Paint->RemoveField(TEXT("slot"));
+	TestTrue(TEXT("批量缺必填参数时指出字段"), !ValidateTerrainRequest(Batch, Error) && Error.Contains(TEXT("slot")));
 	return true;
 }
 

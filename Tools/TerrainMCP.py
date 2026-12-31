@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import re
 import sys
 import time
@@ -115,16 +116,51 @@ def exchange(root, payload, timeout):
     raise ValueError("编辑器响应超时，可能正在处理。请先 describe 核对版本，不要重复提交。")
 
 
+def validate_input(value, schema, path="参数"):
+    """在入队前校验工具声明所用的字段、类型与取值约束，批处理逐步复用对应操作的声明。"""
+    if "oneOf" in schema:
+        op = value.get("op") if isinstance(value, dict) else None
+        choice = next((entry for entry in schema["oneOf"] if op in entry["properties"]["op"]["enum"]), None)
+        if choice is None:
+            raise ValueError(f"{path} 缺少 op 或不支持该操作")
+        validate_input(value, choice, path)
+        return
+    kind = schema.get("type")
+    if kind == "object":
+        if not isinstance(value, dict):
+            raise ValueError(f"{path} 应为对象")
+        fields = schema["properties"]
+        unknown = value.keys() - fields.keys()
+        if unknown:
+            raise ValueError(f"{path} 包含未知字段 " + ", ".join(sorted(unknown)))
+        missing = set(schema["required"]) - value.keys()
+        if missing:
+            raise ValueError(f"{path} 缺少 " + ", ".join(sorted(missing)))
+        for key, item in value.items():
+            validate_input(item, fields[key], f"{path}.{key}")
+    elif kind == "array":
+        if not isinstance(value, list) or not schema["minItems"] <= len(value) <= schema["maxItems"]:
+            raise ValueError(f"{path} 应为长度 {schema['minItems']}～{schema['maxItems']} 的数组")
+        for index, item in enumerate(value, 1):
+            validate_input(item, schema["items"], f"{path} 第 {index} 项")
+    elif "enum" in schema:
+        if isinstance(value, bool) or value not in schema["enum"]:
+            raise ValueError(f"{path} 不在允许值内")
+    elif kind in ("number", "integer"):
+        if (type(value) not in (int, float) or (isinstance(value, float) and not math.isfinite(value))
+                or (kind == "integer" and isinstance(value, float) and not value.is_integer())
+                or not schema.get("minimum", -math.inf) <= value <= schema.get("maximum", math.inf)):
+            raise ValueError(f"{path} 数值无效")
+    elif (kind == "string" and not isinstance(value, str)) or (kind == "boolean" and not isinstance(value, bool)):
+        raise ValueError(f"{path} 参数类型错误")
+
+
 def call_tool(params, root, timeout):
     try:
         name = params["name"]
         args = params.get("arguments", {})
         schema = BY_NAME[name]
-        if not isinstance(args, dict) or args.keys() - schema["properties"].keys():
-            raise ValueError("工具参数对象包含未知字段")
-        missing = set(schema["required"]) - args.keys()
-        if missing:
-            raise ValueError("缺少 " + ", ".join(sorted(missing)))
+        validate_input(args, schema)
         result = exchange(root, dict(**args, op=name.split(".")[1]), timeout)
         image = result.pop("png", None)
         content = [dict(type="text", text=json.dumps(result, ensure_ascii=False))]

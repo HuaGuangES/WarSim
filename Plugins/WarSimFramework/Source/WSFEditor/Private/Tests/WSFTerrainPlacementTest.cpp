@@ -94,8 +94,10 @@ bool FWSFTerrainPlacementTest::RunTest(const FString& Parameters)
 		&& Cast<UWSFTerrainActorFactory>(Placement->FindAssetFactoryFromAssetData(Data).GetObject()))) { return false; }
 
 	auto* PanelActor = WSFTerrainEditor::PlaceTerrainActor(*World, *Field);
-	if (!TestTrue(TEXT("面板放置可撤销且同一场地复用已有实例"), PanelActor && PanelActor->FieldAsset == Field
-		&& PanelActor->HasAnyFlags(RF_Transactional) && PanelActor == WSFTerrainEditor::PlaceTerrainActor(*World, *Field)
+	if (!TestTrue(TEXT("面板在当前关卡放置可保存的地形实例"), PanelActor && PanelActor->GetLevel() == World->GetCurrentLevel()
+		&& !PanelActor->HasAnyFlags(RF_Transient) && PanelActor->FieldAsset == Field)) { return false; }
+	if (!TestTrue(TEXT("面板放置可撤销且同一场地复用已有实例"), PanelActor->HasAnyFlags(RF_Transactional)
+		&& PanelActor == WSFTerrainEditor::PlaceTerrainActor(*World, *Field)
 		&& Buffer->GetQueueLength() == 1)) { return false; }
 	if (!TestTrue(TEXT("撤销放置保留场地资产"), Buffer->Undo() && !World->PersistentLevel->Actors.Contains(PanelActor)
 		&& IsValid(Field) && Field->Field.IsValidGrid())) { return false; }

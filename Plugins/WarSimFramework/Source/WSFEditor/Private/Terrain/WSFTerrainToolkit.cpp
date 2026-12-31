@@ -135,8 +135,7 @@ namespace WSFTerrainEditor
 	static FReply NewField(FModeRef Mode)
 	{
 		FFieldSize Size;
-		bool bPlaceInLevel = true;
-		if (!Mode.IsValid() || GEditor->PlayWorld || !ChooseFieldSize(Size, false, &bPlaceInLevel))
+		if (!Mode.IsValid() || GEditor->PlayWorld || !ChooseFieldSize(Size, false))
 		{
 			return FReply::Handled();
 		}
@@ -152,7 +151,7 @@ namespace WSFTerrainEditor
 		{
 			// 资产保存对话框确认后才修改关卡。单独撤销放置不会删除刚创建的场地。
 			UWorld* World = Mode->GetWorld();
-			if (bPlaceInLevel && (!World || !PlaceTerrainActor(*World, *Asset)))
+			if (!World || !PlaceTerrainActor(*World, *Asset))
 			{
 				FMessageDialog::Open(EAppMsgType::Ok, Label(TEXT("场地已创建，但当前关卡无法放置地形。可在可编辑的关卡中从内容浏览器拖入该战术场地。")));
 			}
@@ -173,7 +172,7 @@ namespace WSFTerrainEditor
 		const auto& Field = Asset->Field;
 		FFieldSize Size{Field.GridWidth, Field.GridHeight, Field.CellSize};
 		const FFieldSize Before = Size;
-		if (!ChooseFieldSize(Size, true, nullptr, Asset.Get()))
+		if (!ChooseFieldSize(Size, true, Asset.Get()))
 		{
 			return FReply::Handled();
 		}

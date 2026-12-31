@@ -26,6 +26,80 @@ namespace WSFTerrainEditor::Bridge
 	static FTSTicker::FDelegateHandle Ticker;
 	static FString Session;
 
+	/** 与本地适配器的工具声明一致。在读取资产和展开文件路径之前拒绝拼错的字段，
+	 * 避免外部请求遗漏 weights、only 等参数时意外改成逻辑涂绘或整图导入。 */
+	struct FRequestFields
+	{
+		const TCHAR* Op;
+		bool bCanBatch;
+		const TCHAR* Required;
+		const TCHAR* Optional;
+	};
+
+	static bool CheckFields(const FJsonObject& Request, bool bStep, FString& Error)
+	{
+		static const FRequestFields Rules[] = {
+			{TEXT("create"), false, TEXT(""), TEXT("width height cellCm")},
+			{TEXT("describe"), false, TEXT(""), TEXT("")},
+			{TEXT("validate"), false, TEXT(""), TEXT("")},
+			{TEXT("preview"), false, TEXT(""), TEXT("vegetation")},
+			{TEXT("sample"), false, TEXT("x y"), TEXT("")},
+			{TEXT("export"), false, TEXT(""), TEXT("manifest height indices mask0 mask1 mask channel minCm maxCm flipX flipY overwrite")},
+			{TEXT("resize"), true, TEXT(""), TEXT("width height cellCm")},
+			{TEXT("apply_palette"), true, TEXT("palette"), TEXT("")},
+			{TEXT("vegetation_setup"), true, TEXT(""), TEXT("seed defaults library")},
+			{TEXT("vegetation_clear"), true, TEXT("type"), TEXT("")},
+			{TEXT("render"), true, TEXT(""), TEXT("bChunked renderScale detailLimitCm lodDistanceCm")},
+			{TEXT("import"), true, TEXT(""), TEXT("manifest height indices mask0 mask1 mask channel minCm maxCm flipX flipY width heightPixels bake only slots")},
+			{TEXT("sculpt"), true, TEXT("x y radiusCm"), TEXT("strength falloff lower")},
+			{TEXT("flatten"), true, TEXT("x y radiusCm targetCm"), TEXT("strength falloff")},
+			{TEXT("smooth"), true, TEXT("x y radiusCm"), TEXT("strength falloff")},
+			{TEXT("paint"), true, TEXT("x y radiusCm slot"), TEXT("strength falloff weights erase smooth")},
+			{TEXT("vegetation"), true, TEXT("x y radiusCm type"), TEXT("strength falloff density erase smooth")},
+			{TEXT("batch"), false, TEXT("steps"), TEXT("")},
+			{TEXT("undo"), false, TEXT(""), TEXT("")},
+			{TEXT("save"), false, TEXT(""), TEXT("")}
+		};
+		FString Op;
+		if (!Request.HasTypedField<EJson::String>(TEXT("op")) || !Request.TryGetStringField(TEXT("op"), Op))
+		{
+			Error = TEXT("需要操作名 op");
+			return false;
+		}
+		for (const auto& Rule : Rules)
+		{
+			if (!Op.Equals(Rule.Op, ESearchCase::CaseSensitive) || (bStep && !Rule.bCanBatch)) { continue; }
+			TArray<FString> Required, Optional;
+			FString(Rule.Required).ParseIntoArrayWS(Required);
+			FString(Rule.Optional).ParseIntoArrayWS(Optional);
+			if (!bStep)
+			{
+				Required.Add(TEXT("asset"));
+				if (Rule.bCanBatch || Op == TEXT("batch") || Op == TEXT("save") || Op == TEXT("undo"))
+				{
+					Required.Add(TEXT("revision"));
+				}
+				else if (Op != TEXT("create")) { Optional.Add(TEXT("revision")); }
+			}
+			for (const auto& Key : Required)
+			{
+				if (!Request.HasField(Key)) { Error = Op + TEXT(" 缺少字段 ") + Key; return false; }
+			}
+			for (const auto& Pair : Request.Values)
+			{
+				const FString FieldName = FString::ConstructFromPtrSize(*Pair.Key, Pair.Key.Len());
+				if (FieldName != TEXT("op") && !Required.Contains(FieldName) && !Optional.Contains(FieldName))
+				{
+					Error = Op + TEXT(" 包含未知字段 ") + FieldName;
+					return false;
+				}
+			}
+			return true;
+		}
+		Error = TEXT("不支持该操作 ") + Op;
+		return false;
+	}
+
 	FString ControlDir()
 	{
 		return FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("WSFTerrainMCP"));
@@ -111,9 +185,12 @@ namespace WSFTerrainEditor::Bridge
 		}
 		FFieldSize Size;
 		double Width = Size.Width, Height = Size.Height;
-		if ((Args->HasField(TEXT("width")) && !Args->TryGetNumberField(TEXT("width"), Width))
-			|| (Args->HasField(TEXT("height")) && !Args->TryGetNumberField(TEXT("height"), Height))
-			|| (Args->HasField(TEXT("cellCm")) && !Args->TryGetNumberField(TEXT("cellCm"), Size.CellSize))
+		auto OptionalNumber = [&Args](const TCHAR* Key, auto& Value)
+		{
+			return !Args->HasField(Key) || (Args->HasTypedField<EJson::Number>(Key) && Args->TryGetNumberField(Key, Value));
+		};
+		if (!OptionalNumber(TEXT("width"), Width) || !OptionalNumber(TEXT("height"), Height)
+			|| !OptionalNumber(TEXT("cellCm"), Size.CellSize)
 			|| !(Width >= 1 && Width <= MAX_int32 && Height >= 1 && Height <= MAX_int32)
 			|| Width != int32(Width) || Height != int32(Height))
 		{
@@ -183,9 +260,33 @@ WSFTerrainEditor::FOnMCPFieldEdited& WSFTerrainEditor::OnMCPFieldEdited()
 	return Edited;
 }
 
+bool WSFTerrainEditor::ValidateTerrainRequest(const FJsonObject& Request, FString& Error)
+{
+	Error.Reset();
+	if (!Bridge::CheckFields(Request, false, Error)) { return false; }
+	if (Request.GetStringField(TEXT("op")) != TEXT("batch")) { return true; }
+	const TArray<TSharedPtr<FJsonValue>>* Steps = nullptr;
+	if (!Request.TryGetArrayField(TEXT("steps"), Steps) || Steps->IsEmpty() || Steps->Num() > 128)
+	{
+		Error = TEXT("批量编辑需要 1～128 个 steps");
+		return false;
+	}
+	for (int32 Index = 0; Index < Steps->Num(); ++Index)
+	{
+		const TSharedPtr<FJsonObject>* Step = nullptr;
+		if (!(*Steps)[Index]->TryGetObject(Step) || !Bridge::CheckFields(**Step, true, Error))
+		{
+			Error = FString::Printf(TEXT("第 %d 步无效，整批取消。%s"), Index + 1, *Error);
+			return false;
+		}
+	}
+	return true;
+}
+
 bool WSFTerrainEditor::DispatchTerrainRequest(const TSharedRef<FJsonObject>& Request, FJsonObject& Result, FString& Error)
 {
 	using namespace Bridge;
+	if (!ValidateTerrainRequest(*Request, Error)) { return false; }
 	FString Op, Name, Package;
 	if (!GEditor || !IsInGameThread() || GEditor->PlayWorld || GEditor->IsTransactionActive()
 		|| !Request->TryGetStringField(TEXT("op"), Op) || !Request->TryGetStringField(TEXT("asset"), Name))
@@ -219,11 +320,6 @@ bool WSFTerrainEditor::DispatchTerrainRequest(const TSharedRef<FJsonObject>& Req
 	}
 	const bool bReadOnly = Op == TEXT("describe") || Op == TEXT("sample") || Op == TEXT("validate")
 		|| Op == TEXT("preview") || Op == TEXT("export");
-	if (!bReadOnly && !Request->HasField(TEXT("revision")))
-	{
-		Error = TEXT("修改和保存必须提供最新的 revision，请先 describe");
-		return false;
-	}
 	if (!Prepare(Op, Request, Error)) { return false; }
 	if (Op == TEXT("batch"))
 	{

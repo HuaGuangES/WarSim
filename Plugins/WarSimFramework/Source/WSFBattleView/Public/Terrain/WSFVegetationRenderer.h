@@ -50,6 +50,11 @@ class WSFBATTLEVIEW_API UWSFVegetationRenderer final : public UActorComponent
 public:
 	UWSFVegetationRenderer();
 
+	/** 战斗植被按同一分块规则生成和更新。仅在干湿边界变化时重算附近的视觉残差。 */
+	static constexpr int32 TileSize = 64;
+	void MarkShoreCell(int32 X, int32 Y);
+	void RefreshWetDetail() { bNeedsSync = true; }
+
 	/** 全量提交清理不再出现的块，局部提交仅覆盖明确传入的块，空批次移除对应块。 */
 	void BeginUpdate(bool bFull, bool bBattle);
 	void Submit(FWSFPlantBatch&& Batch);
@@ -74,6 +79,7 @@ private:
 
 	/** 组件注册在所属地形上，弱引用不会阻止销毁或世界卸载。 */
 	TMap<TPair<FName, FIntPoint>, FBlock> Blocks;
+	TSet<FIntPoint> ShoreTiles;
 	bool bFullUpdate = true;
 	bool bTreeLimitExceeded = false;
 	uint32 UpdateIndex = 0;

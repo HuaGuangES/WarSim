@@ -43,6 +43,35 @@ namespace WSFTerrainEditor::Commands
 		return !Args->HasField(Key) || (Args->HasTypedField<EJson::Boolean>(Key) && Args->TryGetBoolField(Key, Target));
 	}
 
+	/** 同一路径的共享配置也能在编辑器里原地修改。将地表名称和全部玩法输入纳入版本，
+	 * 避免外部工具依据过期的地表含义修改逻辑格。映射只按标签文本排序，不依赖 TMap 的物理顺序。 */
+	static void AppendSurfaceVersion(FWSFChecksum& Hash, const UWSFTerrainProfile& Profile)
+	{
+		const FString Name = Profile.DisplayName.ToString();
+		Hash.AddInt32(Name.Len());
+		Hash.AddBytes(*Name, SIZE_T(Name.Len()) * sizeof(TCHAR));
+		Hash.AddTag(Profile.TerrainTag);
+		TArray<FGameplayTag> Tags;
+		Profile.TraversalCostByMoveType.GenerateKeyArray(Tags);
+		Tags.Sort([](const FGameplayTag& A, const FGameplayTag& B)
+		{
+			return A.GetTagName().LexicalLess(B.GetTagName());
+		});
+		Hash.AddInt32(Tags.Num());
+		for (const auto& Tag : Tags)
+		{
+			Hash.AddTag(Tag);
+			Hash.AddFloat(Profile.TraversalCostByMoveType.FindChecked(Tag));
+		}
+		Hash.AddFloat(Profile.MaxClimbScale);
+		Hash.AddFloat(Profile.MeleeDefenseMultiplier);
+		Hash.AddFloat(Profile.RangedEvasionBonus);
+		Hash.AddFloat(Profile.CavalryChargeMomentumMultiplier);
+		Hash.AddBool(Profile.bBlocksDirectProjectiles);
+		Hash.AddBool(Profile.bFlammable);
+		Hash.AddInt32(Profile.DefaultFuelTicks);
+	}
+
 	/** 版本用于本次编辑乐观并发检查，包含视觉输入，但与战局指纹完全独立。 */
 	FString Revision(const UWSFBattleFieldAsset& Asset)
 	{
@@ -58,6 +87,7 @@ namespace WSFTerrainEditor::Commands
 		for (const auto& Profile : Profiles)
 		{
 			Hash.AddStringCaseInsensitive(GetPathNameSafe(Profile.Get()));
+			if (IsValid(Profile.Get())) { AppendSurfaceVersion(Hash, *Profile); }
 		}
 		auto Blob = [&Hash](const auto& Bytes)
 		{

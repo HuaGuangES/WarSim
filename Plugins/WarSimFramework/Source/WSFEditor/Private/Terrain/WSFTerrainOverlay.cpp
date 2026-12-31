@@ -35,6 +35,14 @@ namespace WSFTerrainInspection
 		float Values[8] = {};
 		int32 Strongest = INDEX_NONE;
 
+		/** 以地表为单位显示所有映射通道的原始权重之和，避免已取到的第二组权重在热力图中消失。 */
+		float SurfaceWeight(const FWSFTerrainLayers& Layers, int32 Slot) const
+		{
+			float Sum = 0.f;
+			for (int32 K = 0; K < 8; ++K) { if (Layers.Slot(K) == Slot) { Sum += Values[K]; } }
+			return Sum;
+		}
+
 		FWeights(const UWSFBattleFieldAsset& Asset, FVector2f Point)
 		{
 			const auto& Field = Asset.Field;
@@ -234,8 +242,8 @@ FText UWSFTerrainEdMode::GetHoverText() const
 		const int32 Channel = WSFTerrainBrush::PaintChannel(*Target, Brush.PaletteIndex);
 		if (Channel != INDEX_NONE)
 		{
-			Text += FString::Printf(TEXT("\n当前层 %d   ·   通道 %d   ·   权重 %.1f%%"),
-				Brush.PaletteIndex, Channel, Weights.Values[Channel] * 100.);
+			Text += FString::Printf(TEXT("\n当前层 %d   ·   写入通道 %d   ·   合计权重 %.1f%%"),
+				Brush.PaletteIndex, Channel, Weights.SurfaceWeight(Target->Layers, Brush.PaletteIndex) * 100.);
 		}
 		if (Weights.Strongest != INDEX_NONE)
 		{
@@ -294,7 +302,10 @@ void UWSFTerrainEdMode::DrawBrushOverlay(IToolsContextRenderAPI* API)
 			const FVector2f Point = Field.CellToWorldCenter(X, Y);
 			float Amount;
 			if (bPlants) { Amount = Layer ? Layer->Density[Field.GetCellIndex(X, Y)] / 255.f : 0.f; }
-			else if (Brush.bPaintWeights) { Amount = FWeights(*Target, Point).Values[Channel]; }
+			else if (Brush.bPaintWeights)
+			{
+				Amount = FMath::Min(1.f, FWeights(*Target, Point).SurfaceWeight(Target->Layers, Brush.PaletteIndex));
+			}
 			else { Amount = Field.GetCell(X, Y).TerrainPaletteIndex == Brush.PaletteIndex ? 1.f : 0.f; }
 			if (Amount <= 0.f) { continue; }
 			const FLinearColor Color = FMath::Lerp(FLinearColor(.04f, .4f, 1.f), FLinearColor(1.f, .32f, .01f), Amount);

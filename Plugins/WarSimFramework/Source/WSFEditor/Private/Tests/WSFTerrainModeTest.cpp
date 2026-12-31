@@ -85,6 +85,13 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 	auto* Asset = NewObject<UWSFBattleFieldAsset>(GetTransientPackage(), TrialName, RF_Transactional);
 	WSFTerrainEditor::InitializeFlatField(*Asset);
 	Mode->SetField(Asset);
+	// 离屏布局可能还没有给关卡视口分配首帧尺寸。零尺寸下视口中心变成左上角，生成的射线会偏离地面。
+	// 使用引擎的初始尺寸入口，仅初始化从未绘制的视口，不锁定大小，也不替换真实视口和输入路由。
+	auto* Client = GCurrentLevelEditingViewportClient;
+	if (Client->Viewport->GetSizeXY() == FIntPoint::ZeroValue)
+	{
+		Client->Viewport->SetInitialSize(FIntPoint(1280, 720));
+	}
 	Mode->FocusField();
 	TestTrue(TEXT("预览只生成一个临时地面"), Mode->IsReady() && Count() == Original + 1);
 	auto* Router = Mode->GetInteractiveToolsContext()->InputRouter.Get();
@@ -114,7 +121,6 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 	FKeyViewport AltViewport;
 	AltViewport.Modifier = EKeys::LeftAlt;
 	FKeyViewport Shortcut;
-	auto* Client = GCurrentLevelEditingViewportClient;
 	const FIntPoint ViewSize = Client->Viewport->GetSizeXY();
 	Manager.MouseMove(Client, Client->Viewport, ViewSize.X / 2, ViewSize.Y / 2);
 	// 配置时允许观察当前预览，但普通左键和传统视口额外转入的 Alt 左键都不能开始笔画。
@@ -153,6 +159,17 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 	Shortcut.Modifier = EKeys::Invalid;
 	Mode->Brush.Radius = DefaultRadius;
 	Mode->Brush.Strength = DefaultStrength;
+	// 切页会清空悬停并请求重绘，配置页的点击也可能更新视口。按真实输入顺序在雕刻页重新移动鼠标，
+	// 用当前尺寸生成射线，单独检查聚焦与捕获，避免把视口问题误判为修饰键错误。
+	const FIntPoint SculptSize = Client->Viewport->GetSizeXY();
+	Manager.MouseMove(Client, Client->Viewport, SculptSize.X / 2, SculptSize.Y / 2);
+	const FRay SculptRay = Mode->GetInteractiveToolsContext()->GetLastWorldRay();
+	double SculptDepth = 0.;
+	if (!TestTrue(TEXT("雕刻页视口中心命中聚焦后的场地"), WSFTerrainEditor::Trace(Field, SculptRay, SculptDepth)))
+	{
+		AddInfo(FString::Printf(TEXT("视口 %d × %d，射线起点 %s，方向 %s"), SculptSize.X, SculptSize.Y,
+			*SculptRay.Origin.ToString(), *SculptRay.Direction.ToString()));
+	}
 	const bool bAltCaptured = Mode->InputKey(Client, &AltViewport, EKeys::LeftMouseButton, IE_Pressed);
 	TestTrue(TEXT("传统视口 Alt 左键转入雕刻捕获"), bAltCaptured && !Mode->CanAutoSave());
 	Mouse(0, 0, false, true);

@@ -142,6 +142,52 @@ bool FWSFCityBattleTest::RunTest(const FString&)
 	TestTrue(TEXT("真实障碍阻断直行，端点仍可跨区绕行"), Pathfinder.PlanRoute(Battle.GetBattleField(), Battle.GetObstacleField(),
 		Field.CellToWorldCenter(62, 4), Field.CellToWorldCenter(62, 123), Params, Route)
 		&& Route.Outcome == EWSFTacticalPathOutcome::PathFound && Route.Waypoints.Num() > 1);
+
+	// 守军只留一个士兵，便于分别封住出口、士兵槽位和武将落点，排除阵型本身的影响。
+	enum class EBlock { Exit, Soldier, Hero, WholeEdge };
+	for (const auto Block : {EBlock::Exit, EBlock::Soldier, EBlock::Hero, EBlock::WholeEdge})
+	{
+		FWSFScenarioPlan Trial;
+		auto& Input = Trial.Context;
+		FWSFEncounterRoster TrialRoster;
+		if (!Saved.PrepareBattle(Input) || !TrialRoster.Expand(Input, {}, FWSFFactionId(2))
+			|| !Trial.PrepareEncounterField(Scene.Preset, Error)) { AddError(Error); return false; }
+		Input.ParticipatingSquads[0].InitialSoldierCount = 1;
+		if (!Trial.ResolveEncounterTroops(Troops, Scene.Preset, Error)) { AddError(Error); return false; }
+		if (Block == EBlock::Hero)
+		{
+			auto& Hero = Input.ParticipatingHeroes.AddDefaulted_GetRef();
+			Hero.HeroId = FWSFHeroId(1);
+			Hero.FactionId = Input.LeftSideFactionId;
+			Hero.HeroRowName = TEXT("Lead");
+			Trial.Heroes.Add(Hero.HeroRowName, FWSFHeroTableRow());
+			Trial.CityStructures.Add(FWSFObstacleShape25D::MakeGroundRelativeCircle(Field, {7700, 10290}, 70.f));
+		}
+		else
+		{
+			auto& Region = Trial.WaterRegions.AddDefaulted_GetRef();
+			const int32 Row = Block == EBlock::Soldier ? 126 : 127;
+			Region.First = {Block == EBlock::WholeEdge ? 0 : 62, Row};
+			Region.Last = {Block == EBlock::WholeEdge ? 127 : 65, Row};
+			Region.Depth = 200.f;
+		}
+		const bool bPlaced = FWSFCityBattle::DeployFromRoads(Saved, Trial, Field);
+		if (Block == EBlock::WholeEdge)
+		{
+			TestFalse(TEXT("整条退路都是深水时拒绝部署，不跨边寻找出口"), bPlaced);
+			continue;
+		}
+		FWSFBattleSimulation TrialBattle;
+		if (!TestTrue(TEXT("深水或武将障碍触发同边平移，并通过正式逐人校验"), bPlaced
+			&& Input.LeftRetreatExit.Edge == EWSFRetreatEdge::PositiveY && Input.LeftRetreatExit.Point2D.X != 7700
+			&& Input.LeftRetreatExit.Point2D.X == Input.ParticipatingSquads[0].DeployOffset2D.X
+			&& TrialBattle.InitializeBattle(Input, Field, Trial.Troops, Trial.Heroes, Scene.Preset->ReactionMatrix)
+			&& Trial.Deploy(TrialBattle, Error))) { return false; }
+		FWSFNavTerrainCostProfile TrialCosts;
+		const auto TrialBody = TrialBattle.GetMovementBody(0, TrialCosts);
+		TestTrue(TEXT("挪动后实际撤离点可通行"),
+			TrialBattle.GetObstacleField().IsFree(Field, Input.LeftRetreatExit.Point2D, TrialBody));
+	}
 	TestTrue(TEXT("装配未提交任何城市变化"), Saved.Save(After) && Before == After);
 
 	FWSFBattleResult Report;

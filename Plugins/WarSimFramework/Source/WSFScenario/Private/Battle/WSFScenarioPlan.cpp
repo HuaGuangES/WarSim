@@ -10,6 +10,7 @@
 #include "Simulation/WSFBattleSimulation.h"
 #include "Skills/WSFSkillDataAsset.h"
 #include "SpatialHash/WSFSpatialHash2D.h"
+#include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFTerrainProfile.h"
 
 /**
@@ -156,6 +157,15 @@ bool FWSFScenarioPlan::BindField(const UWSFBattleScenarioAsset& Preset, FString&
 {
 	if (!Preset.ValidateFieldInputs(Error))
 	{
+		return false;
+	}
+
+	// 战略遭遇始终生成战斗地面。仅使用宿主自有地面的剧本不受网格表现预算约束。
+	const auto& Grid = Preset.FieldAsset->Field;
+	if ((bEncounter || Preset.bDynamicTerrain) && !AWSFDynamicBattleTerrainActor::CanPreviewField(Grid))
+	{
+		Error = FString::Printf(TEXT("场地 %d × %d 超出动态地面基础网格预算，请缩小逻辑场地或使用自定义地面"),
+			Grid.GridWidth, Grid.GridHeight);
 		return false;
 	}
 
@@ -535,18 +545,11 @@ bool FWSFScenarioPlan::ResolveHeroes(const UWSFBattleScenarioAsset* Preset, FStr
 	return true;
 }
 
-bool FWSFScenarioPlan::Deploy(FWSFBattleSimulation& Sim, FString& Error, int32* BlockedUnit)
+void FWSFScenarioPlan::ApplyInitialWater(const FWSFBattleField25D& Grid, FWSFEnvironmentSimulator& Env) const
 {
-	if (Sim.GetSquads().Num() != Deployments.Num())
-	{
-		Error = TEXT("部分军团无法部署，请检查起点净空和军团编号");
-		return false;
-	}
-	// 在校验出生净空和发布第一条路线之前装配水柱。预检与正式开局使用同一份描述。
 	if (!WaterRegions.IsEmpty())
 	{
-		const auto& Grid = Sim.GetBattleField();
-		auto& Env = Sim.GetEnvironmentSimulator();
+		Env.EnsureSized(Grid.GetNumCells());
 		for (const auto& Region : WaterRegions)
 		{
 			for (int32 Y = Region.First.Y; Y <= Region.Last.Y; ++Y)
@@ -567,6 +570,17 @@ bool FWSFScenarioPlan::Deploy(FWSFBattleSimulation& Sim, FString& Error, int32* 
 		}
 		Env.RefreshHazardCosts(Grid);
 	}
+}
+
+bool FWSFScenarioPlan::Deploy(FWSFBattleSimulation& Sim, FString& Error, int32* BlockedUnit)
+{
+	if (Sim.GetSquads().Num() != Deployments.Num())
+	{
+		Error = TEXT("部分军团无法部署，请检查起点净空和军团编号");
+		return false;
+	}
+	// 在校验出生净空和发布第一条路线之前装配水柱。
+	ApplyInitialWater(Sim.GetBattleField(), Sim.GetEnvironmentSimulator());
 	GateHandles.SetNum(Gates.Num());
 	const auto& Field = Sim.GetBattleField();
 	if (!CityStructures.IsEmpty())

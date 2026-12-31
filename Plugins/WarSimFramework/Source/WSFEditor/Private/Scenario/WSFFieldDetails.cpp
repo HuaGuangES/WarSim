@@ -262,8 +262,9 @@ namespace WSFFieldAuthoring
 				.OnClicked_Lambda([Weak = Target, Data = Brush, View = Preview, Edit, Label]()
 				{
 					auto* Asset = Weak.Get();
-					if (!Asset || (Edit == EEdit::Initialize && !Asset->Field.Cells.IsEmpty()
-						&& FMessageDialog::Open(EAppMsgType::YesNo, FText::FromString(TEXT("将替换全部高度与地表格子，是否继续？"))) != EAppReturnType::Yes))
+					if (!Asset || (Edit == EEdit::Initialize && (!Asset->Field.Cells.IsEmpty() || Asset->Layers.HasImages()
+						|| !Asset->Vegetation.Layers.IsEmpty()) && FMessageDialog::Open(EAppMsgType::YesNo,
+							RebuildWarning(*Asset)) != EAppReturnType::Yes) || !Weak.IsValid())
 					{
 						return FReply::Handled();
 					}

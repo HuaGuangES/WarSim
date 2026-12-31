@@ -144,7 +144,7 @@ bool FWSFTerrainChunkPreviewTest::RunTest(const FString& Parameters)
 			+ H * (Added(Edges.West) + Added(Edges.East));
 	}
 	TestTrue(TEXT("接缝开销已计入 300 万三角形预算，优先保留近处精度"),
-		Triangles <= WSFBattleGroundPatch::PreviewTriangleBudget && Scales[0] == 4 && Scales.Last() == 1);
+		Triangles <= WSFBattleGroundPatch::MeshTriangleBudget && Scales[0] == 4 && Scales.Last() == 1);
 	return true;
 }
 
@@ -263,6 +263,64 @@ bool FWSFTerrainChunkBattleTest::RunTest(const FString& Parameters)
 	Battle->GetSimulation().SandboxSetTimeOfDayNormalized(0.f);
 	Terrain->Tick(0.f);
 	TestTrue(TEXT("地表分块刷新夜间颜色"), First.Attributes()->PrimaryColors()->GetElement(0).X < Day.X);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainWaterDetailTest,
+	"WarSim.M2.BattleView.TerrainWaterDetail", WSFTerrainChunkTests::Flags)
+
+bool FWSFTerrainWaterDetailTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFTerrainChunkTests;
+	auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+	auto* Battle = World->GetSubsystem<UWSFBattleWorldSubsystem>();
+	FWSFBattleField25D Field;
+	Field.Initialize(12, 4, 100.f, FVector2f::ZeroVector);
+	if (!TestTrue(TEXT("战局建立"), Battle && Battle->StartNewBattleSession({}, Field, {}, {}))) { return false; }
+	auto* Terrain = World->SpawnActor<AWSFDynamicBattleTerrainActor>();
+	FWSFTerrainLayers Settings;
+	Settings.bChunked = true;
+	Settings.RenderScale = 1;
+	Settings.DetailWidth = Field.GridWidth;
+	Settings.DetailHeight = 1;
+	Settings.DetailLimitCm = 10000.f;
+	Settings.DetailCm.Init(10.f, Field.GridWidth);
+	Settings.DetailCm[0] = -60.f;
+	Terrain->SetTerrainLayers(Settings);
+	Terrain->DispatchBeginPlay();
+	const auto Blocks = Display(*Terrain);
+	if (!TestEqual(TEXT("显示地面块"), Blocks.Num(), 1)) { return false; }
+
+	// 取同一行的格心。地面采用一倍精度，此时水网和显示地面都在首尾各有半格。
+	auto Vertex = [&](int32 X) { return 2 * (Field.GridWidth + 2) + X + 1; };
+	const auto* Ground = Blocks[0]->GetMesh();
+	auto& Sim = Battle->GetSimulation();
+	TestEqual(TEXT("有高频残差的干地也不预分配水面"), Terrain->GetWaterMeshComponent()->GetMesh()->TriangleCount(), 0);
+	TestEqual(TEXT("干地保留正残差"), Ground->GetVertex(Vertex(7)).Z, 10.);
+	Sim.GetEnvironmentSimulator().SetWaterDepth(Field.GetCellIndex(7, 1), 3.f);
+	Sim.GetCellElementMutable(9, 1).bFrozenSurface = true;
+	Terrain->Tick(.5f);
+	const auto* Water = Terrain->GetWaterMeshComponent()->GetMesh();
+	if (!TestTrue(TEXT("局部进水创建水面"), Water && Water->IsVertex(Vertex(9)))) { return false; }
+	TestEqual(TEXT("首次漫水复用当前地形拓扑"), Water->TriangleCount(), Terrain->GetGroundMeshComponent()->GetMesh()->TriangleCount());
+	TestTrue(TEXT("深凹的干地不漏出远方激活的水面"), Ground->GetVertex(Vertex(0)).Z == -60.
+		&& Water->GetVertex(Vertex(0)).Z < Ground->GetVertex(Vertex(0)).Z);
+	TestEqual(TEXT("岸线不随残差上限整体下沉"), Water->GetVertex(Vertex(6)).Z, -42.);
+	for (int32 X : {7, 9})
+	{
+		TestTrue(TEXT("浅水和冰面仍在原水位，显示地面留在其下"), Water->GetVertex(Vertex(X)).Z == 6.
+			&& Ground->GetVertex(Vertex(X)).Z == 4.);
+		TestEqual(TEXT("视觉变化不影响拾取地面"), Terrain->GetGroundMeshComponent()->GetMesh()->GetVertex(Vertex(X)).Z, 0.);
+	}
+	Sim.GetEnvironmentSimulator().SetWaterDepth(Field.GetCellIndex(7, 1), 0.f);
+	Terrain->Tick(.5f);
+	TestTrue(TEXT("退水恢复原始残差，未融化的冰面仍可见"), Terrain->GetWaterMeshComponent()->IsVisible()
+		&& Ground->GetVertex(Vertex(7)).Z == 10. && Ground->GetVertex(Vertex(9)).Z == 4.);
+	Sim.GetCellElementMutable(9, 1).bFrozenSurface = false;
+	Terrain->ForceRebuildTerrain();
+	TestTrue(TEXT("重建时融冰也恢复原始残差"), !Terrain->GetWaterMeshComponent()->IsVisible()
+		&& Blocks[0]->GetMesh()->GetVertex(Vertex(9)).Z == 10.);
 	return true;
 }
 

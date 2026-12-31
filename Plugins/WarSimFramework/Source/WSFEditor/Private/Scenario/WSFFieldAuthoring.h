@@ -21,6 +21,9 @@ namespace WSFFieldAuthoring
 		SlopeY
 	};
 
+	/** 与重建操作共用的清除范围提示。保留场地时应使用地形模式里的尺寸调整。 */
+	FText RebuildWarning(const UWSFBattleFieldAsset& Asset);
+
 	/** 格坐标从零开始，矩形由最小格心和格数表示。坡面首尾高程均为厘米。 */
 	struct FBrush
 	{

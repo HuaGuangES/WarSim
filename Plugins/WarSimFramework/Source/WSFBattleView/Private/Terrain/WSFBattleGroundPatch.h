@@ -94,12 +94,25 @@ namespace WSFBattleGroundPatch
 		return Patterns[Level];
 	}
 
-	/** 仅限制静态预览的三角形数量。格心和边界顶点必须全部保留，不降低场地数据本身的分辨率。 */
-	constexpr int64 PreviewTriangleBudget = 3000000;
+	/** 单份全图网格预算。预览和战斗共用同一上限，战局有冰水时最多各一份地面与水面。 */
+	constexpr int64 MeshTriangleBudget = 3000000;
 
 	inline bool CanPreviewGrid(int32 Width, int32 Height)
 	{
-		return Width > 0 && Height > 0 && (int64(Width) + 1) * (int64(Height) + 1) <= PreviewTriangleBudget / 2;
+		return Width > 0 && Height > 0 && (int64(Width) + 1) * (int64(Height) + 1) <= MeshTriangleBudget / 2;
+	}
+
+	/** 使用真实模板和外圈半格计数。仅访问四档直方图，在分配顶点、法线和碰撞前测算极端地图。 */
+	inline int64 CountTriangles(int32 Width, int32 Height, TConstArrayView<int32> Counts, int32 Limit)
+	{
+		check(Counts.Num() == MaxLevel + 1 && Limit >= 0 && Limit <= MaxLevel);
+		int64 Triangles = 4 * (int64(Width) + Height);
+		for (int32 Level = 0; Level <= MaxLevel; ++Level)
+		{
+			const auto& Pattern = GetPattern(static_cast<uint8>(FMath::Min(Level, Limit)));
+			Triangles += int64(Counts[Level]) * Pattern.Triangles.Num();
+		}
+		return Triangles;
 	}
 
 	/**
@@ -107,18 +120,12 @@ namespace WSFBattleGroundPatch
 	 * 外圈半格合计 2 × (宽 + 高) 个四边形。内部按模板实际面数计费，不对平地预留高档开销。
 	 * 调用前已核对基础网格容量，因此即使全部回退到第零档也能完整覆盖地图。
 	 */
-	inline uint8 ChoosePreviewLimit(int32 Width, int32 Height, TConstArrayView<int32> Counts)
+	inline uint8 ChooseMeshLimit(int32 Width, int32 Height, TConstArrayView<int32> Counts)
 	{
 		check(Counts.Num() == MaxLevel + 1);
 		for (int32 Limit = MaxLevel; Limit > 0; --Limit)
 		{
-			int64 Triangles = 4 * (int64(Width) + Height);
-			for (int32 Level = 0; Level <= MaxLevel; ++Level)
-			{
-				const auto& Pattern = GetPattern(static_cast<uint8>(FMath::Min(Level, Limit)));
-				Triangles += int64(Counts[Level]) * Pattern.Triangles.Num();
-			}
-			if (Triangles <= PreviewTriangleBudget)
+			if (CountTriangles(Width, Height, Counts, Limit) <= MeshTriangleBudget)
 			{
 				return static_cast<uint8>(Limit);
 			}

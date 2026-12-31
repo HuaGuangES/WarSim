@@ -100,6 +100,8 @@ bool FWSFTerrainFollowTest::RunTest(const FString& Parameters)
 	Request->SetNumberField(TEXT("width"), 11);
 	Request->SetNumberField(TEXT("height"), 7);
 	if (!Send(TEXT("create")) || !TestNotNull(TEXT("真实创建的未保存场地"), Remote)) { return false; }
+	Request->RemoveField(TEXT("width"));
+	Request->RemoveField(TEXT("height"));
 	Mode->ModeTick(0.f);
 	TestTrue(TEXT("配置页也能跟随新场地"), Mode->IsReady() && Mode->GetField() == Remote
 		&& Mode->GetPanelTab() == EPanelTab::Config);
@@ -142,8 +144,12 @@ bool FWSFTerrainFollowTest::RunTest(const FString& Parameters)
 	WSFTerrainEditor::OnMCPFieldEdited().Broadcast(Remote);
 	TestTrue(TEXT("锁定后外部更新不抢占笔刷目标"), Mode->GetField() == Local && !Mode->GetMCPNotice().IsEmpty());
 	Mode->bLockMCPField = false;
+	const auto Sculpt = Request;
+	Request = MakeShared<FJsonObject>();
+	Request->SetStringField(TEXT("asset"), Name);
 	Request->SetStringField(TEXT("revision"), Revision);
 	if (!Send(TEXT("undo"))) { return false; }
+	Request = Sculpt;
 	Mode->ModeTick(0.f);
 	TestTrue(TEXT("撤销重新显示被修改的场地"), Mode->IsReady() && Mode->GetField() == Remote
 		&& Remote->Field.GetCell(5, 3).BaseHeight == 50.f);

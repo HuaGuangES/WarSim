@@ -159,6 +159,12 @@ bool AWSFCampaignPawn::SetControl(FWSFSettlementId Site, int32 Group)
 
 bool AWSFCampaignPawn::SubmitBattle(int64 Serial, const FWSFBattleResult& Result, const FWSFCityBattleChanges* Changes)
 {
+	// 取消后重试使用原遭遇序号。公开入口没有战局版本，不能在场景接管期间消费该序号。
+	return CanReplaceCampaign() && CommitBattleReport(Serial, Result, Changes);
+}
+
+bool AWSFCampaignPawn::CommitBattleReport(int64 Serial, const FWSFBattleResult& Result, const FWSFCityBattleChanges* Changes)
+{
 	if (!Simulation->ResolveBattle(Serial, Result, Changes))
 	{
 		return false;

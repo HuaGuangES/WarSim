@@ -4,7 +4,6 @@
 
 #include "Battle/WSFScenarioAssets.h"
 #include "Dialog/SCustomDialog.h"
-#include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SSeparator.h"
@@ -44,11 +43,10 @@ namespace WSFTerrainEditor
 		return Count > 0 && Count <= MAX_int32 ? static_cast<int32>(Count) : 0;
 	}
 
-	bool ChooseFieldSize(FFieldSize& Size, bool bResize, bool* bPlaceInLevel, UWSFBattleFieldAsset* Source)
+	bool ChooseFieldSize(FFieldSize& Size, bool bResize, UWSFBattleFieldAsset* Source)
 	{
 		const FFieldSize Original = Size;
 		auto Draft = MakeShared<FFieldSize>(Size);
-		auto Place = MakeShared<bool>(bPlaceInLevel && *bPlaceInLevel);
 		const TWeakObjectPtr<UWSFBattleFieldAsset> Asset(Source);
 		auto Validate = [Draft, Asset, bResize](FString& Error, FString* Summary)
 		{
@@ -113,7 +111,7 @@ namespace WSFTerrainEditor
 						SNew(STextBlock).WrapTextAt(360)
 						.Text(FText::FromString(bResize
 							? TEXT("固定左下角，保留重叠区域的高度和地表。场景对象不会自动移动，请检查关联剧本。")
-							: TEXT("以世界原点为中心创建平地。下一步选择场地资产的保存位置。")))
+							: TEXT("平地以世界原点为中心。下一步选好资产保存位置后，地形将自动放入当前关卡。")))
 					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
 					[
@@ -134,16 +132,6 @@ namespace WSFTerrainEditor
 								Draft->CellSize = Number.IsNumeric() ? FCString::Atof(*Number) : 0.f;
 							}))
 					]
-					+ SVerticalBox::Slot().AutoHeight()
-					[
-						SNew(SCheckBox)
-						.Visibility(bPlaceInLevel && !bResize ? EVisibility::Visible : EVisibility::Collapsed)
-						.Padding(FMargin(4, 8, 0, 0))
-						.IsChecked(*Place ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
-						.OnCheckStateChanged_Lambda([Place](ECheckBoxState State) { *Place = State == ECheckBoxState::Checked; })
-						.ToolTipText(FText::FromString(TEXT("关卡保存地形实例，场地资产单独保存。取消勾选仅创建资产。")))
-						[SNew(STextBlock).Text(FText::FromString(TEXT("在当前关卡创建 WSF 地形 Actor")))]
-					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 12)[SNew(SSeparator)]
 					+ SVerticalBox::Slot().AutoHeight()
 					[
@@ -156,7 +144,6 @@ namespace WSFTerrainEditor
 			return false;
 		}
 		Size = *Draft;
-		if (bPlaceInLevel) { *bPlaceInLevel = *Place; }
 		return true;
 	}
 }

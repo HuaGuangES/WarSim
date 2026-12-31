@@ -48,7 +48,7 @@ namespace WSFTerrainEditor
 	bool CheckResize(const UWSFBattleFieldAsset& Asset, const FFieldSize& Size, FString& Error, FString* Summary = nullptr);
 
 	/** 传入当前尺寸时提供裁剪反馈。取消或关闭窗口时保持调用方的参数不变。 */
-	bool ChooseFieldSize(FFieldSize& Size, bool bResize, bool* bPlaceInLevel = nullptr, UWSFBattleFieldAsset* Source = nullptr);
+	bool ChooseFieldSize(FFieldSize& Size, bool bResize, UWSFBattleFieldAsset* Source = nullptr);
 
 	/** 地表库、图像交换、渲染参数和可选的本地工具入口。 */
 	TSharedRef<SWidget> TerrainDataPanel(TWeakObjectPtr<UWSFTerrainEdMode> Mode);

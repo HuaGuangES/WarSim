@@ -144,10 +144,32 @@ bool FWSFCityEncounterSessionTest::RunTest(const FString&)
 	const int64 Serial = Campaign.GetState().Encounter.Serial;
 	TArray<uint8> PendingBytes;
 	if (!TestTrue(TEXT("保存尚未开战的同城遭遇"), Campaign.Save(PendingBytes))) { return false; }
+	// 同一遭遇重开时序号、人数、城市和版本均未变化，构造一份能通过战略校验的旧战报。
+	FWSFBattleInitContext PendingContext;
+	if (!Campaign.PrepareBattle(PendingContext)) { return false; }
+	FWSFBattleResult Delayed;
+	Delayed.EndReason = EWSFBattleEndReason::Timeout;
+	for (const auto& Squad : PendingContext.ParticipatingSquads)
+	{
+		auto& Outcome = Delayed.SquadOutcomes.AddDefaulted_GetRef();
+		Outcome.SquadId = Squad.SquadId;
+		Outcome.SurvivingCount = Squad.InitialSoldierCount;
+	}
+	FWSFCityBattleChanges Stale{Home, Campaign.FindCity(Home)->Ground.Layout, {TreeId}};
+	FWSFCampaignSimulation Check;
+	if (!TestTrue(TEXT("旧战报本身满足战略提交条件"), Check.Load(PendingBytes)
+		&& Check.ResolveBattle(Serial, Delayed, &Stale))) { return false; }
+	const auto RejectExternalReport = [&]()
+	{
+		TArray<uint8> Retained;
+		return !Entry->SubmitBattle(Serial, Delayed, &Stale) && !Entry->SubmitBattle(Serial, Delayed)
+			&& Campaign.Save(Retained) && Retained == PendingBytes;
+	};
 	{
 		// 不触发真实地图旅行，单独验证旅程交接期间的保护条件。
 		TGuardValue<bool> Leaving(Entry->bLeaving, true);
 		TestFalse(TEXT("离开当前地图期间拒绝替换战略状态"), Entry->RestoreCampaign(PendingBytes));
+		if (!TestTrue(TEXT("切图期间拒绝宿主提前提交战报"), RejectExternalReport())) { return false; }
 	}
 	auto StartAndCut = [&]()
 	{
@@ -181,7 +203,8 @@ bool FWSFCityEncounterSessionTest::RunTest(const FString&)
 	{
 		if (Phase == EWSFBattlePhase::PreBattleDeployment)
 		{
-			bGuardedDuringSetup = Entry->HasDynamicTerrain() && !Entry->OwnedBattle() && !Entry->RestoreCampaign(PendingBytes);
+			bGuardedDuringSetup = Entry->HasDynamicTerrain() && !Entry->OwnedBattle() && !Entry->RestoreCampaign(PendingBytes)
+				&& RejectExternalReport();
 		}
 	});
 	const bool bStarted = StartAndCut();
@@ -201,6 +224,8 @@ bool FWSFCityEncounterSessionTest::RunTest(const FString&)
 	if (!TestTrue(TEXT("正常取消后可读入同一份挂起存档并重试"), Entry->RestoreCampaign(PendingBytes)
 		&& Campaign.HasEncounter() && Campaign.GetState().Encounter.Serial == Serial)) { return false; }
 	if (!StartAndCut()) { return false; }
+	if (!TestTrue(TEXT("重试后同序号旧战报不能改写城市或解冻战略"),
+		RejectExternalReport() && Entry->OwnedBattle() == Battle)) { return false; }
 
 	// 用世界子系统实际推进至时限。让正式战报广播完成编制合并、一次性回写和表现销毁。
 	int32 Reports = 0;
@@ -230,6 +255,9 @@ bool FWSFCityEncounterSessionTest::RunTest(const FString&)
 		&& Field.GetCell(Foundation).BaseHeight == 20.f && Plants.RemovedSolids.IsEmpty()
 		&& WSFVegetation::Generate(*Source, *Tree, Bounds, Trees) && Trees.Num() == 2);
 	Entry->LeaveCity();
+	if (!TestTrue(TEXT("未接管时仍支持宿主直接提交有效战报"), Entry->RestoreCampaign(PendingBytes)
+		&& Entry->SubmitBattle(Serial, Delayed, &Stale) && !Campaign.HasEncounter()
+		&& Campaign.FindCity(Home)->Ground.Removed.Contains(TreeId))) { return false; }
 	return true;
 }
 

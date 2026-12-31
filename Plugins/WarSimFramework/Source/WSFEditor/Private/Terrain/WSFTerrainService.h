@@ -15,6 +15,9 @@ namespace WSFTerrainEditor
 		const TSharedRef<FJsonObject>& Options, FString& Error, FJsonObject* Result = nullptr,
 		const TArray<FName>* FirstPaletteIds = nullptr);
 
+	/** 在调度前校验外部请求。批处理内只能包含可编辑步骤，禁止覆盖顶层的资产与版本。 */
+	bool ValidateTerrainRequest(const FJsonObject& Request, FString& Error);
+
 	/** 仅供本地桥调用。资产路径限定在本工程内容目录，文件限定在专用的地形交换目录。 */
 	bool DispatchTerrainRequest(const TSharedRef<FJsonObject>& Request, FJsonObject& Result, FString& Error);
 

@@ -29,6 +29,7 @@
 #include "Tags/WSFEnvironmentTags.h"
 #include "Tags/WSFUnitTags.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
+#include "Terrain/WSFBattleGroundPatch.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "WSFBattleWorldSubsystem.h"
 
@@ -1033,6 +1034,52 @@ bool FWSFViewRestartPickingTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewTerrainMeshBudgetTest,
+	"WarSim.M2.BattleView.TerrainMeshBudget", WSFBattleViewTests::Flags)
+
+bool FWSFViewTerrainMeshBudgetTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFBattleGroundPatch;
+	// 1024² 棋盘高差的无限制模板开销，检查真实模式和外圈，避免实际构建上亿个三角形。
+	TArray<int32> Counts;
+	Counts.Init(0, MaxLevel + 1);
+	Counts[MaxLevel] = 1023 * 1023;
+	TestEqual(TEXT("大图单份网格理论面数"), CountTriangles(1024, 1024, Counts, MaxLevel), int64(121405556));
+	TestEqual(TEXT("按预算保留所有格心"), CountTriangles(1024, 1024, Counts, ChooseMeshLimit(1024, 1024, Counts)),
+		int64(2101250));
+
+	// 取刚超过三百万面的最小方图，走正式战斗路径，验证粗网格不能截获鼠标。
+	WSFBattleViewTests::FScene Scene;
+	Scene.Field.Initialize(162, 162, 1000.0f, FVector2f(-81000, -81000));
+	for (int32 Y = 0; Y < Scene.Field.GridHeight; ++Y)
+	{
+		for (int32 X = 0; X < Scene.Field.GridWidth; ++X)
+		{
+			Scene.Field.GetCellMutable(X, Y).BaseHeight = ((X + Y) & 1) ? 400.0f : 0.0f;
+		}
+	}
+	if (!TestTrue(TEXT("大高差地形可开战"), Scene.Reset())) { return false; }
+	auto* Terrain = Scene.Spawn<AWSFDynamicBattleTerrainActor>();
+	const auto* Ground = Terrain->GetGroundMeshComponent();
+	const auto* Water = Terrain->GetWaterMeshComponent();
+	TestEqual(TEXT("取预算内最高档"), Ground->GetMesh()->TriangleCount(), 161 * 161 * 28 + 4 * 324);
+	TestFalse(TEXT("受限网格不拦截精确拾取"), Ground->IsQueryCollisionEnabled());
+	TestEqual(TEXT("干地不分配水网"), Water->GetMesh()->VertexCount(), 0);
+	auto& Sim = Scene.Sub->GetSimulation();
+	for (auto& Cell : Sim.GetBattleFieldMutable().Cells) { Cell.BaseHeight = 0.0f; }
+	Terrain->Tick(.5f);
+	TestTrue(TEXT("地面平缓后恢复碰撞"), Ground->IsQueryCollisionEnabled());
+	TestEqual(TEXT("形变后仍无冗余水网"), Water->GetMesh()->VertexCount(), 0);
+	Sim.GetCellElementMutable(0, 0).bFrozenSurface = true;
+	Terrain->Tick(.5f);
+	TestTrue(TEXT("只有冰面也会初始化水网"), Water->IsVisible()
+		&& Water->GetMesh()->TriangleCount() == Ground->GetMesh()->TriangleCount());
+	if (!TestTrue(TEXT("相同尺寸新局"), Scene.Reset())) { return false; }
+	Terrain->Tick(.5f);
+	TestTrue(TEXT("干地重开卸下旧水网"), !Water->IsVisible() && Water->GetMesh()->VertexCount() == 0);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewAdaptiveGroundTest,
 	"WarSim.M2.BattleView.AdaptiveGround", WSFBattleViewTests::Flags)
 
@@ -1050,6 +1097,8 @@ bool FWSFViewAdaptiveGroundTest::RunTest(const FString& Parameters)
 	const int32 BaseVertices = (Scene.Field.GridWidth + 2) * (Scene.Field.GridHeight + 2);
 	TestEqual(TEXT("平地保持基础拓扑"), Ground->VertexCount(), BaseVertices);
 
+	// 有水时必须在地形变化时重建两份一致的拓扑。
+	Sim.GetEnvironmentSimulator().SetWaterDepth(0, 40.0f);
 	// 依次覆盖三个档位和同档形变。边界只应包含地图外框，不允许在粗细交界处留下裂缝。
 	FCollisionQueryParams Query;
 	Query.bTraceComplex = true;

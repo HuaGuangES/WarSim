@@ -11,6 +11,7 @@
 #include "Misc/ScopeExit.h"
 #include "Scenario/WSFFieldAuthoring.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFVegetation.h"
 #include "Validation/WSFAssetValidation.h"
 
 /**
@@ -86,6 +87,23 @@ bool FWSFEditorFieldBrushTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("拒绝未配置地表"), Brush.Apply(*Asset, EEdit::Terrain, Error));
 	TestEqual(TEXT("失败操作保留原场地"), Field.GetCell(4, 2).BaseHeight, -40.0f);
 	TestTrue(TEXT("制作后运行时校验通过"), Asset->ValidateField(Error));
+	Asset->Vegetation.Library = WSFVegetation::CreateDefaultLibrary(Asset);
+	Asset->Vegetation.Seed = 17;
+	auto* Library = Asset->Vegetation.Library.Get();
+	auto& Grass = Asset->Vegetation.Layers.AddDefaulted_GetRef();
+	Grass.TypeId = TEXT("Grass");
+	Grass.Density.Init(180, Field.Cells.Num());
+	Asset->Layers.RenderScale = 4;
+	Asset->Layers.MaskWidth = Asset->Layers.MaskHeight = 1;
+	Asset->Layers.Weights0.Add(FColor(255, 0, 0, 0));
+	const FString Warning = RebuildWarning(*Asset).ToString();
+	TestTrue(TEXT("重建前说明清除内容及保留绘制的入口"), Warning.Contains(TEXT("植被密度图"))
+		&& Warning.Contains(TEXT("视觉权重")) && Warning.Contains(TEXT("高频细节"))
+		&& Warning.Contains(TEXT("渲染设置")) && Warning.Contains(TEXT("调整尺寸")));
+	TestTrue(TEXT("重建平地清除附加数据并保留植被库与种子"),
+		FBrush().Apply(*Asset, EEdit::Initialize, Error) && !Asset->Layers.HasImages()
+		&& Asset->Layers.RenderScale == FWSFTerrainLayers().RenderScale && Asset->Vegetation.Layers.IsEmpty()
+		&& Asset->Vegetation.Library == Library && Asset->Vegetation.Seed == 17);
 	return true;
 }
 

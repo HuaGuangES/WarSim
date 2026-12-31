@@ -11,6 +11,12 @@
  * @brief 原点、地表索引和厘米单位沿用运行时场地契约。局部编辑只改变选区里的指定属性。
  */
 
+FText WSFFieldAuthoring::RebuildWarning(const UWSFBattleFieldAsset& Asset)
+{
+	return FText::FromString(FString::Printf(TEXT("重建「%s」将替换全部高度和逻辑地表，清空高频细节、视觉权重、通道映射及植被密度图（现有 %d 层），并重置渲染设置。\n地表库、植被库和种子会保留。要保留已有绘制，请改用地形编辑模式的「调整尺寸」。\n继续重建吗？"),
+		*Asset.GetName(), Asset.Vegetation.Layers.Num()));
+}
+
 void WSFFieldAuthoring::FBrush::Select(FIntPoint Cell, bool bExtend)
 {
 	if (Cell.X < 0 || Cell.Y < 0 || Cell.X == MAX_int32 || Cell.Y == MAX_int32)

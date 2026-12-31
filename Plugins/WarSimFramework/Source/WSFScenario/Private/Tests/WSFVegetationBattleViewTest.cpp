@@ -260,6 +260,28 @@ bool FWSFVegetationBattleViewTest::RunTest(const FString&)
 	Sync();
 	TestTrue(TEXT("重新开启后完整恢复树干的位置、朝向和缩放"), Survivor.Unchanged());
 	TestTrue(TEXT("破障、燃烧、焦土和启用变化均不触发全图重新采高"), Sim.GetGroundHeightRevision() == RaisedRevision);
+
+	// 覆盖根部周围全部格心，保证株位不论随机偏向哪一角都落在同一片浅水中。
+	// 单独改变水深，验证视觉限幅无需借助仿真形变或重新提交实例即可出现和解除。
+	auto Flood = [&](float Depth)
+	{
+		for (int32 Y = Control.Y - 1; Y <= Control.Y + 1; ++Y)
+		{
+			for (int32 X = Control.X - 1; X <= Control.X + 1; ++X)
+			{
+				Sim.GetEnvironmentSimulator().SetWaterDepth(Field.GetCellIndex(X, Y), Depth);
+			}
+		}
+		Ground->Tick(.5f);
+		Sync();
+	};
+	Flood(3.f);
+	FTransform Wetted;
+	TestTrue(TEXT("漫水后根部随地面从五厘米压至四厘米，逻辑高程不变"), Survivor.Read(Wetted)
+		&& FMath::IsNearlyEqual(Wetted.GetLocation().Z, Survivor.Initial.GetLocation().Z - 1., .01)
+		&& Sim.GetGroundHeightRevision() == RaisedRevision);
+	Flood(0.f);
+	TestTrue(TEXT("退水后恢复原始偏移且未复活被破坏的植被"), Survivor.Unchanged() && Target.Hidden());
 	return true;
 }
 

@@ -7,6 +7,7 @@
 #include "Engine/World.h"
 #include "Materials/MaterialInterface.h"
 #include "Simulation/WSFBattleSimulation.h"
+#include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "UObject/ConstructorHelpers.h"
 #include "WSFBattleWorldSubsystem.h"
 #include "WSFEnvironmentTypes.h"
@@ -29,6 +30,7 @@ void UWSFVegetationRenderer::BeginUpdate(bool bFull, bool bBattle)
 	++UpdateIndex;
 	bFullUpdate = bFull;
 	bNeedsSync = bBattle;
+	ShoreTiles.Reset();
 	SetComponentTickEnabled(bBattle);
 }
 
@@ -119,6 +121,19 @@ int32 UWSFVegetationRenderer::FinishUpdate(bool bClippedTrees)
 	return InstanceCount;
 }
 
+void UWSFVegetationRenderer::MarkShoreCell(int32 X, int32 Y)
+{
+	if (bNeedsSync || Blocks.IsEmpty()) { return; }
+	// 根部在格心之间双线性插值，外扩一格同时覆盖相邻分块。跨多次水面刷新时合并去重。
+	for (int32 Row = FMath::Max(0, Y - 1) / TileSize; Row <= (Y + 1) / TileSize; ++Row)
+	{
+		for (int32 Col = FMath::Max(0, X - 1) / TileSize; Col <= (X + 1) / TileSize; ++Col)
+		{
+			ShoreTiles.Add(FIntPoint(Col, Row));
+		}
+	}
+}
+
 void UWSFVegetationRenderer::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTick)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTick);
@@ -133,7 +148,8 @@ void UWSFVegetationRenderer::TickComponent(float DeltaTime, ELevelTick TickType,
 	const bool bHeight = bNeedsSync || LastTerrainRevision != Sim.GetGroundHeightRevision();
 	const bool bSolid = bNeedsSync || LastGeometryRevision != Obstacles.GetGeometryRevision();
 	const bool bCover = bNeedsSync || LastCoverRevision != CoverRevision;
-	if (!bHeight && !bSolid && !bCover) { return; }
+	if (!bHeight && !bSolid && !bCover && ShoreTiles.IsEmpty()) { return; }
+	const auto* Ground = Cast<AWSFDynamicBattleTerrainActor>(GetOwner());
 	bNeedsSync = false;
 	LastTerrainRevision = Sim.GetGroundHeightRevision();
 	LastGeometryRevision = Obstacles.GetGeometryRevision();
@@ -144,6 +160,8 @@ void UWSFVegetationRenderer::TickComponent(float DeltaTime, ELevelTick TickType,
 	for (auto& Pair : Blocks)
 	{
 		const auto& Block = Pair.Value;
+		const bool bShore = ShoreTiles.Contains(Pair.Key.Value);
+		if (!bHeight && !bSolid && !bCover && !bShore) { continue; }
 		auto* Mesh = Block.Mesh.Get();
 		if (!Mesh || Mesh->GetInstanceCount() != Block.Anchors.Num()) { continue; }
 		bool bChanged = false;
@@ -151,11 +169,20 @@ void UWSFVegetationRenderer::TickComponent(float DeltaTime, ELevelTick TickType,
 		{
 			const auto& Anchor = Block.Anchors[Index];
 			const bool bHasObstacle = Anchor.Obstacle.IsValid();
-			if (!bHeight && !(bHasObstacle ? bSolid : bCover)) { continue; }
+			const bool bAlign = bHeight || (bShore && Anchor.DetailCm > 0.f);
+			if (!bAlign && !(bHasObstacle ? bSolid : bCover)) { continue; }
 			FTransform Transform;
 			if (!Mesh->GetInstanceTransform(Index, Transform)) { continue; }
 			auto P = Transform.GetLocation();
-			const double Z = bHeight ? Field.SampleGroundHeight(FVector2f(P.X, P.Y)) + Anchor.DetailCm : P.Z;
+			double Z = P.Z;
+			if (bAlign)
+			{
+				// 始终保留未限幅的原始偏移，退水后才能恢复到与地面相同的高度。
+				const FVector2f XY(P.X, P.Y);
+				const FVector2f Grid = (XY - Field.Origin2D) / Field.CellSize;
+				const float Detail = Ground ? Ground->LimitWetDetail(Field, Grid.X, Grid.Y, Anchor.DetailCm) : Anchor.DetailCm;
+				Z = Field.SampleGroundHeight(XY) + Detail;
+			}
 			const auto* Shape = bHasObstacle ? Obstacles.FindObstacle(Anchor.Obstacle) : nullptr;
 			const bool bHidden = bHasObstacle ? (!Shape || !Shape->bEnabled) : bool(Sim.GetCellElement(Anchor.Cell).bScorchedInert);
 			const double Scale = bHidden ? 0.0 : Anchor.Scale;
@@ -172,4 +199,5 @@ void UWSFVegetationRenderer::TickComponent(float DeltaTime, ELevelTick TickType,
 		}
 		if (bChanged) { Mesh->MarkRenderStateDirty(); }
 	}
+	ShoreTiles.Reset();
 }

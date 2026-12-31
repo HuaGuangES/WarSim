@@ -56,11 +56,15 @@
 
 ## 人工维护规范
 
+**地形预算与拾取**　[网格拓扑](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFBattleGroundTopology.cpp)只负责预分配前的档位统计和全图建网。细分模板变更要同时复核面数、半格边界、拾取回退和无水重开。[战局网格刷新](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFDynamicBattleTerrainActor.cpp)允许只有地面。首次水面出现时独立初始化颜色、法线和索引，无需重烘地面碰撞。形变时即使顶点总数不变，也要按新面片位置重建水网。
+
 **城建与读档**　[战略存档](../Plugins/WarSimFramework/Source/WSFCampaign/Private/WSFCampaignSave.cpp)使用定序属性。保留旧版字段顺序，二版按成员所属结构与字段名跳过新增的 Ground 和 ArrivalFrom。修改战报、场地版本或会话接管时，同时检查 [CityEncounterSession](../Plugins/WarSimFramework/Source/WSFScenario/Private/Tests/WSFCityEncounterSessionTest.cpp) 的首次通知、取消、重开和自然结算分支。新增自动化测试类名要在各模块间保持唯一，执行完整套件后用 `CheckRegression.py --host main` 对照源码声明。
 
 **植被与游戏目标**　[内置植被网格](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFVegetationMesh.cpp)创建 `FStaticMaterial` 时只传材质和槽名。带导入槽名的三参数构造在游戏目标不可用。修改运行时网格时同时编译 WarSim 和 WarSimEditor。
 
 **分布与贴地**　开局预检后冻结各株的筛选结果。场景阶段回调仍可能在首帧前改变地形，表现层应按高程版本重采高度，保留原来的株位和实体阻挡。水文更新不应引发整图植被刷新。参见[分布冻结与高程版本测试](../Plugins/WarSimFramework/Source/WSFScenario/Private/Tests/WSFVegetationTest.cpp)。
+
+**离屏视口初始化**　[地形模式输入测试](../Plugins/WarSimFramework/Source/WSFEditor/Private/Tests/WSFTerrainModeTest.cpp)使用真实编辑视口和引擎输入路由。关卡视口仍为 0 × 0 时，在聚焦前调用 `SetInitialSize`。切页后重新发送移动事件，先核验中心射线，再验证 Alt 反向雕刻及撤销。已有尺寸的视口不调整。
 
 **大图复测**　[笔刷计时用例](../Plugins/WarSimFramework/Source/WSFEditor/Private/Tests/WSFTerrainBrushTimingTest.cpp)按档退出预览并间隔数帧再加载下一张，给渲染线程时间释放旧资源。一次更新内连续创建多张大图会把未回收的显存计入后续测试。具体参数见[规模实测](TerrainScale.md)。
 

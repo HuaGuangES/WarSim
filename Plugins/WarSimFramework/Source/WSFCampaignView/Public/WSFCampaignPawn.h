@@ -42,7 +42,7 @@ public:
 	/** 在 Tick 中向已绑定的宿主交接当前遭遇。每个序列号只通知一次，允许在回调中同步提交战报。 */
 	DECLARE_MULTICAST_DELEGATE_OneParam(FEncounterReady, int64);
 	FEncounterReady OnEncounter;
-	/** 战报由战略层校验并续行。序列过期或校验失败时保留当前选择和画面。 */
+	/** 宿主可直接结算未接管的遭遇。场景正在切图或已有战局时，旧回调即使携带相同序号也不能抢先提交。 */
 	bool SubmitBattle(int64 Serial, const FWSFBattleResult& Result, const struct FWSFCityBattleChanges* Changes = nullptr);
 
 	/** 城建仅开放本方据点，摆放与拆除统一交给战略层检验。 */
@@ -73,6 +73,8 @@ protected:
 	virtual void BeginPlay() override;
 	/** 替换战略状态前由宿主确认。尚有战报待提交时，初始化、读档和跨地图接管均须保留原会话。 */
 	virtual bool CanReplaceCampaign() const { return true; }
+	/** 仅供已经核对战局与旅程归属的场景入口使用。人数、遭遇序号和城市布局仍由战略层统一校验。 */
+	bool CommitBattleReport(int64 Serial, const FWSFBattleResult& Result, const FWSFCityBattleChanges* Changes);
 	/** 读档完成数值校验后、替换当前战略会话前，允许宿主校验外部场景资源。 */
 	virtual bool CanRestoreState(const FWSFCampaignState& Candidate) const { return true; }
 	/** 剧本可以将已初始化的会话交给下一世界。仅在游戏线程使用，不持有任何场景表现对象。 */

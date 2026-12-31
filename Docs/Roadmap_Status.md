@@ -1,5 +1,24 @@
 # WarSimFramework 主干交接
 
+## 2026-12-31 · 城池关卡与新建平地
+
+**回家试用**　拉取 `codex/terrain-t1-t4`，用 UE 5.9 编译 `WarSimEditor`。在可编辑的空关卡进入「WSF 地形编辑 → 配置 → 新建平地」。确认尺寸窗口只有宽、高和格长，选择资产保存位置后，大纲中应自动选中新地形。分别保存场地和关卡，重开关卡确认地形仍在。使用引擎 Entry 试用时，请把关卡另存到自己的内容目录。
+
+确定[一城一关卡](Architecture.md#一城一关卡)。城建与同城战共用关卡，构筑物初始摆放随关卡保存，永久变化写入战略存档。按城加载和构筑物接入仿真留待后续。本次编辑器改动仅移除「新建平地」的放置复选框，创建后自动在当前关卡放置并选中地形。见[试用步骤](Terrain.md#试用步骤)。
+
+UE 5.9 编辑器构建通过，D3D12 离屏全量 420/420，三项长测指纹与 T12 一致。[地形放置测试](../Plugins/WarSimFramework/Source/WSFEditor/Private/Tests/WSFTerrainPlacementTest.cpp)补充当前关卡归属和非临时实例检查。自动化直接调用放置工厂，未操作新建弹窗。
+
+## 2026-12-31 · T12 地形阶段收尾
+
+在 `codex/terrain-t1-t4` 的 `44a7f80` 上完成 10 项评审修复。当前仍在开发分支。优先试用[同城战](CityBattle.md#t12-来路与战报验收)中的侧移部署、取消重试和正常结算，然后在[地形编辑模式](Terrain.md)检查重复映射的权重通道、深凹地面与浅水边缘。构筑物顶面、独立攻城规则和大图流场优化留待后续。
+
+- **容量与显示**　[全图网格](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFBattleGroundTopology.cpp)按模板面数限制细分，保留完整逻辑格。基础网格超限时在动态场景预检报错。无水战场延迟分配水面，退水后恢复原有地形细节及植被贴地。运行时静态地面和城建地面跟随镜头更新 LOD。
+- **同城遭遇**　[来路试排](../Plugins/WarSimFramework/Source/WSFScenario/Private/Campaign/WSFEncounterDeployment.cpp)检查水区、随军武将、士兵和撤离点，整边不通时保留遭遇。场景接管后拒收公开接口迟到的旧战报。首次阶段通知中入口销毁或丢失控制器时，按版本释放战局。沿用原有 v2 / v3 存档。
+- **编辑器与 MCP**　[批处理](TerrainMCP.md)逐步核对字段，地表原地改动会更新版本。多个通道映射到同一地表时，可联动擦除和平滑。重建平地前明示将被清除的数据及保留内容的调整尺寸入口。
+- **验证**　UE 5.9 Win64 Development 编辑器构建通过，WarSim 游戏目标以 `-Module` 编译宿主和全部 10 个运行时模块，未链接或打包独立游戏。D3D12 离屏专项 66/66、全量 420/420，进程均退出 0。对照 T11 源码，保留 412 项并新增 8 项。三组 1,600 人、各 2,700 步的串并行指纹与本机 T8 全量基线一致。昼夜六窗最慢帧 21.205 ms，无超时。插件边界检查保持 11 模块。真实 stdio MCP 38 次请求通过，试用资产未保存。启动时仍有基线已有的 13 条条件检查日志。
+- **规模**　[三档复测和 256² 持续验证](TerrainScale.md#t12-容量保护与复测)使用 Core Ultra 7 265 和 RTX 5060。全量内同城千人战预热后 90 步 P95 为 29.33 ms，峰值 30.66 ms，统计不含渲染。512²、1024² 流场重算仍有明显停顿。
+- **复查入口**　本机 `Saved/T12` 中保留 `editor05.log`、`game-modules.log`、`target03.log`、`scale.log`、`full02.log`、`comparison.txt` 和 `mcp-check.txt`。早期合跑发生一次空植被采样窗口，独立复测通过。离屏零尺寸视口造成的 Alt 雕刻失败已在测试中修复，编译期间遗漏的水面测试已重编并核对注册名单。
+
 ## 2026-12-31 · T11 同城开战原型与地形评审收尾
 
 **先验收**　从[同城开战试用](CityBattle.md)配置两个据点、一条道路和一个战术预设。开局在本城旋转建造，等敌方抵达。Enter 布阵，再按 Enter 开战。先试 End 取消后重开，再试 4 鸣金。普通据点和野战路径保留。主工程仍为空白宿主，地图和建筑模型由接入方提供。
@@ -24,7 +43,7 @@
 
 ## 地形试用反馈 · 关卡放置
 
-2026-12-31，地形面板「配置 → 新建平地」默认在当前关卡放置并选中 [WSF 地形 Actor](../Plugins/WarSimFramework/Source/WSFScenario/Public/Terrain/WSFTerrainActor.h)。取消勾选、右键创建和 MCP 创建只生成场地资产。已有战术场地可通过[放置工厂](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainActorFactory.cpp)拖入关卡，锁定世界坐标，同一关卡重复拖入同一资产不叠放。场地资产和关卡分别保存。选中大纲中的地形可就地编辑，退出模式后继续显示。动态战局按剧本接管地面，停止后恢复。见[试用步骤](Terrain.md#试用步骤)和[拖放及重载测试](../Plugins/WarSimFramework/Source/WSFEditor/Private/Tests/WSFTerrainPlacementTest.cpp)。
+2026-12-31，地形面板「配置 → 新建平地」自动在当前关卡放置并选中 [WSF 地形 Actor](../Plugins/WarSimFramework/Source/WSFScenario/Public/Terrain/WSFTerrainActor.h)。内容浏览器右键创建和 MCP 创建只生成场地资产。已有战术场地可通过[放置工厂](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainActorFactory.cpp)拖入关卡，锁定世界坐标，同一关卡重复拖入同一资产不叠放。场地资产和关卡分别保存。选中大纲中的地形可就地编辑，退出模式后继续显示。动态战局按剧本接管地面，停止后恢复。见[试用步骤](Terrain.md#试用步骤)和[拖放及重载测试](../Plugins/WarSimFramework/Source/WSFEditor/Private/Tests/WSFTerrainPlacementTest.cpp)。
 
 主工程调试会话占用插件 DLL，采用 UE 5.9 Win64 Development `-NoLink` 检查，62 个编译步骤通过。主工程正常链接需先退出该编辑器。同源独立工程已完整编译链接，D3D12 离屏专项 32/32，包含选中后 MCP 更新、临时预览切换、普通选择模式自动生成与删除。主工程编译记录在 `Saved/TerrainBrush/place-main-compile.log`，专项在 `Saved/TerrainBrush/place-final-check.log`。最终全量 `Saved/TerrainBrush/place-final-full.log` 为 377/377，退出码 0。与上一轮 375 项对照，无缺失，新增关卡放置和战局接管两项，三组长测指纹不变。队列启动前仍有与基线相同的 13 条条件检查错误。
 

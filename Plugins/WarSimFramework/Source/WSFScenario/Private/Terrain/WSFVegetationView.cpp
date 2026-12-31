@@ -8,6 +8,7 @@
 #include "GameFramework/Actor.h"
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInterface.h"
+#include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFVegetation.h"
 #include "Terrain/WSFVegetationBattle.h"
 #include "Terrain/WSFVegetationRenderer.h"
@@ -17,7 +18,7 @@ namespace WSFVegetationView
 	// 仅控制显示。更换画质后下一次完整建图生效，不反向改写密度或障碍。
 	static TAutoConsoleVariable<float> DensityScale(TEXT("wsf.Vegetation.DensityScale"), 1.f,
 		TEXT("纯表现与区域植被的显示比例 0~1。实体植被不参与画质抽稀。"), ECVF_Scalability);
-	static constexpr int32 Edge = 64;
+	static constexpr int32 Edge = UWSFVegetationRenderer::TileSize;
 
 	static EWSFPlantShape PickShape(EWSFVegetationKind Kind)
 	{
@@ -73,6 +74,7 @@ namespace WSFVegetationView
 			SolidsLeft -= Renderer->CountTreesOutside(Tiles);
 		}
 		const bool bDetail = !bLogicOnly && !Detail.DetailCm.IsEmpty();
+		const auto* Terrain = bBattle && bDetail ? Cast<AWSFDynamicBattleTerrainActor>(&Ground) : nullptr;
 		const int32 Tiles = FMath::DivideAndRoundUp(Field.GridWidth, Edge) * FMath::DivideAndRoundUp(Field.GridHeight, Edge);
 		// 避免大图满密度或极多类型一次生成数百万个变换。按库而非已绘层数分配预算，
 		// 首次喷刷其他类型时已显示的地块无需重算。已通过战局实体预算检查的树全部保留。
@@ -136,7 +138,7 @@ namespace WSFVegetationView
 							const float V = float((Point.Y - Field.Origin2D.Y) / (Field.GridHeight * Field.CellSize));
 							const float Max = FMath::Max(0.f, Detail.DetailLimitCm);
 							Offset = FMath::Clamp(Detail.SampleDetail(U, V), -Max, Max);
-							Point.Z += Offset;
+							Point.Z += Terrain ? Terrain->LimitWetDetail(Field, U * Field.GridWidth, V * Field.GridHeight, Offset) : Offset;
 						}
 						Batch.Transforms.Emplace(FRotator(0, Item.YawDegrees, 0), Point, FVector(Item.Scale));
 						if (bBattle)

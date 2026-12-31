@@ -71,14 +71,20 @@ namespace WSFTerrainBrush
 	 * 平滑所选通道与周边地表的过渡。只处理含该通道的邻域，同时插值整个混合比例，
 	 * 避免在原本完全覆盖底色的两种材质之间擦出一条露底的缝。取样全部来自本章写入前。
 	 */
-	static void SmoothPixel(FColor& A, FColor& B, int32 Channel, double Alpha, const TMaskRows<FMaskSample>& Rows, int32 X, int32 Y)
+	static void SmoothPixel(FColor& A, FColor& B, TConstArrayView<int32> Channels, double Alpha,
+		const TMaskRows<FMaskSample>& Rows, int32 X, int32 Y)
 	{
 		double Sum[8] = {};
 		const int32 Total = Rows.Accumulate(X, Y, [&Sum](const FMaskSample& Sample, int32 Weight)
 		{
 			for (int32 K = 0; K < 8; ++K) { Sum[K] += Sample.Layers[K] * Weight; }
 		});
-		if (Sum[Channel] == 0.) { return; }
+		bool bHasSurface = false;
+		for (int32 K : Channels)
+		{
+			if (Sum[K] > 0.) { bHasSurface = true; break; }
+		}
+		if (!bHasSurface) { return; }
 		const auto Original = FMaskSample::Read(A, B);
 		uint8 Values[8];
 		double Cumulative = 0.;
@@ -99,15 +105,22 @@ namespace WSFTerrainBrush
 	{
 		const auto& Field = Asset.Field;
 		auto& L = Asset.Layers;
-		const int32 Channel = PaintChannel(Asset, Settings.PaletteIndex);
+		// 导入允许多个通道指向同一个地表。新增时仍使用首通道，擦除和平滑则按地表匹配所有已存在的通道。
+		TArray<int32, TInlineAllocator<8>> Channels;
+		for (int32 K = 0; K < 8; ++K)
+		{
+			if (L.Slot(K) == Settings.PaletteIndex && ((!Settings.bErase && !Settings.bSmooth)
+				|| !(K < 4 ? L.Weights0 : L.Weights1).IsEmpty()))
+			{
+				Channels.Add(K);
+			}
+		}
+		if (Channels.IsEmpty()) { return false; }
+		const int32 Channel = Channels[0];
 		const bool bNew = L.Weights0.IsEmpty() && L.Weights1.IsEmpty();
 		const int32 W = bNew ? Field.GridWidth : L.MaskWidth;
 		const int32 H = bNew ? Field.GridHeight : L.MaskHeight;
-		if ((Settings.bErase || Settings.bSmooth) && (Channel < 4 ? L.Weights0.IsEmpty() : L.Weights1.IsEmpty()))
-		{
-			return false;
-		}
-		if (Channel == INDEX_NONE || W <= 0 || H <= 0 || W > 16384 || H > 16384 || int64(W) * H > 16777216
+		if (W <= 0 || H <= 0 || W > 16384 || H > 16384 || int64(W) * H > 16777216
 			|| (!L.LayerSlots.IsEmpty() && L.LayerSlots.Num() != 8)
 			|| (!L.Weights0.IsEmpty() && L.Weights0.Num() != W * H)
 			|| (!L.Weights1.IsEmpty() && L.Weights1.Num() != W * H))
@@ -161,8 +174,11 @@ namespace WSFTerrainBrush
 				const FColor OldA = L.Weights0.IsEmpty() ? Empty : L.Weights0[I];
 				const FColor OldB = L.Weights1.IsEmpty() ? Empty : L.Weights1[I];
 				FColor A = OldA, B = OldB;
-				if (Settings.bSmooth) { SmoothPixel(A, B, Channel, Alpha, Samples, X, Y); }
-				else if (Settings.bErase) { ErasePixel(A, B, Channel, Alpha); }
+				if (Settings.bSmooth) { SmoothPixel(A, B, Channels, Alpha, Samples, X, Y); }
+				else if (Settings.bErase)
+				{
+					for (int32 K : Channels) { ErasePixel(A, B, K, Alpha); }
+				}
 				else { BlendPixel(A, B, Channel, Alpha); }
 				if (A == OldA && B == OldB) { continue; }
 				if (!Protected.IsEmpty())

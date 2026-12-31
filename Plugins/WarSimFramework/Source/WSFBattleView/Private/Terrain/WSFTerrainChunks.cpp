@@ -107,6 +107,9 @@ void AWSFDynamicBattleTerrainActor::SetTerrainLayers(const FWSFTerrainLayers& In
 {
 	PendingWeightCells = FIntRect(0, 0, 0, 0);
 	const bool bPrevious = UsesChunks();
+	DryWaterSize = FIntPoint::ZeroValue;
+	DryWaterOffsets.Reset();
+	WetDetailCells.Reset();
 	TerrainLayers = InLayers;
 	if (!UsesChunks() && !bPrevious) { return; }
 	bGroundPaletteDirty = true;
@@ -115,6 +118,44 @@ void AWSFDynamicBattleTerrainActor::SetTerrainLayers(const FWSFTerrainLayers& In
 	{
 		bHasBuiltTopology = false;
 		if (bPrevious) { ResetChunks(); }
+	}
+}
+
+void AWSFDynamicBattleTerrainActor::PrepareDryWaterOffsets(const FWSFBattleField25D& Field)
+{
+	const FIntPoint Grid(Field.GridWidth, Field.GridHeight);
+	if (Grid == DryWaterSize) { return; }
+	DryWaterSize = Grid;
+	DryWaterOffsets.Reset();
+	const auto& Detail = TerrainLayers;
+	if (Detail.DetailLimitCm <= -DryOffsetCm - SurfaceGapCm || Detail.DetailWidth <= 0 || Detail.DetailHeight <= 0
+		|| int64(Detail.DetailWidth) * Detail.DetailHeight != Detail.DetailCm.Num()) { return; }
+
+	// 水网在格心间插值，一个顶点影响周围至多四个四边形。覆盖这些区域的所有残差像素
+	// 取局部最小值，包含双线性采样所需的两侧像素。浮点上限再大也不会拉低无关的岸线。
+	auto Range = [](int32 Cell, int32 Cells, int32 Pixels)
+	{
+		const double Ratio = double(Pixels) / Cells;
+		return FIntPoint(FMath::Max(0, FMath::FloorToInt((Cell - .5) * Ratio - .5)),
+			FMath::Min(Pixels - 1, FMath::CeilToInt((Cell + 1.5) * Ratio - .5)));
+	};
+	DryWaterOffsets.SetNumUninitialized(Field.GetNumCells());
+	for (int32 Y = 0; Y < Grid.Y; ++Y)
+	{
+		const auto Rows = Range(Y, Grid.Y, Detail.DetailHeight);
+		for (int32 X = 0; X < Grid.X; ++X)
+		{
+			const auto Columns = Range(X, Grid.X, Detail.DetailWidth);
+			float Lowest = DryOffsetCm + SurfaceGapCm;
+			for (int32 Row = Rows.X; Row <= Rows.Y; ++Row)
+			{
+				for (int32 Col = Columns.X; Col <= Columns.Y; ++Col)
+				{
+					Lowest = FMath::Min(Lowest, Detail.DetailCm[Row * Detail.DetailWidth + Col]);
+				}
+			}
+			DryWaterOffsets[Field.GetCellIndex(X, Y)] = FMath::Max(Lowest, -Detail.DetailLimitCm) - SurfaceGapCm;
+		}
 	}
 }
 
@@ -323,6 +364,18 @@ namespace WSFTerrainChunkGrid
 	}
 }
 
+float AWSFDynamicBattleTerrainActor::LimitWetDetail(const FWSFBattleField25D& Field,
+	float GridX, float GridY, float OffsetCm) const
+{
+	// 水面保留水文高程，湿格压低正残差。用格心间的湿润比例柔化岸线，退水后恢复原值。
+	if (OffsetCm <= WetLiftCm - SurfaceGapCm || WetDetailCells.IsEmpty()
+		|| WetDetailCells.Num() != Field.GetNumCells()) { return OffsetCm; }
+	return WSFTerrainChunkGrid::BlendCells(Field, GridX, GridY, [&](int32 Column, int32 Row)
+	{
+		return WetDetailCells[Field.GetCellIndex(Column, Row)] ? WetLiftCm - SurfaceGapCm : OffsetCm;
+	});
+}
+
 void AWSFDynamicBattleTerrainActor::UpdateChunks(const FWSFBattleField25D& Field,
 	const TArray<TObjectPtr<UWSFTerrainProfile>>& Palette, const FWSFBattleSimulation* Simulation,
 	const FIntRect* DirtyCells, bool bAll)
@@ -360,7 +413,8 @@ void AWSFDynamicBattleTerrainActor::UpdateChunks(const FWSFBattleField25D& Field
 		if (TerrainLayers.DetailCm.IsEmpty()) { return Z; }
 		const float Limit = FMath::Max(0.f, TerrainLayers.DetailLimitCm);
 		const float Detail = TerrainLayers.SampleDetail(X / Field.GridWidth, Y / Field.GridHeight);
-		return Z + FMath::Clamp(Detail, -Limit, Limit);
+		const float Offset = FMath::Clamp(Detail, -Limit, Limit);
+		return Z + (Simulation ? LimitWetDetail(Field, X, Y, Offset) : Offset);
 	};
 	auto Shade = [&](float GX, float GY, FVector2f UV)
 	{

@@ -172,6 +172,9 @@ void AWSFCampaignScenario::ConfirmEncounter()
 
 	// 部署失败时保留原网格。成功后在首次阶段通知前撤下静态地面，回调里加载的地形也能看到接管状态。
 	const uint64 Expected = Battle->GetSessionRevision() + 1;
+	const TWeakObjectPtr<AWSFCampaignScenario> Entry(this);
+	const TWeakObjectPtr<APlayerController> ControllerAtStart(PC);
+	const TWeakObjectPtr<UWorld> WorldAtStart(GetWorld());
 	auto PrepareDeployment = [this, &Plan, &Error, Expected](FWSFBattleSimulation& BattleSim)
 	{
 		if (!Plan.Deploy(BattleSim, Error)) { return false; }
@@ -182,7 +185,12 @@ void AWSFCampaignScenario::ConfirmEncounter()
 	ON_SCOPE_EXIT
 	{
 		// 阶段回调可中止战局甚至立即重开。只回收本次申请且尚未移交给 CloseEncounter 的显示权。
-		if (TerrainRevision == Expected && BattleRevision != Expected)
+		if (!Entry.IsValid())
+		{
+			// 原入口已从世界删除。重新查询接管状态，避免解除回调中新场景取得的显示权。
+			WSFTerrainTakeover::Refresh(WorldAtStart.Get());
+		}
+		else if (TerrainRevision == Expected && BattleRevision != Expected)
 		{
 			TerrainRevision = 0;
 			WSFTerrainTakeover::Refresh(GetWorld());
@@ -196,12 +204,13 @@ void AWSFCampaignScenario::ConfirmEncounter()
 		{
 			UE_LOG(LogWSFScenario, Warning, TEXT("遭遇部署失败 %s"), *Error);
 		}
-		Notify(TEXT("战场初始化失败，保留遭遇"));
+		if (Entry.IsValid() && !bLeaving) { Notify(TEXT("战场初始化失败，保留遭遇")); }
 		return;
 	}
 	// 首次阶段通知可触发宿主切换。若原遭遇已经失效，只结束刚创建的这一版战局。
 	const EWSFBattlePhase Phase = Battle->GetSimulation().GetPhase();
-	if (bLeaving || !GetSimulation().HasEncounter() || GetSimulation().GetState().Encounter.Serial != PendingSerial
+	if (!Entry.IsValid() || bLeaving || !ControllerAtStart.IsValid() || GetController() != PC
+		|| !GetSimulation().HasEncounter() || GetSimulation().GetState().Encounter.Serial != PendingSerial
 		|| Phase == EWSFBattlePhase::None || Phase == EWSFBattlePhase::Settlement)
 	{
 		Battle->RequestEndBattleSession(Expected);
@@ -233,13 +242,19 @@ void AWSFCampaignScenario::ConfirmEncounter()
 		const auto* Visual = Link.LoadSynchronous();
 		bVisualsReady = Visual && Crowd->BindHeroVisual(Hero.HeroId, *Visual, Preset->SkillMontage);
 	}
-	if (!bVisualsReady || BattleRevision != Expected || OwnedBattle() != Battle)
+	if (!bVisualsReady || !Entry.IsValid() || bLeaving || !ControllerAtStart.IsValid() || GetController() != PC
+		|| BattleRevision != Expected || OwnedBattle() != Battle)
 	{
 		// 生成回调可能已经取消并重开。尚未移交的对象只归本次调用，不能塞入新局的回收列表。
 		if (IsValid(Ground)) { Ground->Destroy(); }
 		if (IsValid(Crowd)) { Crowd->Destroy(); }
 		if (IsValid(CameraPawn)) { CameraPawn->Destroy(); }
 		if (IsValid(Structures)) { Structures->Destroy(); }
+		if (!Entry.IsValid())
+		{
+			Battle->RequestEndBattleSession(Expected);
+			return;
+		}
 		if (BattleRevision != Expected) { return; }
 		CloseEncounter();
 		Notify(TEXT("战场表现装配失败，保留遭遇"));
@@ -400,7 +415,7 @@ void AWSFCampaignScenario::FinishEncounter(const FWSFBattleResult& Report, uint6
 		}
 	}
 	const bool bAccepted = Roster.Merge(Report, Merged)
-		&& SubmitBattle(EncounterSerial, Merged, CityChanges.City.IsValid() ? &CityChanges : nullptr);
+		&& CommitBattleReport(EncounterSerial, Merged, CityChanges.City.IsValid() ? &CityChanges : nullptr);
 	if (!bAccepted)
 	{
 		// 取消入口根据持有的战局版本决定是否通知宿主，不能提前清空版本。

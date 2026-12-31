@@ -67,7 +67,7 @@ namespace WSFTerrainChunkGrid
 		{
 			return A.Distance == B.Distance ? A.Index < B.Index : A.Distance < B.Distance;
 		});
-		int64 Available = WSFBattleGroundPatch::PreviewTriangleBudget - 2LL * (Field.GridWidth + 1) * (Field.GridHeight + 1);
+		int64 Available = WSFBattleGroundPatch::MeshTriangleBudget - 2LL * (Field.GridWidth + 1) * (Field.GridHeight + 1);
 		for (const FRequest& Request : Requests)
 		{
 			const FIntRect Tile = Bounds(Field, Size, Request.Index);

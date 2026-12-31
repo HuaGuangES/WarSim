@@ -100,6 +100,7 @@ void AWSFCampaignScenario::ConfigureCityLabels()
 
 void AWSFCampaignScenario::BeginPlay()
 {
+	bLeaving = false;
 	Super::BeginPlay();
 	if (!ResumeJourney() && !Settings.bEncounterStage && !LoadOpening())
 	{
@@ -110,6 +111,8 @@ void AWSFCampaignScenario::BeginPlay()
 
 void AWSFCampaignScenario::EndPlay(const EEndPlayReason::Type Reason)
 {
+	// 首次布阵通知早于战局归属登记。回调中退场时，外层装配会核对标记并释放尚未移交的那一版。
+	bLeaving = true;
 	if (GEngine && TravelFailure.IsValid()) { GEngine->OnTravelFailure().Remove(TravelFailure); }
 	CloseEncounter();
 	AHUD::OnHUDPostRender.RemoveAll(this);

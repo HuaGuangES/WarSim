@@ -3,10 +3,12 @@
 #include "Terrain/WSFTerrainActor.h"
 
 #include "Battle/WSFBattleScenario.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Campaign/WSFCampaignScenario.h"
 #include "Components/SceneComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInterface.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFTerrainProfile.h"
@@ -50,6 +52,9 @@ namespace WSFTerrainTakeover
 
 AWSFTerrainActor::AWSFTerrainActor()
 {
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.bStartWithTickEnabled = false;
+	PrimaryActorTick.TickGroup = TG_PostUpdateWork;
 	SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("TerrainRoot")));
 	// 格心、导航和部署点均使用场地内的世界坐标，不能叠加拖放落点或父级变换。
 	RootComponent->SetAbsolute(true, true, true);
@@ -119,6 +124,15 @@ void AWSFTerrainActor::RefreshTerrain()
 	Ground->SetGroundAppearance(FieldAsset->ResolveGroundMaterial(), Colors);
 	Ground->SetTerrainLayers(FieldAsset->Layers);
 	Ground->OptionalTerrainPalette = MoveTemp(Profiles);
+	if (World->IsGameWorld())
+	{
+		// 建城、切回关卡和恢复存档都可能在远离世界原点的位置生成地面。
+		// 先写入当前镜头，避免首帧按原点建图后立刻重建同一批区块。
+		const auto& Settings = FieldAsset->Layers;
+		const bool bFollow = Settings.RenderScale > 1 && (Settings.bChunked || Settings.HasImages());
+		SetActorTickEnabled(bFollow);
+		if (bFollow) { UpdateGameView(*Ground); }
+	}
 	Ground->PreviewField(FieldAsset->Field, Ground->OptionalTerrainPalette);
 	WSFVegetationView::Refresh(*Ground, *FieldAsset);
 	Ground->SetActorHiddenInGame(IsHidden());
@@ -155,6 +169,7 @@ AWSFDynamicBattleTerrainActor* AWSFTerrainActor::EnsureRenderer(UWorld& World)
 
 void AWSFTerrainActor::ReleaseTerrain()
 {
+	SetActorTickEnabled(false);
 	auto* Ground = Renderer.Get();
 	Renderer.Reset();
 	if (Ground && !Ground->IsActorBeingDestroyed() && Ground->GetWorld() && !Ground->GetWorld()->bIsTearingDown)
@@ -182,6 +197,29 @@ void AWSFTerrainActor::BeginPlay()
 	}
 	bBattleActive = false;
 	RefreshTerrain();
+}
+
+void AWSFTerrainActor::UpdateGameView(AWSFDynamicBattleTerrainActor& Ground)
+{
+	auto* World = GetWorld();
+	if (!World || World->bIsTearingDown || !IsValid(FieldAsset)) { return; }
+	// 主视口使用本帧已更新的相机。没有玩家控制器的宿主也可以由上帧的视图位置驱动。
+	const auto* Player = World->GetFirstPlayerController();
+	if (Player && Player->PlayerCameraManager)
+	{
+		Ground.UpdatePreviewView(FieldAsset->Field, Ground.OptionalTerrainPalette,
+			Player->PlayerCameraManager->GetCameraLocation());
+	}
+	else if (!World->ViewLocationsRenderedLastFrame.IsEmpty())
+	{
+		Ground.UpdatePreviewView(FieldAsset->Field, Ground.OptionalTerrainPalette, World->ViewLocationsRenderedLastFrame[0]);
+	}
+}
+
+void AWSFTerrainActor::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	if (auto* Ground = Renderer.Get()) { UpdateGameView(*Ground); }
 }
 
 void AWSFTerrainActor::EndPlay(const EEndPlayReason::Type Reason)
