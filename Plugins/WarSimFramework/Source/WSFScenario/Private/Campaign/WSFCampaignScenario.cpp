@@ -34,7 +34,7 @@ bool AWSFCampaignScenario::LoadOpening()
 		auto& City = Initial.Cities.AddDefaulted_GetRef();
 		City.Id = FWSFSettlementId::FromGraphNodeId(Site.Node.NodeId);
 		City.Grid.Initialize(Site.GridSize.X, Site.GridSize.Y);
-		if (!Site.CityPreset.IsNull())
+		if (!Site.CityMap.IsNull() || !Site.CityPreset.IsNull())
 		{
 			FString Error;
 			if (!GetActorQuat().IsIdentity() || !GetActorScale3D().Equals(FVector::OneVector)

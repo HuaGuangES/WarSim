@@ -194,7 +194,9 @@ FVector2f FWSFFlowField25D::SampleFlowVector(const FWSFBattleField25D& Field, FV
 	const FIntPoint ContainingCell = Field.WorldToCell(WorldPos2D);
 	const int32 ClampedCellX = FMath::Clamp(ContainingCell.X, 0, GridWidth - 1);
 	const int32 ClampedCellY = FMath::Clamp(ContainingCell.Y, 0, GridHeight - 1);
-	const FWSFBattleCell& RefCell = Field.Cells[ClampedCellY * GridWidth + ClampedCellX];
+	const int32 RefIndex = ClampedCellY * GridWidth + ClampedCellX;
+	const FWSFBattleCell& RefCell = Field.Cells[RefIndex];
+	const uint16 RefKey = Field.SurfaceKeyForTable(RefIndex, ActivePaletteClimbScales.Num());
 
 	const float ReachableThreshold = UnreachableCost * 0.5f;
 	FVector2f Blended = FVector2f::ZeroVector;
@@ -210,8 +212,8 @@ FVector2f FWSFFlowField25D::SampleFlowVector(const FWSFBattleField25D& Field, FV
 		const FWSFBattleCell& CornerCell = Field.Cells[CellIdx];
 		const float EffectiveCornerClimb = ActiveClimbProfile.ComputeEffectiveMaxClimb(
 			ActiveMaxClimbHeightDelta,
-			RefCell.TerrainPaletteIndex,
-			CornerCell.TerrainPaletteIndex);
+			RefKey,
+			Field.SurfaceKeyForTable(CellIdx, ActivePaletteClimbScales.Num()));
 		const bool bSlopeCompatible = (ActiveClearanceCells > 1)
 			|| (EffectiveCornerClimb < 0.0f)
 			|| (FMath::Abs(CornerCell.BaseHeight - RefCell.BaseHeight) <= EffectiveCornerClimb);

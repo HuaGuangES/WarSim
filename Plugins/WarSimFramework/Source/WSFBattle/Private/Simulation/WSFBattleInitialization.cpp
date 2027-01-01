@@ -165,6 +165,7 @@ void FWSFBattleSimulation::BeginBattleSession(
 	ResetTactics();
 	bMovedDuringDeployment = false;
 	bTerrainGeometryDirty = false;
+	bCheckSurfaceChanges = false;
 	CurrentPhase = EWSFBattlePhase::EnvironmentSetup;
 	RandomStream.Initialize(InContext.RandomSeed, 1);
 	EnvironmentRandomStream.Initialize(InContext.RandomSeed, 2);
@@ -243,11 +244,35 @@ void FWSFBattleSimulation::BeginBattleSession(
 
 	// 第零组保留给默认调试图。重开时必须清除旧场景的流场与代价。
 	NavigationGroups.Reset();
+	PaletteClimbScales.Reset();
+	PaletteClimbHash = 0;
+	SurfaceSources.Reset();
+	MixedSurfaces.Reset();
 	NavigationGroups.AddDefaulted();
 	RefreshNavigationCosts();
 	EnvironmentSimulator.ReserveBuffers(BattleField.GetNumCells());
 	EnvironmentSimulator.RefreshHazardCosts(BattleField);
 	QueryNeighborScratch.Reserve(128);
+}
+
+void FWSFBattleSimulation::RefreshSurfaceProperties()
+{
+	const auto& Recipes = BattleField.SurfaceRecipes;
+	if (Recipes.IsEmpty()) { return; }
+	bool bChanged = SurfaceSources.Num() != TerrainPalette.Num() || MixedSurfaces.Num() != Recipes.Num();
+	SurfaceSources.SetNum(TerrainPalette.Num(), EAllowShrinking::No);
+	for (int32 I = 0; I < TerrainPalette.Num(); ++I)
+	{
+		const auto Source = WSFSurfaceBlend::FromProfile(TerrainPalette[I].Get());
+		bChanged |= !(SurfaceSources[I] == Source);
+		SurfaceSources[I] = Source;
+	}
+	if (!bChanged) { return; }
+	MixedSurfaces.SetNum(Recipes.Num(), EAllowShrinking::No);
+	for (int32 I = 0; I < Recipes.Num(); ++I)
+	{
+		MixedSurfaces[I] = WSFSurfaceBlend::Resolve(Recipes[I], TerrainPalette);
+	}
 }
 
 void FWSFBattleSimulation::DeployInitialSquads(const FWSFBattleInitContext& InContext,

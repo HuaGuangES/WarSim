@@ -313,9 +313,9 @@ void FWSFObstacleField25D::BuildBarriersFromField(
 	Barriers.Reset();
 	const int32 NumCells = GridWidth * GridHeight;
 
-	auto IsStaticImpassablePalette = [&](const FWSFBattleCell& Cell) -> bool
+	auto IsStaticImpassablePalette = [&](int32 CellIndex) -> bool
 	{
-		const int32 PaletteIdx = static_cast<int32>(Cell.TerrainPaletteIndex);
+		const int32 PaletteIdx = Field.SurfaceKeyForTable(CellIndex, ImpassablePaletteFlags.Num());
 		return PaletteIdx < ImpassablePaletteFlags.Num() && ImpassablePaletteFlags[PaletteIdx] != 0;
 	};
 
@@ -326,14 +326,8 @@ void FWSFObstacleField25D::BuildBarriersFromField(
 		bool bSideBValid,
 		int32 BX,
 		int32 BY,
-		float& OutHeightStepCm,
-		uint8& OutPaletteA,
-		uint8& OutPaletteB) -> bool
+		FWSFBarrierSegment25D& Segment) -> bool
 	{
-		OutHeightStepCm = 0.0f;
-		OutPaletteA = 0;
-		OutPaletteB = 0;
-
 		if (!bSideAValid && !bSideBValid)
 		{
 			return false;
@@ -344,13 +338,13 @@ void FWSFObstacleField25D::BuildBarriersFromField(
 			return true;
 		}
 
-		const FWSFBattleCell& CellA = Field.GetCell(AX, AY);
-		const FWSFBattleCell& CellB = Field.GetCell(BX, BY);
-		OutPaletteA = CellA.TerrainPaletteIndex;
-		OutPaletteB = CellB.TerrainPaletteIndex;
+		const int32 IndexA = Field.GetCellIndex(AX, AY);
+		const int32 IndexB = Field.GetCellIndex(BX, BY);
+		const FWSFBattleCell& CellA = Field.Cells[IndexA];
+		const FWSFBattleCell& CellB = Field.Cells[IndexB];
 
 		// 静态禁行地形（如深渊/岩壁）与可通行地面的交界边：绝对硬屏障（HeightStepCm = 0）
-		if (IsStaticImpassablePalette(CellA) != IsStaticImpassablePalette(CellB))
+		if (!ImpassablePaletteFlags.IsEmpty() && IsStaticImpassablePalette(IndexA) != IsStaticImpassablePalette(IndexB))
 		{
 			return true;
 		}
@@ -361,7 +355,11 @@ void FWSFObstacleField25D::BuildBarriersFromField(
 			const float HeightStep = FMath::Abs(CellA.BaseHeight - CellB.BaseHeight);
 			if (HeightStep > MinSlopeBarrierHeightStep)
 			{
-				OutHeightStepCm = HeightStep;
+				Segment.HeightStepCm = HeightStep;
+				Segment.PaletteA = CellA.TerrainPaletteIndex;
+				Segment.PaletteB = CellB.TerrainPaletteIndex;
+				Segment.SurfaceA = Field.SurfaceKey(IndexA);
+				Segment.SurfaceB = Field.SurfaceKey(IndexB);
 				return true;
 			}
 		}
@@ -375,18 +373,13 @@ void FWSFObstacleField25D::BuildBarriersFromField(
 		const float WorldY1 = Origin2D.Y + static_cast<float>(Y + 1) * CellSize;
 		for (int32 X = 0; X <= GridWidth; ++X)
 		{
-			float HeightStepCm = 0.0f;
-			uint8 PaletteA = 0;
-			uint8 PaletteB = 0;
-			if (EvaluateSharedEdgeBarrier(X > 0, X - 1, Y, X < GridWidth, X, Y, HeightStepCm, PaletteA, PaletteB))
+			FWSFBarrierSegment25D Seg;
+			if (EvaluateSharedEdgeBarrier(X > 0, X - 1, Y, X < GridWidth, X, Y, Seg))
 			{
 				const float WorldX = Origin2D.X + static_cast<float>(X) * CellSize;
-				FWSFBarrierSegment25D& Seg = Barriers.AddDefaulted_GetRef();
 				Seg.PointA = FVector2f(WorldX, WorldY0);
 				Seg.PointB = FVector2f(WorldX, WorldY1);
-				Seg.HeightStepCm = HeightStepCm;
-				Seg.PaletteA = PaletteA;
-				Seg.PaletteB = PaletteB;
+				Barriers.Add(Seg);
 			}
 		}
 	}
@@ -396,19 +389,14 @@ void FWSFObstacleField25D::BuildBarriersFromField(
 		const float WorldY = Origin2D.Y + static_cast<float>(Y) * CellSize;
 		for (int32 X = 0; X < GridWidth; ++X)
 		{
-			float HeightStepCm = 0.0f;
-			uint8 PaletteA = 0;
-			uint8 PaletteB = 0;
-			if (EvaluateSharedEdgeBarrier(Y > 0, X, Y - 1, Y < GridHeight, X, Y, HeightStepCm, PaletteA, PaletteB))
+			FWSFBarrierSegment25D Seg;
+			if (EvaluateSharedEdgeBarrier(Y > 0, X, Y - 1, Y < GridHeight, X, Y, Seg))
 			{
 				const float WorldX0 = Origin2D.X + static_cast<float>(X) * CellSize;
 				const float WorldX1 = Origin2D.X + static_cast<float>(X + 1) * CellSize;
-				FWSFBarrierSegment25D& Seg = Barriers.AddDefaulted_GetRef();
 				Seg.PointA = FVector2f(WorldX0, WorldY);
 				Seg.PointB = FVector2f(WorldX1, WorldY);
-				Seg.HeightStepCm = HeightStepCm;
-				Seg.PaletteA = PaletteA;
-				Seg.PaletteB = PaletteB;
+				Barriers.Add(Seg);
 			}
 		}
 	}

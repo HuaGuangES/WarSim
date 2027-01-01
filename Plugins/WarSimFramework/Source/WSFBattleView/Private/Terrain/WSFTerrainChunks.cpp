@@ -2,123 +2,35 @@
 
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
 
-#include "Camera/PlayerCameraManager.h"
+#include "Async/ParallelFor.h"
 #include "Components/DynamicMeshComponent.h"
 #include "DynamicMesh/DynamicMesh3.h"
-#include "DynamicMesh/DynamicMeshAttributeSet.h"
-#include "Engine/Texture2D.h"
 #include "Engine/World.h"
-#include "GameFramework/PlayerController.h"
-#include "Materials/MaterialInstanceDynamic.h"
+#include "RenderUtils.h"
 #include "RHITypes.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Terrain/WSFTerrainChunkGrid.h"
+#include "Terrain/WSFTerrainGPU.h"
+#include "Terrain/WSFTerrainRenderCache.h"
+#include "Terrain/WSFTerrainRenderComponent.h"
+#include "RHI.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFVegetationRenderer.h"
 
 /**
  * @file WSFTerrainChunks.cpp
- * @brief 编辑器与战斗共用的分块地面。每个组件有独立包围盒和渲染缓冲，
+ * @brief 编辑器与战斗共用的分块地面。每个组件有独立包围盒，共享规则顶点和多档索引，
  *        战局地面原组件只保留与视角无关的拾取碰撞及格心环境采样。
  */
-namespace WSFTerrainChunkGrid
-{
-	using namespace UE::Geometry;
-
-	/** 整块更换精度时重建索引。三角形顶点和各属性覆盖使用同一套局部连续编号。 */
-	static void BuildMesh(FDynamicMesh3& Mesh, const FWSFBattleField25D& Field, FIntRect Tile, int32 Scale, FEdges Edges)
-	{
-		Mesh.Clear();
-		Mesh.EnableAttributes();
-		Mesh.Attributes()->EnablePrimaryColors();
-		auto* Colors = Mesh.Attributes()->PrimaryColors();
-		auto* UVs = Mesh.Attributes()->PrimaryUV();
-		auto* Normals = Mesh.Attributes()->PrimaryNormals();
-		auto Vertex = [&](float X, float Y)
-		{
-			const float GX = GridCoord(Tile.Min.X + X / Scale, Field.GridWidth);
-			const float GY = GridCoord(Tile.Min.Y + Y / Scale, Field.GridHeight);
-			const int32 Id = Mesh.AppendVertex(FVector3d(Field.Origin2D.X + double(GX) * Field.CellSize,
-				Field.Origin2D.Y + double(GY) * Field.CellSize, 0));
-			UVs->AppendElement(FVector2f(GX / Field.GridWidth, GY / Field.GridHeight));
-			Normals->AppendElement(FVector3f(0, 0, 1));
-			Colors->AppendElement(FVector4f(0, 0, 0, 1));
-			return Id;
-		};
-		auto Triangle = [&](int32 A, int32 B, int32 C)
-		{
-			const int32 Id = Mesh.AppendTriangle(A, B, C);
-			check(Id >= 0);
-			const FIndex3i Tri(A, B, C);
-			Colors->SetTriangle(Id, Tri);
-			UVs->SetTriangle(Id, Tri);
-			Normals->SetTriangle(Id, Tri);
-		};
-
-		const int32 W = Tile.Width() * Scale;
-		const int32 H = Tile.Height() * Scale;
-		for (int32 Y = 0; Y <= H; ++Y)
-		{
-			for (int32 X = 0; X <= W; ++X) { Vertex(X, Y); }
-		}
-		for (int32 Y = 0; Y < H; ++Y)
-		{
-			for (int32 X = 0; X < W; ++X)
-			{
-				const int32 A = (W + 1) * Y + X;
-				const int32 B = A + W + 1;
-				const int32 West = X == 0 ? Edges.West : 1;
-				const int32 North = Y + 1 == H ? Edges.North : 1;
-				const int32 East = X + 1 == W ? Edges.East : 1;
-				const int32 South = Y == 0 ? Edges.South : 1;
-				if (West + North + East + South == 4)
-				{
-					Triangle(A, B, B + 1);
-					Triangle(A, B + 1, A + 1);
-					continue;
-				}
-				// 在低精度侧的边缘小格内生成扇面，角落同时连接两条细边时也没有 T 形接缝。
-				const int32 Center = Vertex(X + .5f, Y + .5f);
-				auto Fan = [&](int32 First, int32 Last, int32 CountOnEdge, int32 X0, int32 Y0, int32 DX, int32 DY)
-				{
-					for (int32 I = 1; I < CountOnEdge; ++I)
-					{
-						const float T = float(I) / CountOnEdge;
-						const int32 Mid = Vertex(X0 + T * DX, Y0 + T * DY);
-						Triangle(First, Mid, Center);
-						First = Mid;
-					}
-					Triangle(First, Last, Center);
-				};
-				Fan(A, B, West, X, Y, 0, 1);
-				Fan(B, B + 1, North, X, Y + 1, 1, 0);
-				Fan(B + 1, A + 1, East, X + 1, Y + 1, 0, -1);
-				Fan(A + 1, A, South, X + 1, Y, -1, 0);
-			}
-		}
-	}
-}
-
-bool AWSFDynamicBattleTerrainActor::UsesChunks() const
-{
-	return TerrainLayers.bChunked || TerrainLayers.HasImages();
-}
-
 void AWSFDynamicBattleTerrainActor::SetTerrainLayers(const FWSFTerrainLayers& InLayers)
 {
 	PendingWeightCells = FIntRect(0, 0, 0, 0);
-	const bool bPrevious = UsesChunks();
 	DryWaterSize = FIntPoint::ZeroValue;
 	DryWaterOffsets.Reset();
 	WetDetailCells.Reset();
 	TerrainLayers = InLayers;
-	if (!UsesChunks() && !bPrevious) { return; }
 	bGroundPaletteDirty = true;
 	bChunkMaterialDirty = true;
-	if (bPrevious != UsesChunks())
-	{
-		bHasBuiltTopology = false;
-		if (bPrevious) { ResetChunks(); }
-	}
 }
 
 void AWSFDynamicBattleTerrainActor::PrepareDryWaterOffsets(const FWSFBattleField25D& Field)
@@ -159,183 +71,32 @@ void AWSFDynamicBattleTerrainActor::PrepareDryWaterOffsets(const FWSFBattleField
 	}
 }
 
-namespace WSFTerrainChunkGrid
-{
-	/** 纹理上传跨线程执行。命令只持有该矩形的连续副本，下一次笔刷、撤销或关闭预览都可以立即发生。 */
-	struct FWeightUpload
-	{
-		FUpdateTextureRegion2D Region;
-		TArray<FColor> Pixels;
-	};
-
-	static void CopyWeights(const TArray<FColor>& Source, TArray<FColor>& Snapshot, int32 Width,
-		const FIntRect& Rect, UTexture2D* Texture)
-	{
-		if (Source.IsEmpty()) { return; }
-		const uint32 RowBytes = Rect.Width() * sizeof(FColor);
-		TSharedPtr<FWeightUpload, ESPMode::ThreadSafe> Upload;
-		if (Texture && Texture->GetResource())
-		{
-			Upload = MakeShared<FWeightUpload, ESPMode::ThreadSafe>();
-			Upload->Region = FUpdateTextureRegion2D(Rect.Min.X, Rect.Min.Y, 0, 0, Rect.Width(), Rect.Height());
-			Upload->Pixels.SetNumUninitialized(Rect.Width() * Rect.Height());
-		}
-		for (int32 Y = Rect.Min.Y; Y < Rect.Max.Y; ++Y)
-		{
-			const int32 First = Y * Width + Rect.Min.X;
-			FMemory::Memcpy(&Snapshot[First], &Source[First], RowBytes);
-			if (Upload)
-			{
-				FMemory::Memcpy(&Upload->Pixels[(Y - Rect.Min.Y) * Rect.Width()], &Source[First], RowBytes);
-			}
-		}
-		if (Upload)
-		{
-			// 即使渲染资源在提交前失效，回调对象销毁时也能释放像素和区域描述。
-			Texture->UpdateTextureRegions(0, 1, &Upload->Region, RowBytes, sizeof(FColor),
-				reinterpret_cast<uint8*>(Upload->Pixels.GetData()), [Upload](uint8*, const FUpdateTextureRegion2D*) {});
-		}
-	}
-}
-
-void AWSFDynamicBattleTerrainActor::PreviewWeights(const FWSFTerrainLayers& InLayers, const FIntRect& DirtyPixels)
-{
-	const int32 Width = InLayers.MaskWidth;
-	const int32 Height = InLayers.MaskHeight;
-	FIntRect Rect = DirtyPixels;
-	Rect.Clip(FIntRect(0, 0, Width, Height));
-	if (Rect.Width() <= 0 || Rect.Height() <= 0) { return; }
-	const int64 Count = int64(Width) * Height;
-	if ((!InLayers.Weights0.IsEmpty() && InLayers.Weights0.Num() != Count)
-		|| (!InLayers.Weights1.IsEmpty() && InLayers.Weights1.Num() != Count)) { return; }
-	// 增加首组或第二组权重并不改变已有分块的几何。新组之前隐含全零，只有落笔区变色。
-	// 仅接受沿用既有图幅（新建图时与逻辑网格一致）的增量。裁剪、删组和重映射仍走完整快照。
-	const bool bFirstMask = TerrainLayers.Weights0.IsEmpty() && TerrainLayers.Weights1.IsEmpty();
-	const bool bAdded0 = TerrainLayers.Weights0.IsEmpty() && !InLayers.Weights0.IsEmpty();
-	const bool bAdded1 = TerrainLayers.Weights1.IsEmpty() && !InLayers.Weights1.IsEmpty();
-	if ((bAdded0 || bAdded1) && bGroundPreview && bHasBuiltTopology && UsesChunks()
-		&& (bFirstMask ? (Width == CachedGridWidth && Height == CachedGridHeight)
-			: (Width == TerrainLayers.MaskWidth && Height == TerrainLayers.MaskHeight))
-		&& (TerrainLayers.Weights0.IsEmpty() || !InLayers.Weights0.IsEmpty())
-		&& (TerrainLayers.Weights1.IsEmpty() || !InLayers.Weights1.IsEmpty())
-		&& InLayers.LayerSlots == TerrainLayers.LayerSlots)
-	{
-		TerrainLayers.MaskWidth = Width;
-		TerrainLayers.MaskHeight = Height;
-		if (bAdded0) { TerrainLayers.Weights0.SetNumZeroed(int32(Count)); }
-		if (bAdded1) { TerrainLayers.Weights1.SetNumZeroed(int32(Count)); }
-		bChunkMaterialDirty = true;
-	}
-	if (!bGroundPreview || !bHasBuiltTopology || Width != TerrainLayers.MaskWidth || Height != TerrainLayers.MaskHeight
-		|| InLayers.Weights0.Num() != TerrainLayers.Weights0.Num() || InLayers.Weights1.Num() != TerrainLayers.Weights1.Num()
-		|| InLayers.LayerSlots != TerrainLayers.LayerSlots)
-	{
-		// 从普通地面切到分块，或从 1×1 空纹理切到有内容的通道组，需要重新分配对应资源。
-		SetTerrainLayers(InLayers);
-		return;
-	}
-
-	// 多次提交后才刷新视口时，待重建的旧纹理可能尺寸不同；只更新快照，让新材质从快照初始化。
-	WSFTerrainChunkGrid::CopyWeights(InLayers.Weights0, TerrainLayers.Weights0, Width, Rect,
-		bChunkMaterialDirty ? nullptr : WeightTextures[0].Get());
-	WSFTerrainChunkGrid::CopyWeights(InLayers.Weights1, TerrainLayers.Weights1, Width, Rect,
-		bChunkMaterialDirty ? nullptr : WeightTextures[1].Get());
-
-	// 每个像素在相邻像素中心之间都有贡献。低分辨率图上半像素可能跨过多个逻辑格甚至分块。
-	const double DX = double(CachedGridWidth) / Width;
-	const double DY = double(CachedGridHeight) / Height;
-	FIntRect Cells(FMath::FloorToInt((Rect.Min.X - .5) * DX), FMath::FloorToInt((Rect.Min.Y - .5) * DY),
-		FMath::CeilToInt((Rect.Max.X + .5) * DX), FMath::CeilToInt((Rect.Max.Y + .5) * DY));
-	Cells.Clip(FIntRect(0, 0, CachedGridWidth, CachedGridHeight));
-	if (PendingWeightCells.IsEmpty()) { PendingWeightCells = Cells; }
-	else { PendingWeightCells.Union(Cells); }
-}
-
-void AWSFDynamicBattleTerrainActor::ResetChunks()
-{
-	for (auto& Chunk : ChunkMeshes)
-	{
-		if (IsValid(Chunk)) { Chunk->DestroyComponent(); }
-	}
-	ChunkMeshes.Reset();
-	ChunkScales.Reset();
-	ChangedChunks.Reset();
-	ChunkMaterial = nullptr;
-	WeightTextures[0].Reset();
-	WeightTextures[1].Reset();
-	PendingWeightCells = FIntRect(0, 0, 0, 0);
-	bChunkMaterialDirty = true;
-}
-
-void AWSFDynamicBattleTerrainActor::RefreshChunkMaterial()
-{
-	if (!bChunkMaterialDirty) { return; }
-	bChunkMaterialDirty = false;
-	WeightTextures[0].Reset();
-	WeightTextures[1].Reset();
-	UMaterialInterface* Base = GroundMeshComponent->GetMaterial(0);
-	ChunkMaterial = Base;
-	if (!Base) { return; }
-	UMaterialInstanceDynamic* Dynamic = nullptr;
-	auto Bind = [&](FName Parameter, const TArray<FColor>& Pixels, int32 Group)
-	{
-		UTexture* Existing = nullptr;
-		if (!Base->GetTextureParameterValue(Parameter, Existing)) { return; }
-		// 按 UE 的 FColor 字节顺序上传线性 BGRA8。空组提供全零样本，避免读到材质默认贴图。
-		const FColor Clear(0, 0, 0, 0);
-		const bool bEmpty = Pixels.IsEmpty();
-		const auto* Bytes = reinterpret_cast<const uint8*>(bEmpty ? &Clear : Pixels.GetData());
-		const int64 NumBytes = int64(bEmpty ? 1 : Pixels.Num()) * sizeof(FColor);
-		UTexture2D* Texture = UTexture2D::CreateTransient(bEmpty ? 1 : TerrainLayers.MaskWidth,
-			bEmpty ? 1 : TerrainLayers.MaskHeight, PF_B8G8R8A8, NAME_None, TConstArrayView64<uint8>(Bytes, NumBytes));
-		if (!Texture) { return; }
-		Texture->NeverStream = true;
-		Texture->SRGB = false;
-		Texture->AddressX = TA_Clamp;
-		Texture->AddressY = TA_Clamp;
-		Texture->Filter = TF_Bilinear;
-		Texture->UpdateResource();
-		if (!Dynamic)
-		{
-			Dynamic = UMaterialInstanceDynamic::Create(Base, this);
-			ChunkMaterial = Dynamic;
-		}
-		Dynamic->SetTextureParameterValue(Parameter, Texture);
-		WeightTextures[Group] = Texture;
-	};
-	Bind(TEXT("WSFWeights0"), TerrainLayers.Weights0, 0);
-	Bind(TEXT("WSFWeights1"), TerrainLayers.Weights1, 1);
-	// 新通道组使用新的纹理资源。未被此次笔刷触及的分块也必须同步材质，
-	// 否则远端仍引用上次的纹理，之后的局部上传不能在该处显现。
-	for (const auto& Chunk : ChunkMeshes)
-	{
-		if (Chunk && Chunk->GetMaterial(0) != ChunkMaterial) { Chunk->SetMaterial(0, ChunkMaterial); }
-	}
-}
-
 void AWSFDynamicBattleTerrainActor::UpdatePreviewView(const FWSFBattleField25D& Field,
-	const TArray<TObjectPtr<UWSFTerrainProfile>>& Palette, const FVector& Camera)
+	const TArray<TObjectPtr<UWSFTerrainProfile>>& Palette, const FVector& Camera, const FWSFTerrainView& View)
 {
-	if (Camera.ContainsNaN() || Camera.Equals(ChunkCamera, 1.0)) { return; }
-	ChunkCamera = Camera;
-	if (bGroundPreview && UsesChunks() && MatchesTopology(Field) && !bGroundPaletteDirty)
+	if (!ChunkView.Update(ChunkCamera, Camera, View)) { return; }
+	if (bGroundPreview && MatchesTopology(Field) && !bGroundPaletteDirty)
 	{
 		UpdateChunks(Field, Palette, nullptr, nullptr, false);
 	}
 }
 
-void AWSFDynamicBattleTerrainActor::UpdateBattleViewPosition()
+bool AWSFDynamicBattleTerrainActor::UpdateBattleViewPosition()
 {
-	if (const auto* PC = GetWorld()->GetFirstPlayerController(); PC && PC->PlayerCameraManager)
-	{
-		const FVector Eye = PC->PlayerCameraManager->GetCameraLocation();
-		if (!Eye.ContainsNaN() && !Eye.Equals(ChunkCamera, 1.0)) { ChunkCamera = Eye; }
-	}
+	FVector Eye;
+	FWSFTerrainView View;
+	return FWSFTerrainView::ReadWorld(GetWorld(), Eye, View) && ChunkView.Update(ChunkCamera, Eye, View);
 }
 
-void AWSFDynamicBattleTerrainActor::MarkChunkCells(int32 X, int32 Y)
+void AWSFDynamicBattleTerrainActor::MarkChunkCells(int32 X, int32 Y, bool bGeometry, bool bShore)
 {
 	using namespace WSFTerrainChunkGrid;
+	if (!RenderCache || RenderCache->Tiles.IsEmpty()) { return; }
+	if (bGeometry) { RenderCache->MarkCell(X, Y); }
+	const FIntPoint Key(X / Side, Y / Side);
+	const FIntRect Cell(X, Y, X + 1, Y + 1);
+	if (auto* Existing = RenderCache->ColorRects.Find(Key)) { Existing->Union(Cell); }
+	else { RenderCache->ColorRects.Add(Key, Cell); }
 	const int32 Columns = FMath::DivideAndRoundUp(CachedGridWidth, Side);
 	const int32 Rows = FMath::DivideAndRoundUp(CachedGridHeight, Side);
 	// 附近两格同时覆盖双线性插值、法线差分和首尾半格，跨块时标记边缘另一侧。
@@ -343,7 +104,10 @@ void AWSFDynamicBattleTerrainActor::MarkChunkCells(int32 X, int32 Y)
 	{
 		for (int32 CX = FMath::Max(0, X - 2) / Side; CX <= FMath::Min(Columns - 1, (X + 2) / Side); ++CX)
 		{
-			ChangedChunks[CY * Columns + CX] = true;
+			const int32 Index = CY * Columns + CX;
+			ChangedChunks[Index] = true;
+			DisplayTiles[Index].bMeasure |= bGeometry || bShore;
+			DisplayTiles[Index].bHeightDirty |= bGeometry;
 		}
 	}
 }
@@ -360,6 +124,10 @@ namespace WSFTerrainChunkGrid
 		const int32 Y0 = int32(Y);
 		const int32 X1 = FMath::Min(X0 + 1, Field.GridWidth - 1);
 		const int32 Y1 = FMath::Min(Y0 + 1, Field.GridHeight - 1);
+		// 跨格档位几乎都落在格心。直接返回同一点，避免重复查询坡度、着色和水文。
+		if (X == X0 && Y == Y0) { return Read(X0, Y0); }
+		if (X == X0) { return FMath::Lerp(Read(X0, Y0), Read(X0, Y1), Y - Y0); }
+		if (Y == Y0) { return FMath::Lerp(Read(X0, Y0), Read(X1, Y0), X - X0); }
 		return FMath::BiLerp(Read(X0, Y0), Read(X1, Y0), Read(X0, Y1), Read(X1, Y1), X - X0, Y - Y0);
 	}
 }
@@ -376,53 +144,56 @@ float AWSFDynamicBattleTerrainActor::LimitWetDetail(const FWSFBattleField25D& Fi
 	});
 }
 
-void AWSFDynamicBattleTerrainActor::UpdateChunks(const FWSFBattleField25D& Field,
-	const TArray<TObjectPtr<UWSFTerrainProfile>>& Palette, const FWSFBattleSimulation* Simulation,
-	const FIntRect* DirtyCells, bool bAll)
+/** 只在本次提交内访问场地和仿真。预览与战斗都把静态格心数据烘入纹理，不随镜头重算。 */
+struct AWSFDynamicBattleTerrainActor::FSurfaceSource
 {
-	using namespace WSFTerrainChunkGrid;
-	const FIntPoint Size = Count(Field);
-	const bool bResize = Size.X * Size.Y != ChunkMeshes.Num()
-		|| CachedGridWidth != Field.GridWidth || CachedGridHeight != Field.GridHeight
-		|| CachedOrigin != Field.Origin2D || CachedCellSize != Field.CellSize;
-	if (bResize)
-	{
-		ResetChunks();
-		ChunkMeshes.SetNum(Size.X * Size.Y);
-		ChangedChunks.Init(false, ChunkMeshes.Num());
-		bAll = true;
-	}
-	RefreshChunkMaterial();
-	TArray<uint8> Scales = ChooseScales(Field, Size, TerrainLayers, ChunkCamera);
-	const bool bWeights = !TerrainLayers.Weights0.IsEmpty() || !TerrainLayers.Weights1.IsEmpty();
-	const bool bLight = !Simulation && ChunkMaterial
-		== GetDefault<AWSFDynamicBattleTerrainActor>()->GetGroundMeshComponent()->GetMaterial(0);
-	const auto* Base = Simulation ? GroundMeshComponent->GetMesh() : nullptr;
-	const int32 Stride = Field.GridWidth + 2;
+	const AWSFDynamicBattleTerrainActor& Owner;
+	const FWSFBattleField25D& Field;
+	const FWSFBattleSimulation* Simulation;
+	const UE::Geometry::FDynamicMesh3* Base;
+	const int32 Stride;
+	const bool bWeights;
 	EGroundStyle Styles[256] = {};
-	for (int32 I = 0; I < FMath::Min(256, Palette.Num()); ++I) { Styles[I] = ResolveGroundStyle(Palette[I]); }
 
-	// 战局格心取已更新的实体抬升，预览直接读取高度场。残差永远不回写基础高程或拾取碰撞。
-	auto BaseZ = [&](int32 X, int32 Y)
+	FSurfaceSource(const AWSFDynamicBattleTerrainActor& InOwner, const FWSFBattleField25D& InField,
+		const FWSFBattleSimulation* Sim, const TArray<TObjectPtr<UWSFTerrainProfile>>& Palette)
+		: Owner(InOwner), Field(InField), Simulation(Sim)
+		, Base(InOwner.bGroundPreview ? nullptr : InOwner.GroundMeshComponent->GetMesh())
+		, Stride(Field.GridWidth + 2)
+		, bWeights(!Owner.TerrainLayers.Weights0.IsEmpty() || !Owner.TerrainLayers.Weights1.IsEmpty())
+	{
+		for (int32 I = 0; I < FMath::Min(256, Palette.Num()); ++I) { Styles[I] = ResolveGroundStyle(Palette[I]); }
+	}
+
+	float BaseZ(int32 X, int32 Y) const
 	{
 		return Base ? float(Base->GetVertex((Y + 1) * Stride + X + 1).Z) : Field.GetCell(X, Y).BaseHeight;
-	};
-	auto Height = [&](float X, float Y)
+	}
+
+	/** 光追和检查工具读取与顶点工厂一致的表面。可行走高度单独从地床取样，排除墙体。 */
+	static float ApplyDetail(const AWSFDynamicBattleTerrainActor& Actor, const FWSFBattleField25D& Map,
+		float X, float Y, float Z)
 	{
-		const float Z = BlendCells(Field, X, Y, BaseZ);
-		if (TerrainLayers.DetailCm.IsEmpty()) { return Z; }
-		const float Limit = FMath::Max(0.f, TerrainLayers.DetailLimitCm);
-		const float Detail = TerrainLayers.SampleDetail(X / Field.GridWidth, Y / Field.GridHeight);
-		const float Offset = FMath::Clamp(Detail, -Limit, Limit);
-		return Z + (Simulation ? LimitWetDetail(Field, X, Y, Offset) : Offset);
-	};
-	auto Shade = [&](float GX, float GY, FVector2f UV)
+		const auto& Images = Actor.TerrainLayers;
+		if (Images.DetailCm.IsEmpty()) { return Z; }
+		const float Limit = FMath::Max(0.f, Images.DetailLimitCm);
+		const float Detail = Images.SampleDetail(X / Map.GridWidth, Y / Map.GridHeight);
+		return Z + Actor.LimitWetDetail(Map, X, Y, FMath::Clamp(Detail, -Limit, Limit));
+	}
+
+	float Height(float X, float Y) const
+	{
+		const float Z = WSFTerrainChunkGrid::BlendCells(Field, X, Y, [&](int32 Col, int32 Row) { return BaseZ(Col, Row); });
+		return ApplyDetail(Owner, Field, X, Y, Z);
+	}
+
+	FVector4f Shade(float GX, float GY, FVector2f UV) const
 	{
 		float Channels[8] = {};
 		float Weight = 0.f;
 		if (bWeights)
 		{
-			TerrainLayers.SampleWeights(UV.X, UV.Y, Channels);
+			Owner.TerrainLayers.SampleWeights(UV.X, UV.Y, Channels);
 			for (float Value : Channels) { Weight += Value; }
 		}
 		auto Color = [&](int32 X, int32 Y)
@@ -430,129 +201,442 @@ void AWSFDynamicBattleTerrainActor::UpdateChunks(const FWSFBattleField25D& Field
 			const auto& Cell = Field.GetCell(X, Y);
 			if (Base && Weight == 0.f)
 			{
-				return Base->Attributes()->PrimaryColors()->GetElement((Y + 1) * Stride + X + 1);
+				return Owner.BattleCellColors[Field.GetCellIndex(X, Y)];
 			}
 			const bool bWater = Simulation && Simulation->GetEnvironmentSimulator().HasWater(Field.GetCellIndex(X, Y));
 			// 权重未铺满时由原地表补足。总量超过一时按比例归一化，八个通道共用一次归一化。
 			FLinearColor Surface = FLinearColor::Transparent;
 			if (Weight < 1.f)
 			{
-				Surface = ComputeGroundBaseColor(Field, Styles[Cell.TerrainPaletteIndex], X, Y, bWater) * (1.f - Weight);
+				const int32 BaseSlot = Owner.bLogicalSurfacePreview ? Cell.TerrainPaletteIndex : Cell.VisualBase();
+				Surface = Owner.ComputeGroundBaseColor(Field, Styles[BaseSlot], X, Y, bWater, BaseSlot) * (1.f - Weight);
 			}
 			if (Weight > 0.f)
 			{
 				for (int32 Layer = 0; Layer < 8; ++Layer)
 				{
 					if (Channels[Layer] == 0.f) { continue; }
-					const uint8 Slot = TerrainLayers.Slot(Layer);
-					Surface += ComputeGroundBaseColor(Field, Styles[Slot], X, Y, bWater, Slot)
+					const uint8 Slot = Owner.TerrainLayers.Slot(Layer);
+					Surface += Owner.ComputeGroundBaseColor(Field, Styles[Slot], X, Y, bWater, Slot)
 						* (Channels[Layer] / FMath::Max(1.f, Weight));
 				}
 			}
 			if (Simulation)
 			{
 				// 用同一套环境混色叠加火、烟和昼夜，避免权重图盖住战时反馈。
-				Surface = ComputeCellGroundColor(*Simulation, Field, Simulation->GetEnvironment(),
-					Styles[Cell.TerrainPaletteIndex], BaseZ(X, Y) > Cell.BaseHeight, X, Y, VisualPulseTimeSeconds, &Surface);
+				Surface = Owner.ComputeCellGroundColor(*Simulation, Field, Simulation->GetEnvironment(),
+					Styles[Cell.TerrainPaletteIndex], BaseZ(X, Y) > Cell.BaseHeight, X, Y, Owner.VisualPulseTimeSeconds, &Surface);
 			}
 			return FVector4f(Surface.R, Surface.G, Surface.B, 1.f);
 		};
-		return BlendCells(Field, GX, GY, Color);
-	};
+		return WSFTerrainChunkGrid::BlendCells(Field, GX, GY, Color);
+	}
+};
 
+float AWSFDynamicBattleTerrainActor::SampleDisplayGround(const FWSFBattleField25D& Field, FVector2f XY) const
+{
+	using namespace WSFTerrainChunkGrid;
+	if (XY.ContainsNaN()) { return 0.f; }
+	if (!RenderCache || ChunkLevels.IsEmpty() || !MatchesTopology(Field)) { return Field.SampleGroundHeight(XY); }
+	const FVector2f G = (XY - Field.Origin2D) / Field.CellSize;
+	const FVector2f P(FMath::Clamp(G.X, 0.f, float(Field.GridWidth)), FMath::Clamp(G.Y, 0.f, float(Field.GridHeight)));
+	const auto Size = Count(Field);
+	const int32 X = FMath::Min(int32(Interval(P.X, Field.GridWidth)) / Side, Size.X - 1);
+	const int32 Y = FMath::Min(int32(Interval(P.Y, Field.GridHeight)) / Side, Size.Y - 1);
+	const auto& Tile = RenderCache->Tiles[Y * Size.X + X];
+	return FWSFTerrainRenderCache::Sample(Tile, FIntPoint(X * Side, Y * Side), FIntPoint(Field.GridWidth, Field.GridHeight), P,
+		[&](float GX, float GY)
+		{
+			// 每个落脚点只读命中三角面及其父面覆盖的格心，不构造整张调色表或访问碰撞网格。
+			const float Z = BlendCells(Field, GX, GY, [&](int32 C, int32 R) { return Field.GetCell(C, R).BaseHeight; });
+			return FSurfaceSource::ApplyDetail(*this, Field, GX, GY, Z);
+		});
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+UMeshComponent* AWSFDynamicBattleTerrainActor::GetDisplayChunk(int32 Index) const
+{
+	return ChunkMeshes.IsValidIndex(Index) ? ChunkMeshes[Index].Get() : nullptr;
+}
+
+FIntPoint AWSFDynamicBattleTerrainActor::GetDisplayChunkCounts(int32 Index) const
+{
+	if (!RenderCache || !RenderCache->Tiles.IsValidIndex(Index)) { return FIntPoint::ZeroValue; }
+	const auto& Grid = *RenderCache->Tiles[Index].Grid;
+	return FIntPoint(Grid.VertexCount, Grid.NumIndices / 3);
+}
+
+void AWSFDynamicBattleTerrainActor::InspectDisplayPoint(const FWSFBattleField25D& Field, FVector2f XY,
+	float& Height, FVector4f& Color, FVector3f& Normal) const
+{
+	const FSurfaceSource Source(*this, Field, nullptr, OptionalTerrainPalette);
+	Height = Source.Height(XY.X, XY.Y);
+	Color = Source.Shade(XY.X, XY.Y, XY / FVector2f(Field.GridWidth, Field.GridHeight));
+	Normal = FVector3f(Source.Height(XY.X - 1, XY.Y) - Source.Height(XY.X + 1, XY.Y),
+		Source.Height(XY.X, XY.Y - 1) - Source.Height(XY.X, XY.Y + 1), 2 * Field.CellSize).GetSafeNormal();
+}
+#endif
+
+#if RHI_RAYTRACING
+namespace WSFTerrainChunkGrid
+{
+	/** 只刷新光追命中点的顶点色，纯涂绘和环境色变化不触碰光追加速结构。 */
+	template<typename TShade>
+	static TSharedPtr<TArray<FColor>, ESPMode::ThreadSafe> MakeRayColors(
+		const FWSFBattleField25D& Field, FIntRect Tile, TShade Shade)
+	{
+		constexpr int32 Step = 4;
+		auto Colors = MakeShared<TArray<FColor>, ESPMode::ThreadSafe>();
+		const int32 W = Segments(Tile.Width(), Step) + 1;
+		const int32 H = Segments(Tile.Height(), Step) + 1;
+		Colors->Reserve(W * H);
+		for (int32 R = 0; R < H; ++R)
+		{
+			const float Y = Axis(Tile.Min.Y, Tile.Height(), R * Step, Field.GridHeight);
+			for (int32 C = 0; C < W; ++C)
+			{
+				const float X = Axis(Tile.Min.X, Tile.Width(), C * Step, Field.GridWidth);
+				Colors->Add(FLinearColor(Shade(X, Y, FVector2f(X / Field.GridWidth, Y / Field.GridHeight))).ToFColor(false));
+			}
+		}
+		return Colors;
+	}
+
+	/** 光追几何固定使用两格间距，不随主视图的换档和过渡改变。所有块使用同一精度，末段保留原端点。 */
+	template<typename THeight, typename TShade>
+	static TSharedPtr<FWSFTerrainRayGrid, ESPMode::ThreadSafe> MakeRayGrid(
+		const FWSFBattleField25D& Field, FIntRect Tile, THeight Height, TShade Shade)
+	{
+		constexpr int32 Step = 4;
+		auto Ray = MakeShared<FWSFTerrainRayGrid, ESPMode::ThreadSafe>();
+		Ray->Size = {Segments(Tile.Width(), Step) + 1, Segments(Tile.Height(), Step) + 1};
+		const int32 Count = Ray->Size.X * Ray->Size.Y;
+		Ray->Positions.Reserve(Count);
+		Ray->Colors.Reserve(Count);
+		Ray->Normals.Reserve(Count);
+		Ray->UVs.Reserve(Count);
+		for (int32 R = 0; R < Ray->Size.Y; ++R)
+		{
+			const float Y = Axis(Tile.Min.Y, Tile.Height(), R * Step, Field.GridHeight);
+			for (int32 C = 0; C < Ray->Size.X; ++C)
+			{
+				const float X = Axis(Tile.Min.X, Tile.Width(), C * Step, Field.GridWidth);
+				const FVector2f UV(X / Field.GridWidth, Y / Field.GridHeight);
+				Ray->Positions.Emplace(Field.Origin2D.X + X * Field.CellSize, Field.Origin2D.Y + Y * Field.CellSize, Height(X, Y));
+				Ray->Colors.Add(FLinearColor(Shade(X, Y, UV)).ToFColor(false));
+				Ray->UVs.Add(UV);
+				Ray->Normals.Add(FVector3f(Height(X - 1, Y) - Height(X + 1, Y), Height(X, Y - 1) - Height(X, Y + 1),
+					2 * Field.CellSize).GetSafeNormal());
+			}
+		}
+		return Ray;
+	}
+}
+#endif
+
+void AWSFDynamicBattleTerrainActor::UpdateChunks(const FWSFBattleField25D& Field,
+	const TArray<TObjectPtr<UWSFTerrainProfile>>& Palette, const FWSFBattleSimulation* Simulation,
+	const FIntRect* DirtyCells, bool bAll)
+{
+	using namespace WSFTerrainChunkGrid;
+	const FIntPoint Size = Count(Field);
+#if WITH_DEV_AUTOMATION_TESTS
+	const double StartBuild = FPlatformTime::Seconds();
+#endif
+	// 所有设备共用同一份拓扑与贴地实现。无渲染设备时只省去纹理和代理。
+	const FIntPoint Cells(Field.GridWidth, Field.GridHeight);
+	if (!RenderCache || ChunkMeshes.Num() != Size.X * Size.Y || !MatchesTopology(Field))
+	{
+		ResetChunks();
+		ChunkMeshes.SetNum(Size.X * Size.Y);
+		DisplayTiles.SetNum(ChunkMeshes.Num());
+		ChangedChunks.Init(false, ChunkMeshes.Num());
+		RenderCache = MakeShared<FWSFTerrainRenderCache>();
+		RenderCache->Tiles.SetNum(ChunkMeshes.Num());
+		bAll = true;
+	}
+	RefreshChunkMaterial();
+	const FSurfaceSource Source(*this, Field, Simulation, Palette);
+	const bool bLight = !Simulation && ChunkMaterial
+		== GetDefault<AWSFDynamicBattleTerrainActor>()->GetGroundMeshComponent()->GetMaterial(0);
+	const FIntPoint Detail = TerrainLayers.DetailCm.IsEmpty() ? FIntPoint::ZeroValue
+		: FIntPoint(TerrainLayers.DetailWidth, TerrainLayers.DetailHeight);
+	const float Limit = Detail == FIntPoint::ZeroValue ? 0.f : FMath::Max(0.f, TerrainLayers.DetailLimitCm);
+	// 等分辨率的权重在格心着色，空图开始涂绘时继续用同一张纹理。非对齐的图保留半格采样。
+	const bool bFineColors = Source.bWeights && (TerrainLayers.MaskWidth != Cells.X || TerrainLayers.MaskHeight != Cells.Y);
+	auto& Resource = RenderCache->Height;
+	if (!Resource || Resource->DetailSize != Detail || Resource->DetailLimit != Limit
+		|| RenderCache->bFineColors != bFineColors)
+	{
+		Resource = WSFTerrainGPU::Create(Cells, bFineColors, Detail, Limit);
+		bAll |= Resource.IsValid();
+	}
+	RenderCache->bFineColors = bFineColors;
+	TerrainStats.bGPU = Resource.IsValid();
+	TerrainStats.Chunks = ChunkMeshes.Num();
 	FIntRect Dirty = DirtyCells ? *DirtyCells : FIntRect(0, 0, 0, 0);
 	const bool bPaint = !Simulation && !bAll && DirtyCells && !PendingWeightCells.IsEmpty();
 	if (bPaint) { Dirty.Union(PendingWeightCells); }
+	// 高度、地表色和旧图湿度用各自的区域，变焦时不传纹理。差分法线在顶点工厂求值。
+	const FIntRect Map(FIntPoint::ZeroValue, Cells);
+	auto Uploads = RenderCache->TakeHeightRects();
+	if (Resource)
+	{
+		if (bAll)
+		{
+			Uploads.Reset();
+			Uploads.Add(Map);
+			if (Limit > 0.f)
+			{
+				WSFTerrainGPU::UploadDetail(Resource, TerrainLayers.DetailCm);
+				TerrainStats.AttributeBytes += uint64(TerrainLayers.DetailCm.Num()) * sizeof(float);
+			}
+		}
+		else if (DirtyCells && !bPaint) { Uploads.Add(*DirtyCells); }
+		for (FIntRect Rect : Uploads)
+		{
+			Rect.Clip(Map);
+			if (Rect.IsEmpty()) { continue; }
+			TArray<float> Data;
+			TArray<uint8> Wet;
+			Data.Reserve(Rect.Width() * Rect.Height());
+			if (Limit > 0.f) { Wet.Reserve(Rect.Width() * Rect.Height()); }
+			for (int32 Y = Rect.Min.Y; Y < Rect.Max.Y; ++Y)
+			{
+				for (int32 X = Rect.Min.X; X < Rect.Max.X; ++X)
+				{
+					Data.Add(Source.BaseZ(X, Y));
+					if (Limit > 0.f)
+					{
+						const int32 J = Field.GetCellIndex(X, Y);
+						Wet.Add(WetDetailCells.IsValidIndex(J) && WetDetailCells[J] ? 255 : 0);
+					}
+				}
+			}
+			TerrainStats.HeightBytes += uint64(Data.Num()) * sizeof(float);
+			TerrainStats.AttributeBytes += uint64(Wet.Num());
+			WSFTerrainGPU::Upload(Resource, Rect, MoveTemp(Data), MoveTemp(Wet));
+		}
+		auto UploadColors = [&](FIntRect Rect)
+		{
+			// 地表底色依赖相邻格的坡度，半格权重图多保留一个插值邻域。
+			Rect.InflateRect(1);
+			Rect.Clip(Map);
+			if (Rect.IsEmpty()) { return; }
+			const bool bFine = Resource->ColorScale == 2;
+			if (bFine) { Rect = FIntRect(Rect.Min * 2, Rect.Max * 2 + FIntPoint(1, 1)); }
+			TArray<FColor> Colors;
+			Colors.SetNumUninitialized(Rect.Width() * Rect.Height());
+			ParallelFor(Rect.Height(), [&](int32 Row)
+			{
+				const float Y = bFine ? .5f * (Row + Rect.Min.Y) : Row + Rect.Min.Y + .5f;
+				for (int32 Col = 0; Col < Rect.Width(); ++Col)
+				{
+					const float X = bFine ? .5f * (Col + Rect.Min.X) : Col + Rect.Min.X + .5f;
+					const FVector4f Tint = Source.Shade(X, Y, FVector2f(X / Cells.X, Y / Cells.Y));
+					Colors[Row * Rect.Width() + Col] = FLinearColor(Tint).ToFColor(false);
+				}
+			}, Simulation || Colors.Num() < 8192 ? EParallelForFlags::ForceSingleThread : EParallelForFlags::Unbalanced);
+			TerrainStats.AttributeBytes += uint64(Colors.Num()) * sizeof(FColor);
+			WSFTerrainGPU::UploadColors(Resource, Rect, MoveTemp(Colors));
+		};
+		if (bAll) { UploadColors(Map); }
+		else if (DirtyCells) { UploadColors(Dirty); }
+		else
+		{
+			for (const auto& It : RenderCache->ColorRects) { UploadColors(It.Value); }
+		}
+	}
+	RenderCache->ColorRects.Reset();
 	if (DirtyCells) { Dirty.InflateRect(2); }
-	// 规则分块只与细分后的行列数有关。在本次更新内借用第一个已建块的拓扑，
-	// 避免百万格场地为相同网格反复增补边、三角形和三套属性索引。
-	// 只留弱借用到循环结束。复制后的属性和顶点由各块独立持有，不跨块共享写入。
-	TMap<FIntPoint, const FDynamicMesh3*> Rectangles;
-	for (int32 I = 0; I < Scales.Num(); ++I)
+	TArray<FIntRect, TInlineAllocator<16>> Moved;
+	struct FPublication
+	{
+		int32 Index;
+		bool bHeight;
+		bool bTint;
+	};
+	TArray<FPublication, TInlineAllocator<16>> Pending;
+	TArray<uint8> Levels = SelectChunkLevels(Field, Simulation, DirtyCells ? &Dirty : nullptr, bAll);
+	if (!ensure(Levels.Num() == ChunkMeshes.Num())) { return; }
+	TArray<float> Alphas;
+	{
+		Alphas.SetNumZeroed(Levels.Num());
+		for (int32 I = 0; I < Levels.Num(); ++I)
+		{
+			const auto& Info = DisplayTiles[I];
+			const int32 L = Levels[I];
+			// 离屏且档位不变时保留原形变，避免相机掠过引发无意义的光栅和植被更新。共边仍取双方系数。
+			if (L >= Info.AllowedLevel) { continue; }
+			if (Info.bOutside && !Info.bPredicted && !bAll && !ChangedChunks[I] && !DirtyCells
+				&& ChunkLevels.IsValidIndex(I) && ChunkLevels[I] == L)
+			{
+				Alphas[I] = RenderCache->Tiles[I].Blend.Alpha;
+				continue;
+			}
+			if (Info.PixelsPerCm <= 0.f) { continue; }
+			// 在升档阈值前完成父级收拢，迟滞区内两套网格保持相近轮廓。
+			// 接近强保护档位时不继续抽稀。平面没有位移，也无需逐帧提交零位移变形。
+			const float Ratio = Info.PixelsPerCm * Info.MergeScale[L + 1];
+			if (Info.High > Info.Low && Info.ErrorCm[L + 1] > 0.f)
+			{
+				// 上一档刚降档时，当前档的过渡必须仍为零。保留迟滞两端之间的安全间隔。
+				const float Start = L == 0 ? 1.7f : FMath::Min(1.7f, .84f * Info.MergeScale[L + 1] / Info.MergeScale[L]);
+				Alphas[I] = 1.f - FMath::SmoothStep(1.15f, Start, Ratio);
+				// 仅镜头移动时累计小于 1/32 像素的变化，直接与上次发布值比较，避免逐帧累积漂移。
+				// 真实形变和端点立即发布。这里同时保留所有共边所用的系数，不能分块各自跳过更新。
+				if (!bAll && !DirtyCells && !ChangedChunks[I] && ChunkLevels.IsValidIndex(I) && ChunkLevels[I] == L
+					&& Alphas[I] > 0.f && Alphas[I] < 1.f)
+				{
+					const float Previous = RenderCache->Tiles[I].Blend.Alpha;
+					const float Difference = FMath::Abs(Previous - Alphas[I]);
+					if (Difference < .125f && Difference * Info.PixelsPerCm * Info.ErrorCm[L + 1] < .03125f)
+					{
+						Alphas[I] = Previous;
+					}
+				}
+			}
+		}
+	}
+	for (int32 I = 0; I < Levels.Num(); ++I)
 	{
 		const FIntRect Tile = WSFTerrainChunkGrid::Bounds(Field, Size, I);
-		const FEdges Edges(Scales, Size, I);
-		const bool bRebuild = !ChunkMeshes[I] || ChunkScales[I] != Scales[I]
-			|| !(Edges == FEdges(ChunkScales, Size, I));
-		if (!bRebuild && !bAll && !ChangedChunks[I] && (!DirtyCells || !Tile.Intersect(Dirty))) { continue; }
+		const FEdges Edges(Levels, Size, I);
+		const bool bRebuild = !ChunkMeshes[I] || ChunkLevels[I] != Levels[I]
+			|| !(Edges == FEdges(ChunkLevels, Size, I));
+		const bool bData = bAll || ChangedChunks[I] || (DirtyCells && Tile.Intersect(Dirty));
+		const bool bHeight = bAll || DisplayTiles[I].bHeightDirty || (DirtyCells && !bPaint && Tile.Intersect(Dirty));
+		auto& Target = RenderCache->Tiles[I];
+		const auto Blend = FWSFTerrainRenderCache::BlendFor(Size, I, Levels, Alphas);
+		const bool bMorph = !(Target.Blend == Blend);
+		if (!bRebuild && !bData && !bMorph) { continue; }
+		auto& Info = DisplayTiles[I];
+		Info.bMeasure = false;
+		Info.bHeightDirty = false;
 		ChangedChunks[I] = false;
+		Target.Blend = Blend;
+		if (bRebuild)
+		{
+			// 共边开合和整块换档只更新索引范围。规则点、补点、扇心都使用同一份刻度流。
+			TerrainStats.SeamChanges += ChunkMeshes[I] && ChunkLevels[I] == Levels[I];
+			++TerrainStats.TopologyChanges;
+			Target.Grid = RenderCache->FindGrid(Field, Tile, Levels[I], Edges);
+		}
+		else { TerrainStats.MorphChanges += bMorph; }
+		if (bRebuild || bHeight || bMorph)
+		{
+			FIntRect Region = Tile;
+			if (DirtyCells && !bAll && !bRebuild && !bMorph)
+			{
+				Region = Dirty;
+				Region.InflateRect(1 << Levels[I]);
+				Region.Clip(Tile);
+			}
+			Moved.Add(Region);
+		}
 		if (!ChunkMeshes[I])
 		{
-			auto* Component = NewObject<UDynamicMeshComponent>(this, NAME_None, RF_Transient);
+			auto* Component = NewObject<UWSFTerrainRenderComponent>(this, NAME_None, RF_Transient);
 			Component->SetupAttachment(SceneRoot);
 			Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			Component->SetCanEverAffectNavigation(false);
-			Component->SetVertexColorSpaceTransformMode(EDynamicMeshVertexColorTransformMode::NoTransform);
-			Component->SetTangentsType(EDynamicMeshComponentTangentsMode::AutoCalculated);
 			Component->bSelectable = false;
 			ChunkMeshes[I] = Component;
 		}
-		UDynamicMeshComponent* Component = ChunkMeshes[I];
+		auto* Component = ChunkMeshes[I].Get();
 		if (Component->GetMaterial(0) != ChunkMaterial) { Component->SetMaterial(0, ChunkMaterial); }
-		auto& Mesh = *Component->GetMesh();
-		int32 CopiedStride = 0;
-		if (bRebuild)
-		{
-			const FIntPoint Shape = Tile.Size() * Scales[I];
-			const bool bPlain = Edges.West + Edges.East + Edges.South + Edges.North == 4;
-			const auto* Template = bPlain ? Rectangles.FindRef(Shape) : nullptr;
-			if (Template)
-			{
-				Mesh.Copy(*Template);
-				CopiedStride = Shape.X + 1;
-			}
-			else
-			{
-				BuildMesh(Mesh, Field, Tile, Scales[I], Edges);
-				if (bPlain) { Rectangles.Add(Shape, &Mesh); }
-			}
-		}
-
-		auto* Colors = Mesh.Attributes()->PrimaryColors();
-		auto* UVs = Mesh.Attributes()->PrimaryUV();
-		auto* Normals = Mesh.Attributes()->PrimaryNormals();
-		// 单纯涂绘复用上次的顶点和法线。因视距或接缝重建的块仍须写入完整几何。
-		const bool bColorsOnly = bPaint && !bRebuild;
-		for (int32 Id = 0; Id < Mesh.VertexCount(); ++Id)
-		{
-			FVector3d P = Mesh.GetVertex(Id);
-			if (CopiedStride)
-			{
-				// 首尾半格不能靠整体平移复现。使用建网时相同的区间坐标，重新定位并写全图 UV。
-				const float GX = GridCoord(Tile.Min.X + float(Id % CopiedStride) / Scales[I], Field.GridWidth);
-				const float GY = GridCoord(Tile.Min.Y + float(Id / CopiedStride) / Scales[I], Field.GridHeight);
-				P.X = Field.Origin2D.X + double(GX) * Field.CellSize;
-				P.Y = Field.Origin2D.Y + double(GY) * Field.CellSize;
-				UVs->SetElement(Id, FVector2f(GX / Field.GridWidth, GY / Field.GridHeight));
-			}
-			const float X = float((P.X - Field.Origin2D.X) / Field.CellSize);
-			const float Y = float((P.Y - Field.Origin2D.Y) / Field.CellSize);
-			if (!bRebuild && !bAll && DirtyCells && (X < Dirty.Min.X || Y < Dirty.Min.Y || X > Dirty.Max.X || Y > Dirty.Max.Y))
-			{
-				continue;
-			}
-			if (!bColorsOnly)
-			{
-				P.Z = Height(X, Y);
-				Mesh.SetVertex(Id, P);
-				// 使用与细分档位无关的固定采样跨度。共享边界的几何、法线和颜色均按同一组坐标计算。
-				const float DX = (Height(X + .25f, Y) - Height(X - .25f, Y)) / (.5f * Field.CellSize);
-				const float DY = (Height(X, Y + .25f) - Height(X, Y - .25f)) / (.5f * Field.CellSize);
-				Normals->SetElement(Id, FVector3f(-DX, -DY, 1.f).GetSafeNormal());
-			}
-			FVector4f Color = Shade(X, Y, UVs->GetElement(Id));
-			if (bLight)
-			{
-				const FVector3f Normal = Normals->GetElement(Id);
-				Color *= FMath::Clamp(Normal.Z - .85f * Normal.X - .55f * Normal.Y, .36f, 1.45f);
-				Color.W = 1.f;
-			}
-			Colors->SetElement(Id, Color);
-		}
-		if (bRebuild) { Component->NotifyMeshUpdated(); }
-		else if (bColorsOnly) { Component->FastNotifyColorsUpdated(); }
-		else { Component->FastNotifyPositionsUpdated(true, true, false); }
-		if (!Component->IsRegistered()) { Component->RegisterComponent(); }
+		Pending.Add({ I, bHeight, bData && !bHeight });
 	}
-	ChunkScales = MoveTemp(Scales);
+
+#if WITH_DEV_AUTOMATION_TESTS
+	const double StartSubmit = FPlatformTime::Seconds();
+	DisplayBuildMs += (StartSubmit - StartBuild) * 1000.;
+#endif
+	if (!Pending.IsEmpty())
+	{
+		TArray<FWSFTerrainRenderPacket, TInlineAllocator<16>> Packets;
+		Packets.SetNum(Pending.Num());
+#if RHI_RAYTRACING
+		// 可动态切换光追的设备也保留快照。创建大图时并行准备只读数据，UObject 操作只在游戏线程执行。
+		const bool bPrepareRay = Resource && IsRayTracingAllowed();
+		int32 RayJobs = 0;
+		if (bPrepareRay)
+		{
+			for (const auto& Item : Pending) { RayJobs += Item.bHeight || Item.bTint; }
+		}
+#endif
+		auto Prepare = [&](int32 Job)
+		{
+			const auto& Item = Pending[Job];
+			const int32 I = Item.Index;
+			const auto& Data = RenderCache->Tiles[I];
+			const FIntRect Tile = WSFTerrainChunkGrid::Bounds(Field, Size, I);
+			auto& Packet = Packets[Job];
+			Packet.Grid = Data.Grid;
+			Packet.Height = Resource;
+			Packet.Origin = Field.Origin2D;
+			Packet.HeightRange = {DisplayTiles[I].Low, DisplayTiles[I].High};
+			Packet.CellSize = Field.CellSize;
+			Packet.Start = Tile.Min;
+			Packet.Cells = Cells;
+			Packet.Morph = Data.Blend.Alpha;
+			Packet.EdgeMorph = Data.Blend.Edge;
+			Packet.bPreviewLight = bLight;
+#if RHI_RAYTRACING
+			if (bPrepareRay && (Item.bHeight || Item.bTint))
+			{
+				auto Shade = [&](float X, float Y, FVector2f UV) { return Source.Shade(X, Y, UV); };
+				if (Item.bHeight)
+				{
+					Packet.RayGrid = MakeRayGrid(Field, Tile, [&](float X, float Y) { return Source.Height(X, Y); }, Shade);
+				}
+				else { Packet.RayColors = MakeRayColors(Field, Tile, Shade); }
+			}
+#endif
+		};
+#if RHI_RAYTRACING
+		if (!Simulation && RayJobs >= 8) { ParallelFor(Pending.Num(), Prepare, EParallelForFlags::Unbalanced); }
+		else
+#endif
+		{
+			for (int32 Job = 0; Job < Pending.Num(); ++Job) { Prepare(Job); }
+		}
+		for (int32 Job = 0; Job < Pending.Num(); ++Job)
+		{
+			auto* Component = ChunkMeshes[Pending[Job].Index].Get();
+			auto& Packet = Packets[Job];
+			TerrainStats.RayUpdates += Packet.RayGrid.IsValid();
+			TerrainStats.ProxyRebuilds += !Component->IsRegistered();
+			TerrainStats.AttributeBytes += Component->PublishTerrain(MoveTemp(Packet));
+			if (!Component->IsRegistered()) { Component->RegisterComponent(); }
+		}
+	}
+#if WITH_DEV_AUTOMATION_TESTS
+	DisplaySubmitMs += (FPlatformTime::Seconds() - StartSubmit) * 1000.;
+#endif
+	ChunkLevels = MoveTemp(Levels);
+	if (!Simulation)
+	{
+		// 先发布网格与对应坐标，再通知植被，避免首次建图或调整尺寸时回退到旧地面。
+		CachedGridWidth = Field.GridWidth;
+		CachedGridHeight = Field.GridHeight;
+		CachedOrigin = Field.Origin2D;
+		CachedCellSize = Field.CellSize;
+		bHasBuiltTopology = true;
+	}
+	if (!Moved.IsEmpty())
+	{
+		if (++DisplayGroundRevision == 0) { ++DisplayGroundRevision; }
+		if (auto* Vegetation = FindComponentByClass<UWSFVegetationRenderer>())
+		{
+			Vegetation->AlignDisplayGround(Field, Moved);
+		}
+	}
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+int32 AWSFDynamicBattleTerrainActor::GetDisplayTriangleBudget() const
+{
+	return int32(WSFBattleGroundPatch::MeshTriangleBudget);
+}
+#endif

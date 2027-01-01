@@ -7,8 +7,8 @@
 #include "Components/DynamicMeshComponent.h"
 #include "Data/WSFTroopTypes.h"
 #include "DynamicMesh/DynamicMesh3.h"
-#include "DynamicMesh/DynamicMeshAttributeSet.h"
 #include "Engine/Engine.h"
+#include "Engine/Level.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Materials/Material.h"
@@ -17,6 +17,7 @@
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFVegetation.h"
 #include "WSFBattleWorldSubsystem.h"
 
 /**
@@ -109,6 +110,56 @@ namespace WSFScenarioValidationTests
 		return true;
 	}
 
+	/** 通过正式入口创建动态地面，从逻辑、渲染两侧检查固定底色和手动覆盖。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSurfaceAssembly, "WarSim.M2.Scenario.SurfaceAssembly", Flags)
+
+	bool FSurfaceAssembly::RunTest(const FString&)
+	{
+		FFixture Scene;
+		Scene.Preset->bDynamicTerrain = true;
+		auto& Asset = *Scene.Preset->FieldAsset;
+		auto* Second = NewObject<UWSFTerrainProfile>(Scene.Preset);
+		Second->MeleeDefenseMultiplier = 2.f;
+		Second->bBlocksDirectProjectiles = true;
+		Second->MaxClimbScale = .25f;
+		Asset.Palette.Add(Second);
+		Asset.PaletteColors = {FLinearColor::Red, FLinearColor::Green};
+		auto& Map = Asset.Field;
+		auto& L = Asset.Layers;
+		L.MaskWidth = Map.GridWidth;
+		L.MaskHeight = Map.GridHeight;
+		L.Weights0.Init(FColor(0, 0, 0, 0), Map.Cells.Num());
+		L.Weights0[0] = L.Weights0[1] = FColor(0, 170, 0, 0);
+		L.BakeSurfaces(Map, FIntRect(0, 0, 2, 1));
+		Map.Cells[1].SurfaceMode = 2;
+		Map.Cells[1].TerrainPaletteIndex = 0;
+		if (!TestTrue(TEXT("实际剧本自动装配"), Scene.Entry->RestartScenario({}))) { return false; }
+		const auto& Sim = Scene.Entry->GetBattle()->GetSimulation();
+		const auto& Grid = Sim.GetBattleField();
+		const auto* Mixed = Sim.MixedProperties(0);
+		TestTrue(TEXT("配方进入独立战局且手动覆盖不混合"), Map.SurfaceKeys.IsEmpty() && Grid.SurfaceRecipes.Num() == 1
+			&& Grid.Cells[0].TerrainPaletteIndex == 1 && Grid.Cells[0].VisualBase() == 0 && Grid.SurfaceKey(1) == 0
+			&& Mixed && Mixed->bBlocksDirectProjectiles && FMath::IsNearlyEqual(Mixed->Defense, 5.f / 3.f)
+			&& !Sim.MixedProperties(1));
+		FWSFNavTerrainCostProfile Costs;
+		Sim.GetSquadMovementBody(Scene.Entry->GetPrimarySquad(), Costs);
+		TestTrue(TEXT("混合格抓地力和手动格主地表来自同一张表"), Costs.PaletteMaxClimbScales.Num() == 257
+			&& FMath::IsNearlyEqual(Costs.PaletteMaxClimbScales[256], .5f) && Costs.PaletteMaxClimbScales[0] == 1.f);
+		TActorIterator<AWSFDynamicBattleTerrainActor> Ground(Scene.World);
+		if (!TestTrue(TEXT("地面代理存在"), !!Ground)) { return false; }
+		Ground->DispatchBeginPlay();
+		FVector4f A, B;
+		FVector3f Normal;
+		float Z;
+		Ground->InspectDisplayPoint(Grid, FVector2f(.5f, .5f), Z, A, Normal);
+		Ground->InspectDisplayPoint(Grid, FVector2f(1.5f, .5f), Z, B, Normal);
+		TestTrue(TEXT("主地表变化、手动覆盖均不会反向污染底色"), A.Equals(B, .003f)
+			&& A.X > .3f && A.X < .36f && A.Y > .63f && A.Y < .70f);
+		L.Weights0[0] = FColor(0, 0, 0, 0);
+		TestFalse(TEXT("外部绕过笔刷造成主地表失配时拒绝预检"), Scene.Entry->RestartScenario({}));
+		return true;
+	}
+
 	/** 首次阶段通知允许宿主改动下一局外观，本局地形仍应使用装配时与地表一起取得的材质和配色。 */
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGroundAppearance, "WarSim.M2.Scenario.GroundAppearance", Flags)
 
@@ -145,8 +196,12 @@ namespace WSFScenarioValidationTests
 		auto* Component = First->GetGroundMeshComponent();
 		TestTrue(TEXT("当前地面仍绑定预设材质"), Material && Component->GetMaterial(0) == Material);
 		const auto* Mesh = Component->GetMesh();
-		TestTrue(TEXT("当前左下格仍为红色"), Mesh && Mesh->VertexCount() && Mesh->Attributes()
-			&& Mesh->Attributes()->PrimaryColors() && Mesh->Attributes()->PrimaryColors()->GetElement(0) == FVector4f(1, 0, 0, 1));
+		float Height;
+		FVector4f Tint;
+		FVector3f Normal;
+		First->InspectDisplayPoint(Battle->GetSimulation().GetBattleField(), FVector2f(.5f, .5f), Height, Tint, Normal);
+		TestTrue(TEXT("拾取网格没有显示属性，当前左下格仍为红色"), Mesh && Mesh->VertexCount() && !Mesh->HasAttributes()
+			&& Tint == FVector4f(1, 0, 0, 1));
 		FWSFChecksum Before;
 		Battle->GetSimulation().GetBattleField().AppendChecksum(Before);
 
@@ -172,7 +227,7 @@ namespace WSFScenarioValidationTests
 		FFixture Scene;
 		auto& Entry = *Scene.Entry;
 		auto* Battle = Entry.GetBattle();
-		// 关卡摆放场地与剧本刻意使用不同尺寸，确认接管显示不会篡改任一资产或更换仿真场地。
+		// 旧关卡摆放的外部地形与剧本刻意使用不同尺寸，仿真、静态和动态地面必须都用摆放地形。
 		auto* Field = NewObject<UWSFBattleFieldAsset>(Scene.Preset);
 		Field->Field.Initialize(7, 5, 100, FVector2f(-350, -250));
 		Field->Palette.Add(NewObject<UWSFTerrainProfile>(Field));
@@ -197,7 +252,8 @@ namespace WSFScenarioValidationTests
 		Scene.Preset->bDynamicTerrain = true;
 		if (!TestTrue(TEXT("动态战场接管后仅保留一份地面"), Entry.RestartScenario({}) && Entry.HasDynamicTerrain()
 			&& !Placed->GetTerrainRenderer() && HasOneGround()
-			&& Battle->GetSimulation().GetBattleField().GridWidth == Scene.Preset->FieldAsset->Field.GridWidth))
+			&& Battle->GetSimulation().GetBattleField().GridWidth == Field->Field.GridWidth
+			&& Entry.GetActivePreset()->FieldAsset == Field && Scene.Preset->FieldAsset->Field.GridWidth == 41))
 		{
 			return false;
 		}
@@ -227,13 +283,112 @@ namespace WSFScenarioValidationTests
 		return true;
 	}
 
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLevelFieldOwnership, "WarSim.M2.Scenario.LevelFieldOwnership", Flags)
+
+	bool FLevelFieldOwnership::RunTest(const FString&)
+	{
+		FFixture Scene;
+		auto* Source = NewObject<UWSFBattleFieldAsset>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public);
+		Source->Field.Initialize(8, 6, 100, FVector2f(-400, -300));
+		Source->Palette.Add(NewObject<UWSFTerrainProfile>(Source));
+		auto* Shared = NewObject<UWSFTerrainProfile>(Scene.Preset);
+		Source->Palette.Add(Shared);
+		Source->Vegetation.Library = WSFVegetation::CreateDefaultLibrary(Source);
+		auto& Grass = Source->Vegetation.Layers.AddDefaulted_GetRef();
+		Grass.TypeId = TEXT("Grass");
+		Grass.Density.Init(87, Source->Field.Cells.Num());
+		auto* Placed = Scene.World->SpawnActor<AWSFTerrainActor>();
+		auto* Embedded = Placed->AdoptFieldTemplate(*Source);
+		auto IsCopy = [Shared](const AWSFTerrainActor* Actor, const UWSFBattleFieldAsset& Original)
+		{
+			if (!Actor || !Actor->OwnsField()) { return false; }
+			const auto* Copy = Actor->FieldAsset.Get();
+			const auto* Library = Copy->Vegetation.Library.Get();
+			return Copy != &Original && !Copy->HasAnyFlags(RF_Public | RF_Standalone | RF_Transient)
+				&& Copy->Palette.Num() == 2 && Copy->Palette[0] && Copy->Palette[0]->GetOuter() == Copy
+				&& Copy->Palette[0] != Original.Palette[0] && Copy->Palette[1] == Shared
+				&& Library && Library->GetOuter() == Copy && Library != Original.Vegetation.Library.Get()
+				&& Library->Types.Num() == 3 && Library->Types[0] && Library->Types[0]->GetOuter() == Library
+				&& Library->Types[0] != Original.Vegetation.Library->Types[0]
+				&& Copy->Vegetation.Layers.Num() == 1 && Copy->Vegetation.Layers[0].Density.Num() == 48
+				&& Copy->Field.Cells.Num() == 48;
+		};
+		if (!TestTrue(TEXT("草稿按归属深复制，外部共享配置保持引用"), Embedded && IsCopy(Placed, *Source)
+			&& Embedded->HasAnyFlags(RF_Transactional))) { return false; }
+		TestTrue(TEXT("模板导入失败不替换现有地形"),
+			!Placed->AdoptFieldTemplate(*GetDefault<UWSFBattleFieldAsset>()) && Placed->FieldAsset == Embedded);
+
+		// 走引擎实际的复制归档，验证跨关卡复制与 PIE 路径均重映射整棵内嵌对象树。
+		FFixture Destination;
+		for (const auto Mode : { EDuplicateMode::Normal, EDuplicateMode::PIE })
+		{
+			auto Params = InitStaticDuplicateObjectParams(Placed, Destination.World->PersistentLevel,
+				NAME_None, RF_AllFlags, nullptr, Mode);
+			auto* Duplicate = Cast<AWSFTerrainActor>(StaticDuplicateObjectEx(Params));
+			if (!TestTrue(TEXT("复制到另一关卡不共享任何地图私有对象"), IsCopy(Duplicate, *Embedded)
+				&& Duplicate->GetLevel() == Destination.World->PersistentLevel)) { return false; }
+			Duplicate->FieldAsset->Field.Cells[0].BaseHeight = 300;
+			Duplicate->FieldAsset->Vegetation.Layers[0].Density[0] = 9;
+			Duplicate->FieldAsset->Vegetation.Library->Types[0]->Id = TEXT("Changed");
+		}
+		TestTrue(TEXT("复制地图施工不反写原图和来源模板"), Embedded->Field.Cells[0].BaseHeight == 0
+			&& Embedded->Vegetation.Layers[0].Density[0] == 87 && Embedded->Vegetation.Library->Types[0]->Id == TEXT("Grass")
+			&& Source->Field.Cells[0].BaseHeight == 0 && Source->Vegetation.Library->Types[0]->Id == TEXT("Grass"));
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLevelFieldResolution, "WarSim.M2.Scenario.LevelFieldResolution", Flags)
+
+	bool FLevelFieldResolution::RunTest(const FString&)
+	{
+		FFixture Scene;
+		auto& Entry = *Scene.Entry;
+		auto& Preset = *Scene.Preset;
+		auto* Placed = Scene.World->SpawnActor<AWSFTerrainActor>();
+		FString Error;
+		TestTrue(TEXT("空地形不能绕过校验回退到预设地图"), !Entry.ValidateScenario(Error)
+			&& Error.Contains(TEXT("缺少地图数据")) && !Entry.RestartScenario({}));
+		auto* Field = Placed->AdoptFieldTemplate(*Preset.FieldAsset);
+		if (!TestNotNull(TEXT("地形已归当前关卡所有"), Field)) { return false; }
+		Preset.FieldAsset = nullptr;
+		FActorSpawnParameters Params;
+		Params.ObjectFlags = RF_Transient;
+		Scene.World->SpawnActor<AWSFTerrainActor>(Params);
+		if (!TestTrue(TEXT("无备用地图的剧本从关卡装配，忽略临时地面且不改原剧本"),
+			Preset.ValidatePreset(Error) && Entry.ValidateScenario(Error) && Entry.RestartScenario({})
+			&& !Preset.FieldAsset && Entry.GetActivePreset()->FieldAsset == Field)) { return false; }
+		const auto Revision = Entry.GetBattle()->GetSessionRevision();
+		auto* Extra = Scene.World->SpawnActor<AWSFTerrainActor>();
+		TestTrue(TEXT("同关卡重复地形在预检与运行时都拒绝，旧局不受影响"), !Entry.ValidateScenario(Error)
+			&& Error.Contains(TEXT("多个 WSF 地形")) && !Entry.RestartScenario({}) && Entry.IsReady()
+			&& Entry.GetBattle()->GetSessionRevision() == Revision);
+		Extra->Destroy();
+		auto& Region = Preset.WaterRegions.AddDefaulted_GetRef();
+		Region.First = Region.Last = FIntPoint(41, 0);
+		Region.Depth = 1;
+		TestTrue(TEXT("独立剧本不猜网格上界，关卡预检与开战按实际尺寸拒绝"), Preset.ValidatePreset(Error)
+			&& !Entry.ValidateScenario(Error) && Error.Contains(TEXT("水区")) && !Entry.RestartScenario({}));
+		Preset.WaterRegions.AddDefaulted();
+		Preset.WaterRegions[1] = Preset.WaterRegions[0];
+		TestTrue(TEXT("无地图时仍可检出水区重叠"), !Preset.ValidatePreset(Error) && Error.Contains(TEXT("重叠")));
+		Preset.WaterRegions.Reset();
+		Preset.InspectionLightCells = { FIntPoint(41, 0) };
+		TestTrue(TEXT("照明对照格在关卡预检时检查上界"), Preset.ValidatePreset(Error)
+			&& !Entry.ValidateScenario(Error) && Error.Contains(TEXT("照明对照格")));
+		Preset.InspectionLightCells.Reset();
+		Placed->Destroy();
+		TestTrue(TEXT("缺少关卡地形和备用模板时明确阻止开战"), !Entry.ValidateScenario(Error)
+			&& Error.Contains(TEXT("缺少地图数据")) && !Entry.RestartScenario({}));
+		return true;
+	}
+
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPlacedTerrainRuntimeLod, "WarSim.M2.Scenario.PlacedTerrainLod", Flags)
 
 	bool FPlacedTerrainRuntimeLod::RunTest(const FString&)
 	{
 		FFixture Scene;
 		// 城建地面和关卡地面都通过同一个静态实例生成。故意偏离世界原点，
-		// 让遗漏初次取景或恢复视角时的错误必然退回一倍网格。
+		// 让遗漏初次取景或恢复视角时的错误退到跨格网格。
 		auto* Asset = Scene.Preset->FieldAsset.Get();
 		Asset->Field.Initialize(41, 17, 100.f, FVector2f(48000, 46000));
 		Asset->Layers.bChunked = true;
@@ -248,27 +403,32 @@ namespace WSFScenarioValidationTests
 		{
 			auto* Ground = Placed->GetTerrainRenderer();
 			if (!Ground) { return INDEX_NONE; }
-			TInlineComponentArray<UDynamicMeshComponent*> Meshes(Ground);
 			int32 Result = 0;
-			for (auto* Mesh : Meshes)
+			for (int32 I = 0; I < Ground->GetDisplayLODLevels().Num(); ++I)
 			{
-				if (Mesh->IsVisible()) { Result += Mesh->GetMesh()->TriangleCount(); }
+				if (const auto* Mesh = Ground->GetDisplayChunk(I); Mesh && Mesh->IsVisible())
+				{
+					Result += Ground->GetDisplayChunkCounts(I).Y;
+				}
 			}
 			return Result;
 		};
 		constexpr int32 Base = 2 * 42 * 18;
-		TestTrue(TEXT("运行时静态地面第一次建图使用当前近景"), Placed->IsActorTickEnabled() && Triangles() == Base * 16);
-		Eyes[0].Z = 1500;
+		TestTrue(TEXT("运行时静态地面第一次建图统一为二倍近景"), Placed->IsActorTickEnabled() && Triangles() == Base * 4);
+		Eyes[0].Z = 8000;
 		Placed->Tick(.03f);
-		TestEqual(TEXT("拉远到中景改为二倍网格"), Triangles(), Base * 4);
+		TestEqual(TEXT("拉远到中景改为一倍网格"), Triangles(), Base);
 		Eyes[0].X = 100;
 		Placed->Tick(.03f);
-		TestEqual(TEXT("平移到场地外改为一倍网格"), Triangles(), Base);
+		TestEqual(TEXT("平移到场地外，处于迟滞区时保持四格一段"), Triangles(), 2 * 11 * 5);
+		Eyes[0].X = -10000;
+		Placed->Tick(.03f);
+		TestEqual(TEXT("继续远离后改为八格一段"), Triangles(), 2 * 6 * 3);
 		Placed->SetBattleActive(true);
 		TestTrue(TEXT("战斗接管后停止更新静态地形"), !Placed->IsActorTickEnabled() && !Placed->GetTerrainRenderer());
 		Eyes[0] = FVector(50000, 47000, 500);
 		Placed->SetBattleActive(false);
-		TestTrue(TEXT("恢复时重新读取近景位置"), Placed->IsActorTickEnabled() && Triangles() == Base * 16);
+		TestTrue(TEXT("恢复时重新读取近景位置"), Placed->IsActorTickEnabled() && Triangles() == Base * 4);
 		return true;
 	}
 

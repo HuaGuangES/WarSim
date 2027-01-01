@@ -12,4 +12,9 @@ class WSFBATTLEVIEW_API FWSFBattleViewModule : public IModuleInterface
 public:
 	virtual void StartupModule() override;
 	virtual void ShutdownModule() override;
+
+private:
+#if !UE_BUILD_SHIPPING
+	FDelegateHandle TerrainOverlay;
+#endif
 };

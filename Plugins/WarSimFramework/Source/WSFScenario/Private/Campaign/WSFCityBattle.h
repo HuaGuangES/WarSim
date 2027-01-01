@@ -25,7 +25,8 @@ struct FWSFCityBattle
 	UWSFBattleScenarioAsset* Preset = nullptr;
 
 	/** 准备整张城市，不裁剪相机外的通行空间。 */
-	bool Prepare(const FWSFCampaignCity& City, const FWSFScenarioSettlement& Site, FWSFScenarioPlan& Plan, FString& Error);
+	bool Prepare(const FWSFCampaignCity& City, const FWSFScenarioSettlement& Site, FWSFScenarioPlan& Plan,
+		FString& Error, ULevel* LoadedLevel = nullptr);
 	AActor* SpawnBuildings(UWorld& World) const;
 
 private:

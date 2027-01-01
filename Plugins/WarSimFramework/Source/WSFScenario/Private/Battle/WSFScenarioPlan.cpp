@@ -5,12 +5,14 @@
 #include "Data/WSFTroopTypes.h"
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Engine/AssetManager.h"
+#include "Engine/Texture2D.h"
 #include "EngineUtils.h"
 #include "Materials/MaterialInterface.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Skills/WSFSkillDataAsset.h"
 #include "SpatialHash/WSFSpatialHash2D.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
+#include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainProfile.h"
 
 /**
@@ -180,7 +182,16 @@ bool FWSFScenarioPlan::BindField(const UWSFBattleScenarioAsset& Preset, FString&
 	// 旧局退出和新局阶段通知都可能切换场地。表现与本次校验的地表顺序保持一致。
 	GroundMaterial = Preset.FieldAsset->ResolveGroundMaterial();
 	Retain(GroundMaterial);
+	GroundNormals = Preset.FieldAsset->ResolveGroundNormals();
+	for (const auto& Normal : GroundNormals) { Retain(Normal.Get()); }
 	GroundLayers = Preset.FieldAsset->Layers;
+	SurfaceField.Reset();
+	if (Grid.Cells.ContainsByPredicate([](const FWSFBattleCell& Cell) { return Cell.SurfaceMode == 1; }))
+	{
+		SurfaceField = MakeUnique<FWSFBattleField25D>(Grid);
+		if (!GroundLayers.CompileSurfaces(*SurfaceField, Error)) { return false; }
+		if (SurfaceField->SurfaceRecipes.IsEmpty()) { SurfaceField.Reset(); }
+	}
 	VegetationField = Preset.FieldAsset->Vegetation.Layers.IsEmpty() ? nullptr : Preset.FieldAsset.Get();
 	Retain(VegetationField);
 	// 战略遭遇始终创建动态地面，关卡入口则遵循剧本的动态地形开关。
@@ -234,12 +245,30 @@ bool FWSFScenarioPlan::PrepareEncounterField(const UWSFBattleScenarioAsset* Pres
 
 bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScenarioPlan& Plan, FString& Error) const
 {
-	if (!Preset || !GetWorld())
+	if (!IsValid(Preset) || !GetWorld() || !GetLevel())
 	{
-		Error = TEXT("缺少战术预设或运行世界");
+		Error = TEXT("缺少战术预设或运行关卡");
 		return false;
 	}
-	if (!Plan.BindField(*Preset, Error) || !Preset->ValidateRosterReferences(Error))
+	bool bAmbiguous = false;
+	const auto* LevelTerrain = AWSFTerrainActor::FindInLevel(GetLevel(), bAmbiguous);
+	if (bAmbiguous)
+	{
+		Error = TEXT("战术场景所在关卡有多个 WSF 地形，请只保留一个");
+		return false;
+	}
+	// 同关卡有地形时，它是唯一数据源。空地形或损坏数据必须明确报错，不能悄悄改用别的地图。
+	if (LevelTerrain && !IsValid(LevelTerrain->FieldAsset))
+	{
+		Error = FString::Printf(TEXT("关卡地形 %s 缺少地图数据，请在地形面板中初始化"), *LevelTerrain->GetName());
+		return false;
+	}
+	// 只复制剧本属性，保留地形、技能和表格引用。独立预设及编辑器世界均不写入本次解析结果。
+	Plan.MapPreset.Reset(NewObject<UWSFBattleScenarioAsset>(GetTransientPackage(), Preset->GetClass(),
+		NAME_None, RF_Transient, Preset.Get()));
+	auto* Resolved = Plan.MapPreset.Get();
+	if (LevelTerrain) { Resolved->FieldAsset = LevelTerrain->FieldAsset; }
+	if (!Plan.BindField(*Resolved, Error) || !Resolved->ValidateRosterReferences(Error))
 	{
 		return false;
 	}
@@ -260,7 +289,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 	if (!ValidOverride(Settings.CollisionRadius, 1) || !ValidOverride(Settings.MaxSlopeDegrees, 0)
 		|| Settings.MaxSlopeDegrees > 85 || !ValidOverride(Settings.GateWidth, 1)
 		|| !ValidOverride(Settings.TerrainCost, KINDA_SMALL_NUMBER)
-		|| (Settings.TerrainCost > 0 && !Settings.bUniformCost && Preset->CostPaletteIndex == INDEX_NONE))
+		|| (Settings.TerrainCost > 0 && !Settings.bUniformCost && Resolved->CostPaletteIndex == INDEX_NONE))
 	{
 		Error = TEXT("半径、坡度、门宽或地表代价覆盖无效");
 		return false;
@@ -269,20 +298,21 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 	auto& Context = Plan.Context;
 	Context.LeftSideFactionId = FWSFFactionId(1);
 	Context.RightSideFactionId = FWSFFactionId(2);
-	Context.RandomSeed = Preset->RandomSeed;
-	Context.bUnlimitedCombat = Preset->bUnlimitedCombat;
+	Context.RandomSeed = Resolved->RandomSeed;
+	Context.bUnlimitedCombat = Resolved->bUnlimitedCombat;
 	Context.bDisableScatter = Settings.bDisableScatter;
 	if (Settings.TrajectoryOverride > EWSFProjectileTrajectory::ParabolicArc)
 	{
 		Error = TEXT("弹道类型无效");
 		return false;
 	}
-	Context.ParticipatingHeroes = Preset->Heroes;
-	const auto& Field = Preset->FieldAsset->Field;
+	Context.ParticipatingHeroes = Resolved->Heroes;
+	const auto& Field = Resolved->FieldAsset->Field;
 
 	TMap<FName, FVector2f> Targets;
 	for (TActorIterator<AWSFMarchTarget> It(GetWorld()); It; ++It)
 	{
+		if (It->GetLevel() != GetLevel()) { continue; }
 		const FVector2D Location(It->GetActorLocation());
 		if (It->Key.IsNone() || Targets.Contains(It->Key) || !WSFScenarioPlan::Contains(Field, Location))
 		{
@@ -292,28 +322,8 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		Targets.Add(It->Key, FVector2f(Location));
 	}
 
-	TArray<AWSFScenarioBarrier*> Barriers;
-	for (TActorIterator<AWSFScenarioBarrier> It(GetWorld()); It; ++It)
-	{
-		Barriers.Add(*It);
-	}
-	Barriers.Sort([](const auto& A, const auto& B) { return A.BarrierNumber < B.BarrierNumber; });
-	int32 PreviousBarrier = 0;
-	for (auto* Barrier : Barriers)
-	{
-		if (Barrier->BarrierNumber <= PreviousBarrier)
-		{
-			Error = FString::Printf(TEXT("%s 墙体编号必须为唯一正数"), *Barrier->GetName());
-			return false;
-		}
-		PreviousBarrier = Barrier->BarrierNumber;
-		if (!Plan.AddBarrier(*Barrier, Field, Settings.GateWidth, Error))
-		{
-			return false;
-		}
-	}
 	// 坝口依赖实际摆放对象，在预检阶段核对全部引用，不能等到玩家操作后才发现无门可开。
-	if (!Plan.ValidateDamGates(Error))
+	if (!Plan.AddBarriers(*GetLevel(), Field, Error, Settings.GateWidth) || !Plan.ValidateDamGates(Error))
 	{
 		return false;
 	}
@@ -325,11 +335,11 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 
 	// 编组引用在旧局退出前保活。衔接部署时只向仿真传入编号，世代由本局实际军团决定。
 	TSet<int32> GroupedSquads;
-	if (!Preset->ValidateTactics(GroupedSquads, Error))
+	if (!Resolved->ValidateTactics(GroupedSquads, Error))
 	{
 		return false;
 	}
-	for (const auto& Group : Preset->Groups)
+	for (const auto& Group : Resolved->Groups)
 	{
 		Plan.Retain(Group.Get());
 		Plan.Groups.Add(Group.Get());
@@ -338,6 +348,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 	TArray<AWSFSquadSpawner*> Spawns;
 	for (TActorIterator<AWSFSquadSpawner> It(GetWorld()); It; ++It)
 	{
+		if (It->GetLevel() != GetLevel()) { continue; }
 		Spawns.Add(*It);
 	}
 	Spawns.Sort([](const auto& A, const auto& B) { return A.SquadNumber < B.SquadNumber; });
@@ -348,7 +359,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 	}
 	Plan.bPrimaryGrouped = GroupedSquads.Contains(Spawns[0]->SquadNumber);
 	const FName Primary = Settings.TroopRow.IsNone() ? Spawns[0]->TroopRow : Settings.TroopRow;
-	if (!Settings.TroopRow.IsNone() && !Preset->TroopChoices.IsEmpty() && !Preset->TroopChoices.Contains(Primary))
+	if (!Settings.TroopRow.IsNone() && !Resolved->TroopChoices.IsEmpty() && !Resolved->TroopChoices.Contains(Primary))
 	{
 		Error = FString::Printf(TEXT("兵种 %s 不在可选范围"), *Primary.ToString());
 		return false;
@@ -374,7 +385,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		const auto* Troop = bPrimary ? nullptr : Settings.SquadTroops.Find(Spawn->SquadNumber);
 		const auto* Size = bPrimary ? nullptr : Settings.SquadSizes.Find(Spawn->SquadNumber);
 		if ((Size && *Size < 1) || (Troop && (Troop->IsNone()
-			|| (!Preset->TroopChoices.IsEmpty() && !Preset->TroopChoices.Contains(*Troop)))))
+			|| (!Resolved->TroopChoices.IsEmpty() && !Resolved->TroopChoices.Contains(*Troop)))))
 		{
 			Error = FString::Printf(TEXT("军团 %d 的人数或候选兵种无效"), Spawn->SquadNumber);
 			return false;
@@ -382,10 +393,10 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		MatchedTroops += Troop ? 1 : 0;
 		MatchedSizes += Size ? 1 : 0;
 		const FName Name = bPrimary ? Primary : Troop ? *Troop : Spawn->TroopRow;
-		const auto* Source = Preset->TroopTable->FindRow<FWSFTroopTableRow>(Name, TEXT("Scenario"), false);
+		const auto* Source = Resolved->TroopTable->FindRow<FWSFTroopTableRow>(Name, TEXT("Scenario"), false);
 		if (!Source)
 		{
-			Error = FString::Printf(TEXT("%s 在 %s 中找不到兵种 %s"), *Spawn->GetName(), *Preset->TroopTable->GetPathName(), *Name.ToString());
+			Error = FString::Printf(TEXT("%s 在 %s 中找不到兵种 %s"), *Spawn->GetName(), *Resolved->TroopTable->GetPathName(), *Name.ToString());
 			return false;
 		}
 		auto Row = *Source;
@@ -423,7 +434,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		// 同一行可供不同军团共用。若先部署了非编组军团，后续入组时仍须检查该行是否具备行为。
 		const bool bGrouped = GroupedSquads.Contains(Spawn->SquadNumber);
 		if ((!Existing || (bGrouped && !Row.BehaviorProfile))
-			&& !Preset->ValidateTroop(*Preset->TroopTable, Name, Row, Name == Primary && Settings.TerrainCost > 0, bGrouped, Error))
+			&& !Resolved->ValidateTroop(*Resolved->TroopTable, Name, Row, Name == Primary && Settings.TerrainCost > 0, bGrouped, Error))
 		{
 			return false;
 		}
@@ -444,7 +455,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		if (!Spawn->InitialTarget.IsNone())
 		{
 			const auto* Point = Targets.Find(Spawn->InitialTarget);
-			if (!Point || !Preset->bAllowMarch)
+			if (!Point || !Resolved->bAllowMarch)
 			{
 				Error = FString::Printf(TEXT("%s 初始目标缺失或未允许布阵行军"), *Spawn->GetName());
 				return false;
@@ -465,7 +476,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		const auto MoveType = Plan.Troops.FindChecked(Primary).MovementTypeTag;
 		for (int32 I = 0; I < Context.TerrainPalette.Num(); ++I)
 		{
-			if (Settings.bUniformCost || I == Preset->CostPaletteIndex)
+			if (Settings.bUniformCost || I == Resolved->CostPaletteIndex)
 			{
 				auto& Entry = Context.TerrainPalette[I];
 				Entry = DuplicateObject<UWSFTerrainProfile>(Entry.Get(), GetTransientPackage());
@@ -475,7 +486,7 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 		}
 	}
 	// 模板和剧本共享技能标识。相同标识指向不同资源时拒绝歧义。
-	return Plan.ResolveHeroes(Preset.Get(), Error);
+	return Plan.ResolveHeroes(Resolved, Error);
 }
 
 bool FWSFScenarioPlan::ResolveHeroes(const UWSFBattleScenarioAsset* Preset, FString& Error)
@@ -661,7 +672,7 @@ bool FWSFScenarioPlan::Preview(const UWSFBattleScenarioAsset& Preset, FString& E
 	FWSFBattleSimulation Simulation;
 	const auto Check = [&](int32* BlockedUnit)
 	{
-		if (!Simulation.InitializeBattle(Context, Preset.FieldAsset->Field, Troops, Heroes, Preset.ReactionMatrix))
+		if (!Simulation.InitializeBattle(Context, PreparedField(Preset.FieldAsset->Field), Troops, Heroes, Preset.ReactionMatrix))
 		{
 			Error = TEXT("战局初始化失败，请检查阵营、编制和武将配置");
 			return false;
@@ -685,7 +696,7 @@ bool FWSFScenarioPlan::Preview(const UWSFBattleScenarioAsset& Preset, FString& E
 bool AWSFBattleScenario::ValidateScenario(FString& OutError) const
 {
 	FWSFScenarioPlan Plan;
-	return Assemble(Options, Plan, OutError) && Preset->ValidateInspectionLights(OutError)
-		&& Preset->ValidateCandidates(Options, Plan.bPrimaryGrouped, OutError)
-		&& Plan.Preview(*Preset, OutError);
+	return Assemble(Options, Plan, OutError) && Plan.MapPreset->ValidateInspectionLights(OutError)
+		&& Plan.MapPreset->ValidateCandidates(Options, Plan.bPrimaryGrouped, OutError)
+		&& Plan.Preview(*Plan.MapPreset, OutError);
 }

@@ -10,6 +10,7 @@
 class UInstancedStaticMeshComponent;
 class UStaticMesh;
 class UMaterialInterface;
+struct FWSFBattleField25D;
 
 /** 仅在宿主未提供模型时使用的轮廓。表现模块不读取场地、植被库或编辑器状态。 */
 enum class EWSFPlantShape : uint8 { Grass, Bush, Tree };
@@ -54,6 +55,8 @@ public:
 	static constexpr int32 TileSize = 64;
 	void MarkShoreCell(int32 X, int32 Y);
 	void RefreshWetDetail() { bNeedsSync = true; }
+	/** 显示网格发布后同步贴地。传入本帧变化的区间或脏格范围，可重叠、越界；只在调用期间借用。 */
+	void AlignDisplayGround(const FWSFBattleField25D& Field, TConstArrayView<FIntRect> Regions);
 
 	/** 全量提交清理不再出现的块，局部提交仅覆盖明确传入的块，空批次移除对应块。 */
 	void BeginUpdate(bool bFull, bool bBattle);

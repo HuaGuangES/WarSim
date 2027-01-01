@@ -6,6 +6,8 @@
 #include "Editor.h"
 #include "Editor/TransBuffer.h"
 #include "EditorModeManager.h"
+#include "Engine/Level.h"
+#include "Engine/World.h"
 #include "HAL/PlatformMemory.h"
 #include "InputRouter.h"
 #include "LevelEditorViewport.h"
@@ -15,7 +17,9 @@
 #include "Misc/Parse.h"
 #include "Misc/ScopeExit.h"
 #include "RenderingThread.h"
+#include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainEdMode.h"
+#include "Terrain/WSFTerrainLevel.h"
 #include "Terrain/WSFVegetation.h"
 #include "Tools/EdModeInteractiveToolsContext.h"
 #include "UObject/GarbageCollection.h"
@@ -41,11 +45,26 @@ static bool MeasureTerrainInput(FAutomationTestBase& Test, int32 Width, int32 St
 	TGuardValue<TObjectPtr<UTransactor>> Guard(GEditor->Trans, TObjectPtr<UTransactor>(History));
 	const FVector Eye = Client->GetViewLocation();
 	const FRotator Rotation = Client->GetViewRotation();
+	auto* Level = WSFTerrainEditor::CurrentTerrainLevel();
+	FString Error;
+	if (!Test.TestTrue(TEXT("计时仅使用空关卡"), Level && !WSFTerrainEditor::FindLevelTerrain(Level, Error)
+		&& Error.IsEmpty())) { return false; }
+	const bool bDirty = Level->GetPackage()->IsDirty();
+	TWeakObjectPtr<AWSFTerrainActor> Placed;
+	auto ReleaseTerrain = [&]()
+	{
+		if (!Placed.IsValid()) { return; }
+		GEditor->SelectNone(false, true, false);
+		Manager.GetWorld()->EditorDestroyActor(Placed.Get(), false);
+		Level->GetPackage()->SetDirtyFlag(bDirty);
+		Placed.Reset();
+	};
 	Manager.ActivateMode(Id);
 	ON_SCOPE_EXIT
 	{
 		Manager.DeactivateMode(Id);
 		Manager.Tick(Client, 0.f);
+		ReleaseTerrain();
 		Client->SetViewLocation(Eye);
 		Client->SetViewRotation(Rotation);
 	};
@@ -82,12 +101,13 @@ static bool MeasureTerrainInput(FAutomationTestBase& Test, int32 Width, int32 St
 				Test.AddError(FString::Printf(TEXT("%d² %s 可用内存不足，停止后续分配"), Size.Width, Name));
 				return false;
 			}
-			// 相机距中心 5000 cm。相同位置和 LOD 阈值让各档实际触及的近景分块一致。
+			// 相机距中心 5000 cm。各档保持相同视距，分块由自动 LOD 管理。
 			Client->SetViewLocation(FVector(0, 3000, 4000));
 			Client->SetViewRotation(FRotator(-53.13, -90, 0));
 		}
-		auto* Asset = NewObject<UWSFBattleFieldAsset>(GetTransientPackage(), NAME_None, RF_Transactional);
-		if (!WSFTerrainEditor::InitializeFlatField(*Asset, Size)) { return false; }
+		Placed = WSFTerrainEditor::CreateLevelTerrain(Size, Error);
+		if (!Placed.IsValid() || !Placed->OwnsField()) { return false; }
+		auto* Asset = Placed->FieldAsset.Get();
 		auto& L = Asset->Layers;
 		if (bExistingMaps)
 		{
@@ -97,18 +117,18 @@ static bool MeasureTerrainInput(FAutomationTestBase& Test, int32 Width, int32 St
 			L.Weights0.Init(FColor(180, 0, 0, 0), L.MaskWidth * L.MaskHeight);
 		}
 		if (Tab == EPanelTab::Vegetation) { Asset->Vegetation.Library = WSFVegetation::CreateDefaultLibrary(Asset); }
-		Mode->SetField(Asset);
+		Mode->RefreshLevelTerrain();
 		if (bValley) { Mode->FocusField(); }
 		Mode->SetPanelTab(Tab);
 		if (Tab == EPanelTab::Sculpt) { Mode->Brush.Tool = ETool::Sculpt; }
 		Mode->Brush.PaletteIndex = 1;
-		Mode->Brush.bPaintWeights = true;
+		Mode->Brush.SurfacePaint = WSFTerrainBrush::ESurfacePaint::Auto;
 		Mode->Brush.VegetationId = TEXT("Tree");
 		Mode->Brush.Radius = 400.f;
 		Mode->Brush.Strength = .5f;
 		Mode->ModeTick(0.f);
 		if (!Mode->IsReady() || Mode->GetField() != Asset || Router->HasActiveMouseCapture()) { return false; }
-		if (!bExistingMaps && (L.bChunked || L.HasImages())) { return false; }
+		if (!bExistingMaps && L.HasImages()) { return false; }
 
 		// 直接核对实际格心。按下之后、拖动之前就要有值，避免后续补点掩盖没有落笔的情形。
 		auto Changed = [&](int32 X, int32 Y)
@@ -120,7 +140,8 @@ static bool MeasureTerrainInput(FAutomationTestBase& Test, int32 Width, int32 St
 				const int32 U = (2 * X + 1) * L.MaskWidth / (2 * Size.Width);
 				const int32 V = (2 * Y + 1) * L.MaskHeight / (2 * Size.Height);
 				const int32 Pixel = V * L.MaskWidth + U;
-				return L.Weights0.IsValidIndex(Pixel) && L.Weights0[Pixel].G > 0;
+				return L.Weights0.IsValidIndex(Pixel) && L.Weights0[Pixel].G > 0
+					&& Asset->Field.Cells[Cell].SurfaceMode == 1;
 			}
 			const auto* Layer = Asset->Vegetation.FindLayer(TEXT("Tree"));
 			return Layer && Layer->Density.IsValidIndex(Cell) && Layer->Density[Cell] > 0;
@@ -168,15 +189,16 @@ static bool MeasureTerrainInput(FAutomationTestBase& Test, int32 Width, int32 St
 		Release.Sort();
 		Test.AddInfo(FString::Printf(TEXT("地形视口 CPU %s %d×%d 半径 400 cm | 首笔 %.3f ms | 后续落笔中位 %.3f ms")
 			TEXT(" | 拖动中位 %.3f ms P95 %.3f ms | 收笔中位 %.3f ms")
-			TEXT(" | 相机距中心 %.0f cm 近景 %d× 阈值 %.0f cm 残差 %d× 权重 %d×")
+			TEXT(" | 相机距中心 %.0f cm 自动 LOD 旧版残差 %d× 权重 %d×")
 			TEXT("（8 笔 32 次移动，含拾取、撤销记录和预览更新提交，不含 GPU 等待）"),
 			Name, Size.Width, Size.Height, First, Press[3], (Drag[15] + Drag[16]) * .5, Drag[30],
-			(Release[3] + Release[4]) * .5, Client->GetViewLocation().Size(), L.RenderScale, L.LodDistanceCm,
+			(Release[3] + Release[4]) * .5, Client->GetViewLocation().Size(),
 			L.DetailWidth / Size.Width, L.MaskWidth / Size.Width));
 		// 全档逐项卸下编辑目标和测试事务，再释放临时网格与渲染资源。回收从不进入输入计时。
 		if (bFull)
 		{
-			Mode->SetField(nullptr);
+			ReleaseTerrain();
+			Mode->ModeTick(0.f);
 			History->Reset(FText::FromString(TEXT("地形笔刷计时完成")));
 			FlushRenderingCommands();
 			CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, true);

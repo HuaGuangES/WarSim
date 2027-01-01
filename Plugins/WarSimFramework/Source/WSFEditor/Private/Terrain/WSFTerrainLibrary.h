@@ -28,6 +28,17 @@ namespace WSFTerrainEditor
 			auto& Entry = Library.Entries.AddDefaulted_GetRef();
 			auto* Profile = Profiles[I].Get();
 			Entry.Id = Asset.PaletteIds.IsValidIndex(I) ? Asset.PaletteIds[I] : DefaultSurfaceId(I);
+			// 从已绑定库的关卡再次建库时保留完整外观，仅复制原库私有的子对象。
+			if (const auto* Source = Asset.PaletteLibrary.Get())
+			{
+				const auto* Previous = Source->Entries.FindByPredicate(
+					[Id = Entry.Id](const FWSFTerrainEntry& Item) { return Item.Id == Id; });
+				if (Previous && IsValid(Previous->Style))
+				{
+					auto* Style = Previous->Style.Get();
+					Entry.Style = Style->IsAsset() ? Style : DuplicateObject<UWSFTerrainSurfaceStyle>(Style, &Library);
+				}
+			}
 			if (Profile->IsAsset())
 			{
 				Entry.Profile = Profile;

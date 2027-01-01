@@ -2,20 +2,25 @@
 
 #include "Terrain/WSFTerrainService.h"
 
-#include "AssetRegistry/AssetRegistryModule.h"
+#include "Determinism/WSFChecksum.h"
+#include "Engine/Level.h"
 #include "Battle/WSFScenarioAssets.h"
 #include "Containers/Ticker.h"
 #include "Editor.h"
+#include "EditorModeManager.h"
+#include "HAL/CriticalSection.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
-#include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "Terrain/WSFTerrainActor.h"
+#include "Terrain/WSFTerrainDefaults.h"
 #include "Terrain/WSFTerrainEdMode.h"
-#include "UObject/SavePackage.h"
+#include "Terrain/WSFTerrainLevel.h"
+#include "UObject/ObjectKey.h"
 
 /**
  * 仅在本地编辑器中按需启动。协议进程使用标准输入输出，编辑器通过会话专属队列逐个接单。
@@ -24,10 +29,12 @@
 namespace WSFTerrainEditor::Bridge
 {
 	static FTSTicker::FDelegateHandle Ticker;
+	/** 同工程可能同时打开两个编辑器。后进入模式的窗口不能改写第一个窗口的会话入口。 */
+	static TUniquePtr<FSystemWideCriticalSection> SessionLock;
 	static FString Session;
 
 	/** 与本地适配器的工具声明一致。在读取资产和展开文件路径之前拒绝拼错的字段，
-	 * 避免外部请求遗漏 weights、only 等参数时意外改成逻辑涂绘或整图导入。 */
+	 * 校验单次和批量操作的字段，避免拼错参数时触发意外的整图导入或手动覆盖。 */
 	struct FRequestFields
 	{
 		const TCHAR* Op;
@@ -40,6 +47,8 @@ namespace WSFTerrainEditor::Bridge
 	{
 		static const FRequestFields Rules[] = {
 			{TEXT("create"), false, TEXT(""), TEXT("width height cellCm")},
+			{TEXT("from_template"), false, TEXT("template"), TEXT("")},
+			{TEXT("migrate"), false, TEXT(""), TEXT("")},
 			{TEXT("describe"), false, TEXT(""), TEXT("")},
 			{TEXT("validate"), false, TEXT(""), TEXT("")},
 			{TEXT("preview"), false, TEXT(""), TEXT("vegetation")},
@@ -49,12 +58,14 @@ namespace WSFTerrainEditor::Bridge
 			{TEXT("apply_palette"), true, TEXT("palette"), TEXT("")},
 			{TEXT("vegetation_setup"), true, TEXT(""), TEXT("seed defaults library")},
 			{TEXT("vegetation_clear"), true, TEXT("type"), TEXT("")},
-			{TEXT("render"), true, TEXT(""), TEXT("bChunked renderScale detailLimitCm lodDistanceCm")},
-			{TEXT("import"), true, TEXT(""), TEXT("manifest height indices mask0 mask1 mask channel minCm maxCm flipX flipY width heightPixels bake only slots")},
+			{TEXT("import"), true, TEXT(""), TEXT("manifest height indices mask0 mask1 mask channel minCm maxCm flipX flipY width heightPixels bake only slots replaceLegacyDetail")},
 			{TEXT("sculpt"), true, TEXT("x y radiusCm"), TEXT("strength falloff lower")},
 			{TEXT("flatten"), true, TEXT("x y radiusCm targetCm"), TEXT("strength falloff")},
 			{TEXT("smooth"), true, TEXT("x y radiusCm"), TEXT("strength falloff")},
-			{TEXT("paint"), true, TEXT("x y radiusCm slot"), TEXT("strength falloff weights erase smooth")},
+			{TEXT("paint"), true, TEXT("x y radiusCm slot"), TEXT("strength falloff erase smooth")},
+			{TEXT("override_surface"), true, TEXT("x y radiusCm slot"), TEXT("strength falloff")},
+			{TEXT("clear_override"), true, TEXT("x y radiusCm"), TEXT("strength falloff")},
+			{TEXT("bake_surfaces"), true, TEXT(""), TEXT("")},
 			{TEXT("vegetation"), true, TEXT("x y radiusCm type"), TEXT("strength falloff density erase smooth")},
 			{TEXT("batch"), false, TEXT("steps"), TEXT("")},
 			{TEXT("undo"), false, TEXT(""), TEXT("")},
@@ -74,12 +85,12 @@ namespace WSFTerrainEditor::Bridge
 			FString(Rule.Optional).ParseIntoArrayWS(Optional);
 			if (!bStep)
 			{
-				Required.Add(TEXT("asset"));
-				if (Rule.bCanBatch || Op == TEXT("batch") || Op == TEXT("save") || Op == TEXT("undo"))
+				if (Rule.bCanBatch || Op == TEXT("batch") || Op == TEXT("save") || Op == TEXT("undo")
+					|| Op == TEXT("create") || Op == TEXT("from_template") || Op == TEXT("migrate"))
 				{
 					Required.Add(TEXT("revision"));
 				}
-				else if (Op != TEXT("create")) { Optional.Add(TEXT("revision")); }
+				else { Optional.Add(TEXT("revision")); }
 			}
 			for (const auto& Key : Required)
 			{
@@ -176,14 +187,25 @@ namespace WSFTerrainEditor::Bridge
 		return true;
 	}
 
-	bool Create(const FString& Package, const TSharedRef<FJsonObject>& Args, UWSFBattleFieldAsset*& Out, FString& Error)
+	// 把关卡实例和地形实例编入请求版本。即便两张空图或相同高度场的内容一致，也不能串写。
+	// 只在编辑器桥接层使用，不进入地形校验和、存档或战局指纹。
+	static FString Scope(ULevel& Level, AWSFTerrainActor* Actor)
 	{
-		if (FindPackage(nullptr, *Package) || FPackageName::DoesPackageExist(Package))
+		FWSFChecksum Hash;
+		Hash.AddStringCaseInsensitive(Session);
+		Hash.AddStringCaseInsensitive(Level.GetPathName());
+		Hash.AddInt32(GetTypeHash(FObjectKey(&Level)));
+		if (Actor)
 		{
-			Error = TEXT("该名称已被占用，不会覆盖已有包");
-			return false;
+			Hash.AddStringCaseInsensitive(Actor->GetActorGuid().ToString());
+			Hash.AddInt32(GetTypeHash(FObjectKey(Actor)));
+			if (Actor->FieldAsset) { Hash.AddInt32(GetTypeHash(FObjectKey(Actor->FieldAsset.Get()))); }
 		}
-		FFieldSize Size;
+		return FString::Printf(TEXT("%016llx-"), static_cast<unsigned long long>(Hash.Finalize()));
+	}
+
+	static bool ReadSize(const TSharedRef<FJsonObject>& Args, FFieldSize& Size, FString& Error)
+	{
 		double Width = Size.Width, Height = Size.Height;
 		auto OptionalNumber = [&Args](const TCHAR* Key, auto& Value)
 		{
@@ -199,13 +221,29 @@ namespace WSFTerrainEditor::Bridge
 		}
 		Size.Width = int32(Width);
 		Size.Height = int32(Height);
-		if (!Size.Validate(Error)) { return false; }
-		UPackage* Outer = CreatePackage(*Package);
-		if (!Outer) { Error = TEXT("创建场地包失败"); return false; }
-		Out = NewObject<UWSFBattleFieldAsset>(Outer, FName(*FPackageName::GetShortName(Package)), RF_Public | RF_Standalone | RF_Transactional);
-		if (!InitializeFlatField(*Out, Size)) { Error = TEXT("初始化场地失败"); return false; }
-		FAssetRegistryModule::AssetCreated(Out);
-		return true;
+		return Size.Validate(Error);
+	}
+
+	static UWSFBattleFieldAsset* LoadTemplate(const FJsonObject& Args, FString& Error)
+	{
+		FString Name, Package;
+		if (!Args.TryGetStringField(TEXT("template"), Name) || !ResolvePackage(Name, Package, Error))
+		{
+			Error = TEXT("请提供项目内容目录内的地形模板相对路径");
+			return nullptr;
+		}
+		const FString Path = Package + TEXT(".") + FPackageName::GetShortName(Package);
+		auto* Source = FindObject<UWSFBattleFieldAsset>(nullptr, *Path);
+		if (!Source && FPackageName::DoesPackageExist(Package))
+		{
+			Source = LoadObject<UWSFBattleFieldAsset>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_NoRedirects);
+		}
+		if (!IsValid(Source) || !Source->IsAsset() || Source->GetPackage()->GetName() != Package)
+		{
+			Error = TEXT("找不到指定的战术地形模板");
+			return nullptr;
+		}
+		return Source;
 	}
 
 	bool Write(const FString& Filename, const FString& Message)
@@ -217,7 +255,8 @@ namespace WSFTerrainEditor::Bridge
 
 	bool Tick(float)
 	{
-		if (!GEditor || IsGarbageCollecting() || UE::IsSavingPackage() || GIsTransacting || GEditor->IsTransactionActive())
+		if (!GEditor || GEditor->PlayWorld || IsEngineExitRequested() || IsGarbageCollecting() || UE::IsSavingPackage()
+			|| GIsTransacting || GEditor->IsTransactionActive() || !IsTerrainMCPEnabled())
 		{
 			return true;
 		}
@@ -283,43 +322,78 @@ bool WSFTerrainEditor::ValidateTerrainRequest(const FJsonObject& Request, FStrin
 	return true;
 }
 
-bool WSFTerrainEditor::DispatchTerrainRequest(const TSharedRef<FJsonObject>& Request, FJsonObject& Result, FString& Error)
+bool WSFTerrainEditor::DispatchTerrainRequest(const TSharedRef<FJsonObject>& Input, FJsonObject& Result, FString& Error)
 {
 	using namespace Bridge;
-	if (!ValidateTerrainRequest(*Request, Error)) { return false; }
-	FString Op, Name, Package;
-	if (!GEditor || !IsInGameThread() || GEditor->PlayWorld || GEditor->IsTransactionActive()
-		|| !Request->TryGetStringField(TEXT("op"), Op) || !Request->TryGetStringField(TEXT("asset"), Name))
+	if (!ValidateTerrainRequest(*Input, Error)) { return false; }
+	if (!IsInGameThread() || !IsTerrainMCPEnabled())
 	{
-		Error = TEXT("请在非 PIE 的编辑器中提供 op 和 asset");
+		Error = TEXT("请先进入 WSF 地形编辑模式，再调用 describe 获取当前版本");
 		return false;
 	}
-	if (!ResolvePackage(Name, Package, Error)) { return false; }
-	UWSFBattleFieldAsset* Asset = nullptr;
-	// 创建后借用 describe 生成响应，保留原始意图以区分主动创建和后台查询。
-	const bool bCreate = Op == TEXT("create");
-	if (bCreate)
+	if (!GEditor || GEditor->PlayWorld || GEditor->IsTransactionActive() || GIsTransacting || IsGarbageCollecting())
 	{
-		if (!Create(Package, Request, Asset, Error)) { return false; }
-		Op = TEXT("describe");
+		Error = TEXT("请在非 PIE、未进行编辑事务的编辑器中调用");
+		return false;
 	}
-	else
-	{
-		// 限制操作对象为指定资产本身。不能沿重定向器继续写入另一张地图。
-		const FString ObjectPath = Package + TEXT(".") + FPackageName::GetShortName(Package);
-		Asset = FindObject<UWSFBattleFieldAsset>(nullptr, *ObjectPath);
-		if (!Asset && FPackageName::DoesPackageExist(Package))
-		{
-			Asset = LoadObject<UWSFBattleFieldAsset>(nullptr, *ObjectPath, nullptr, LOAD_NoWarn | LOAD_NoRedirects);
-		}
-		if (!Asset || Asset->GetPackage()->GetName() != Package)
-		{
-			Error = TEXT("场地不存在、资产类型不符或已经移动");
-			return false;
-		}
-	}
+	ULevel* Level = CurrentTerrainLevel();
+	auto* Actor = FindLevelTerrain(Level, Error);
+	if (!Level || !Error.IsEmpty()) { return false; }
+	auto* Asset = Actor ? Actor->FieldAsset.Get() : nullptr;
+	const FString Op = Input->GetStringField(TEXT("op"));
+	const bool bCreate = Op == TEXT("create") || Op == TEXT("from_template");
+	const bool bMigrate = Op == TEXT("migrate");
 	const bool bReadOnly = Op == TEXT("describe") || Op == TEXT("sample") || Op == TEXT("validate")
 		|| Op == TEXT("preview") || Op == TEXT("export");
+	const FString Prefix = Scope(*Level, Actor);
+	// 后续路径展开、剥去关卡版本前缀都只改本次副本，避免直接调用者复用请求时读到内部值。
+	auto Request = MakeShared<FJsonObject>();
+	FJsonObject::Duplicate(Input, Request);
+	if (Request->HasField(TEXT("revision")))
+	{
+		FString Expected;
+		if (!Request->TryGetStringField(TEXT("revision"), Expected) || !Expected.RemoveFromStart(Prefix)
+			|| (!Asset && !Expected.IsEmpty()))
+		{
+			Error = TEXT("当前关卡或地形已变化，请重新调用 describe");
+			return false;
+		}
+		Request->SetStringField(TEXT("revision"), Expected);
+	}
+	if (bCreate)
+	{
+		if (Asset) { Error = TEXT("当前关卡已有地形，不会覆盖"); return false; }
+		if (Op == TEXT("create"))
+		{
+			FFieldSize Size;
+			if (!ReadSize(Request, Size, Error)) { return false; }
+			Actor = CreateLevelTerrain(Size, Error);
+		}
+		else
+		{
+			auto* Source = LoadTemplate(*Request, Error);
+			if (!Source) { return false; }
+			if (Level != CurrentTerrainLevel()) { Error = TEXT("加载模板时关卡已切换"); return false; }
+			Actor = ImportLevelTerrain(*Source, Error);
+		}
+		if (!Actor) { return false; }
+		Asset = Actor->FieldAsset;
+		Request->RemoveField(TEXT("revision"));
+	}
+	else if (!Asset && Op != TEXT("describe"))
+	{
+		Error = TEXT("当前关卡还没有地形，请先调用 describe 再创建");
+		return false;
+	}
+	else if (bMigrate)
+	{
+		// 与面板共用迁移前提。版本和基础地形必须有效，已失效的植被层原样迁入关卡供修复。
+		if (!ExecuteTerrainCommand(*Asset, TEXT("describe"), Request, Error) || !MigrateLevelTerrain(*Actor, Error)) { return false; }
+		Asset = Actor->FieldAsset;
+		Request->RemoveField(TEXT("revision"));
+	}
+	else if (!bReadOnly && !CanEditLevelTerrain(Actor, Error)) { return false; }
+
 	if (!Prepare(Op, Request, Error)) { return false; }
 	if (Op == TEXT("batch"))
 	{
@@ -337,75 +411,64 @@ bool WSFTerrainEditor::DispatchTerrainRequest(const TSharedRef<FJsonObject>& Req
 			if (!Prepare(Action, Step->ToSharedRef(), Error)) { return false; }
 		}
 	}
-	if (!ExecuteTerrainCommand(*Asset, Op == TEXT("save") ? FString(TEXT("validate")) : Op, Request, Error, &Result))
-	{
-		return false;
-	}
-	if (Op == TEXT("save"))
-	{
-		const FString File = FPackageName::LongPackageNameToFilename(Package, FPackageName::GetAssetPackageExtension());
-		FSavePackageArgs SaveArgs;
-		SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
-		SaveArgs.SaveFlags = SAVE_NoError;
-		if (!UPackage::SavePackage(Asset->GetPackage(), Asset, *File, SaveArgs))
-		{
-			Error = TEXT("无法保存场地包，请在编辑器检查只读状态和关联对象");
-			return false;
-		}
-		Result.SetBoolField(TEXT("dirty"), Asset->GetPackage()->IsDirty());
-	}
-	Result.SetStringField(TEXT("asset"), Name);
+	const FString Command = bCreate || bMigrate ? TEXT("describe") : (Op == TEXT("save") ? TEXT("validate") : Op);
+	if (Asset && !ExecuteTerrainCommand(*Asset, Command, Request, Error, &Result)) { return false; }
+	if (Op == TEXT("save") && !SaveTerrainLevel(Error, false)) { return false; }
+
+	FString Revision;
+	Result.TryGetStringField(TEXT("revision"), Revision);
+	Result.SetStringField(TEXT("revision"), Scope(*Level, Actor) + Revision);
+	Result.SetStringField(TEXT("level"), Level->GetPackage()->GetName());
+	Result.SetStringField(TEXT("actor"), Actor ? Actor->GetPathName() : FString());
+	Result.SetStringField(TEXT("state"), !Actor ? TEXT("empty") : !Asset ? TEXT("uninitialized")
+		: Actor->OwnsField() ? TEXT("owned") : TEXT("legacy"));
+	Result.SetBoolField(TEXT("dirty"), IsTerrainLevelDirty(*Level));
 	Result.SetStringField(TEXT("exchange"), ExchangeDir());
-	// 只发布最终提交的资产。批量命令共享一笔事务，失败的草稿和中间步骤均不能切换视口。
-	if (bCreate || (!bReadOnly && Op != TEXT("save")))
-	{
-		OnMCPFieldEdited().Broadcast(Asset);
-	}
+	// 只通知当前关卡的一次完整提交。读操作、保存和失败的草稿不切换视口。
+	if (!bReadOnly && Op != TEXT("save")) { OnMCPFieldEdited().Broadcast(Asset); }
 	return true;
 }
 
-void WSFTerrainEditor::SetTerrainMCPEnabled(bool bEnabled)
+void WSFTerrainEditor::StartTerrainMCP()
 {
 	using namespace Bridge;
-	if (bEnabled == Ticker.IsValid()) { return; }
+	if (Ticker.IsValid() || !GEditor || GEditor->PlayWorld || IsRunningCommandlet() || IsEngineExitRequested()
+		|| !GLevelEditorModeTools().IsModeActive(UWSFTerrainEdMode::ModeId)) { return; }
+	const FString LockName = FString::Printf(TEXT("WSFTerrainMCP_%08x"), GetTypeHash(ControlDir()));
+	auto Lock = MakeUnique<FSystemWideCriticalSection>(LockName);
+	if (!Lock->IsValid()) { return; }
+	const FString Id = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	if (!IFileManager::Get().MakeDirectory(*(ControlDir() / Id), true)
+		|| !IFileManager::Get().MakeDirectory(*ExchangeDir(), true) || !Write(ControlDir() / TEXT("active"), Id))
+	{
+		IFileManager::Get().DeleteDirectory(*(ControlDir() / Id), false, false);
+		return;
+	}
+	Session = Id;
+	SessionLock = MoveTemp(Lock);
+	Ticker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&Bridge::Tick), .1f);
+}
+
+void WSFTerrainEditor::StopTerrainMCP()
+{
+	using namespace Bridge;
+	if (!Ticker.IsValid()) { return; }
+	FTSTicker::RemoveTicker(Ticker);
+	Ticker.Reset();
 	const FString Active = ControlDir() / TEXT("active");
-	if (bEnabled)
+	FString Current;
+	if (FFileHelper::LoadFileToString(Current, *Active) && Current == Session)
 	{
-		Session = FGuid::NewGuid().ToString(EGuidFormats::Digits);
-		if (IFileManager::Get().MakeDirectory(*(ControlDir() / Session), true)
-			&& IFileManager::Get().MakeDirectory(*ExchangeDir(), true) && Write(Active, Session))
-		{
-			Ticker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&Bridge::Tick), .1f);
-		}
+		IFileManager::Get().Delete(*Active);
 	}
-	else
-	{
-		FTSTicker::RemoveTicker(Ticker);
-		Ticker.Reset();
-		FString Current;
-		if (FFileHelper::LoadFileToString(Current, *Active) && Current == Session)
-		{
-			IFileManager::Get().Delete(*Active);
-		}
-		IFileManager::Get().DeleteDirectory(*(ControlDir() / Session), false, false);
-		Session.Reset();
-	}
+	// 仅尝试回收空目录。客户端可能正在读取已完成的响应，不删除其他文件。
+	IFileManager::Get().DeleteDirectory(*(ControlDir() / Session), false, false);
+	Session.Reset();
+	SessionLock.Reset();
 }
 
 bool WSFTerrainEditor::IsTerrainMCPEnabled()
 {
-	return Bridge::Ticker.IsValid();
-}
-
-void WSFTerrainEditor::RegisterTerrainMCP()
-{
-	if (!IsRunningCommandlet() && FParse::Param(FCommandLine::Get(), TEXT("WSFTerrainMCP")))
-	{
-		SetTerrainMCPEnabled(true);
-	}
-}
-
-void WSFTerrainEditor::UnregisterTerrainMCP()
-{
-	SetTerrainMCPEnabled(false);
+	return Bridge::Ticker.IsValid() && GEditor && !GEditor->PlayWorld && !IsEngineExitRequested()
+		&& GLevelEditorModeTools().IsModeActive(UWSFTerrainEdMode::ModeId);
 }

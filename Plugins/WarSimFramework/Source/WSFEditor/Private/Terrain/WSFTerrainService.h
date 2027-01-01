@@ -15,19 +15,18 @@ namespace WSFTerrainEditor
 		const TSharedRef<FJsonObject>& Options, FString& Error, FJsonObject* Result = nullptr,
 		const TArray<FName>* FirstPaletteIds = nullptr);
 
-	/** 在调度前校验外部请求。批处理内只能包含可编辑步骤，禁止覆盖顶层的资产与版本。 */
+	/** 在调度前校验外部请求。批处理内只能包含可编辑步骤，禁止指定其他目标或版本。 */
 	bool ValidateTerrainRequest(const FJsonObject& Request, FString& Error);
 
-	/** 仅供本地桥调用。资产路径限定在本工程内容目录，文件限定在专用的地形交换目录。 */
+	/** 本地桥只操作当前关卡地形。模板与共享库从工程内容目录读取，图像交换限专用目录。 */
 	bool DispatchTerrainRequest(const TSharedRef<FJsonObject>& Request, FJsonObject& Result, FString& Error);
 
 	/** 只在编辑器主线程完成一次 MCP 创建、修改或撤销后通知。接收方不应更改资产或开启事务。 */
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnMCPFieldEdited, UWSFBattleFieldAsset*);
 	FOnMCPFieldEdited& OnMCPFieldEdited();
 
-	/** 模块卸载时主动移除轮询任务。编辑器默认关闭，命令行或面板显式启用。 */
-	void RegisterTerrainMCP();
-	void UnregisterTerrainMCP();
-	void SetTerrainMCPEnabled(bool bEnabled);
+	/** 仅关卡地形模式管理本地会话。退出模式、进入 PIE 或卸载模块时撤销会话和轮询。 */
+	void StartTerrainMCP();
+	void StopTerrainMCP();
 	bool IsTerrainMCPEnabled();
 }

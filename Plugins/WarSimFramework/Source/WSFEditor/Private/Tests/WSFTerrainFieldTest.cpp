@@ -315,10 +315,10 @@ bool FWSFTerrainFieldRoundTripTest::RunTest(const FString& Parameters)
 	const FVector2f Center = Field.CellToWorldCenter(32, 16);
 	TestTrue(TEXT("创建后直接雕刻"), WSFTerrainBrush::Apply(*Asset, Brush, Center, false, 0.f, Dirty));
 	Brush.Tool = WSFTerrainBrush::ETool::Paint;
-	Brush.bPaintWeights = false;
+	Brush.SurfacePaint = WSFTerrainBrush::ESurfacePaint::Override;
 	Brush.PaletteIndex = 1;
 	TestTrue(TEXT("涂绘内嵌地表"), WSFTerrainBrush::Apply(*Asset, Brush, Center, false, 0.f, Dirty));
-	Brush.bPaintWeights = true;
+	Brush.SurfacePaint = WSFTerrainBrush::ESurfacePaint::Auto;
 	const FVector2f PixelCenter = Field.Origin2D + FVector2f(Field.GridWidth * .25f, Field.GridHeight * .5f) * Field.CellSize;
 	TestTrue(TEXT("在已有第二组的低分辨率图上补绘第一组"), WSFTerrainBrush::Apply(*Asset, Brush, PixelCenter, false, 0.f, Dirty)
 		&& Asset->Layers.Weights0.Num() == 2 && Asset->Layers.Weights0[0].G == 128);
@@ -349,11 +349,20 @@ bool FWSFTerrainFieldRoundTripTest::RunTest(const FString& Parameters)
 	FWSFChecksum Actual;
 	Copy->Field.AppendChecksum(Actual);
 	TestEqual(TEXT("全部格子的高度、编号及场地尺寸一致"), Actual.Finalize(), Expected.Finalize());
+	for (int32 I = 0; I < Field.Cells.Num(); ++I)
+	{
+		if (Copy->Field.Cells[I].SurfaceMode != Field.Cells[I].SurfaceMode
+			|| Copy->Field.Cells[I].BaseSurfaceIndex != Field.Cells[I].BaseSurfaceIndex)
+		{
+			AddError(TEXT("重载后地表覆盖或固定底色丢失"));
+			return false;
+		}
+	}
 	TestTrue(TEXT("重载保留自定义尺寸与中心地表编号"), Copy->Field.GridWidth == Size.Width
 		&& Copy->Field.GridHeight == Size.Height && Copy->Field.CellSize == Size.CellSize
 		&& Copy->Field.Origin2D == Field.Origin2D && Copy->Field.GetCell(32, 16).TerrainPaletteIndex == 1);
 	TestTrue(TEXT("保留自定义地表颜色"), Copy->PaletteColors == Asset->PaletteColors);
-	TestTrue(TEXT("独立分辨率的细节、通道顺序与近景细分写入同一资产"),
+	TestTrue(TEXT("旧版残差和倍率字段读写兼容，权重通道顺序不变"),
 		Copy->Layers.Weights0 == Asset->Layers.Weights0 && Copy->Layers.Weights1 == Asset->Layers.Weights1
 		&& Copy->Layers.LayerSlots == Asset->Layers.LayerSlots
 		&& Copy->Layers.DetailCm == Asset->Layers.DetailCm && Copy->Layers.RenderScale == 4);

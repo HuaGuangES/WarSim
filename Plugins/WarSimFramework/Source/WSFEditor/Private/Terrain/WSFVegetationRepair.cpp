@@ -73,14 +73,13 @@ namespace WSFTerrainEditor
 			auto Matches = [Mode, Original, OldId]()
 			{
 				const auto* Layer = Missing(Mode);
-				return Layer && Layer->TypeId == OldId && Original.IsValid() && Original.Get() == Mode->GetField()
-					&& Mode->CanAutoSave();
+				return Layer && Layer->TypeId == OldId && Original.IsValid() && Mode->CanCommitField(Original.Get());
 			};
 			if (!Matches()) { return; }
 			const FString Action = NewId.IsNone() ? TEXT("删除整张密度图")
 				: FString::Printf(TEXT("改绑到「%s」，保留密度图"), *NewId.ToString());
-			const auto Prompt = FText::FromString(FString::Printf(TEXT("场地「%s」的「%s」已缺少类型。是否%s？\n其他层将保留，可用 Ctrl + Z 撤销。"),
-				*Original->GetName(), *OldId.ToString(), *Action));
+			const auto Prompt = FText::FromString(FString::Printf(TEXT("当前关卡的「%s」已缺少植被类型。是否%s？\n其他层将保留，可用 Ctrl + Z 撤销。"),
+				*OldId.ToString(), *Action));
 			if (FMessageDialog::Open(EAppMsgType::YesNo, Prompt) != EAppReturnType::Yes || !Matches()) { return; }
 			FString Error;
 			if (!RepairMissingPlant(*Original.Get(), OldId, NewId, Error))

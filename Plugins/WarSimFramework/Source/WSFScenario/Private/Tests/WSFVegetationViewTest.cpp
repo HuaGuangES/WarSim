@@ -120,4 +120,69 @@ bool FWSFVegetationViewTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFVegetationDisplayGroundTest, "WarSim.M2.Scenario.VegetationDisplayGround",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFVegetationDisplayGroundTest::RunTest(const FString&)
+{
+	auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+	auto* Ground = World->SpawnActor<AWSFDynamicBattleTerrainActor>();
+	auto* Asset = NewObject<UWSFBattleFieldAsset>(Ground);
+	auto& Field = Asset->Field;
+	Field.Initialize(129, 9, 100.f, FVector2f(-6450.f, -450.f));
+	Asset->Palette.Add(NewObject<UWSFTerrainProfile>(Asset));
+	auto& Data = Asset->Vegetation;
+	Data.Library = WSFVegetation::CreateDefaultLibrary(Asset);
+	auto* Type = Data.Library->Find(TEXT("Tree"));
+	Type->DensityPerCell = 1.f;
+	Type->MaxSlopeDegrees = 90.f;
+	auto& Layer = Data.Layers.AddDefaulted_GetRef();
+	Layer.TypeId = Type->Id;
+	Layer.Density.SetNumZeroed(Field.GetNumCells());
+	// 株位跨越分块接缝和仅有一格的尾块。棋盘高程让同一个位置在不同档位有不同的可见高度。
+	for (int32 Y = 0; Y < Field.GridHeight; ++Y)
+	{
+		for (int32 X = 0; X < Field.GridWidth; ++X)
+		{
+			Field.GetCellMutable(X, Y).BaseHeight = ((X + Y) & 1) ? 24.f : 0.f;
+		}
+	}
+	for (const int32 X : { 62, 63, 64, 65, 127, 128 }) { Layer.Density[Field.GetCellIndex(X, 4)] = 255; }
+	Ground->SetTerrainLayers(Asset->Layers);
+	Ground->PreviewField(Field, {});
+	if (!TestEqual(TEXT("在三块地面提交六棵树"), WSFVegetationView::Refresh(*Ground, *Asset), 6)) { return false; }
+	TInlineComponentArray<UInstancedStaticMeshComponent*> Meshes(Ground);
+	if (!TestEqual(TEXT("初始三个实例块"), Meshes.Num(), 3)) { return false; }
+	auto Verify = [&]()
+	{
+		int32 Count = 0;
+		for (auto* Block : Meshes)
+		{
+			if (!IsValid(Block)) { return false; }
+			for (int32 Index = 0; Index < Block->GetInstanceCount(); ++Index)
+			{
+				FTransform Instance;
+				if (!Block->GetInstanceTransform(Index, Instance)) { return false; }
+				const FVector P = Instance.GetLocation();
+				if (FMath::Abs(P.Z - Ground->SampleDisplayGround(Field, FVector2f(P.X, P.Y))) > .02) { return false; }
+				++Count;
+			}
+		}
+		return Count == 6;
+	};
+	TestTrue(TEXT("首次提交实例贴合实际三角面"), Verify());
+	const uint32 Initial = Ground->GetDisplayGroundRevision();
+	Ground->UpdatePreviewView(Field, {}, FVector(0., 0., 1000000.));
+	TestTrue(TEXT("相机远离触发换档，未重新提交植被也能贴地"),
+		Initial != Ground->GetDisplayGroundRevision() && Verify());
+	Ground->UpdatePreviewView(Field, {}, FVector(0., 0., 500.));
+	TestTrue(TEXT("移回近景，仍复用同一批实例"), Verify());
+	for (int32 X = 61; X <= 66; ++X) { Field.GetCellMutable(X, 4).BaseHeight += 30.f; }
+	const FIntRect Dirty(61, 4, 67, 5);
+	Ground->PreviewField(Field, {}, &Dirty);
+	TestTrue(TEXT("跨接缝修改高度，邻块根部同步更新"), Verify());
+	return true;
+}
+
 #endif

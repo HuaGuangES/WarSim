@@ -97,7 +97,9 @@ namespace WSFBattleSimInternal
 				if (Field.IsValidCell(Cell))
 				{
 					const int32 Index = Field.GetCell(Cell).TerrainPaletteIndex;
-					if (Palette.IsValidIndex(Index) && Palette[Index] && Palette[Index]->bBlocksDirectProjectiles)
+					const auto* Mixed = Sim.MixedProperties(Field.GetCellIndex(Cell));
+					if (Mixed ? Mixed->bBlocksDirectProjectiles :
+						(Palette.IsValidIndex(Index) && Palette[Index] && Palette[Index]->bBlocksDirectProjectiles))
 					{
 						Stop(T0);
 						return;

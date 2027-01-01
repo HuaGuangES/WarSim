@@ -66,6 +66,8 @@ namespace WSFTerrainImage
 
 	bool FRequest::Parse(const TSharedRef<FJsonObject>& Options, bool bExport, FString& Error)
 	{
+		// 整套导出会在确定全部配套文件名后重新解析，避免旧路径和映射混入第二次校验。
+		*this = FRequest{};
 		Error.Reset();
 		FString Root;
 		if (Options->HasField(TEXT("allowedRoot")))
@@ -130,7 +132,8 @@ namespace WSFTerrainImage
 		};
 		FString Only;
 		bAutoRange = bExport && !Data->HasField(TEXT("minCm")) && !Data->HasField(TEXT("maxCm"));
-		if (!String(TEXT("height"), Height) || !String(TEXT("indices"), Indices) || !String(TEXT("mask0"), Mask0)
+		if (!String(TEXT("height"), Height) || !String(TEXT("indices"), Indices)
+			|| !String(TEXT("surfaces"), Surfaces) || !String(TEXT("mask0"), Mask0)
 			|| !String(TEXT("mask1"), Mask1) || !String(TEXT("mask"), Mask) || !String(TEXT("only"), Only)
 			|| !Integer(TEXT("width"), Width) || !Integer(TEXT("heightPixels"), HeightPixels)
 			|| !Integer(TEXT("channel"), Channel) || Channel > 7 || !Number(TEXT("minCm"), MinCm)
@@ -150,11 +153,17 @@ namespace WSFTerrainImage
 			if (Only != TEXT("height")) { Height.Reset(); }
 			if (Only != TEXT("indices")) { Indices.Reset(); }
 			if (Only != TEXT("weights")) { Mask.Reset(); Mask0.Reset(); Mask1.Reset(); bBake = false; }
-			// 用户在面板选「只重导权重」时，即使最初建图的描述自带 bake 也保留手绘编号。
-			// 外部调用若确需按新权重重新烘焙，可以在本次命令里显式给出 bake。
-			else if (!Options->HasField(TEXT("bake"))) { bBake = false; }
+			// 单项重导只替换指定数据，不能把清单中原图的底色和锁定状态覆盖到当前地形。
+			Surfaces.Reset();
 		}
-		if (HasWeights() && Data->HasField(TEXT("slots")))
+		if (!Surfaces.IsEmpty() && (Manifest.IsEmpty() || Indices.IsEmpty()))
+		{
+			Error = TEXT("地表状态图必须与地表编号图一起放在整套描述文件中。");
+			return false;
+		}
+		// 单独给权重时按新规则联动。旧清单若还指定了编号图，以文件中的编号和原底色为准。
+		if (!bExport && HasWeights() && Indices.IsEmpty() && !Data->HasField(TEXT("bake"))) { bBake = true; }
+		if ((HasWeights() || !Surfaces.IsEmpty()) && Data->HasField(TEXT("slots")))
 		{
 			const TArray<TSharedPtr<FJsonValue>>* Array = nullptr;
 			if (!Data->TryGetArrayField(TEXT("slots"), Array) || Array->Num() != 8)
@@ -187,7 +196,8 @@ namespace WSFTerrainImage
 		}
 		const FString Base = Manifest.IsEmpty() ? Root : FPaths::GetPath(Manifest);
 		return Resolve(Height, Base, Root, Height.EndsWith(TEXT(".r16")) ? TEXT(".r16") : TEXT(".png"), Error)
-			&& Resolve(Indices, Base, Root, TEXT(".png"), Error) && Resolve(Mask0, Base, Root, TEXT(".png"), Error)
+			&& Resolve(Indices, Base, Root, TEXT(".png"), Error) && Resolve(Surfaces, Base, Root, TEXT(".png"), Error)
+			&& Resolve(Mask0, Base, Root, TEXT(".png"), Error)
 			&& Resolve(Mask1, Base, Root, TEXT(".png"), Error) && Resolve(Mask, Base, Root, TEXT(".png"), Error);
 	}
 
@@ -198,7 +208,7 @@ namespace WSFTerrainImage
 
 	static ERawImageFormat::Type FormatFor(EPlane Plane)
 	{
-		if (Plane == EPlane::Elevation) { return ERawImageFormat::G16; }
+		if (Plane == EPlane::Scalar16) { return ERawImageFormat::G16; }
 		return Plane == EPlane::Channels ? ERawImageFormat::BGRA8 : ERawImageFormat::G8;
 	}
 
@@ -224,7 +234,7 @@ namespace WSFTerrainImage
 
 		// 限定原生 IHDR 颜色类型，拒绝把 RGB 自动补上的不透明 Alpha 当作第四层。
 		// 先核对声明的尺寸和精度，再解压原始字节，禁止纹理导入管线做伽马或预乘。
-		const uint8 Depth = Plane == EPlane::Elevation ? 16 : 8;
+		const uint8 Depth = Plane == EPlane::Scalar16 ? 16 : 8;
 		const bool bColor = Plane == EPlane::Channels;
 		auto& Codec = FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
 		if (Encoded.Num() >= 33 && Encoded[24] == Depth && Encoded[25] == (bColor ? 6 : 0)

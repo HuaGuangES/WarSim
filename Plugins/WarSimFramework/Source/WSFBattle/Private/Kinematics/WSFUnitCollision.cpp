@@ -3,6 +3,7 @@
 #include "Simulation/WSFBattleSimulation.h"
 #include "Determinism/WSFFloatDeterminism.h"
 #include "Simulation/WSFBattleSimulationInternal.h"
+#include "Terrain/WSFSurfaceBlend.h"
 
 /** 双向推挤按稳定单位索引逐对提交。只有首轮敌对接触允许触发反制和冲锋，第二轮只分离圆盘。 */
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
@@ -133,14 +134,19 @@ float FWSFBattleSimulation::ComputeUnitEffectiveMass(int32 Idx, float GlobalBrac
 			const FIntPoint CellCoord = BattleField.WorldToCell(Units.Pos2D[Idx]);
 			if (BattleField.IsValidCell(CellCoord))
 			{
-				const FWSFBattleCell& Cell = BattleField.GetCell(CellCoord);
-				if (TerrainPalette.IsValidIndex(Cell.TerrainPaletteIndex) && TerrainPalette[Cell.TerrainPaletteIndex] != nullptr)
+				const int32 CellIndex = BattleField.GetCellIndex(CellCoord);
+				const FWSFBattleCell& Cell = BattleField.Cells[CellIndex];
+				if (const auto* Mixed = MixedProperties(CellIndex))
+				{
+					OutEffectiveChargeMult *= Mixed->Charge;
+				}
+				else if (TerrainPalette.IsValidIndex(Cell.TerrainPaletteIndex) && TerrainPalette[Cell.TerrainPaletteIndex] != nullptr)
 				{
 					OutEffectiveChargeMult *= TerrainPalette[Cell.TerrainPaletteIndex]->CavalryChargeMomentumMultiplier;
 				}
 				const FWSFCellElementState& CellElem = GetCellElement(CellCoord);
 				if (CellElem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::MudBog)
-					|| EnvironmentSimulator.HasLiquidWater(BattleField.GetCellIndex(CellCoord)))
+					|| EnvironmentSimulator.HasLiquidWater(CellIndex))
 				{
 					OutEffectiveChargeMult *= 0.45f;
 				}

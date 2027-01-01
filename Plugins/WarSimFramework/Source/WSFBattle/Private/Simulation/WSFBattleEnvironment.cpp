@@ -219,6 +219,22 @@ void FWSFBattleSimulation::ApplySurfaceElementCircle(
 void FWSFBattleSimulation::SynchronizeTerrainGeometry()
 {
 	if (!bTerrainGeometryDirty) { return; }
+	// 外部批量改号必须同时退出原配方，防止导航、火焰和战斗继续查旧的混合值。
+	// 普通爆坑只改格高，不需要额外扫描；纯图也无需维护任何附加数组。
+	if (bCheckSurfaceChanges)
+	{
+		bCheckSurfaceChanges = false;
+		for (int32 I = 0; I < BattleField.Cells.Num(); ++I)
+		{
+			const auto* Recipe = BattleField.SurfaceRecipe(I);
+			auto& Cell = BattleField.Cells[I];
+			if (Recipe && Cell.TerrainPaletteIndex != Recipe->Slots[0])
+			{
+				BattleField.SurfaceKeys[I] = Cell.TerrainPaletteIndex;
+				Cell.SurfaceMode = 2;
+			}
+		}
+	}
 	// 屏障保留全部正高差，查询时才按兵种与地表抓地力判断能否通过。贴地障碍在同一次重建中重新采高。
 	ObstacleField.RebuildFromField(BattleField, /*MinSlopeBarrierHeightStep=*/0.0f);
 	bTerrainGeometryDirty = false;

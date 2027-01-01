@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Determinism/WSFChecksum.h"
+#include "Misc/Crc.h"
 #include "WSFGridDimensions.h"
 #include "WSFBattleField25D.generated.h"
 
@@ -30,15 +31,48 @@ struct WSFSPATIAL_API FWSFBattleCell
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|BattleField")
 	float BaseHeight = 0.0f;
 
-	/** 指向当前战局 TerrainPalette 地形配置资产数组的紧凑 O(1) 索引（静态通行代价与不可通行岩壁均由此驱动）。 */
+	/** 主导地表的本地编号。纯地面直接查此编号，混合地面的连续属性另由场地配方索引。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|BattleField")
 	uint8 TerrainPaletteIndex = 0;
+
+	/** 首次改权重或覆盖时固定的底色编号。透明部分始终补这个底层，避免主导地表反过来改变颜色。 */
+	UPROPERTY(SaveGame)
+	uint8 BaseSurfaceIndex = 0;
+
+	/** 0 沿用旧图原始编号，1 由权重推导，2 手动指定逻辑地表。两项都利用原有单格尾部填充。 */
+	UPROPERTY(SaveGame)
+	uint8 SurfaceMode = 0;
+
+	FORCEINLINE uint8 VisualBase() const { return SurfaceMode ? BaseSurfaceIndex : TerrainPaletteIndex; }
 
 	/** 将单格纯空间几何状态写入确定性校验指纹。 */
 	void AppendChecksum(FWSFChecksum& Checksum) const
 	{
 		Checksum.AddFloat(BaseHeight);
 		Checksum.AddUInt8(TerrainPaletteIndex);
+	}
+};
+
+static_assert(sizeof(FWSFBattleCell) == 8);
+
+/** 战局装配生成的唯一配方。最多为八个权重通道加一个底色，合并相同编号后按固定顺序保存，总量为 255。 */
+struct FWSFSurfaceRecipe
+{
+	uint8 Count = 0;
+	uint8 Slots[9] = {};
+	uint8 Weights[9] = {};
+
+	/** 各槽紧凑排列，未使用部分保持零，便于相同覆盖率的格子共享一个表项。 */
+	friend bool operator==(const FWSFSurfaceRecipe& A, const FWSFSurfaceRecipe& B)
+	{
+		return A.Count == B.Count && FMemory::Memcmp(A.Slots, B.Slots, sizeof(A.Slots)) == 0
+			&& FMemory::Memcmp(A.Weights, B.Weights, sizeof(A.Weights)) == 0;
+	}
+
+	friend uint32 GetTypeHash(const FWSFSurfaceRecipe& Recipe)
+	{
+		const uint32 SlotHash = FCrc::MemCrc32(Recipe.Slots, sizeof(Recipe.Slots), Recipe.Count);
+		return FCrc::MemCrc32(Recipe.Weights, sizeof(Recipe.Weights), SlotHash);
 	}
 };
 
@@ -73,6 +107,44 @@ public:
 	UPROPERTY(EditAnywhere, SaveGame, Category = "WSF|BattleField")
 	FVector2f Origin2D = FVector2f::ZeroVector;
 
+	/**
+	 * 仅供运行中的战局查询，不写入关卡。纯图两表均为空。
+	 * 有混合时按格存储完整索引，0～255 为主地表，256 起指向去重配方。场地与配方一起复制。
+	 */
+	TArray<uint16> SurfaceKeys;
+	TArray<FWSFSurfaceRecipe> SurfaceRecipes;
+
+	/** 扩展表将前 256 项留给主地表。未启用混合时按实际编号数存储，不为纯图预留空槽。 */
+	FORCEINLINE int32 SurfaceTableSize(int32 PaletteSize) const
+	{
+		return SurfaceRecipes.IsEmpty() || PaletteSize == 0 ? PaletteSize : 256 + SurfaceRecipes.Num();
+	}
+
+	/** 调用方保证格子有效。纯格始终取实时主编号，让旧接口直接换号时不会读到装配时的原编号。 */
+	FORCEINLINE uint16 SurfaceKey(int32 CellIndex) const
+	{
+		if (SurfaceKeys.IsValidIndex(CellIndex) && SurfaceKeys[CellIndex] >= 256) { return SurfaceKeys[CellIndex]; }
+		return Cells[CellIndex].TerrainPaletteIndex;
+	}
+
+	/** 兼容只提供主地表配置的空间调用者。局部表没有对应的混合值时退回主编号。 */
+	FORCEINLINE uint16 SurfaceKeyForTable(int32 CellIndex, int32 TableSize) const
+	{
+		if (TableSize > 256 && SurfaceKeys.IsValidIndex(CellIndex))
+		{
+			const uint16 Key = SurfaceKeys[CellIndex];
+			if (Key >= 256 && Key < TableSize) { return Key; }
+		}
+		return Cells[CellIndex].TerrainPaletteIndex;
+	}
+
+	FORCEINLINE const FWSFSurfaceRecipe* SurfaceRecipe(int32 CellIndex) const
+	{
+		if (!SurfaceKeys.IsValidIndex(CellIndex)) { return nullptr; }
+		const int32 Index = int32(SurfaceKeys[CellIndex]) - 256;
+		return SurfaceRecipes.IsValidIndex(Index) ? &SurfaceRecipes[Index] : nullptr;
+	}
+
 public:
 	/** 分配并以给定默认格数据初始化 2.5D 高度场。 */
 	void Initialize(
@@ -89,6 +161,7 @@ public:
 	{
 		// 反射或读档可绕过 Initialize，不能仅以回绕后的乘积匹配数组长度。
 		return !Cells.IsEmpty() && CellSize > KINDA_SMALL_NUMBER
+			&& (SurfaceKeys.IsEmpty() || SurfaceKeys.Num() == Cells.Num())
 			&& Cells.Num() == WSFGridDimensions::CheckedBattleCellCount(GridWidth, GridHeight);
 	}
 

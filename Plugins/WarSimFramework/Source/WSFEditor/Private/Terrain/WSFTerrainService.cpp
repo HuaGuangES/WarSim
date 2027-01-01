@@ -7,6 +7,7 @@
 #include "Dom/JsonObject.h"
 #include "Editor.h"
 #include "Editor/Transactor.h"
+#include "Engine/Texture2D.h"
 #include "ImageUtils.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/Base64.h"
@@ -17,6 +18,8 @@
 #include "Terrain/WSFTerrainIO.h"
 #include "Terrain/WSFTerrainPalette.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFSurfaceBlend.h"
+#include "Tags/WSFUnitTags.h"
 #include "Terrain/WSFTerrainStrokeChange.h"
 #include "Terrain/WSFVegetationCommands.h"
 
@@ -77,8 +80,18 @@ namespace WSFTerrainEditor::Commands
 	{
 		FWSFChecksum Hash;
 		Asset.Field.AppendChecksum(Hash);
+		// 同一主地表可能是手动覆盖，也可能由自动笔刷生成。两者的下一笔和擦除结果不同。
+		for (const auto& Cell : Asset.Field.Cells)
+		{
+			Hash.AddUInt8(Cell.SurfaceMode);
+			Hash.AddUInt8(Cell.VisualBase());
+		}
 		Hash.AddStringCaseInsensitive(GetPathNameSafe(Asset.PaletteLibrary.Get()));
 		Hash.AddStringCaseInsensitive(GetPathNameSafe(Asset.ResolveGroundMaterial()));
+		for (const auto& Normal : Asset.ResolveGroundNormals())
+		{
+			Hash.AddStringCaseInsensitive(GetPathNameSafe(Normal.Get()));
+		}
 		TArray<TObjectPtr<UWSFTerrainProfile>> Profiles;
 		TArray<FLinearColor> Colors;
 		FString Error;
@@ -115,7 +128,7 @@ namespace WSFTerrainEditor::Commands
 		return FString::Printf(TEXT("%016llx"), static_cast<unsigned long long>(Hash.Finalize()));
 	}
 
-	void Describe(const UWSFBattleFieldAsset& Asset, FJsonObject& Out)
+	void Describe(const UWSFBattleFieldAsset& Asset, FJsonObject& Out, const FString& VegetationWarning)
 	{
 		const auto& F = Asset.Field;
 		Out.SetStringField(TEXT("objectPath"), Asset.GetPathName());
@@ -129,12 +142,20 @@ namespace WSFTerrainEditor::Commands
 		const auto& L = Asset.Layers;
 		Out.SetNumberField(TEXT("maskWidth"), L.MaskWidth);
 		Out.SetNumberField(TEXT("maskHeight"), L.MaskHeight);
-		Out.SetNumberField(TEXT("detailWidth"), L.DetailWidth);
-		Out.SetNumberField(TEXT("detailHeight"), L.DetailHeight);
-		Out.SetNumberField(TEXT("renderScale"), L.RenderScale);
-		Out.SetNumberField(TEXT("detailLimitCm"), L.DetailLimitCm);
-		Out.SetNumberField(TEXT("lodDistanceCm"), L.LodDistanceCm);
-		Out.SetBoolField(TEXT("bChunked"), L.bChunked);
+		// 旧数据可能保留手动倍率和视距，仅报告实际近景上限，避免误导外部客户端。
+		Out.SetNumberField(TEXT("renderScale"), 2);
+		Out.SetBoolField(TEXT("autoLod"), true);
+		Out.SetBoolField(TEXT("hasLegacyDetail"), !L.DetailCm.IsEmpty());
+		if (!L.DetailCm.IsEmpty())
+		{
+			Out.SetNumberField(TEXT("detailWidth"), L.DetailWidth);
+			Out.SetNumberField(TEXT("detailHeight"), L.DetailHeight);
+		}
+		else
+		{
+			Out.RemoveField(TEXT("detailWidth"));
+			Out.RemoveField(TEXT("detailHeight"));
+		}
 		float Minimum = MAX_flt;
 		float Maximum = -MAX_flt;
 		for (const auto& Cell : F.Cells)
@@ -160,7 +181,19 @@ namespace WSFTerrainEditor::Commands
 			Slots.Add(MakeShared<FJsonValueNumber>(L.Slot(Channel)));
 		}
 		Out.SetArrayField(TEXT("slots"), MoveTemp(Slots));
-		Plants::Describe(Asset.Vegetation, Out);
+		if (VegetationWarning.IsEmpty())
+		{
+			Out.RemoveField(TEXT("vegetationWarning"));
+			Plants::Describe(Asset.Vegetation, Out);
+		}
+		else
+		{
+			// 损坏的库可能有空类型或错误长度的密度数组。版本仍覆盖原始数据，不尝试解释植被。
+			Out.RemoveField(TEXT("vegetation"));
+			Out.RemoveField(TEXT("vegetationLibrary"));
+			Out.RemoveField(TEXT("vegetationSeed"));
+			Out.SetStringField(TEXT("vegetationWarning"), VegetationWarning);
+		}
 	}
 
 	/** 纯 CPU 制图预览。沿正 Y 向上绘制，可在无视口的编辑器自动化中返回图像。 */
@@ -201,7 +234,7 @@ namespace WSFTerrainEditor::Commands
 						Total += Weights[Channel];
 					}
 				}
-				Color = Total > 1.f ? Color / Total : Color + BaseColor(Cell.TerrainPaletteIndex) * (1.f - Total);
+				Color = Total > 1.f ? Color / Total : Color + BaseColor(Cell.VisualBase()) * (1.f - Total);
 				const float Slope = (F.GetCell(FMath::Max(0, Col - 1), Row).BaseHeight
 					- F.GetCell(Col, FMath::Min(F.GridHeight - 1, Row + 1)).BaseHeight) / F.CellSize;
 				Color *= FMath::Clamp(.95f + Slope * .55f, .38f, 1.6f);
@@ -242,24 +275,14 @@ namespace WSFTerrainEditor::Commands
 			FString Path;
 			if (Args->TryGetStringField(TEXT("palette"), Path) && FPackageName::IsValidObjectPath(Path))
 			{
-				if (auto* Library = LoadObject<UWSFTerrainPalette>(nullptr, *Path))
+				auto* Library = LoadObject<UWSFTerrainPalette>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_NoRedirects);
+				if (Library && Library->GetPathName() == Path)
 				{
 					return Draft.ApplyPalette(Library, Error);
 				}
 			}
 			Error = TEXT("找不到指定的共享地表库");
 			return false;
-		}
-		if (Op == TEXT("render"))
-		{
-			auto& L = Draft.Layers;
-			if (!Flag(Args, TEXT("bChunked"), L.bChunked) || !Number(Args, TEXT("renderScale"), L.RenderScale)
-				|| !Number(Args, TEXT("detailLimitCm"), L.DetailLimitCm) || !Number(Args, TEXT("lodDistanceCm"), L.LodDistanceCm))
-			{
-				Error = TEXT("渲染参数类型错误");
-				return false;
-			}
-			return Draft.ValidateField(Error);
 		}
 		const auto& F = Draft.Field;
 		if (Op == TEXT("resize"))
@@ -274,15 +297,28 @@ namespace WSFTerrainEditor::Commands
 			return false;
 		}
 
+		if (Op == TEXT("bake_surfaces"))
+		{
+			Draft.Layers.BakeSurfaces(Draft.Field, FIntRect(0, 0, F.GridWidth, F.GridHeight));
+			return true;
+		}
 		WSFTerrainBrush::FSettings Settings;
-		// 旧脚本的 paint 始终写入逻辑编号。只有显式请求时才操作独立的视觉图层。
-		Settings.bPaintWeights = false;
 		if (Op == TEXT("vegetation"))
 		{
 			Settings.Tool = WSFTerrainBrush::ETool::Vegetation;
 			if (!Plants::Select(Draft.Vegetation, *Args, Settings.VegetationId, Error)) { return false; }
 		}
-		else if (Op == TEXT("paint")) { Settings.Tool = WSFTerrainBrush::ETool::Paint; }
+		else if (Op == TEXT("paint") || Op == TEXT("override_surface") || Op == TEXT("clear_override"))
+		{
+			Settings.Tool = WSFTerrainBrush::ETool::Paint;
+			if (Args->HasField(TEXT("weights")))
+			{
+				Error = TEXT("paint 已自动推导地表，移除 weights 参数；仅修改玩法请使用 override_surface");
+				return false;
+			}
+			if (Op == TEXT("override_surface")) { Settings.SurfacePaint = WSFTerrainBrush::ESurfacePaint::Override; }
+			if (Op == TEXT("clear_override")) { Settings.SurfacePaint = WSFTerrainBrush::ESurfacePaint::ClearOverride; }
+		}
 		else if (Op == TEXT("flatten")) { Settings.Tool = WSFTerrainBrush::ETool::Flatten; }
 		else if (Op == TEXT("smooth")) { Settings.Tool = WSFTerrainBrush::ETool::Smooth; }
 		else if (Op != TEXT("sculpt"))
@@ -296,15 +332,14 @@ namespace WSFTerrainEditor::Commands
 		if (Number(Args, TEXT("x"), Center.X, true) && Number(Args, TEXT("y"), Center.Y, true)
 			&& Number(Args, TEXT("radiusCm"), Settings.Radius, true) && Number(Args, TEXT("strength"), Settings.Strength)
 			&& Number(Args, TEXT("falloff"), Settings.Falloff) && Flag(Args, TEXT("lower"), bLower)
-			&& Number(Args, TEXT("slot"), Settings.PaletteIndex, Op == TEXT("paint"))
-			&& Flag(Args, TEXT("weights"), Settings.bPaintWeights)
+			&& Number(Args, TEXT("slot"), Settings.PaletteIndex, Op == TEXT("paint") || Op == TEXT("override_surface"))
 			&& Flag(Args, TEXT("erase"), Settings.bErase) && Flag(Args, TEXT("smooth"), Settings.bSmooth)
 			&& Number(Args, TEXT("density"), Settings.VegetationDensity)
 			&& Settings.VegetationDensity >= 0.f && Settings.VegetationDensity <= 1.f
 			&& Number(Args, TEXT("targetCm"), Height, Op == TEXT("flatten")))
 		{
 			if ((Settings.bErase && Settings.bSmooth) || ((Settings.bErase || Settings.bSmooth)
-				&& !(Op == TEXT("vegetation") || (Op == TEXT("paint") && Settings.bPaintWeights))))
+				&& !(Op == TEXT("vegetation") || Op == TEXT("paint"))))
 			{
 				Error = TEXT("擦除和平滑互斥，且只适用于视觉权重或植被密度");
 				return false;
@@ -315,7 +350,7 @@ namespace WSFTerrainEditor::Commands
 				return true;
 			}
 		}
-		Error = Settings.bPaintWeights ? TEXT("请检查地表通道映射、笔刷参数及覆盖范围，权重没有变化")
+		Error = Op == TEXT("paint") ? TEXT("请检查地表通道映射、笔刷参数及覆盖范围，权重没有变化")
 			: TEXT("笔刷参数无效、未覆盖格心或没有变化");
 		return false;
 	}
@@ -346,9 +381,14 @@ bool WSFTerrainEditor::ExecuteTerrainCommand(UWSFBattleFieldAsset& Asset, const 
 			return false;
 		}
 	}
+	FString VegetationWarning;
 	if (!Asset.ValidateField(Error))
 	{
-		return false;
+		// 允许旧图先查版本、迁移原数据或单独备份高度。导出种类由图像服务解析后严格限制。
+		// 其余操作一律保留完整校验，尤其不能读取损坏的密度、覆盖原图或保存未修复的关卡。
+		if (Command != TEXT("describe") && Command != TEXT("export")) { return false; }
+		VegetationWarning = Error;
+		if (!Asset.ValidateGround(Error)) { return false; }
 	}
 	const TCHAR* Context = TEXT("WSFTerrainCommand");
 	if (Command == TEXT("undo"))
@@ -383,6 +423,47 @@ bool WSFTerrainEditor::ExecuteTerrainCommand(UWSFBattleFieldAsset& Asset, const 
 			Result->SetNumberField(TEXT("row"), Cell.Y);
 			Result->SetNumberField(TEXT("heightCm"), F.SampleGroundHeight(P));
 			Result->SetNumberField(TEXT("slot"), F.GetCell(Cell.X, Cell.Y).TerrainPaletteIndex);
+			const auto& Ground = F.GetCell(Cell);
+			Result->SetNumberField(TEXT("baseSlot"), Ground.VisualBase());
+			Result->SetStringField(TEXT("surfaceMode"), Ground.SurfaceMode == 2 ? TEXT("override")
+				: Ground.SurfaceMode == 1 ? TEXT("auto") : TEXT("original"));
+			const auto Recipe = Asset.Layers.SurfaceAt(F, F.GetCellIndex(Cell));
+			auto DescribeMix = [](const FWSFSurfaceRecipe& Values)
+			{
+				TArray<TSharedPtr<FJsonValue>> Components;
+				for (int32 I = 0; I < Values.Count; ++I)
+				{
+					auto Item = MakeShared<FJsonObject>();
+					Item->SetNumberField(TEXT("slot"), Values.Slots[I]);
+					Item->SetNumberField(TEXT("weight"), double(Values.Weights[I]) / 255.);
+					Components.Add(MakeShared<FJsonValueObject>(Item));
+				}
+				return Components;
+			};
+			Result->SetArrayField(TEXT("surfaceMix"), DescribeMix(Recipe));
+			Result->SetArrayField(TEXT("visualMix"), DescribeMix(Asset.Layers.SurfaceAt(F, F.GetCellIndex(Cell), true)));
+			TArray<TObjectPtr<UWSFTerrainProfile>> Profiles;
+			TArray<FLinearColor> Colors;
+			if (!Asset.ResolveSurfaces(Profiles, Colors, Error)) { return false; }
+			const auto Mixed = WSFSurfaceBlend::Resolve(Recipe, Profiles);
+			Result->SetNumberField(TEXT("defense"), Mixed.Defense);
+			Result->SetNumberField(TEXT("evasion"), Mixed.Evasion);
+			Result->SetNumberField(TEXT("charge"), Mixed.Charge);
+			Result->SetNumberField(TEXT("fuelTicks"), Mixed.FuelTicks);
+			Result->SetBoolField(TEXT("flammable"), Mixed.bFlammable);
+			Result->SetBoolField(TEXT("blocksDirectProjectiles"), Mixed.bBlocksDirectProjectiles);
+			TArray<float> Costs;
+			for (const auto& Profile : Profiles) { Costs.Add(Profile ? Profile->MaxClimbScale : 1.f); }
+			Result->SetNumberField(TEXT("climb"), WSFSurfaceBlend::Climb(Recipe, Costs));
+			auto Travel = MakeShared<FJsonObject>();
+			for (FGameplayTag Tag : {FGameplayTag(WSFTags::MoveType::Infantry), FGameplayTag(WSFTags::MoveType::Cavalry),
+				FGameplayTag(WSFTags::MoveType::Siege), FGameplayTag(WSFTags::MoveType::Aquatic)})
+			{
+				Costs.Reset();
+				for (const auto& Profile : Profiles) { Costs.Add(Profile ? Profile->GetTraversalCostForMoveType(Tag) : 1.f); }
+				Travel->SetNumberField(Tag.ToString(), WSFSurfaceBlend::Traversal(Recipe, Costs));
+			}
+			Result->SetObjectField(TEXT("traversalCosts"), Travel);
 			Plants::Sample(Asset.Vegetation, F.GetCellIndex(Cell.X, Cell.Y), *Result);
 			float Values[8] = {};
 			Asset.Layers.SampleWeights((P.X - F.Origin2D.X) / (F.GridWidth * F.CellSize),
@@ -403,7 +484,8 @@ bool WSFTerrainEditor::ExecuteTerrainCommand(UWSFBattleFieldAsset& Asset, const 
 		if (Result) { Preview(Asset, *Result, bVegetation); }
 	}
 	else if (Command == TEXT("sculpt") || Command == TEXT("flatten") || Command == TEXT("smooth")
-		|| Command == TEXT("paint") || Command == TEXT("vegetation"))
+		|| Command == TEXT("paint") || Command == TEXT("vegetation")
+		|| Command == TEXT("override_surface") || Command == TEXT("clear_override"))
 	{
 		// 单笔只可能改变高度、通行编号、权重或密度。沿用视口的按块撤销，
 		// 不为几十个格子的修改深拷贝整张底图。批处理和改尺寸仍在隔离草稿上原子执行。
@@ -481,6 +563,6 @@ bool WSFTerrainEditor::ExecuteTerrainCommand(UWSFBattleFieldAsset& Asset, const 
 		Asset.PaletteLibrary = Draft->PaletteLibrary;
 		Asset.PostEditChange();
 	}
-	if (Result) { Describe(Asset, *Result); }
+	if (Result) { Describe(Asset, *Result, VegetationWarning); }
 	return true;
 }

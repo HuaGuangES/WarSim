@@ -28,13 +28,17 @@
 | 自动化引用了已删除的开发探针 | `WITH_DEV_AUTOMATION_TESTS` 下移除了 `bSkipReform`、`bSkipSupport`、`bSkipCover`、`ReformSteps`、`SupportAssignments` 和 `WasStoppedByDiscipline`。改为构造实际输入，断言军令、移动、交战或伤亡结果。原有正式接口不依赖这些成员 |
 | 旧表可以加载，整包支付却失败 | 检查余额和开销两边的非法标签、重复和乱序。先按项目规则合并同一资源，用[账本](../Plugins/WarSimFramework/Source/WSFCore/Public/Types/WSFTagValueMap.h)的 `SetBalance` 构造有序条目。失败不自动修档、不扣款 |
 | 切换天气或施加元素后效果不同 | 优先使用原生标签及其后代。旧别名按完整末级名称识别，例如 `Storm` 表示降雨，`Sandstorm` 不会误触发。对照[天气](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Weather/WSFWeatherSystem.cpp)与[元素](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Elements/WSFElementReactionMatrix.cpp) |
-| 遭遇预设原先只提供地形 | 校对环境、规则、水区、真实出征兵种、武将与出生净空。战略入口不采集场景中的坝门。战略时刻、种子和军团来源保持不变，默认适配将参战玩家映射至左侧。手动接入须明确自己的阵营与观察者 |
+| 遭遇预设原先只提供地形 | 校对环境、规则、水区、真实出征兵种、武将与出生净空。独立野战和同世界内嵌地形读取战斗入口同级关卡的墙和门。兼容旧外链战略背景时继续使用预设。战略时刻、种子和军团来源保持不变，默认适配将参战玩家映射至左侧。手动接入须明确自己的阵营与观察者 |
 | 战略遭遇的入场位置改变或默认平原拒绝入场 | [默认部署](Architecture.md#战略遭遇默认部署维护轮-r8)按实际占地调整两军阵心。需要固定位置时配置分队偏移，确保双方在场地内且互不重叠。默认平原也会拒绝越界和冲突，放不下时可提供更大场地或拆分军团 |
 | 换局后观察丢失，或快捷键不响应 | 按战局版本重新选择观察单位。宿主可自行调用控制器的图层接口，默认 F1～F5 绑定随调试 HUD 挂载，挂载期间修饰组合也会被消费。场景存在时，沙盒开战、变阵与军令服从该场景的校验和通知 |
 
 为兼容宿主，保留四个旧的 `Sandbox` 转发入口。新增调用直接使用 `SpawnSquad`、`ApplySurfaceElementCircle`、`DeformTerrainCircle`、`BreachObstacleRect`。另保留旧预设的反射字段，显式预检仍检查灯格，正式启动不依赖调试灯格。
 
 ## 维护入口
+
+**地形显示后端**　改动[规则索引](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainGrid.cpp)、[光栅代理](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainSceneProxy.cpp)或[高度与法线采样](../Plugins/WarSimFramework/Shaders/Private/WSFTerrainSurface.ush)时，保持格心、半格端点、父级三角面和共边系数的 CPU 与 GPU 约定一致。快照应当可以独立恢复，异步渲染命令不能引用可变场地或组件。宿主材质和各渲染通道共用[地形顶点工厂](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainVertexFactory.cpp)。触及这些约定时重跑 [T17 回读、实景和规模测试](TerrainVF.md)。
+
+**地表绘制与战局装配**　[笔刷](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainPaint.cpp)从变化的像素反推格心，导入、预览和装配共用[地表烘焙](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Terrain/WSFSurfaceBake.cpp)和[属性规则](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Terrain/WSFSurfaceBlend.cpp)。修改时同时核对自动格、原始格和手动覆盖格，保留首次绘制前的底色。接入导航时使用相同的扩展代价表和抓地力表。复测方法见 [T18](TerrainSurfaces.md)。
 
 战斗状态由同一个仿真实例持有。下表按修改需求列出读代码的顺序。各实现仍在原模块内，跨阶段的临时结构不进入存档，也不作为宿主扩展协议。
 
@@ -67,6 +71,10 @@
 **离屏视口初始化**　[地形模式输入测试](../Plugins/WarSimFramework/Source/WSFEditor/Private/Tests/WSFTerrainModeTest.cpp)使用真实编辑视口和引擎输入路由。关卡视口仍为 0 × 0 时，在聚焦前调用 `SetInitialSize`。切页后重新发送移动事件，先核验中心射线，再验证 Alt 反向雕刻及撤销。已有尺寸的视口不调整。
 
 **大图复测**　[笔刷计时用例](../Plugins/WarSimFramework/Source/WSFEditor/Private/Tests/WSFTerrainBrushTimingTest.cpp)按档退出预览并间隔数帧再加载下一张，给渲染线程时间释放旧资源。一次更新内连续创建多张大图会把未回收的显存计入后续测试。具体参数见[规模实测](TerrainScale.md)。
+
+**地形显示与验收**　修改[投影选档](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainChunkSelection.cpp)、[接缝与预算](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainChunkLOD.cpp)或贴地时，先用[离线原型](../Tools/Tests/CheckTerrainLOD.py)核算布局，再跑 `WarSim.M2.BattleView.TerrainLOD` 与场景、编辑器回归。留意最后半格、尺寸刚好整除 64、同一粗格连接多条细边、干坡穿水和预算不足。游戏线程获取 UObject 与网格地址，独立分块可并行写网格，完成后再由游戏线程统一通知组件。相机测试须同时覆盖投影、分辨率、视野边缘和正交缩放。性能对照保持相同的实际 PIE 视口尺寸，详见[实测说明](TerrainScale.md)。
+
+**关卡地形归属**　[当前关卡服务](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainLevel.cpp)统一检查编辑器交互与 MCP 修改目标。仅 [Actor 工厂](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainActorFactory.cpp)的拖放预览使用临时引用，正式放置时复制。旧版外链主动迁移后才能画笔编辑。关卡内地形不能带独立资产或临时标记，保留库和材质的外部引用。战场按入口关卡取图，城市流送遵循[城市关卡说明](CityBattle.md)。
 
 **UE 5.9 资产保存窗口**　最近创建目录可能是带尾斜杠的宿主内容根，直接转换为包目录会触发内容浏览器的路径检查。地形面板用 [SuggestTerrainAsset](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainToolkit.cpp) 先转换完整包名并生成唯一名称，再取父目录交给显式指定目录的 `CreateAssetWithDialog`。需要专用初始化的资产选择器显式设 `AllowCreate(false)`，保留专用创建按钮。回归见 [TerrainField.AssetDirectory](../Plugins/WarSimFramework/Source/WSFEditor/Private/Tests/WSFTerrainFieldTest.cpp)。
 

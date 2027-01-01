@@ -226,11 +226,13 @@ struct WSFSPATIAL_API FWSFBarrierSegment25D
 	 */
 	float HeightStepCm = 0.0f;
 
-	/** 陡坡边一侧网格的 TerrainPaletteIndex（供 PaletteMaxClimbScales 缩放查询）。 */
+	/** 陡坡边两侧的主地表。仅提供原始调色板的兵种仍按主编号查询。 */
 	uint8 PaletteA = 0;
-
-	/** 陡坡边另一侧网格的 TerrainPaletteIndex（供 PaletteMaxClimbScales 缩放查询）。 */
 	uint8 PaletteB = 0;
+
+	/** 战局混合索引。碰撞检测与寻路必须按同一张抓地力表判坡，不能把 256 以上的编号截成字节。 */
+	uint16 SurfaceA = 0;
+	uint16 SurfaceB = 0;
 
 	/** 判定该屏障边是否阻挡给定的运动实体规格（一套 ObstacleField 零重建支持全兵种差异化爬坡角与地表抓地系数）。 */
 	FORCEINLINE bool DoesBlockBodySpec(const FWSFMovementBodySpec& BodySpec) const
@@ -243,9 +245,11 @@ struct WSFSPATIAL_API FWSFBarrierSegment25D
 		{
 			return false;
 		}
-		const float EffectiveMaxClimb = BodySpec.TerrainCostProfile
-			? BodySpec.TerrainCostProfile->ComputeEffectiveMaxClimb(BodySpec.MaxClimbHeightDelta, PaletteA, PaletteB)
-			: BodySpec.MaxClimbHeightDelta;
+		if (!BodySpec.TerrainCostProfile) { return HeightStepCm > BodySpec.MaxClimbHeightDelta; }
+		const int32 NumScales = BodySpec.TerrainCostProfile->PaletteMaxClimbScales.Num();
+		const float EffectiveMaxClimb = BodySpec.TerrainCostProfile->ComputeEffectiveMaxClimb(BodySpec.MaxClimbHeightDelta,
+			SurfaceA >= 256 && SurfaceA < NumScales ? SurfaceA : PaletteA,
+			SurfaceB >= 256 && SurfaceB < NumScales ? SurfaceB : PaletteB);
 		return HeightStepCm > EffectiveMaxClimb;
 	}
 };
@@ -290,7 +294,7 @@ public:
 	 * 绑定目标高度场尺寸并全量重建地图边界屏障、带高差/地表元数据的潜在陡坡屏障、静态禁行地形屏障、形状分桶索引与二维局部交互前缀和表。
 	 * @param MinSlopeBarrierHeightStep 纳入屏障桶的最小相邻格高差基准（默认 25cm ≈ 14°，平地与微缓坡不入桶保持空桶 O(1)；< 0 禁用自动陡坡屏障）。
 	 *                                  运行时各兵种在查询期按自身 MaxClimbHeightDelta 与地表 PaletteMaxClimbScales 精确动态滤坡！
-	 * @param OptionalImpassablePaletteFlags 可选数组（按 TerrainPaletteIndex 下标索引，非 0 表示该静态地形全局不可通行，自动沿其边界生成绝对硬屏障线段）。
+	 * @param OptionalImpassablePaletteFlags 可选数组（按混合索引或主地表索引，非 0 代表全局静态禁行并生成硬屏障线段）。
 	 */
 	void RebuildFromField(
 		const FWSFBattleField25D& Field,

@@ -65,7 +65,6 @@ struct FWSFBattleSimulation::FUnitMotion
 	bool bWantsBrace = false;
 	bool bUnitRouting = false;
 	bool bIsCavalry = false;
-	FGameplayTag MoveTypeTag;
 };
 
 void FWSFBattleSimulation::UpdateUnitVelocities(float FixedDt, bool bDeployment, TConstArrayView<FVector2f> MarchOffsets)
@@ -112,7 +111,6 @@ void FWSFBattleSimulation::UpdateUnitVelocities(float FixedDt, bool bDeployment,
 		{
 			if (Squads.IsValidIndex(Motion.SqIdx))
 			{
-				Motion.MoveTypeTag = Squads[Motion.SqIdx].MovementTypeTag;
 				Motion.bIsCavalry = WSFBattleSimInternal::IsCavalrySquad(Squads[Motion.SqIdx]);
 			}
 			if (Motion.bMarch)
@@ -356,7 +354,6 @@ void FWSFBattleSimulation::SelectHeroMovement(int32 UnitIdx, const FMovementStep
 void FWSFBattleSimulation::SelectSoldierMovement(int32 UnitIdx, const FMovementStep& Step, FUnitMotion& Motion)
 {
 	const FWSFSquadRuntime& Squad = Squads[Motion.SqIdx];
-	Motion.MoveTypeTag = Squad.MovementTypeTag;
 	Motion.bIsCavalry = WSFBattleSimInternal::IsCavalrySquad(Squad);
 	Motion.bUnitRouting = Squad.bIsRouting;
 	Motion.bWantsBrace = Squad.bIsBracing && !Squad.bIsRouting;
@@ -543,15 +540,14 @@ void FWSFBattleSimulation::CommitUnitVelocity(int32 UnitIdx, const FMovementStep
 	const FIntPoint CurCellCoord = BattleField.WorldToCell(Motion.CurPos);
 	if (BattleField.IsValidCell(CurCellCoord))
 	{
-		const FWSFBattleCell& Cell = BattleField.GetCell(CurCellCoord);
-		if (TerrainPalette.IsValidIndex(Cell.TerrainPaletteIndex) && TerrainPalette[Cell.TerrainPaletteIndex] != nullptr)
+		// 移动使用本组寻路的静态代价倒数。危险附加代价只影响选路，水、冰与泥的实际减速仍在下方各算一次。
+		const auto& Costs = NavigationGroups[MovementGroup(UnitIdx)].PaletteCosts;
+		const int32 CellIndex = BattleField.GetCellIndex(CurCellCoord);
+		const int32 Key = BattleField.SurfaceKeyForTable(CellIndex, Costs.Num());
+		// 已被洪水或热更新地表包围的单位可自行退出，进入禁行区由最终几何裁剪拦截。
+		if (Costs.IsValidIndex(Key) && Costs[Key] > 0.0f)
 		{
-			const float TraversalCost = TerrainPalette[Cell.TerrainPaletteIndex]->GetTraversalCostForMoveType(Motion.MoveTypeTag, 1.0f);
-			// 已被洪水或热更新地表包围的单位可自行退出，进入禁行区由最终几何裁剪拦截。
-			if (TraversalCost > 0.0f)
-			{
-				EnvironmentSpeedMult *= 1.0f / TraversalCost;
-			}
+			EnvironmentSpeedMult *= 1.0f / Costs[Key];
 		}
 
 		const FWSFCellElementState& CellElem = GetCellElement(CurCellCoord);
@@ -560,7 +556,7 @@ void FWSFBattleSimulation::CommitUnitVelocity(int32 UnitIdx, const FMovementStep
 			EnvironmentSpeedMult *= Motion.bIsCavalry ? 0.40f : 0.68f;
 		}
 
-		if (EnvironmentSimulator.HasLiquidWater(BattleField.GetCellIndex(CurCellCoord)))
+		if (EnvironmentSimulator.HasLiquidWater(CellIndex))
 		{
 			EnvironmentSpeedMult *= Motion.bIsCavalry ? 0.48f : 0.65f;
 		}

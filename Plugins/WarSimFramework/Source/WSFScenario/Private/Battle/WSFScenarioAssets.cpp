@@ -125,6 +125,11 @@ namespace WSFScenarioValidation
 
 bool UWSFBattleFieldAsset::ValidateField(FString& OutError) const
 {
+	return ValidateGround(OutError) && Vegetation.Validate(Field.GridWidth, Field.GridHeight, OutError);
+}
+
+bool UWSFBattleFieldAsset::ValidateGround(FString& OutError) const
+{
 	OutError.Reset();
 	if (!Field.IsValidGrid() || Field.CellSize < 1 || !FMath::IsFinite(Field.CellSize) || Field.Origin2D.ContainsNaN()
 		|| (Field.Origin2D + FVector2f(Field.GridWidth, Field.GridHeight) * Field.CellSize).ContainsNaN())
@@ -134,15 +139,15 @@ bool UWSFBattleFieldAsset::ValidateField(FString& OutError) const
 	}
 	TArray<TObjectPtr<UWSFTerrainProfile>> Resolved;
 	TArray<FLinearColor> Colors;
-	if (!ResolveSurfaces(Resolved, Colors, OutError) || !Layers.Validate(Resolved.Num(), OutError)
-		|| !Vegetation.Validate(Field.GridWidth, Field.GridHeight, OutError))
+	if (!ResolveSurfaces(Resolved, Colors, OutError) || !Layers.Validate(Resolved.Num(), OutError))
 	{
 		return false;
 	}
 	for (int32 Index = 0; Index < Field.Cells.Num(); ++Index)
 	{
 		const auto& Cell = Field.Cells[Index];
-		if (!Palette.IsValidIndex(Cell.TerrainPaletteIndex) || !FMath::IsFinite(Cell.BaseHeight))
+		if (Cell.SurfaceMode > 2 || !Palette.IsValidIndex(Cell.VisualBase())
+			|| !Palette.IsValidIndex(Cell.TerrainPaletteIndex) || !FMath::IsFinite(Cell.BaseHeight))
 		{
 			OutError = FString::Printf(TEXT("格子 (%d, %d) 的高度或地表索引无效"), Index % Field.GridWidth, Index / Field.GridWidth);
 			return false;
@@ -151,25 +156,27 @@ bool UWSFBattleFieldAsset::ValidateField(FString& OutError) const
 	return true;
 }
 
-bool UWSFBattleScenarioAsset::ValidateFieldInputs(FString& OutError) const
+bool UWSFBattleScenarioAsset::ValidateFieldInputs(FString& OutError, bool bRequireField) const
 {
-	if (!FieldAsset)
+	OutError.Reset();
+	if ((bRequireField || FieldAsset) && !IsValid(FieldAsset))
 	{
-		OutError = TEXT("未指定场地资产");
+		OutError = TEXT("缺少地图数据，请在战术入口所在关卡放置 WSF 地形，或为旧版剧本指定备用地形模板");
 		return false;
 	}
-	if (!FieldAsset->ValidateField(OutError))
+	if (FieldAsset && !FieldAsset->ValidateField(OutError))
 	{
 		return false;
 	}
 	// 同一格只允许一个初始来源，避免资产顺序影响水量。没有水区的旧剧本不分配标记。
 	if (!WaterRegions.IsEmpty())
 	{
-		const auto& Field = FieldAsset->Field;
-		TBitArray<> Used(false, Field.GetNumCells());
-		for (const auto& Region : WaterRegions)
+		const auto* Field = FieldAsset ? &FieldAsset->Field : nullptr;
+		TBitArray<> Used(false, Field ? Field->GetNumCells() : 0);
+		for (int32 I = 0; I < WaterRegions.Num(); ++I)
 		{
-			if (!Field.IsValidCell(Region.First) || !Field.IsValidCell(Region.Last)
+			const auto& Region = WaterRegions[I];
+			if (Region.First.X < 0 || Region.First.Y < 0 || (Field && !Field->IsValidCell(Region.Last))
 				|| Region.First.X > Region.Last.X || Region.First.Y > Region.Last.Y
 				|| !FMath::IsFinite(Region.Depth) || Region.Depth < 0
 				|| (Region.DamGate.IsNone() ? Region.Depth == 0 : Region.Depth != 0))
@@ -177,11 +184,26 @@ bool UWSFBattleScenarioAsset::ValidateFieldInputs(FString& OutError) const
 				OutError = TEXT("水区格号或水深无效，蓄水区需要正水深，坝口须为干格");
 				return false;
 			}
+			if (!Field)
+			{
+				// 独立剧本没有网格尺寸，直接比较闭区间，避免按未经约束的格号分配或遍历。
+				for (int32 J = 0; J < I; ++J)
+				{
+					const auto& Other = WaterRegions[J];
+					if (Region.First.X <= Other.Last.X && Region.Last.X >= Other.First.X
+						&& Region.First.Y <= Other.Last.Y && Region.Last.Y >= Other.First.Y)
+					{
+						OutError = FString::Printf(TEXT("水区 %d 与 %d 重叠"), I, J);
+						return false;
+					}
+				}
+				continue;
+			}
 			for (int32 Y = Region.First.Y; Y <= Region.Last.Y; ++Y)
 			{
 				for (int32 X = Region.First.X; X <= Region.Last.X; ++X)
 				{
-					const int32 Index = Field.GetCellIndex(X, Y);
+					const int32 Index = Field->GetCellIndex(X, Y);
 					if (Used[Index])
 					{
 						OutError = FString::Printf(TEXT("水区在格 (%d, %d) 重叠"), X, Y);
@@ -198,26 +220,23 @@ bool UWSFBattleScenarioAsset::ValidateFieldInputs(FString& OutError) const
 // 完整预检在场地校验之后调用。对照格没有参与正式装配，不应阻止宿主运行或重开。
 bool UWSFBattleScenarioAsset::ValidateInspectionLights(FString& OutError) const
 {
-	if (!InspectionLightCells.IsEmpty())
+	TSet<FIntPoint> Used;
+	for (const FIntPoint Cell : InspectionLightCells)
 	{
-		const auto& Field = FieldAsset->Field;
-		TBitArray<> Used(false, Field.GetNumCells());
-		for (const FIntPoint Cell : InspectionLightCells)
+		if (Cell.X < 0 || Cell.Y < 0 || (FieldAsset && !FieldAsset->Field.IsValidCell(Cell)) || Used.Contains(Cell))
 		{
-			if (!Field.IsValidCell(Cell) || Used[Field.GetCellIndex(Cell.X, Cell.Y)])
-			{
-				OutError = FString::Printf(TEXT("照明对照格 (%d, %d) 越界或重复"), Cell.X, Cell.Y);
-				return false;
-			}
-			Used[Field.GetCellIndex(Cell.X, Cell.Y)] = true;
+			OutError = FString::Printf(TEXT("照明对照格 (%d, %d) 越界或重复"), Cell.X, Cell.Y);
+			return false;
 		}
+		Used.Add(Cell);
 	}
 	return true;
 }
 
 bool UWSFBattleScenarioAsset::ValidateRosterReferences(FString& OutError) const
 {
-	if (CostPaletteIndex != INDEX_NONE && !FieldAsset->Palette.IsValidIndex(CostPaletteIndex))
+	if (CostPaletteIndex != INDEX_NONE && (CostPaletteIndex < 0 || CostPaletteIndex > MAX_uint8
+		|| (FieldAsset && !FieldAsset->Palette.IsValidIndex(CostPaletteIndex))))
 	{
 		OutError = TEXT("代价覆盖的地表索引超出范围");
 		return false;
@@ -281,8 +300,15 @@ bool UWSFBattleScenarioAsset::ValidateTroop(const UDataTable& SourceTable, FName
 	}
 	if (bAllowMarch)
 	{
-		const float Limit = FieldAsset->Field.CellSize * FWSFTacticalPathfinder25D::MaxSupportedRadiusInCells;
-		if (!FMath::IsFinite(Row.CollisionRadius) || Row.CollisionRadius < 1.0f || Row.CollisionRadius > Limit)
+		if (!FMath::IsFinite(Row.CollisionRadius) || Row.CollisionRadius < 1.0f)
+		{
+			OutError = FString::Printf(TEXT("%s 行 %s.CollisionRadius 必须是至少 1 cm 的有限半径"),
+				*SourceTable.GetPathName(), *Name.ToString());
+			return false;
+		}
+		const float Limit = FieldAsset
+			? FieldAsset->Field.CellSize * FWSFTacticalPathfinder25D::MaxSupportedRadiusInCells : MAX_flt;
+		if (Row.CollisionRadius > Limit)
 		{
 			OutError = FString::Printf(TEXT("%s 行 %s.CollisionRadius 为 %g cm，当前格长允许的行军半径为 1 至 %g cm"),
 				*SourceTable.GetPathName(), *Name.ToString(), Row.CollisionRadius, Limit);
@@ -373,7 +399,7 @@ bool UWSFBattleScenarioAsset::ValidatePreset(FString& OutError) const
 {
 	// 独立剧本没有摆放对象，不能断言主军团是否入组。已填写的行为仍须与兵种能力匹配。
 	TSet<int32> GroupedSquads;
-	if (!ValidateFieldInputs(OutError) || !ValidateInspectionLights(OutError)
+	if (!ValidateFieldInputs(OutError, false) || !ValidateInspectionLights(OutError)
 		|| !ValidateRosterReferences(OutError) || !ValidateCandidates({}, false, OutError)
 		|| !ValidateTactics(GroupedSquads, OutError))
 	{

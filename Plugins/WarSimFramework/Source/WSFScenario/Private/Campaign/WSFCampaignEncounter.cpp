@@ -18,6 +18,7 @@
 #include "Misc/ScopeExit.h"
 #include "Rendering/WSFBattleCrowdRendererActor.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
+#include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainTakeover.h"
 #include "WSFBattleWorldSubsystem.h"
 
@@ -72,7 +73,7 @@ UWSFBattleWorldSubsystem* AWSFCampaignScenario::OwnedBattle() const
 
 void AWSFCampaignScenario::ConfirmEncounter()
 {
-	if (bLeaving)
+	if (bLeaving || bResolvingLevel)
 	{
 		return;
 	}
@@ -123,11 +124,17 @@ void AWSFCampaignScenario::ConfirmEncounter()
 	FWSFBattleField25D Plain;
 	FString Error;
 	FWSFCityBattle CityScene;
+	// 预检、首次阶段通知和模型绑定都可能中途失败或触发重试。关卡也按版本完成交接。
+	FWSFCityLevel CandidateLevel;
+	ON_SCOPE_EXIT { CandidateLevel.Release(); };
 	FWSFCityBattleChanges CandidateChanges;
 	if (City)
 	{
+		TGuardValue<bool> ResolveGuard(bResolvingLevel, true);
 		const auto* Site = FWSFCityBattle::Find(Settings, City->Id);
-		if (!Site || !CityScene.Prepare(*City, *Site, Plan, Error))
+		if (!Site || !CandidateLevel.Load(*GetWorld(), Site->CityMap, Error)
+			|| bLeaving || IsActorBeingDestroyed()
+			|| !CityScene.Prepare(*City, *Site, Plan, Error, CandidateLevel.GetLevel()))
 		{
 			UE_LOG(LogWSFScenario, Warning, TEXT("城市战场装配失败 %s"), *Error);
 			Notify(TEXT("城市底图或建筑不匹配，保留遭遇"));
@@ -137,7 +144,29 @@ void AWSFCampaignScenario::ConfirmEncounter()
 		CandidateChanges.Layout = City->Ground.Layout;
 	}
 	auto* Preset = City ? CityScene.Preset : Settings.EncounterPreset.LoadSynchronous();
-	if (!City) { Plan.Retain(Preset); }
+	if (!City)
+	{
+		Plan.Retain(Preset);
+		// 以入口所在关卡为准，不扫描整个世界。仅旧同世界剧本用外链地形作战略背景，
+		// 它在野战时仍由预设覆盖。独立遭遇关卡和内嵌地图都直接使用关卡地形。
+		bool bAmbiguous = false;
+		auto* Terrain = AWSFTerrainActor::FindInLevel(GetLevel(), bAmbiguous);
+		if (bAmbiguous || (Terrain && !IsValid(Terrain->FieldAsset)) || (!Preset && !Settings.EncounterPreset.IsNull()))
+		{
+			Notify(TEXT("遭遇关卡地形不唯一或配置无效，保留遭遇"));
+			return;
+		}
+		if (Terrain && (Settings.bEncounterStage || Terrain->OwnsField()))
+		{
+			Preset = FWSFCityLevel::MakePreset(Plan, Preset, *Terrain->FieldAsset);
+			if (!Preset->FieldAsset->ValidateField(Error) || !Plan.AddBarriers(*GetLevel(), Preset->FieldAsset->Field, Error))
+			{
+				UE_LOG(LogWSFScenario, Warning, TEXT("遭遇关卡地形或墙体无效 %s"), *Error);
+				Notify(TEXT("遭遇关卡地形或墙体无效，保留遭遇"));
+				return;
+			}
+		}
+	}
 	if (!Preset)
 	{
 		// 仅主动留空且没有随军武将时沿用默认平原。加载失败不能静默跳过作者指定的场地。
@@ -154,7 +183,7 @@ void AWSFCampaignScenario::ConfirmEncounter()
 		Notify(TEXT("战场或武将配置无效，保留遭遇"));
 		return;
 	}
-	const auto& Field = Preset ? Preset->FieldAsset->Field : Plain;
+	const auto& Field = Preset ? Plan.PreparedField(Preset->FieldAsset->Field) : Plain;
 	if (!Plan.ResolveEncounterTroops(Settings.EncounterTroops.LoadSynchronous(), Preset, Error))
 	{
 		UE_LOG(LogWSFScenario, Warning, TEXT("遭遇兵种装配失败 %s"), *Error);
@@ -229,6 +258,7 @@ void AWSFCampaignScenario::ConfirmEncounter()
 	auto* Structures = CityScene.SpawnBuildings(*GetWorld());
 	bool bVisualsReady = IsValid(Ground) && IsValid(Crowd) && IsValid(CameraPawn)
 		&& (Plan.CityStructures.IsEmpty() || IsValid(Structures));
+	if (bVisualsReady) { Crowd->BindDisplayGround(Ground); }
 	for (const auto& Pair : Plan.Troops)
 	{
 		if (!bVisualsReady || Pair.Value.VisualAsset.IsNull()) { continue; }
@@ -241,6 +271,12 @@ void AWSFCampaignScenario::ConfirmEncounter()
 		if (!bVisualsReady || Link.IsNull()) { continue; }
 		const auto* Visual = Link.LoadSynchronous();
 		bVisualsReady = Visual && Crowd->BindHeroVisual(Hero.HeroId, *Visual, Preset->SkillMontage);
+	}
+	// 此时战局已经接管地面，关卡实例 BeginPlay 时原有静态地形会直接让出显示权。
+	if (bVisualsReady && Entry.IsValid() && BattleRevision == Expected)
+	{
+		TGuardValue<bool> ResolveGuard(bResolvingLevel, true);
+		bVisualsReady = CandidateLevel.Show(GetLevel(), Plan, Preset ? Preset->FieldAsset.Get() : nullptr);
 	}
 	if (!bVisualsReady || !Entry.IsValid() || bLeaving || !ControllerAtStart.IsValid() || GetController() != PC
 		|| BattleRevision != Expected || OwnedBattle() != Battle)
@@ -260,6 +296,7 @@ void AWSFCampaignScenario::ConfirmEncounter()
 		Notify(TEXT("战场表现装配失败，保留遭遇"));
 		return;
 	}
+	Swap(BattleLevel, CandidateLevel);
 	BattleActors.Add(Ground);
 	BattleActors.Add(Crowd);
 	BattleActors.Add(CameraPawn);
@@ -454,6 +491,10 @@ void AWSFCampaignScenario::CloseEncounter()
 		if (Actor.IsValid()) { Actor->Destroy(); }
 	}
 	BattleActors.Reset();
+	{
+		TGuardValue<bool> ResolveGuard(bResolvingLevel, true);
+		BattleLevel.Release();
+	}
 	if (auto* Battle = GetWorld()->GetSubsystem<UWSFBattleWorldSubsystem>())
 	{
 		Battle->OnBattlePhaseChanged.RemoveAll(this);

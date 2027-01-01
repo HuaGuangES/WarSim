@@ -784,6 +784,93 @@ bool FWSFViewSquadStyleTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewDisplayGroundContactTest,
+	"WarSim.M2.BattleView.DisplayGroundContact", WSFBattleViewTests::Flags)
+
+bool FWSFViewDisplayGroundContactTest::RunTest(const FString& Parameters)
+{
+	WSFBattleViewTests::FScene Scene;
+	Scene.Context.Environment.FixedTimeOfDayNormalized = .5f;
+	FWSFTroopTableRow Rider;
+	Rider.bIsMountedCavalry = true;
+	if (!TestTrue(TEXT("部署步兵和骑兵"), Scene.Deploy(FWSFTroopTableRow(), Rider, 1, 500.f))) { return false; }
+	auto* Ground = Scene.Spawn<AWSFDynamicBattleTerrainActor>();
+	auto* Crowd = Scene.Spawn<AWSFBattleCrowdRendererActor>();
+	// 旧图的正负视觉偏移保证两种采样有明确差值，避免平坦测试世界掩盖逻辑高度回退。
+	FWSFTerrainLayers Layers;
+	Layers.DetailWidth = Layers.DetailHeight = 1;
+	Layers.DetailLimitCm = 9.f;
+	auto Verify = [&](float Expected)
+	{
+		Crowd->Tick(.01f);
+		for (auto* Mesh : { Crowd->LeftInfantryISM.Get(), Crowd->RightCavalryMountISM.Get(), Crowd->BannerPoleISM.Get() })
+		{
+			FTransform T;
+			if (!TestTrue(TEXT("兵、马和军旗各有实例"), Mesh && Mesh->GetInstanceTransform(0, T))) { continue; }
+			TestTrue(TEXT("兵、马和军旗的根部共用视觉地面"),
+				FMath::IsNearlyEqual(T.GetLocation().Z - 50. * T.GetScale3D().Z, double(Expected), .01));
+			TestEqual(TEXT("显示偏移不回写战斗高度"), Scene.Sub->GetSimulation().GetBattleField().SampleGroundHeight(
+				FVector2f(T.GetLocation().X, T.GetLocation().Y)), 0.f);
+		}
+	};
+	Crowd->BindDisplayGround(Ground);
+	for (float Offset : { 9.f, -9.f })
+	{
+		Layers.DetailCm = { Offset };
+		Ground->SetTerrainLayers(Layers);
+		Ground->ForceRebuildTerrain();
+		Verify(Offset);
+	}
+	// 水位变化不要求地面换档。保持地床负偏移，区分涉水、冰上行走与破冰落回地面。
+	auto& Sim = Scene.Sub->GetSimulation();
+	auto SetWater = [&](float Depth, bool bFrozen)
+	{
+		const auto& Field = Sim.GetBattleField();
+		for (int32 Y = 0; Y < Field.GridHeight; ++Y)
+		{
+			for (int32 X = 0; X < Field.GridWidth; ++X)
+			{
+				Sim.GetEnvironmentSimulator().SetWaterDepth(Field.GetCellIndex(X, Y), Depth);
+				Sim.GetCellElementMutable(X, Y).bFrozenSurface = bFrozen;
+			}
+		}
+		Ground->Tick(.5f);
+	};
+	SetWater(18.f, false);
+	Verify(-9.f);
+	SetWater(18.f, true);
+	Verify(18.f);
+	SetWater(31.f, true);
+	Verify(31.f);
+	// 水面在平地仍沿固定对角线剖分。棋盘式水深在对角线附近与双线性插值差异最明显。
+	const auto& Field = Sim.GetBattleField();
+	for (int32 Y = 0; Y < Field.GridHeight; ++Y)
+	{
+		for (int32 X = 0; X < Field.GridWidth; ++X)
+		{
+			Sim.GetEnvironmentSimulator().SetWaterDepth(Field.GetCellIndex(X, Y), ((X + Y) & 1) ? 30.f : 10.f);
+		}
+	}
+	Ground->Tick(.5f);
+	Crowd->Tick(.01f);
+	FTransform Foot;
+	if (Crowd->LeftInfantryISM->GetInstanceTransform(0, Foot))
+	{
+		const FVector Position = Foot.GetLocation();
+		const auto Grid = (FVector2f(Position.X, Position.Y) - Field.Origin2D) / Field.CellSize - FVector2f(.5f, .5f);
+		const int32 X = FMath::FloorToInt(Grid.X), Y = FMath::FloorToInt(Grid.Y);
+		const float Cross = FMath::Abs((Grid.X - X) - (Grid.Y - Y));
+		const float Ice = ((X + Y) & 1) ? 30.f - 20.f * Cross : 10.f + 20.f * Cross;
+		TestTrue(TEXT("不均匀冰面使用可见三角形的高度"),
+			FMath::IsNearlyEqual(Position.Z - 50. * Foot.GetScale3D().Z, double(Ice), .01));
+	}
+	SetWater(31.f, false);
+	Verify(-9.f);
+	Crowd->BindDisplayGround(nullptr);
+	Verify(0.f);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewFocusPriorityTest,
 	"WarSim.M2.BattleView.FocusPriority", WSFBattleViewTests::Flags)
 
@@ -833,7 +920,11 @@ bool FWSFViewPaletteOrderTest::RunTest(const FString& Parameters)
 	{
 		Scene.Sub->GetSimulation().GetBattleFieldMutable().GetCellMutable(0, 0).TerrainPaletteIndex = Slot;
 		Terrain->Tick(0.5f);
-		return Terrain->GetGroundMeshComponent()->GetMesh()->Attributes()->PrimaryColors()->GetElement(0);
+		float Height;
+		FVector4f Tint;
+		FVector3f Normal;
+		Terrain->InspectDisplayPoint(Scene.Sub->GetSimulation().GetBattleField(), FVector2f(.5f, .5f), Height, Tint, Normal);
+		return Tint;
 	};
 	const FVector4f Base = Sample(0);
 	TestTrue(TEXT("同一平地配置调至第一或第二号槽仍保持原色"), Sample(1) == Base && Sample(2) == Base);
@@ -1178,6 +1269,20 @@ bool FWSFBattleViewMixedTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("双方同兵种共用一批"), Batch->GetInstanceCount(), 2);
 	TestEqual(TEXT("不重复绘制主将"), Crowd->LeftHeroISM->GetInstanceCount(), 0);
 	TestTrue(TEXT("骨骼角色可见且不参与碰撞"), !Character->IsHidden() && !Character->GetActorEnableCollision());
+	const double InitialZ = Character->GetActorLocation().Z;
+	auto* Ground = Scene.Spawn<AWSFDynamicBattleTerrainActor>();
+	FWSFTerrainLayers Layers;
+	Layers.DetailWidth = Layers.DetailHeight = 1;
+	Layers.DetailCm = { 6.f };
+	Ground->SetTerrainLayers(Layers);
+	Ground->ForceRebuildTerrain();
+	Crowd->BindDisplayGround(Ground);
+	Crowd->Tick(.01f);
+	FTransform Soldier;
+	TestTrue(TEXT("骨骼角色胶囊底和顶点动画批次跟随同一可视地面"),
+		FMath::IsNearlyEqual(Character->GetActorLocation().Z, InitialZ + 6., .01)
+		&& Batch->GetInstanceTransform(0, Soldier) && FMath::IsNearlyEqual(Soldier.GetLocation().Z, 6., .01));
+	Crowd->BindDisplayGround(nullptr);
 	if (TestEqual(TEXT("每实例四个通道"), Batch->PerInstanceSMCustomData.Num(), 8))
 	{
 		TestTrue(TEXT("双方侧别和单位编号独立"), Batch->PerInstanceSMCustomData[2] != Batch->PerInstanceSMCustomData[6]

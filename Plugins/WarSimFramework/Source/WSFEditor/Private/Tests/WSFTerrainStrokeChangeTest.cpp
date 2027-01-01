@@ -84,7 +84,7 @@ bool FWSFTerrainStrokeSnapshotTest::RunTest(const FString& Parameters)
 	// 排除共同的事务开启和关闭、实际盖章、预览网格刷新。耗时只记录，不作为通过门槛。
 	TArray<double> WholeMs, SculptMs, PaintMs;
 	int32 SavedCells = 0;
-	int32 SavedPixels = 0;
+	int32 SavedPixels = 0, PaintedCells = 0;
 	for (int32 Sample = 0; Sample < 5; ++Sample)
 	{
 		FScopedTransaction Transaction(FText::FromString(TEXT("地形落笔快照对照")));
@@ -102,17 +102,18 @@ bool FWSFTerrainStrokeSnapshotTest::RunTest(const FString& Parameters)
 		SavedCells = Sculpt->NumSavedCells();
 		const double BeforePaint = FPlatformTime::Seconds();
 		auto Paint = MakeUnique<WSFTerrainEditor::FStrokeChange>(*Asset);
-		Paint->Capture(*Asset, FIntRect(), FIntRect(368, 240, 400, 272));
+		Paint->Capture(*Asset, FIntRect(92, 60, 100, 68), FIntRect(368, 240, 400, 272));
 		PaintMs.Add((FPlatformTime::Seconds() - BeforePaint) * 1000.);
 		SavedPixels = Paint->NumSavedPixels();
+		PaintedCells = Paint->NumSavedCells();
 	}
 	WholeMs.Sort();
 	SculptMs.Sort();
 	PaintMs.Sort();
 	AddInfo(FString::Printf(TEXT("地形落笔快照 5 次中位数 | Modify %.4f ms（%d 格、细节及权重各 %d 像素）")
-		TEXT(" | 雕刻 %.4f ms（%d 格） | 涂绘 %.4f ms（%d 像素）"),
-		WholeMs[2], Asset->Field.Cells.Num(), Layers.DetailCm.Num(), SculptMs[2], SavedCells, PaintMs[2], SavedPixels));
-	TestTrue(TEXT("默认半径四格只快照局部数据"), SavedCells == 1024 && SavedPixels == 1024);
+		TEXT(" | 雕刻 %.4f ms（%d 格） | 涂绘 %.4f ms（%d 像素、%d 格）"),
+		WholeMs[2], Asset->Field.Cells.Num(), Layers.DetailCm.Num(), SculptMs[2], SavedCells, PaintMs[2], SavedPixels, PaintedCells));
+	TestTrue(TEXT("默认半径四格只快照局部数据"), SavedCells == 1024 && PaintedCells == 1024 && SavedPixels == 1024);
 	return true;
 }
 

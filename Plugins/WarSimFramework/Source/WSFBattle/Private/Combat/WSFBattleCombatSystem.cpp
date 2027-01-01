@@ -309,7 +309,11 @@ void FWSFBattleSimulation::ApplyCombatDamageToUnit(
 	if (!bIsRangedHit && BattleField.IsValidCell(TargetCellCoord))
 	{
 		const FWSFBattleCell& TargetCell = BattleField.GetCell(TargetCellCoord);
-		if (TerrainPalette.IsValidIndex(TargetCell.TerrainPaletteIndex)
+		if (const auto* Mixed = MixedProperties(BattleField.GetCellIndex(TargetCellCoord)))
+		{
+			DefenseMult = FMath::Max(.25f, Mixed->Defense);
+		}
+		else if (TerrainPalette.IsValidIndex(TargetCell.TerrainPaletteIndex)
 			&& TerrainPalette[TargetCell.TerrainPaletteIndex] != nullptr)
 		{
 			DefenseMult = FMath::Max(0.25f, TerrainPalette[TargetCell.TerrainPaletteIndex]->MeleeDefenseMultiplier);

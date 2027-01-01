@@ -6,30 +6,64 @@
 #include "Simulation/WSFBattleRoster.h"
 #include "Simulation/WSFHeroDeployment.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFSurfaceBlend.h"
 #include "WSFEnvironmentSimulator.h"
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 namespace WSFEncounterDeployment
 {
+	/** 整次试排共用一份抓地力，并按移动类型各建一张代价表。混合配方较多时尤其要避免逐武将复制整表。 */
+	struct FEntryTerrain
+	{
+		const FWSFBattleField25D& Field;
+		const FWSFBattleInitContext& Context;
+		TArray<float> Climb;
+		TMap<FGameplayTag, TArray<float>> TraversalByType;
+
+		FEntryTerrain(const FWSFBattleField25D& InField, const FWSFBattleInitContext& InContext)
+			: Field(InField), Context(InContext)
+		{
+			Climb.Reserve(Field.SurfaceTableSize(Context.TerrainPalette.Num()));
+			for (const UWSFTerrainProfile* Profile : Context.TerrainPalette)
+			{
+				Climb.Add(Profile ? FMath::Max(0.f, Profile->MaxClimbScale) : 1.f);
+			}
+			TArray<float> Unused;
+			WSFSurfaceBlend::ExtendNavigation(Field, Unused, Climb);
+		}
+
+		TConstArrayView<float> GetTraversal(FGameplayTag MovementType)
+		{
+			if (const auto* Costs = TraversalByType.Find(MovementType)) { return *Costs; }
+			auto& Costs = TraversalByType.Add(MovementType);
+			Costs.Reserve(Field.SurfaceTableSize(Context.TerrainPalette.Num()));
+			for (const UWSFTerrainProfile* Profile : Context.TerrainPalette)
+			{
+				Costs.Add(Profile ? Profile->GetTraversalCostForMoveType(MovementType) : 1.f);
+			}
+			TArray<float> Unused;
+			WSFSurfaceBlend::ExtendNavigation(Field, Costs, Unused);
+			// 完成后不再改写这张表。视图引用数组独立的数据缓冲，不保留可能随映射扩容迁移的容器地址。
+			return Costs;
+		}
+	};
+
 	/** 在正式战局创建前用同一批树干、建筑和兵种参数试排。只在选择来路时保留临时障碍场。 */
 	struct FEntryProbe
 	{
 		/** 候选阵心或单个武将的世界位置。士兵槽位始终相对阵心，保持和正式部署相同的加法顺序。 */
 		FVector2f Anchor = FVector2f::ZeroVector;
 		TArray<FVector2f> Slots;
-		TArray<float> Traversal;
-		TArray<float> Climb;
+		TConstArrayView<float> Traversal;
+		TConstArrayView<float> Climb;
 		FWSFMovementBodySpec Body;
 
-		void Setup(const FWSFBattleInitContext& Context, FGameplayTag MovementType, float Radius)
+		void Setup(FEntryTerrain& Terrain, FGameplayTag MovementType, float Radius)
 		{
 			Body.Radius = Radius;
-			for (const UWSFTerrainProfile* Profile : Context.TerrainPalette)
-			{
-				Traversal.Add(Profile ? Profile->GetTraversalCostForMoveType(MovementType) : 1.f);
-				Climb.Add(Profile ? FMath::Max(0.f, Profile->MaxClimbScale) : 1.f);
-			}
+			Traversal = Terrain.GetTraversal(MovementType);
+			Climb = Terrain.Climb;
 		}
 
 		FWSFMovementBodySpec Movement(FWSFNavTerrainCostProfile& Costs) const
@@ -243,9 +277,15 @@ bool FWSFCityBattle::DeployFromRoads(const FWSFCampaignSimulation& Campaign, FWS
 	FWSFObstacleField25D Obstacles;
 	Obstacles.RebuildFromField(Field, 0.f);
 	TArray<FWSFObstacleId> Temporary;
-	if ((!Plan.CityStructures.IsEmpty() && !Obstacles.AddObstacles(Field, Plan.CityStructures, Temporary))
-		|| (!Plan.VegetationBake.GetTrunks().IsEmpty() && !Obstacles.AddObstacles(Field, Plan.VegetationBake.GetTrunks(), Temporary))) { return false; }
+	if (!Plan.CityStructures.IsEmpty() && !Obstacles.AddObstacles(Field, Plan.CityStructures, Temporary)) { return false; }
+	// 预摆墙段和门的初始开关也约束入场，顺序与正式 Deploy 一致。
+	for (const auto& Wall : Plan.Walls)
+	{
+		if (!Obstacles.AddObstacles(Field, Wall.Shapes, Temporary)) { return false; }
+	}
+	if (!Plan.VegetationBake.GetTrunks().IsEmpty() && !Obstacles.AddObstacles(Field, Plan.VegetationBake.GetTrunks(), Temporary)) { return false; }
 	TArray<FBox2f> Used;
+	WSFEncounterDeployment::FEntryTerrain Terrain(Field, Context);
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
 		const FVector2f Axis = Out[Side];
@@ -276,7 +316,7 @@ bool FWSFCityBattle::DeployFromRoads(const FWSFCampaignSimulation& Campaign, FWS
 			if (!Troop || !Shape.Measure(Spawn, *Troop, Field, &Probe)) { return false; }
 			auto Normalized = *Troop;
 			Normalized.NormalizeParameters();
-			Probe.Setup(Context, Normalized.MovementTypeTag, Normalized.CollisionRadius);
+			Probe.Setup(Terrain, Normalized.MovementTypeTag, Normalized.CollisionRadius);
 			if (Normalized.MaxWalkableSlopeDegrees >= 0)
 			{
 				Probe.Body.MaxClimbHeightDelta = FWSFNavTerrainCostProfile::SlopeDegreesToMaxClimbHeight(
@@ -293,7 +333,7 @@ bool FWSFCityBattle::DeployFromRoads(const FWSFCampaignSimulation& Campaign, FWS
 			if (!Row) { return false; }
 			auto Normalized = *Row;
 			Normalized.NormalizeParameters();
-			Probes.AddDefaulted_GetRef().Setup(Context, {}, Normalized.CollisionRadius);
+			Probes.AddDefaulted_GetRef().Setup(Terrain, {}, Normalized.CollisionRadius);
 		}
 		if (Group.IsEmpty()) { return false; }
 		const FVector2f Extent = Bounds.GetExtent();

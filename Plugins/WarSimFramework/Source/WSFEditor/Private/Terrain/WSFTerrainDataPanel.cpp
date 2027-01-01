@@ -7,6 +7,7 @@
 #include "DesktopPlatformModule.h"
 #include "Dialog/SCustomDialog.h"
 #include "Dom/JsonObject.h"
+#include "Engine/Level.h"
 #include "Factories/DataAssetFactory.h"
 #include "FileHelpers.h"
 #include "Framework/Application/SlateApplication.h"
@@ -21,11 +22,11 @@
 #include "Terrain/WSFTerrainProfile.h"
 #include "Terrain/WSFTerrainService.h"
 #include "Terrain/WSFTerrainLibrary.h"
+#include "Terrain/WSFTerrainLevel.h"
 #include "Terrain/WSFTerrainPaletteDialog.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SComboButton.h"
-#include "Widgets/Input/SSegmentedControl.h"
 #include "Widgets/Input/SSpinBox.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SSeparator.h"
@@ -45,7 +46,7 @@ namespace WSFTerrainPanel
 
 	static bool Submit(FMode Mode, UWSFBattleFieldAsset* Asset, const TCHAR* Command, FArgs Args)
 	{
-		if (!Mode.IsValid() || !Mode->IsReady() || Mode->GetField() != Asset) { return false; }
+		if (!Mode.IsValid() || !Mode->IsReady() || !Mode->CanCommitField(Asset)) { return false; }
 		FString Error;
 		if (!WSFTerrainEditor::ExecuteTerrainCommand(*Asset, Command, Args, Error))
 		{
@@ -98,34 +99,13 @@ namespace WSFTerrainPanel
 		Body->AddSlot().AutoHeight().Padding(0, 4)[SNew(STextBlock).WrapTextAt(380).Text(FText::FromString(Text))];
 	}
 
-	static FReply RenderSettings(FMode Mode)
-	{
-		if (!Mode.IsValid() || !Mode->IsReady()) { return FReply::Handled(); }
-		auto* Asset = Mode->GetField();
-		const auto& Layers = Asset->Layers;
-		auto Args = MakeShared<FJsonObject>();
-		auto Body = SNew(SVerticalBox);
-		Hint(Body, TEXT("近景按每轴倍率细分，远处降低精度。含高度细节或权重图时自动使用分块，逻辑格与寻路不变。"));
-		Check(Body, Args, TEXT("bChunked"), TEXT("退出编辑后，无附加图时也启用分块"), Layers.bChunked);
-		Args->SetNumberField(TEXT("renderScale"), Layers.RenderScale);
-		Body->AddSlot().AutoHeight().Padding(0, 6)
-		[
-			SNew(SSegmentedControl<int32>).Value(Layers.RenderScale)
-			.OnValueChanged_Lambda([Args](int32 Scale) { Args->SetNumberField(TEXT("renderScale"), Scale); })
-			+ SSegmentedControl<int32>::Slot(1).Text(Caption(TEXT("1×")))
-			+ SSegmentedControl<int32>::Slot(2).Text(Caption(TEXT("2×")))
-			+ SSegmentedControl<int32>::Slot(4).Text(Caption(TEXT("4×")))
-		];
-		Number(Body, Args, TEXT("detailLimitCm"), TEXT("细节上限 (cm)"), Layers.DetailLimitCm, 0.f, 100000.f);
-		Number(Body, Args, TEXT("lodDistanceCm"), TEXT("LOD 距离 (cm)"), Layers.LodDistanceCm, 1.f, 10000000.f);
-		if (Confirm(TEXT("地形渲染"), TEXT("应用"), Body)) { Submit(Mode, Asset, TEXT("render"), Args); }
-		return FReply::Handled();
-	}
-
 	static void Transfer(FMode Mode, bool bExport, const FString& Key, const FString& Only)
 	{
 		auto* Platform = FDesktopPlatformModule::Get();
 		if (!Platform || !Mode.IsValid() || !Mode->IsReady()) { return; }
+		auto* Level = WSFTerrainEditor::CurrentTerrainLevel();
+		if (!IsValid(Level)) { return; }
+		const FString LevelName = FPackageName::GetShortName(Level->GetPackage());
 		auto* Asset = Mode->GetField();
 		const bool bSet = Key == TEXT("manifest");
 		const bool bHeight = Key == TEXT("height");
@@ -137,8 +117,8 @@ namespace WSFTerrainPanel
 		TArray<FString> Files;
 		const void* Parent = FSlateApplication::Get().FindBestParentWindowHandleForDialogs(nullptr);
 		const bool Picked = bExport
-			? Platform->SaveFileDialog(Parent, TEXT("导出地形数据"), Root, Asset->GetName() + (bSet ? TEXT(".json") : TEXT(".png")), Types, 0, Files)
-			: Platform->OpenFileDialog(Parent, TEXT("导入到当前场地"), Root, FString(), Types, 0, Files);
+			? Platform->SaveFileDialog(Parent, TEXT("导出地形数据"), Root, LevelName + (bSet ? TEXT(".json") : TEXT(".png")), Types, 0, Files)
+			: Platform->OpenFileDialog(Parent, TEXT("导入到当前关卡地形"), Root, FString(), Types, 0, Files);
 		if (!Picked || Files.IsEmpty() || !Mode.IsValid() || !Mode->IsReady() || Asset != Mode->GetField()) { return; }
 		auto Args = MakeShared<FJsonObject>();
 		Args->SetStringField(Key, FPaths::ConvertRelativePathToFull(Files[0]));
@@ -148,14 +128,23 @@ namespace WSFTerrainPanel
 		Hint(Body, Files[0]);
 		if (bExport)
 		{
-			if (bSet) { Hint(Body, TEXT("包含 JSON、16 位高度、逻辑地表编号和现有权重图。采用相同文件名前缀。")); }
+			if (bSet) { Hint(Body, TEXT("整套文件包含高度、权重、地表编号、底色及手动覆盖状态。配套图像与 JSON 使用相同的文件名前缀。")); }
 			if (bHeight) { Hint(Body, TEXT("单张高度图会按当前高程范围量化。若需保留高度比例与朝向，请选择整套 JSON。")); }
 			Check(Body, Args, TEXT("overwrite"), TEXT("允许替换同名输出文件（含配套图像）"), false);
 		}
 		else
 		{
 			Hint(Body, FString::Printf(TEXT("导入到 %s，保持 %d × %d 逻辑格。应用后可整体撤销。"),
-				*Asset->GetName(), Asset->Field.GridWidth, Asset->Field.GridHeight));
+				*LevelName, Asset->Field.GridWidth, Asset->Field.GridHeight));
+			if (bHeight || (bSet && (Only.IsEmpty() || Only == TEXT("height"))))
+			{
+				Hint(Body, TEXT("高度按格心重采样，高分辨率源图请另行保留。"));
+				if (!Asset->Layers.DetailCm.IsEmpty())
+				{
+					Hint(Body, TEXT("此地形含旧版高度细节。建议先导出高度图，重导高度将同时清除旧细节。"));
+					Check(Body, Args, TEXT("replaceLegacyDetail"), TEXT("允许用新高度替换旧版高度细节"), false);
+				}
+			}
 			if (bHeight)
 			{
 				Number(Body, Args, TEXT("minCm"), TEXT("黑点高度 (cm)"), 0.f, -1.e7f, 1.e7f);
@@ -171,14 +160,21 @@ namespace WSFTerrainPanel
 				Check(Body, Args, TEXT("flipY"), TEXT("图像顶部对应场地 +Y"), true);
 				Check(Body, Args, TEXT("flipX"), TEXT("水平翻转"), false);
 			}
-			if (Key.StartsWith(TEXT("mask")))
+			if (Key.StartsWith(TEXT("mask")) || Only == TEXT("weights"))
 			{
-				Hint(Body, TEXT("默认通道 0～7 对应同编号地表。未绑定地表的通道须为零，含 Alpha。可在 JSON 中指定 slots 映射。"));
-				Check(Body, Args, TEXT("bake"), TEXT("按最大权重同时改写逻辑地表"), false);
+				Hint(Body, TEXT("默认按权重自动计算地表属性，保留手动覆盖。通道 0～7 默认对应同编号地表，未绑定通道须为零，含 Alpha。JSON 可用 slots 指定映射。"));
+			}
+			else if (Key == TEXT("indices") || Only == TEXT("indices"))
+			{
+				Hint(Body, TEXT("全图使用导入的编号覆盖地表规则，保留原有外观。之后可在绘制页解除覆盖。"));
+			}
+			else if (bSet && Only.IsEmpty())
+			{
+				Hint(Body, TEXT("整套导入会恢复原图的底色和覆盖状态。旧清单带地表编号时保留原规则，仅有权重时默认自动计算。"));
 			}
 		}
 		if (bSingle) { Number(Body, Args, TEXT("channel"), TEXT("权重通道"), 0, 0, 7); }
-		if (!Confirm(bExport ? TEXT("导出场地") : TEXT("导入场地"), bExport ? TEXT("导出") : TEXT("应用"), Body)) { return; }
+		if (!Confirm(bExport ? TEXT("导出地形") : TEXT("导入地形"), bExport ? TEXT("导出") : TEXT("应用"), Body)) { return; }
 		if (Submit(Mode, Asset, bExport ? TEXT("export") : TEXT("import"), Args) && bExport)
 		{
 			FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(TEXT("地形数据已导出至 ") + Files[0]));
@@ -195,7 +191,7 @@ namespace WSFTerrainPanel
 		};
 		Item(TEXT("整套地形 · JSON"), TEXT("manifest"));
 		Item(TEXT("高度图 · PNG16 / R16"), TEXT("height"));
-		Item(TEXT("逻辑地表编号 · PNG8"), TEXT("indices"));
+		Item(bExport ? TEXT("地表编号 · PNG8") : TEXT("手动覆盖地表编号 · PNG8"), TEXT("indices"));
 		Item(TEXT("权重 0～3 · RGBA"), TEXT("mask0"));
 		Item(TEXT("权重 4～7 · RGBA"), TEXT("mask1"));
 		Item(TEXT("单通道权重 · PNG8"), TEXT("mask"));
@@ -213,16 +209,18 @@ namespace WSFTerrainPanel
 	static FReply NewLibrary(FMode Mode)
 	{
 		if (!Mode.IsValid() || !Mode->IsReady()) { return FReply::Handled(); }
+		auto* Level = WSFTerrainEditor::CurrentTerrainLevel();
+		if (!IsValid(Level)) { return FReply::Handled(); }
 		auto* Asset = Mode->GetField();
 		auto& Tools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
 		auto* Factory = NewObject<UDataAssetFactory>();
 		Factory->DataAssetClass = UWSFTerrainPalette::StaticClass();
 		FString Folder, Name;
-		WSFTerrainEditor::SuggestTerrainAsset(FPackageName::GetLongPackagePath(Asset->GetOutermost()->GetName()),
+		WSFTerrainEditor::SuggestTerrainAsset(FPackageName::GetLongPackagePath(Level->GetPackage()->GetName()),
 			TEXT("DA_TerrainPalette"), Folder, Name);
 		auto* Library = Cast<UWSFTerrainPalette>(Tools.CreateAssetWithDialog(Name, Folder,
 			UWSFTerrainPalette::StaticClass(), Factory, NAME_None, false));
-		if (!Library || !Mode.IsValid() || !Mode->IsReady() || Asset != Mode->GetField()) { return FReply::Handled(); }
+		if (!Library || !Mode.IsValid() || !Mode->IsReady() || !Mode->CanCommitField(Asset)) { return FReply::Handled(); }
 		FString Error;
 		if (!WSFTerrainEditor::CopyFieldLibrary(*Asset, *Library, Error))
 		{
@@ -233,7 +231,7 @@ namespace WSFTerrainPanel
 		Library->PostEditChange();
 		if (!UEditorLoadingAndSavingUtils::SavePackages({ Library->GetOutermost() }, true))
 		{
-			FMessageDialog::Open(EAppMsgType::Ok, Caption(TEXT("新库未能保存，当前场地仍使用原配置。")));
+			FMessageDialog::Open(EAppMsgType::Ok, Caption(TEXT("新库未能保存，当前关卡仍使用原配置。")));
 			return FReply::Handled();
 		}
 		auto Args = MakeShared<FJsonObject>();
@@ -272,14 +270,14 @@ TSharedRef<SWidget> WSFTerrainEditor::TerrainDataPanel(TWeakObjectPtr<UWSFTerrai
 			]
 			+ SHorizontalBox::Slot().AutoWidth()
 			[
-				SNew(SButton).Text(Caption(TEXT("从场地创建"))).IsEnabled_Lambda(Ready)
-				.ToolTipText(Caption(TEXT("复制当前地表配置并保存新库，成功后绑定到场地。场地仍需手动保存。")))
+				SNew(SButton).Text(Caption(TEXT("从地形创建"))).IsEnabled_Lambda(Ready)
+				.ToolTipText(Caption(TEXT("复制当前地表配置并保存新库，成功后绑定到当前地形。绑定关系随关卡保存。")))
 				.OnClicked_Lambda([Mode]() { return NewLibrary(Mode); })
 			]
 		]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 5)
 		[
-			// 新库通过「从场地创建」复制地表配置，避免下拉菜单直接生成空库。
+			// 新库通过「从地形创建」复制地表配置，避免下拉菜单直接生成空库。
 			SNew(SObjectPropertyEntryBox).AllowedClass(UWSFTerrainPalette::StaticClass()).AllowClear(false).AllowCreate(false)
 			.IsEnabled_Lambda(Ready)
 			.ObjectPath_Lambda([Mode, Ready]() { return Ready() ? GetPathNameSafe(Mode->GetField()->PaletteLibrary.Get()) : FString(); })
@@ -311,16 +309,11 @@ TSharedRef<SWidget> WSFTerrainEditor::TerrainDataPanel(TWeakObjectPtr<UWSFTerrai
 				.OnGetMenuContent_Lambda([Mode]() { return TransferMenu(Mode, false); })
 				.ButtonContent()[SNew(STextBlock).Text(Caption(TEXT("导入")))]
 			]
-			+ SHorizontalBox::Slot().FillWidth(1).Padding(4, 0)
+			+ SHorizontalBox::Slot().FillWidth(1).Padding(4, 0, 0, 0)
 			[
 				SNew(SComboButton).HAlign(HAlign_Center)
 				.OnGetMenuContent_Lambda([Mode]() { return TransferMenu(Mode, true); })
 				.ButtonContent()[SNew(STextBlock).Text(Caption(TEXT("导出")))]
-			]
-			+ SHorizontalBox::Slot().FillWidth(1)
-			[
-				SNew(SButton).Text(Caption(TEXT("渲染设置"))).HAlign(HAlign_Center)
-				.OnClicked_Lambda([Mode]() { return RenderSettings(Mode); })
 			]
 		]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 5)
@@ -330,29 +323,11 @@ TSharedRef<SWidget> WSFTerrainEditor::TerrainDataPanel(TWeakObjectPtr<UWSFTerrai
 			{
 				if (!Ready()) { return FText::GetEmpty(); }
 				const auto& L = Mode->GetField()->Layers;
-				const FString Display = Mode->ShowsLogicOnly() ? TEXT("逻辑预览")
-					: FString::Printf(TEXT("%s %d×"), L.bChunked || L.HasImages() ? TEXT("分块") : TEXT("分块预览"), L.RenderScale);
-				return FText::FromString(FString::Printf(TEXT("地表 %d 种    细节 %d×%d    权重 %d×%d    %s"),
-					Mode->GetProfiles().Num(), L.DetailWidth, L.DetailHeight, L.MaskWidth, L.MaskHeight,
-					*Display));
+				const FString Weights = L.MaskWidth > 0
+					? FString::Printf(TEXT("权重 %d×%d"), L.MaskWidth, L.MaskHeight) : TEXT("未绘制权重");
+				const TCHAR* Display = Mode->ShowsLogicOnly() ? TEXT("逻辑预览") : TEXT("自动 LOD");
+				return FText::FromString(FString::Printf(TEXT("地表 %d 种    %s    %s%s"),
+					Mode->GetProfiles().Num(), *Weights, Display, L.DetailCm.IsEmpty() ? TEXT("") : TEXT("    含旧版高度细节")));
 			})
-		]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 10)[SNew(SSeparator)]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 3)
-		[
-			SNew(SCheckBox)
-			.IsChecked_Lambda([]() { return IsTerrainMCPEnabled() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
-			.OnCheckStateChanged_Lambda([Mode](ECheckBoxState State)
-			{
-				const bool bStart = State == ECheckBoxState::Checked;
-				SetTerrainMCPEnabled(bStart);
-				if (Mode.IsValid()) { Mode->bLockMCPField = false; }
-				if (bStart && !IsTerrainMCPEnabled())
-				{
-					FMessageDialog::Open(EAppMsgType::Ok, Caption(TEXT("无法启动本地地形 MCP。请检查工程 Saved 目录的写入权限。")));
-				}
-			})
-			.ToolTipText(Caption(TEXT("允许本地 MCP 客户端读写场地。自动聚焦新目标，编辑同一场地时保留镜头。关闭后停止接收操作，保留当前预览。")))
-			[SNew(STextBlock).AutoWrapText(true).Text(Caption(TEXT("启用本地地形 MCP（自动跟随编辑目标）")))]
 		];
 }

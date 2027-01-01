@@ -1,0 +1,50 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+// 仅覆盖顶点属性准备入口。材质参数打包、实例变换、双眼、命中代理和各光照通道沿用引擎实现。
+// 不在像素阶段读取地形资源，避免为每个像素或材质变体增加无用绑定。
+#if VERTEXSHADER
+	#define GetVertexFactoryIntermediates WSFLocalVertexIntermediates
+#endif
+#include "/Engine/Private/LocalVertexFactory.ush"
+#if VERTEXSHADER
+	#undef GetVertexFactoryIntermediates
+	#include "/Plugin/WarSimFramework/Private/WSFTerrainSurface.ush"
+
+// 主通道、深度、阴影与拾取均在世界变换前取得同一组局部属性。
+// 使用 inout 使后续 VertexFactoryGetWorldPosition 和材质 UV 也能读取已展开的值。
+FVertexFactoryIntermediates GetVertexFactoryIntermediates(inout FVertexFactoryInput Input)
+{
+	FWSFTerrainSurface Surface = WSFSampleTerrain(Input.Position.xyz);
+	Input.Position = float4(Surface.Position, 1.0f);
+	Input.TangentX = normalize(float3(Surface.Normal.z, 0.0f, -Surface.Normal.x));
+	Input.TangentZ = float4(Surface.Normal, 1.0f);
+	// 本地工厂按平台转换 FColor 的通道顺序，纹理读取已经是 RGBA，先施加逆置换。
+	Input.Color = Surface.Color FCOLOR_COMPONENT_SWIZZLE;
+
+	// 地面有一套全图归一化坐标。按本地工厂的约定，未提供的附加通道复用第一套。
+	#if NUM_MATERIAL_TEXCOORDS_VERTEX > 1
+		Input.TexCoords0 = Surface.UV.xyxy;
+	#elif NUM_MATERIAL_TEXCOORDS_VERTEX == 1 || USE_PARTICLE_SUBUVS
+		Input.TexCoords0 = Surface.UV;
+	#endif
+	#if NUM_MATERIAL_TEXCOORDS_VERTEX > 3
+		Input.TexCoords1 = Surface.UV.xyxy;
+	#elif NUM_MATERIAL_TEXCOORDS_VERTEX == 3
+		Input.TexCoords1 = Surface.UV;
+	#endif
+	#if NUM_MATERIAL_TEXCOORDS_VERTEX > 5
+		Input.TexCoords2 = Surface.UV.xyxy;
+	#elif NUM_MATERIAL_TEXCOORDS_VERTEX == 5
+		Input.TexCoords2 = Surface.UV;
+	#endif
+	#if NUM_MATERIAL_TEXCOORDS_VERTEX > 7
+		Input.TexCoords3 = Surface.UV.xyxy;
+	#elif NUM_MATERIAL_TEXCOORDS_VERTEX == 7
+		Input.TexCoords3 = Surface.UV;
+	#endif
+	#if NEEDS_LIGHTMAP_COORDINATE
+		Input.LightMapCoordinate = Surface.UV;
+	#endif
+	return WSFLocalVertexIntermediates(Input);
+}
+#endif

@@ -16,8 +16,7 @@ def schemas():
     number = {"type": "number"}
     integer = {"type": "integer"}
     flag = {"type": "boolean"}
-    asset = dict(string, description="项目 Content 内相对路径，无后缀，如 Terrain/Trial")
-    version = dict(string, description="同一场地上一次成功响应给出的 revision")
+    version = dict(string, description="当前关卡上一次成功响应给出的 revision，进入关卡后先调用 describe")
     size = dict(width=integer, height=integer, cellCm=number)
     point = dict(x=number, y=number)
     brush = dict(**point, radiusCm=number, strength=number, falloff=number)
@@ -26,22 +25,19 @@ def schemas():
     tools = []
 
     def add(op, description, params=None, required=(), edit=False):
-        properties = dict(asset=asset, revision=version)
+        properties = dict(revision=version)
         properties.update(params or {})
-        mandatory = ["asset", *required]
+        mandatory = list(required)
         if edit:
             mandatory.append("revision")
-        elif op == "create":
-            del properties["revision"]
         schema = dict(type="object", properties=properties, required=mandatory, additionalProperties=False)
         tools.append(dict(name="terrain." + op, description=description, inputSchema=schema))
 
-    add("describe", "读取场地尺寸、原点、高程范围、地表编号表、交换目录和当前 revision。")
-    add("create", "创建尚未保存的新场地，宽高为正整数格数，格长使用厘米，不覆盖已有资产。", size)
+    add("describe", "读取编辑器当前关卡、地形 Actor、状态、尺寸、地表编号表和 revision。空关卡也可查询。")
     add("validate", "校验地形尺寸、地表引用、图层映射和采样数据。")
     add("preview", "返回地形俯视 PNG，图像上方为正 Y。默认叠加植被并按类型返回筛选后实例数，vegetation=false 时关闭。",
         dict(vegetation=flag))
-    add("sample", "按世界厘米坐标读地表、高度、坡度、八通道视觉权重及各类植被的格密度。", point, point)
+    add("sample", "读取高度、坡度、视觉权重、格心主地表和混合属性、各移动类型通行代价及植被密度。", point, point)
     add("export", "导出至 Saved/WSFTerrain，单传 manifest 文件名即可导出 JSON 和地形图。默认禁止覆盖。",
         dict(**images, overwrite=flag))
     add("resize", "修改格数或格长，固定左下角，缩小时裁剪右侧和上方。", size, edit=True)
@@ -51,37 +47,44 @@ def schemas():
         "library 为 Content 下已有植被库无后缀相对路径。两者互斥，保留现有密度层。",
         dict(defaults=flag, library=string, seed=dict(integer, minimum=-(2**31), maximum=2**31-1)), edit=True)
     add("vegetation_clear", "移除指定 type 的整层植被密度，不改变其他类型。", dict(type=string), ["type"], True)
-    add("render", "调整分块、每轴近景细分、细节上限和 LOD 距离。",
-        dict(bChunked=flag, renderScale={"enum": [1, 2, 4]}, detailLimitCm=number, lodDistanceCm=number), edit=True)
     add("import", "从 Saved/WSFTerrain 导入 manifest 或单项 height/indices/mask0/mask1/mask。"
-        "R16 用 width、heightPixels，mask 指定 channel，bake 可烘焙逻辑地表。",
+        "R16 用 width、heightPixels，mask 指定 channel，独立权重默认自动烘焙，旧清单保留已有编号。",
         dict(**images, width=integer, heightPixels=integer, bake=flag,
+             replaceLegacyDetail=dict(flag, description="仅当确认用新高度替换旧版细节时设为 true。"),
              only={"enum": ["height", "indices", "weights"]},
              slots=dict(type="array", minItems=8, maxItems=8, items=integer)), edit=True)
+    add("bake_surfaces", "由当前权重和底色重新烘焙全图逻辑地表，保留手动覆盖。", edit=True)
     for op, text, extra in [
         ("sculpt", "雕刻，lower 为真时下沉", {"lower": flag}),
         ("flatten", "平整至 targetCm 高度", {"targetCm": number}),
         ("smooth", "平滑笔刷", {}),
-        ("paint", "按 slot 涂绘，默认改逻辑编号，weights=true 混合视觉权重，可选 erase 擦除或 smooth 平滑",
-         dict(slot=integer, weights=flag, erase=flag, smooth=flag)),
+        ("paint", "按 slot 涂绘外观并自动混合地表属性，可选 erase 擦除或 smooth 平滑，保留手动覆盖",
+         dict(slot=integer, erase=flag, smooth=flag)),
+        ("override_surface", "锁定选区玩法地表编号，不改底色与外观权重", dict(slot=integer)),
+        ("clear_override", "解除选区手动覆盖，恢复当前权重推导的地表属性", {}),
         ("vegetation", "按植被标识 type 喷刷，density 控制密度上限，可选 erase 擦除或 smooth 平滑",
          dict(type=string, density=dict(number, minimum=0, maximum=1), erase=flag, smooth=flag)),
     ]:
-        required = ["x", "y", "radiusCm", *(k for k in extra if k not in ("lower", "weights", "erase", "smooth", "density"))]
+        required = ["x", "y", "radiusCm", *(k for k in extra if k not in ("lower", "erase", "smooth", "density"))]
         add(op, text + "，世界坐标和半径使用厘米，强度和衰减取 0～1。", dict(**brush, **extra), required, True)
     edits = []
     for tool in tools:
         schema = tool["inputSchema"]
         if "revision" not in schema["required"]:
             continue
-        props = {k: v for k, v in schema["properties"].items() if k not in ("asset", "revision")}
+        props = {k: v for k, v in schema["properties"].items() if k != "revision"}
         props["op"] = {"enum": [tool["name"].split(".")[1]]}
         required = ["op", *(k for k in schema["required"] if k in props)]
         edits.append(dict(type="object", properties=props, required=required, additionalProperties=False))
+    # 以下操作不能作为批量步骤。新建和导入也要携带空关卡的版本，以免排队期间用户切换关卡。
+    add("create", "在当前空关卡创建内嵌平地，宽高为正整数格数，格长使用厘米，不自动保存。", size, edit=True)
+    add("from_template", "复制已有战术地形模板到当前空关卡，不修改模板。template 为 Content 下无后缀相对路径。",
+        dict(template=string), ["template"], True)
+    add("migrate", "将当前关卡地形 Actor 的旧外部引用迁移为关卡内独立副本，不修改源资产。", edit=True)
     add("batch", "原子提交同一张地图的 1～128 步修改，每步 op 不含 terrain. 前缀。",
         dict(steps=dict(type="array", items={"oneOf": edits}, minItems=1, maxItems=128)), ["steps"], True)
-    add("undo", "撤销最近一次本场地服务编辑。栈顶为其他操作时拒绝。", edit=True)
-    add("save", "显式保存指定场地到项目内容目录。", edit=True)
+    add("undo", "撤销最近一次当前地形服务编辑。栈顶为其他操作时拒绝。", edit=True)
+    add("save", "保存当前关卡，包括关卡内其他修改及外部 Actor。首次保存请在编辑器中操作。", edit=True)
     return tools
 
 
@@ -93,24 +96,37 @@ def exchange(root, payload, timeout):
     """每个请求有独立文件名，编辑器只会拾取完整文件。超时不自动重试写操作。"""
     control = root / "Saved" / "WSFTerrainMCP"
     active = control / "active"
-    if not active.is_file():
-        raise ValueError("请在 WSF 地形编辑面板开启 MCP，或以 -WSFTerrainMCP 启动编辑器")
-    session = active.read_text(encoding="utf-8-sig").strip()
+    def current_session():
+        try:
+            return active.read_text(encoding="utf-8-sig").strip()
+        except FileNotFoundError:
+            return None
+
+    session = current_session()
+    if not session:
+        raise ValueError("请进入 WSF 地形编辑模式。运行或模拟期间本地 MCP 自动暂停。")
     if not re.fullmatch("[a-fA-F0-9]{32}", session):
-        raise ValueError("编辑器会话无效，请重新启用 MCP")
+        raise ValueError("地形会话无效，请退出并重新进入 WSF 地形编辑模式")
     stem = control / session / uuid.uuid4().hex
     part, request, reply = (stem.with_suffix(ext) for ext in (".part", ".request", ".response"))
     data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
     if len(data) > 1024 * 1024:
         raise ValueError("请求超过 1 MiB，大图请通过导入传递")
-    part.write_bytes(data)
-    part.replace(request)
+    try:
+        part.write_bytes(data)
+        part.replace(request)
+    except FileNotFoundError as error:
+        raise ValueError("地形模式已退出或切换，请重新进入后调用 describe") from error
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if reply.is_file():
             result = json.loads(reply.read_text(encoding="utf-8-sig"))
             reply.unlink(missing_ok=True)
             return result
+        # 同帧切出再进入可能看不到空档，必须比较会话号。不能把旧笔画转发到新会话。
+        if current_session() != session:
+            request.unlink(missing_ok=True)
+            raise ValueError("地形会话已结束，请重新进入后调用 describe 核对结果，不要重复提交。")
         time.sleep(.05)
     request.unlink(missing_ok=True)
     raise ValueError("编辑器响应超时，可能正在处理。请先 describe 核对版本，不要重复提交。")

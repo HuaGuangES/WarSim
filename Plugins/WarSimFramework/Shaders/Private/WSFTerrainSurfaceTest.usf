@@ -1,0 +1,32 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+// 由 Common 引入引擎生成的统一缓冲声明，与材质顶点阶段的 WSFGridVF 一致。
+#include "/Engine/Private/Common.ush"
+#include "/Plugin/WarSimFramework/Private/WSFTerrainSurface.ush"
+
+// 仅自动化测试使用，不为游戏创建位置缓冲。每个刻度对应三个 float4，与回读结构等宽。
+StructuredBuffer<float4> TestVertices;
+RWBuffer<float> TestSurface;
+uint TestCount;
+
+[numthreads(64, 1, 1)]
+void ReadSurfaceCS(uint3 ThreadID : SV_DispatchThreadID)
+{
+	uint Id = ThreadID.x;
+	if (Id >= TestCount) { return; }
+
+	FWSFTerrainSurface Surface = WSFSampleTerrain(TestVertices[Id].xyz);
+	uint Offset = Id * 12u;
+	TestSurface[Offset + 0u] = Surface.Position.x;
+	TestSurface[Offset + 1u] = Surface.Position.y;
+	TestSurface[Offset + 2u] = Surface.Position.z;
+	TestSurface[Offset + 3u] = Surface.Normal.x;
+	TestSurface[Offset + 4u] = Surface.Normal.y;
+	TestSurface[Offset + 5u] = Surface.Normal.z;
+	TestSurface[Offset + 6u] = Surface.UV.x;
+	TestSurface[Offset + 7u] = Surface.UV.y;
+	TestSurface[Offset + 8u] = Surface.Color.r;
+	TestSurface[Offset + 9u] = Surface.Color.g;
+	TestSurface[Offset + 10u] = Surface.Color.b;
+	TestSurface[Offset + 11u] = Surface.Color.a;
+}

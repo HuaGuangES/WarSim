@@ -11,6 +11,7 @@
 #include "EngineUtils.h"
 #include "Rendering/WSFBattleCrowdRendererActor.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
+#include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainTakeover.h"
 #include "Terrain/WSFVegetationView.h"
 #include "WSFBattleWorldSubsystem.h"
@@ -174,15 +175,13 @@ AWSFDynamicBattleTerrainActor* FWSFScenarioPlan::SpawnTerrain(UWorld& World) con
 	// 预初始化在原生组件构造后、注册和 BeginPlay 之前同步执行，首次生成网格即可使用本局材质与配色。
 	// 没有预设的战略平原或旧场地直接保留组件默认材质。
 	FActorSpawnParameters Parameters;
-	if (GroundMaterial || !PaletteColors.IsEmpty() || GroundLayers.bChunked || GroundLayers.HasImages())
+	Parameters.CustomPreSpawnInitialization = [this](AActor* Actor)
 	{
-		Parameters.CustomPreSpawnInitialization = [this](AActor* Actor)
-		{
-			auto* Ground = CastChecked<AWSFDynamicBattleTerrainActor>(Actor);
-			Ground->SetGroundAppearance(GroundMaterial, PaletteColors);
-			Ground->SetTerrainLayers(GroundLayers);
-		};
-	}
+		auto* Ground = CastChecked<AWSFDynamicBattleTerrainActor>(Actor);
+		Ground->SetGroundAppearance(GroundMaterial, PaletteColors);
+		Ground->SetGroundNormals(GroundNormals);
+		Ground->SetTerrainLayers(GroundLayers);
+	};
 	auto* TerrainActor = World.SpawnActor<AWSFDynamicBattleTerrainActor>(Parameters);
 	if (TerrainActor && VegetationField)
 	{
@@ -214,7 +213,7 @@ bool AWSFBattleScenario::StartPresentation(const FWSFScenarioPlan& Plan)
 		}
 		for (TActorIterator<AActor> It(World); It; ++It)
 		{
-			if (It->ActorHasTag(TEXT("WSF.ScenarioGround")))
+			if (It->GetLevel() == GetLevel() && It->ActorHasTag(TEXT("WSF.ScenarioGround")))
 			{
 				SuppressedGround.Add({*It, It->IsHidden(), It->GetActorEnableCollision()});
 				It->SetActorHiddenInGame(true);
@@ -226,6 +225,22 @@ bool AWSFBattleScenario::StartPresentation(const FWSFScenarioPlan& Plan)
 	if (!Crowd)
 	{
 		return false;
+	}
+	if (Terrain)
+	{
+		Crowd->BindDisplayGround(Terrain);
+	}
+	else
+	{
+		// 静态关卡地形可能稍后才进入 BeginPlay。让兵群依赖负责切换精度的 Actor，
+		// 每帧取一次它当前的渲染器，既不等待一帧，也不搜索其他流送关卡。
+		bool bAmbiguous = false;
+		auto* Placed = AWSFTerrainActor::FindInLevel(GetLevel(), bAmbiguous);
+		if (Placed && Placed->FieldAsset == ActivePreset->FieldAsset)
+		{
+			Crowd->BindDisplayGround(Placed, AWSFBattleCrowdRendererActor::FResolveDisplayGround::CreateUObject(
+				Placed, &AWSFTerrainActor::GetTerrainRenderer));
+		}
 	}
 	TSet<FName> Bound;
 	for (const auto& Squad : Plan.Context.ParticipatingSquads)
@@ -364,15 +379,13 @@ bool AWSFBattleScenario::RestartScenario(FWSFScenarioOptions NewOptions)
 		|| !NewOptions.SquadTroops.IsEmpty() || !Options.SquadTroops.IsEmpty()
 		|| !NewOptions.TroopRow.IsNone() || !Options.TroopRow.IsNone();
 	if (!Assemble(NewOptions, Plan, Error)
-		|| (IsReady() && !Plan.Preview(*Preset, Error, bCheckRoster)))
+		|| (IsReady() && !Plan.Preview(*Plan.MapPreset, Error, bCheckRoster)))
 	{
 		return Reject(MoveTemp(Error));
 	}
 
-	// 保留候选配置，直到旧局退出。阶段监听者可以改写下一次的 Preset，但不能改变本次部署。
-	// 只复制剧本属性，场地、技能和表格沿用原资产引用，避免把编辑器资产标志和整个子对象树带入本局。
-	TStrongObjectPtr<UWSFBattleScenarioAsset> Candidate(NewObject<UWSFBattleScenarioAsset>(
-		this, Preset->GetClass(), MakeUniqueObjectName(this, Preset->GetClass(), Preset->GetFName()), RF_Transient, Preset.Get()));
+	// 预检通过的关卡快照由计划保活到旧局退出，阶段监听者修改预设只影响下一次装配。
+	const auto& Candidate = Plan.MapPreset;
 	{
 		TGuardValue<bool> Guard(bChangingSession, true);
 		ReleaseSession();
@@ -390,7 +403,7 @@ bool AWSFBattleScenario::RestartScenario(FWSFScenarioOptions NewOptions)
 		}
 		auto Deploy = [&](FWSFBattleSimulation& Simulation) { return Plan.Deploy(Simulation, Error); };
 		if (!Battle->IsBattleActive()
-			&& Battle->StartNewBattleSession(Plan.Context, Candidate->FieldAsset->Field, Plan.Troops, Plan.Heroes,
+			&& Battle->StartNewBattleSession(Plan.Context, Plan.PreparedField(Candidate->FieldAsset->Field), Plan.Troops, Plan.Heroes,
 				Candidate->ReactionMatrix, Deploy)
 			&& Battle->IsBattleActive() && Battle->GetSessionRevision() == Expected)
 		{

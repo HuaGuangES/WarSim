@@ -193,7 +193,8 @@ bool AWSFCampaignPawn::OrderMarch(FWSFSettlementId City)
 bool AWSFCampaignPawn::EnterCity(FWSFSettlementId Id)
 {
 	const auto* City = Simulation->FindCity(Id);
-	if (!City || Simulation->HasEncounter() || Simulation->GetState().Graph.FindNode(Id.ToGraphNodeId())->OwnerGroupId != PlayerFaction.Value)
+	if (!CanReplaceCampaign() || !City || Simulation->HasEncounter()
+		|| Simulation->GetState().Graph.FindNode(Id.ToGraphNodeId())->OwnerGroupId != PlayerFaction.Value)
 	{
 		return false;
 	}
@@ -209,7 +210,7 @@ bool AWSFCampaignPawn::EnterCity(FWSFSettlementId Id)
 	BlueprintIndex = 0;
 	Rotation = 0;
 	RefreshScene(/*bFocusCity=*/true);
-	return true;
+	return OpenCity == Id;
 }
 
 void AWSFCampaignPawn::LeaveCity()
@@ -227,7 +228,7 @@ void AWSFCampaignPawn::LeaveCity()
 
 bool AWSFCampaignPawn::PlaceBuilding()
 {
-	if (!Blueprints.IsValidIndex(BlueprintIndex)
+	if (!CanReplaceCampaign() || !Blueprints.IsValidIndex(BlueprintIndex)
 		|| Simulation->Build(OpenCity, Blueprints[BlueprintIndex], Hover, Rotation) == INDEX_NONE)
 	{
 		return false;
@@ -239,7 +240,7 @@ bool AWSFCampaignPawn::PlaceBuilding()
 bool AWSFCampaignPawn::RemoveBuilding(FIntPoint Cell)
 {
 	const auto* City = Simulation->FindCity(OpenCity);
-	if (!City || !City->Grid.IsValidCell(Cell.X, Cell.Y)
+	if (!CanReplaceCampaign() || !City || !City->Grid.IsValidCell(Cell.X, Cell.Y)
 		|| !Simulation->Demolish(OpenCity, City->Grid.GetBuildingAtCell(Cell.X, Cell.Y)))
 	{
 		return false;

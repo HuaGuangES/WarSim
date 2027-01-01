@@ -52,6 +52,16 @@ void AWSFScenarioBarrier::ClearSections()
 
 void AWSFScenarioBarrier::ShowSections(const FWSFBattleSimulation& Battle, TConstArrayView<FWSFObstacleId> Sections)
 {
+	TArray<FWSFObstacleShape25D, TInlineAllocator<8>> Shapes;
+	for (const FWSFObstacleId Id : Sections)
+	{
+		if (const auto* Section = Battle.GetObstacleField().FindObstacle(Id)) { Shapes.Add(*Section); }
+	}
+	ShowSections(Battle.GetBattleField(), Shapes);
+}
+
+void AWSFScenarioBarrier::ShowSections(const FWSFBattleField25D& Field, TConstArrayView<FWSFObstacleShape25D> Sections)
+{
 	ClearSections();
 	if (!FenceMesh)
 	{
@@ -65,11 +75,10 @@ void AWSFScenarioBarrier::ShowSections(const FWSFBattleSimulation& Battle, TCons
 	}
 
 	// 按实际模型长度分段，在各段中心采样地形。活动开口独立成段，改变门宽时不需重做网格。
-	const auto& Field = Battle.GetBattleField();
-	for (const FWSFObstacleId Id : Sections)
+	for (const auto& Shape : Sections)
 	{
-		const auto* Section = Battle.GetObstacleField().FindObstacle(Id);
-		if (!Section || !Section->bEnabled)
+		const auto* Section = &Shape;
+		if (!Section->bEnabled)
 		{
 			continue;
 		}

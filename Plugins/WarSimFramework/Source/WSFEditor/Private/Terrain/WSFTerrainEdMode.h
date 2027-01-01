@@ -15,6 +15,7 @@
 class AWSFDynamicBattleTerrainActor;
 class AWSFTerrainActor;
 class IToolsContextRenderAPI;
+class ULevel;
 class UWSFBattleFieldAsset;
 class UWSFTerrainEdMode;
 class UWSFTerrainProfile;
@@ -31,6 +32,10 @@ namespace WSFTerrainEditor
 		Paint,
 		Vegetation
 	};
+
+	/** 通行代价只在绘制页作为局部热力图叠加，使用与战局相同的移动介质。 */
+	enum class ESurfacePreview : uint8 { Appearance, Dominant, Cost };
+	enum class ETravelMode : uint8 { Infantry, Cavalry, Aquatic, Siege };
 
 	/** 由最近使用的磁盘目录或资产所在包目录生成保存建议。输出目录不带尾斜杠，不改全局目录记录。 */
 	void SuggestTerrainAsset(const FString& Directory, const FString& BaseName, FString& OutFolder, FString& OutName);
@@ -50,7 +55,7 @@ namespace WSFTerrainEditor
 	/** 传入当前尺寸时提供裁剪反馈。取消或关闭窗口时保持调用方的参数不变。 */
 	bool ChooseFieldSize(FFieldSize& Size, bool bResize, UWSFBattleFieldAsset* Source = nullptr);
 
-	/** 地表库、图像交换、渲染参数和可选的本地工具入口。 */
+	/** 地表库、图像交换与当前地表图层信息。 */
 	TSharedRef<SWidget> TerrainDataPanel(TWeakObjectPtr<UWSFTerrainEdMode> Mode);
 
 	/** 植被库、当前类型与种子。共用的笔刷设置由工具面板生成。 */
@@ -64,7 +69,7 @@ namespace WSFTerrainEditor
 /**
  * 关卡编辑模式持有唯一编辑目标。各笔刷共享同一套 ITF 输入捕获，
  * 按下时固定笔刷和目标高度，释放或失去捕获时结束该笔事务。
- * 已放置时借用关卡实例的临时渲染器，独立编辑资产时由模式创建并回收预览。
+ * 仅借用当前关卡唯一地形 Actor 的渲染器。旧版外部引用需先复制到关卡。
  */
 UCLASS(Transient)
 class UWSFTerrainEdMode final : public UEdMode, public IInputBehaviorSource, public ILegacyEdModeViewportInterface
@@ -77,7 +82,6 @@ public:
 	virtual void Enter() override;
 	virtual void Exit() override;
 	virtual void PostUndo() override;
-	virtual void ActorSelectionChangeNotify() override;
 	virtual void ModeTick(float DeltaTime) override;
 	virtual bool CanAutoSave() const override { return !Transaction; }
 	virtual bool IsSelectionDisallowed(AActor* Actor, bool bSelect) const override;
@@ -87,34 +91,43 @@ public:
 	virtual bool RequiresLegacyViewportInteractions() const override { return false; }
 	virtual bool InputKey(FEditorViewportClient* ViewportClient, FViewport* Viewport, FKey Key, EInputEvent Event) override;
 
-	void SetField(UWSFBattleFieldAsset* Asset);
+	/** 在创建、模板导入和迁移后立刻同步。调用方不能指定任意编辑资产。 */
+	void RefreshLevelTerrain();
+	AWSFTerrainActor* GetLevelTerrain() const;
+	bool CanInitializeTerrain() const;
+	bool CanMigrateTerrain() const;
 	/** 标签与视口共用同一状态。切页只改变当前工具，不改场地、相机或笔刷参数。 */
 	void SetPanelTab(WSFTerrainEditor::EPanelTab Tab);
 	WSFTerrainEditor::EPanelTab GetPanelTab() const { return PanelTab; }
-	/** 面板、笔刷和外部切换目标后统一查找有效类型。找不到原标识时使用库内首个可用项。 */
+	/** 面板、笔刷和切换关卡后统一查找有效类型。找不到原标识时使用库内首个可用项。 */
 	FName GetVegetationId() const;
-	UWSFBattleFieldAsset* GetField() const { return Target; }
+	/** 仅返回当前关卡持有且可写的地形。损坏的植被层仍可通过面板修复。 */
+	UWSFBattleFieldAsset* GetField() const;
+	/** 仅在起笔、弹窗确认等写入边界重新检查唯一性和关卡锁，避免每个控件每帧都扫描关卡。 */
+	bool CanCommitField(const UWSFBattleFieldAsset* Source);
 	bool IsReady() const;
 	void FocusField();
-	void SaveField();
-	/** 场地、关卡和外置配置各自保存。单独指定包时再次检查该包仍属于当前场地的配置。 */
+	void SaveLevel();
+	/** 仅对外部共享配置提供单独保存。保存前再次检查其是否仍被当前关卡地形引用。 */
 	void SaveDependency(UPackage* Package);
 	TArray<UPackage*> DirtyDependencies() const;
 	FText GetStatus() const;
 	FText GetWarning() const;
-	/** 锁定只抑制外部请求切图，不阻止同图编辑，也不改变本地服务的读写权限。 */
-	bool bLockMCPField = false;
-	const FString& GetMCPNotice() const { return MCPNotice; }
-	bool CanReturnFromMCP() const { return PreviousMCPField.IsValid() && !Transaction; }
-	void ReturnFromMCP();
 	const TArray<TObjectPtr<UWSFTerrainProfile>>& GetProfiles() const { return Profiles; }
 	const TArray<FLinearColor>& GetColors() const { return Colors; }
-	/** 仅切换当前视口。导入的高频细节或满权重图不应遮蔽逻辑涂绘结果。 */
-	void ShowLogicOnly(bool bShow) { bLogicOnly = bShow; bNeedsRefresh = true; }
-	bool ShowsLogicOnly() const { return bLogicOnly; }
+	/** 仅切换当前视口。主地表显示整个逻辑格，通行代价在外观上叠加鼠标附近的采样结果。 */
+	void SetSurfacePreview(WSFTerrainEditor::ESurfacePreview Value);
+	WSFTerrainEditor::ESurfacePreview GetSurfacePreview() const { return SurfacePreview; }
+	void ShowLogicOnly(bool bShow)
+	{
+		SetSurfacePreview(bShow ? WSFTerrainEditor::ESurfacePreview::Dominant : WSFTerrainEditor::ESurfacePreview::Appearance);
+	}
+	bool ShowsLogicOnly() const { return SurfacePreview == WSFTerrainEditor::ESurfacePreview::Dominant; }
+	WSFTerrainEditor::ETravelMode TravelMode = WSFTerrainEditor::ETravelMode::Infantry;
+	void SetSurfacePaint(WSFTerrainBrush::ESurfacePaint Value);
 	WSFTerrainBrush::FSettings Brush;
 
-	/** 仅在当前编辑目标生效，不写入场地包，不改变运行时配置。 */
+	/** 仅在当前编辑目标生效，不写入关卡，不改变运行时配置。 */
 	int32 InspectLayer = 0;
 	bool bSoloVegetation = false;
 	bool bPickSurface = false;
@@ -140,19 +153,19 @@ private:
 	void StampToCursor();
 	void EndStroke();
 
-	void Refresh();
+	void SetLevelTerrain(ULevel* Level, AWSFTerrainActor* Terrain);
 	void RefreshVegetation(const FIntRect* Dirty = nullptr);
 	FName SoloType() const;
 	FName RenderedSolo;
 	void DropPreview();
-	AWSFTerrainActor* SelectedTerrain() const;
+	void BeforeLevelRemoved(ULevel* Level, UWorld* World);
+	void OnWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources);
 	void OnTerrainActorChanged(AActor* Actor);
 	void BeforePlay(bool bSimulating);
 	void AfterPlay(bool bSimulating);
 	void OnPropertyChanged(UObject* Object, FPropertyChangedEvent& Event);
-	void FollowMCPField(UWSFBattleFieldAsset* Asset);
+	void OnMCPFieldEdited(UWSFBattleFieldAsset* Asset);
 	void RefreshDependencies();
-	void SaveTargetPackage(UPackage* Package);
 
 	UPROPERTY(Transient)
 	TObjectPtr<UWSFBattleFieldAsset> Target;
@@ -168,18 +181,27 @@ private:
 	TWeakObjectPtr<AWSFDynamicBattleTerrainActor> Preview;
 	/** 借用网格时不拥有它。退出、切图或进入 PIE 时仅解除编辑状态。 */
 	TWeakObjectPtr<AWSFTerrainActor> Placement;
-	TArray<TWeakObjectPtr<AWSFTerrainActor>> SuppressedTerrains;
+	TWeakObjectPtr<ULevel> BoundLevel;
 	TArray<TWeakObjectPtr<UPackage>> Dependencies;
+	/** UE 的外部 Actor 查询会扫描已加载包，只有脏状态变化或重新绑定后才需重算。 */
+	mutable TOptional<bool> CachedLevelDirty;
 	TArray<TWeakObjectPtr<UPackage>> FailedSaves;
-	TWeakObjectPtr<UWSFBattleFieldAsset> PreviousMCPField;
-	FString MCPNotice;
-	bool bSelectionChanged = false;
+	/** 放置事务结束前仅令绑定失效，不在回调中修改 Actor 或重建网格。 */
+	bool bBindingChanged = false;
+	TWeakObjectPtr<UWSFBattleFieldAsset> FocusAfterRefresh;
+	bool bLevelLocked = false;
+	bool bTerrainHidden = false;
+	bool bEditable = false;
 	WSFTerrainEditor::EPanelTab PanelTab = WSFTerrainEditor::EPanelTab::Config;
 	/** 离开雕刻页时保留法线雕刻、平整或平滑，返回时继续使用。 */
 	WSFTerrainBrush::ETool LastSculptTool = WSFTerrainBrush::ETool::Sculpt;
 	FString Status;
 	bool bSuspended = false;
-	bool bLogicOnly = false;
+	/** 仅关卡编辑器管理本地 MCP。销毁期查询全局管理器可能重新创建该单例。 */
+	bool bManagesMCP = false;
+	/** EndPIE 早于 PlayWorld 释放，等编辑器恢复的第一帧再发布新会话。 */
+	bool bResumeMCP = false;
+	WSFTerrainEditor::ESurfacePreview SurfacePreview = WSFTerrainEditor::ESurfacePreview::Appearance;
 	bool bNeedsRefresh = false;
 	bool bOverField = false;
 	bool bLower = false;

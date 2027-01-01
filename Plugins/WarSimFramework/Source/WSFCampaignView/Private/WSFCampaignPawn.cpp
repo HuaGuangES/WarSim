@@ -140,7 +140,7 @@ FIntPoint AWSFCampaignPawn::LocalToCell(FVector2f Local, const FWSFCityGrid2D& G
 
 void AWSFCampaignPawn::RefreshScene(bool bFocusCity)
 {
-	++MapRevision;
+	const uint64 Revision = ++MapRevision;
 	using namespace WSFCampaignView;
 	for (auto& Batch : MapBatches)
 	{
@@ -151,11 +151,18 @@ void AWSFCampaignPawn::RefreshScene(bool bFocusCity)
 	FVector2f Origin = FVector2f::ZeroVector;
 	float Spacing = Cell;
 	bool bUseTerrain = RefreshCityScene(City, Origin, Spacing) && City;
+	// 流式关卡的生命周期回调可能引发离城等操作，内层已完成的刷新必须保留。
+	if (MapRevision != Revision || IsActorBeingDestroyed()) { return; }
 	if (bUseTerrain && (Origin.ContainsNaN() || !FMath::IsFinite(Spacing) || Spacing <= 0.f))
 	{
 		// 拒绝异常的坐标系，避免地面与可操作的网格来自不同场景。
 		RefreshCityScene(nullptr, Origin, Spacing);
 		bUseTerrain = false;
+	}
+	if (City && !bUseTerrain && RequiresCityLevel(City->Id))
+	{
+		LeaveCity();
+		return;
 	}
 	bFocusCity = bFocusCity || bUseTerrain != bTerrainCity
 		|| (bUseTerrain && (Origin != CityOriginCm || Spacing != CityCellSizeCm));

@@ -10,14 +10,13 @@ from pathlib import Path
 
 
 def main():
-    parser = argparse.ArgumentParser(description="启动编辑器并开启地形 MCP 后单独运行")
-    parser.add_argument("--save", action="store_true", help="在 Content 中保留刚创建的试用资产")
-    parser.add_argument("--asset", help="只读回查另一进程保存的场地，使用无后缀相对路径")
+    parser = argparse.ArgumentParser(description="在空白试验关卡进入 WSF 地形编辑模式后单独运行")
+    parser.add_argument("--save", action="store_true", help="保存当前试验关卡及其中全部修改")
+    parser.add_argument("--inspect", action="store_true", help="只读回查当前关卡")
     args = parser.parse_args()
     service = Path(__file__).resolve().parents[1] / "TerrainMCP.py"
     child = subprocess.Popen([sys.executable, "-B", str(service)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     count = 0
-    asset = args.asset or ("Terrain/Trial_" + uuid.uuid4().hex)
     revision = None
 
     def rpc(method, **params):
@@ -32,9 +31,9 @@ def main():
 
     def call(op, fail=False, **fields):
         nonlocal revision
-        if revision and op != "create":
+        if revision:
             fields.setdefault("revision", revision)
-        result = rpc("tools/call", name="terrain." + op, arguments=dict(asset=asset, **fields))
+        result = rpc("tools/call", name="terrain." + op, arguments=fields)
         assert result["isError"] == fail, (op, result["content"][0]["text"])
         if fail:
             return
@@ -47,18 +46,31 @@ def main():
     try:
         rpc("initialize", protocolVersion="2025-06-18", clientInfo={"name": "WSF-check", "version": "1"})
         names = {tool["name"] for tool in rpc("tools/list")["tools"]}
-        assert len(names) == 20 and {"terrain.vegetation", "terrain.vegetation_setup", "terrain.vegetation_clear"} <= names
-        if args.asset:
-            print(call("describe"))
-            call("preview")
+        assert "terrain.render" not in names
+        assert len(names) == 24 and {"terrain.vegetation", "terrain.from_template", "terrain.migrate",
+                                    "terrain.override_surface", "terrain.clear_override", "terrain.bake_surfaces"} <= names
+        initial = call("describe")
+        if args.inspect:
+            print(initial)
+            if initial["state"] in ("legacy", "owned"):
+                call("preview")
             return
-        call("create", width=33, height=17, cellCm=100)
+        if initial["state"] != "empty" or (args.save and initial["dirty"]):
+            raise RuntimeError("试验只在无地形的关卡运行，使用 --save 前请先保存其他关卡改动")
+        call("create", fail=True, asset="Terrain/Trial")
+        call("create", fail=True, revision="wrong-level")
+        call("from_template", fail=True, template="../outside")
+        created = call("create", width=33, height=17, cellCm=100)
+        assert created["state"] == "owned" and created["level"] == initial["level"] and created["actor"]
+        assert created["dirty"] and created["objectPath"].startswith(created["actor"] + ".")
+        assert created["autoLod"] and created["renderScale"] == 2 and not created["hasLegacyDetail"]
         before = revision
         call("create", fail=True)
         call("sculpt", x=0, y=0, radiusCm=100, strength=1)
         assert call("sample", x=0, y=0)["heightCm"] == 50
         call("resize", fail=True, revision=before, width=20)
-        # 外部拼错 weights 时不能走默认逻辑涂绘。末步校验失败要保留已有高度、宽度和撤销记录。
+        # 拼错参数或使用过时的模式开关必须报错。末步校验失败要保留已有高度、宽度和撤销记录。
+        call("paint", fail=True, x=0, y=0, radiusCm=100, slot=1, weights=True)
         typo = dict(x=0, y=0, radiusCm=100, slot=1, weight=True)
         call("paint", fail=True, **typo)
         call("batch", fail=True, steps=[dict(op="resize", width=22), dict(op="paint", **typo)])
@@ -69,10 +81,18 @@ def main():
         call("undo")
         assert revision == before
         call("batch", steps=[dict(op="resize", width=48), dict(op="flatten", x=0, y=0, radiusCm=200, targetCm=120),
-                             dict(op="paint", x=0, y=0, radiusCm=100, slot=2)])
-        assert call("sample", x=0, y=0)["slot"] == 2
+                             dict(op="paint", x=0, y=0, radiusCm=100, slot=2, strength=0.75, falloff=0)])
+        surface = call("sample", x=0, y=0)
+        assert surface["slot"] == 2 and len(surface["surfaceMix"]) == 2 and surface["surfaceMode"] == "auto"
+        assert surface["surfaceMix"] == surface["visualMix"] and len(surface["traversalCosts"]) == 4
+        call("override_surface", x=0, y=0, radiusCm=150, slot=1, strength=1)
+        call("bake_surfaces")
+        locked = call("sample", x=0, y=0)
+        assert locked["slot"] == 1 and locked["visualMix"] == surface["visualMix"] and len(locked["surfaceMix"]) == 1
+        call("clear_override", x=0, y=0, radiusCm=150, strength=1)
+        assert call("sample", x=0, y=0)["surfaceMix"] == surface["surfaceMix"]
         call("smooth", x=0, y=0, radiusCm=250)
-        call("render", bChunked=True, renderScale=2)
+        call("render", fail=True, bChunked=True, renderScale=4)
         call("vegetation_setup", fail=True, library="../outside")
         call("vegetation_setup", defaults=True, seed=853)
         checkpoint = revision
@@ -101,10 +121,13 @@ def main():
         finally:
             bad.unlink(missing_ok=True)
         call("import", manifest=manifest)
+        assert call("sample", x=0, y=0)["surfaceMix"] == surface["surfaceMix"]
         call("validate")
         if args.save:
-            call("save")
-        print(f"通过 {count} 次请求，试用场地 {asset}，交换清单 {manifest}，保存 {args.save}")
+            saved = call("save")
+            if saved["dirty"]:
+                raise RuntimeError("保存后当前关卡仍有未提交改动")
+        print(f"通过 {count} 次请求，试验关卡 {created['level']}，交换清单 {manifest}，保存 {args.save}")
     finally:
         child.stdin.close()
         child.wait(timeout=5)

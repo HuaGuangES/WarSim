@@ -13,6 +13,8 @@
 #include "Simulation/WSFBattleSimulation.h"
 #include "Skills/WSFSkillDataAsset.h"
 #include "Tags/WSFBattleTags.h"
+#include "Terrain/WSFTerrainActor.h"
+#include "Terrain/WSFTerrainLevel.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UnrealType.h"
 
@@ -314,7 +316,7 @@ namespace WSFAssetValidation
 			{
 				if (!Field->ValidateField(Error))
 				{
-					Batch.Report.Add(*Field, TEXT("场地"), Error);
+					Batch.Report.Add(*Field, TEXT("战术地形模板"), Error);
 				}
 			}
 			else if (const auto* Preset = Cast<UWSFBattleScenarioAsset>(Asset))
@@ -402,6 +404,31 @@ namespace WSFAssetValidation
 		return MoveTemp(Batch.Report);
 	}
 
+	FWSFAssetReport CheckLevelTerrain(UWorld& World)
+	{
+		FWSFAssetReport Report;
+		Report.NumChecked = 1;
+		FString Error;
+		auto* Terrain = WSFTerrainEditor::FindLevelTerrain(World.GetCurrentLevel(), Error);
+		if (!Terrain)
+		{
+			Report.Add(World, TEXT("关卡地形"), Error.IsEmpty() ? FString(TEXT("当前关卡没有 WSF 地形")) : Error);
+		}
+		else if (!IsValid(Terrain->FieldAsset))
+		{
+			Report.Add(*Terrain, TEXT("关卡地形"), TEXT("地形尚未初始化，请新建平地或导入模板"));
+		}
+		else
+		{
+			if (!Terrain->OwnsField())
+			{
+				Report.Add(*Terrain, TEXT("关卡地形"), TEXT("旧版外部引用，编辑前请在地形面板迁移到当前关卡"), false);
+			}
+			if (!Terrain->FieldAsset->ValidateField(Error)) { Report.Add(*Terrain, TEXT("关卡地形"), Error); }
+		}
+		return Report;
+	}
+
 	FWSFAssetReport CheckScenario(UWorld& World)
 	{
 		FWSFAssetReport Report;
@@ -417,9 +444,11 @@ namespace WSFAssetValidation
 			Entry = *It;
 		}
 		FString Error;
-		if (!Entry)
+		if (!Entry || Entry->GetLevel() != World.GetCurrentLevel())
 		{
-			Report.Add(World, TEXT("场景入口"), TEXT("请在当前关卡放置战术场景入口并指定剧本"));
+			Report.Add(World, TEXT("场景入口"), Entry
+				? TEXT("战术场景入口位于其他关卡，请将其所在关卡设为当前关卡后预检")
+				: TEXT("请在当前关卡放置战术场景入口并指定剧本"));
 		}
 		else if (!Entry->ValidateScenario(Error))
 		{

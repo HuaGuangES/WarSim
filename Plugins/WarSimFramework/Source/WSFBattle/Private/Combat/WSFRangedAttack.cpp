@@ -269,7 +269,12 @@ void FWSFBattleSimulation::FireAtTarget(
 		AccuracyPenalty += 0.35f;
 	}
 
-	if (TerrainPalette.IsValidIndex(TargetCell.TerrainPaletteIndex)
+	if (const auto* Mixed = BattleField.IsValidCell(TargetCellCoord)
+		? MixedProperties(BattleField.GetCellIndex(TargetCellCoord)) : nullptr)
+	{
+		AccuracyPenalty += Mixed->Evasion;
+	}
+	else if (TerrainPalette.IsValidIndex(TargetCell.TerrainPaletteIndex)
 		&& TerrainPalette[TargetCell.TerrainPaletteIndex] != nullptr)
 	{
 		AccuracyPenalty += TerrainPalette[TargetCell.TerrainPaletteIndex]->RangedEvasionBonus;

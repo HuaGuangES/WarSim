@@ -7,7 +7,10 @@
 #include "Editor.h"
 #include "PrimitiveDrawingUtils.h"
 #include "SceneManagement.h"
+#include "SceneView.h"
 #include "Styling/AppStyle.h"
+#include "Tags/WSFUnitTags.h"
+#include "Terrain/WSFSurfaceBlend.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "Terrain/WSFVegetation.h"
 #include "ToolContextInterfaces.h"
@@ -29,34 +32,59 @@ namespace WSFTerrainInspection
 		return IsValid(Library) ? Library->Find(Mode.GetVegetationId()) : nullptr;
 	}
 
-	/** 返回通道的原始线性权重。吸管取最大非零通道，相同权重使用编号最小的通道。 */
-	struct FWeights
+	/** 使用和烘焙一致的合并、归一化与底色补足结果。同一槽位的多个通道只显示一个数值。 */
+	static float SurfaceWeight(const FWSFSurfaceRecipe& Recipe, int32 Slot)
 	{
-		float Values[8] = {};
-		int32 Strongest = INDEX_NONE;
-
-		/** 以地表为单位显示所有映射通道的原始权重之和，避免已取到的第二组权重在热力图中消失。 */
-		float SurfaceWeight(const FWSFTerrainLayers& Layers, int32 Slot) const
+		for (int32 K = 0; K < Recipe.Count; ++K)
 		{
-			float Sum = 0.f;
-			for (int32 K = 0; K < 8; ++K) { if (Layers.Slot(K) == Slot) { Sum += Values[K]; } }
-			return Sum;
+			if (Recipe.Slots[K] == Slot) { return Recipe.Weights[K] / 255.f; }
 		}
+		return 0.f;
+	}
 
-		FWeights(const UWSFBattleFieldAsset& Asset, FVector2f Point)
+	static FGameplayTag Movement(WSFTerrainEditor::ETravelMode Travel)
+	{
+		using WSFTerrainEditor::ETravelMode;
+		switch (Travel)
 		{
-			const auto& Field = Asset.Field;
-			const FVector2f Local = (Point - Field.Origin2D) / Field.CellSize;
-			Asset.Layers.SampleWeights(Local.X / Field.GridWidth, Local.Y / Field.GridHeight, Values);
-			for (int32 Channel = 0; Channel < 8; ++Channel)
-			{
-				if (Values[Channel] > 0.f && (Strongest == INDEX_NONE || Values[Channel] > Values[Strongest]))
-				{
-					Strongest = Channel;
-				}
-			}
+		case ETravelMode::Cavalry: return WSFTags::MoveType::Cavalry;
+		case ETravelMode::Aquatic: return WSFTags::MoveType::Aquatic;
+		case ETravelMode::Siege: return WSFTags::MoveType::Siege;
+		default: return WSFTags::MoveType::Infantry;
 		}
-	};
+	}
+
+	/** 热力图单次绘制只查询一次各地表的兵种参数。格子只按配方混合，避免每格重复做标签查找。 */
+	using FCosts = TArray<float, TInlineAllocator<16>>;
+	static void ReadCosts(const UWSFTerrainEdMode& Mode, FCosts& Costs)
+	{
+		const FGameplayTag Tag = Movement(Mode.TravelMode);
+		for (const UWSFTerrainProfile* Profile : Mode.GetProfiles())
+		{
+			Costs.Add(IsValid(Profile) ? Profile->GetTraversalCostForMoveType(Tag) : 1.f);
+		}
+	}
+
+	static FLinearColor CostColor(float Cost)
+	{
+		if (Cost <= 0.f) { return FLinearColor(1.f, 0.f, .08f); }
+		const FLinearColor Normal(.13f, .86f, .38f);
+		if (Cost < 1.f) { return FMath::Lerp(FLinearColor(.05f, .46f, 1.f), Normal, Cost); }
+		return FMath::Lerp(Normal, FLinearColor(1.f, .42f, .01f), FMath::Min(1.f, Cost - 1.f));
+	}
+
+	/** 每帧在笔心投影一次格距。远景限制点径，给道路与笔刷轮廓留出空隙，近景仍以像素限制上限。 */
+	static float GridSpacing(const FSceneView* View, const FVector& Center, float CellSize)
+	{
+		FVector2D Origin, X, Y;
+		if (!View || !View->WorldToPixel(Center, Origin)
+			|| !View->WorldToPixel(Center + FVector(CellSize, 0., 0.), X)
+			|| !View->WorldToPixel(Center + FVector(0., CellSize, 0.), Y))
+		{
+			return 12.f;
+		}
+		return float(FMath::Min((X - Origin).Size(), (Y - Origin).Size()));
+	}
 
 	static float Rise(const FWSFBattleField25D& Field, FIntPoint Cell)
 	{
@@ -162,9 +190,15 @@ TSharedRef<SWidget> WSFTerrainEditor::BrushLayerTools(TWeakObjectPtr<UWSFTerrain
 	];
 	Tools->AddSlot().AutoWidth().Padding(0, 5, 10, 0)
 	[
-		Option(Mode, TEXT("热力图"), TEXT("鼠标附近 33 × 33 格，蓝色低、橙色高。按当前层的格心权重或密度采样。"),
-			[](const auto& M) { return M.InspectLayer == Heat; },
-			[](auto& M, bool bOn) { M.InspectLayer = bOn ? Heat : Off; })
+		SNew(SBox).Visibility_Lambda([Mode]()
+		{
+			return Mode.IsValid() && Mode->GetSurfacePreview() == ESurfacePreview::Cost ? EVisibility::Collapsed : EVisibility::Visible;
+		})
+		[
+			Option(Mode, TEXT("热力图"), TEXT("鼠标附近 33 × 33 格，蓝色低、橙色高。显示当前层的权重或密度。主地表预览只标注该编号的格子。"),
+				[](const auto& M) { return M.InspectLayer == Heat; },
+				[](auto& M, bool bOn) { M.InspectLayer = bOn ? Heat : Off; })
+		]
 	];
 	if (bPlants)
 	{
@@ -192,7 +226,7 @@ TSharedRef<SWidget> WSFTerrainEditor::BrushLayerTools(TWeakObjectPtr<UWSFTerrain
 	{
 		Tools->AddSlot().AutoWidth().Padding(0, 5, 0, 0)
 		[
-			Option(Mode, TEXT("吸管"), TEXT("左键取样一次，Esc 取消。视觉模式取最大非零权重，逻辑模式或没有权重时取地表编号。"),
+			Option(Mode, TEXT("吸管"), TEXT("左键取样，Esc 取消。外观取格心合并底色后的最强层，其他预览取实际主地表。"),
 				[](const auto& M) { return M.bPickSurface; },
 				[](auto& M, bool bOn) { M.bPickSurface = bOn; })
 		];
@@ -213,9 +247,9 @@ void UWSFTerrainEdMode::SelectSurfaceAtCursor()
 	bPickSurface = false;
 	const auto Cell = Target->Field.WorldToCell(Cursor);
 	if (!Target->Field.IsValidCell(Cell)) { return; }
-	const WSFTerrainInspection::FWeights Weights(*Target, Cursor);
-	const bool bWeighted = Brush.bPaintWeights && !bLogicOnly && Weights.Strongest != INDEX_NONE;
-	Brush.PaletteIndex = bWeighted ? Target->Layers.Slot(Weights.Strongest) : Target->Field.GetCell(Cell).TerrainPaletteIndex;
+	Brush.PaletteIndex = SurfacePreview == WSFTerrainEditor::ESurfacePreview::Appearance
+		? Target->Layers.SurfaceAt(Target->Field, Target->Field.GetCellIndex(Cell), true).Slots[0]
+		: Target->Field.GetCell(Cell).TerrainPaletteIndex;
 	Status.Reset();
 }
 
@@ -238,16 +272,25 @@ FText UWSFTerrainEdMode::GetHoverText() const
 	}
 	else if (PanelTab == EPanelTab::Paint)
 	{
-		const FWeights Weights(*Target, Cursor);
-		const int32 Channel = WSFTerrainBrush::PaintChannel(*Target, Brush.PaletteIndex);
-		if (Channel != INDEX_NONE)
+		const int32 Index = Field.GetCellIndex(Cell);
+		const FWSFBattleCell& Ground = Field.Cells[Index];
+		const auto Visual = Target->Layers.SurfaceAt(Field, Index, true);
+		const TCHAR* Source = Ground.SurfaceMode == 2 ? TEXT("手动覆盖") : Ground.SurfaceMode == 1
+			? TEXT("自动") : TEXT("原始地表");
+		Text += FString::Printf(TEXT("\n所选层权重 %.1f%%   ·   外观主层 %d   ·   %s"),
+			SurfaceWeight(Visual, Brush.PaletteIndex) * 100., int32(Visual.Slots[0]), Source);
+		if (SurfacePreview == WSFTerrainEditor::ESurfacePreview::Cost)
 		{
-			Text += FString::Printf(TEXT("\n当前层 %d   ·   写入通道 %d   ·   合计权重 %.1f%%"),
-				Brush.PaletteIndex, Channel, Weights.SurfaceWeight(Target->Layers, Brush.PaletteIndex) * 100.);
-		}
-		if (Weights.Strongest != INDEX_NONE)
-		{
-			Text += FString::Printf(TEXT("   ·   主层 %d (%.1f%%)"), int32(Target->Layers.Slot(Weights.Strongest)), Weights.Values[Weights.Strongest] * 100.);
+			FCosts Costs, Scales;
+			ReadCosts(*this, Costs);
+			for (const UWSFTerrainProfile* Profile : Profiles)
+			{
+				Scales.Add(IsValid(Profile) ? Profile->MaxClimbScale : 1.f);
+			}
+			const auto Recipe = Target->Layers.SurfaceAt(Field, Index);
+			const float Cost = WSFSurfaceBlend::Traversal(Recipe, Costs);
+			Text += Cost > 0.f ? FString::Printf(TEXT("\n通行代价 %.2f"), Cost) : TEXT("\n禁止通行");
+			Text += FString::Printf(TEXT("   ·   抓地力 %.2f"), WSFSurfaceBlend::Climb(Recipe, Scales));
 		}
 	}
 	return FText::FromString(Text);
@@ -256,7 +299,8 @@ FText UWSFTerrainEdMode::GetHoverText() const
 void UWSFTerrainEdMode::DrawBrushOverlay(IToolsContextRenderAPI* API)
 {
 	using namespace WSFTerrainInspection;
-	if (InspectLayer == Off || !bOverField || !API || !IsReady()) { return; }
+	const bool bCosts = PanelTab == EPanelTab::Paint && SurfacePreview == WSFTerrainEditor::ESurfacePreview::Cost;
+	if ((!bCosts && InspectLayer == Off) || !bOverField || !API || !IsReady()) { return; }
 	const bool bPlants = PanelTab == EPanelTab::Vegetation;
 	if (!bPlants && PanelTab != EPanelTab::Paint) { return; }
 	auto* PDI = API->GetPrimitiveDrawInterface();
@@ -292,24 +336,37 @@ void UWSFTerrainEdMode::DrawBrushOverlay(IToolsContextRenderAPI* API)
 		return;
 	}
 	const auto* Layer = Type ? Target->Vegetation.FindLayer(Type->Id) : nullptr;
-	const int32 Channel = WSFTerrainBrush::PaintChannel(*Target, Brush.PaletteIndex);
-	if (!bPlants && Brush.bPaintWeights && Channel == INDEX_NONE) { return; }
+	FCosts Costs;
+	if (bCosts) { ReadCosts(*this, Costs); }
 	const auto Area = Bounds(16);
+	if (Area.IsEmpty()) { return; }
+	const FVector Center(Cursor.X, Cursor.Y, Field.SampleGroundHeight(Cursor));
+	const float Spacing = GridSpacing(API->GetSceneView(), Center, Field.CellSize);
+	const float Dot = FMath::Clamp(.52f * Spacing, 1.f, 6.f);
+	const float BlockedDot = FMath::Clamp(.76f * Spacing, 1.5f, 9.f);
+	const float HeatLimit = FMath::Clamp(.6f * Spacing, 1.f, 7.f);
 	for (int32 Y = Area.Min.Y; Y < Area.Max.Y; ++Y)
 	{
 		for (int32 X = Area.Min.X; X < Area.Max.X; ++X)
 		{
+			const int32 Index = Field.GetCellIndex(X, Y);
 			const FVector2f Point = Field.CellToWorldCenter(X, Y);
-			float Amount;
-			if (bPlants) { Amount = Layer ? Layer->Density[Field.GetCellIndex(X, Y)] / 255.f : 0.f; }
-			else if (Brush.bPaintWeights)
+			const FVector Position(Point.X, Point.Y, Field.Cells[Index].BaseHeight + 2.f);
+			if (bCosts)
 			{
-				Amount = FMath::Min(1.f, FWeights(*Target, Point).SurfaceWeight(Target->Layers, Brush.PaletteIndex));
+				const auto Recipe = Target->Layers.SurfaceAt(Field, Index);
+				const float Cost = WSFSurfaceBlend::Traversal(Recipe, Costs);
+				PDI->DrawPoint(Position, CostColor(Cost), Cost > 0.f ? Dot : BlockedDot, SDPG_Foreground);
+				continue;
 			}
-			else { Amount = Field.GetCell(X, Y).TerrainPaletteIndex == Brush.PaletteIndex ? 1.f : 0.f; }
+
+			float Amount;
+			if (bPlants) { Amount = Layer ? Layer->Density[Index] / 255.f : 0.f; }
+			else if (ShowsLogicOnly()) { Amount = Field.Cells[Index].TerrainPaletteIndex == Brush.PaletteIndex ? 1.f : 0.f; }
+			else { Amount = SurfaceWeight(Target->Layers.SurfaceAt(Field, Index, true), Brush.PaletteIndex); }
 			if (Amount <= 0.f) { continue; }
 			const FLinearColor Color = FMath::Lerp(FLinearColor(.04f, .4f, 1.f), FLinearColor(1.f, .32f, .01f), Amount);
-			PDI->DrawPoint(FVector(Point.X, Point.Y, Field.GetCell(X, Y).BaseHeight + 2.f), Color, 3.f + 4.f * Amount, SDPG_Foreground);
+			PDI->DrawPoint(Position, Color, FMath::Min(HeatLimit, 3.f + 4.f * Amount), SDPG_Foreground);
 		}
 	}
 }

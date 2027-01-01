@@ -10,46 +10,24 @@
 #include "Components/DynamicMeshComponent.h"
 #include "Determinism/WSFChecksum.h"
 #include "DynamicMesh/DynamicMesh3.h"
-#include "DynamicMesh/DynamicMeshAttributeSet.h"
 #include "Engine/World.h"
 #include "Materials/Material.h"
 #include "Misc/ScopeExit.h"
 #include "Terrain/WSFBattleGroundPatch.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Tests/WSFTerrainProbe.h"
 #include "WSFBattleWorldSubsystem.h"
 
 /**
  * @file WSFBattleGroundPreviewTest.cpp
- * @brief 临时世界中对照同步后的静态网格、完整重建结果与战局表现，覆盖场地边界和细分切换。
+ * @brief 临时世界中对照增量及完整分块预览与战局表现，覆盖场地边界和细分切换。
  */
 
 namespace WSFBattleGroundTests
 {
 	static constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext
 		| EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter;
-
-	static bool SameGround(const UE::Geometry::FDynamicMesh3& Local, const UE::Geometry::FDynamicMesh3& Full)
-	{
-		if (Local.TriangleCount() != Full.TriangleCount() || Local.VertexCount() != Full.VertexCount())
-		{
-			return false;
-		}
-		const auto* A = Local.Attributes();
-		const auto* B = Full.Attributes();
-		for (int32 Id : Local.VertexIndicesItr())
-		{
-			// 局部法线按顶点汇总，整图法线按面并行汇总，浮点累加顺序允许极小差异。
-			if (Local.GetVertex(Id) != Full.GetVertex(Id)
-				|| A->PrimaryUV()->GetElement(Id) != B->PrimaryUV()->GetElement(Id)
-				|| !A->PrimaryNormals()->GetElement(Id).Equals(B->PrimaryNormals()->GetElement(Id), 1.e-5f)
-				|| A->PrimaryColors()->GetElement(Id) != B->PrimaryColors()->GetElement(Id))
-			{
-				return false;
-			}
-		}
-		return true;
-	}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFBattleGroundAppearanceTest,
@@ -72,7 +50,16 @@ bool FWSFBattleGroundAppearanceTest::RunTest(const FString& Parameters)
 	auto* Ground = Terrain->GetGroundMeshComponent();
 	auto* DefaultMaterial = Ground->GetMaterial(0);
 	auto* Substitute = UMaterial::GetDefaultMaterial(MD_Surface);
-	auto Color = [&]() { return Ground->GetMesh()->Attributes()->PrimaryColors()->GetElement(0); };
+	TestTrue(TEXT("战局地面仅保留拾取几何"), !Ground->IsVisible() && Ground->GetMesh()->VertexCount() > 0
+		&& !Ground->GetMesh()->HasAttributes());
+	auto Color = [&]()
+	{
+		float Height;
+		FVector4f Tint;
+		FVector3f Normal;
+		Terrain->InspectDisplayPoint(Battle->GetSimulation().GetBattleField(), FVector2f(.5f, .5f), Height, Tint, Normal);
+		return Tint;
+	};
 	const FVector4f DefaultColor = Color();
 	FWSFChecksum Before;
 	Battle->GetSimulation().GetBattleField().AppendChecksum(Before);
@@ -98,7 +85,10 @@ bool FWSFBattleGroundAppearanceTest::RunTest(const FString& Parameters)
 	Terrain->GetWaterMeshComponent()->bSelectable = false;
 	Terrain->PreviewField(Field, {});
 	Terrain->PreviewField(Field, {});
-	TestTrue(TEXT("预览不可选中"), !Ground->bSelectable && !Terrain->GetWaterMeshComponent()->bSelectable);
+	TestTrue(TEXT("复用战局实例预览时仅显示分块，禁用战局拾取与选择"),
+		!Ground->IsVisible() && !Ground->bSelectable && !Terrain->GetWaterMeshComponent()->bSelectable
+		&& Ground->GetCollisionEnabled() == ECollisionEnabled::NoCollision
+		&& WSFTerrainChunkTests::Display(*Terrain, Field).Num() == 1);
 	Terrain->ForceRebuildTerrain();
 	TestTrue(TEXT("重回战局后恢复原选择权限和拾取碰撞"), Ground->bSelectable
 		&& !Terrain->GetWaterMeshComponent()->bSelectable && Ground->GetCollisionEnabled() == ECollisionEnabled::QueryOnly);
@@ -111,7 +101,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFBattlePreviewTriangleBudgetTest,
 bool FWSFBattlePreviewTriangleBudgetTest::RunTest(const FString& Parameters)
 {
 	using namespace WSFBattleGroundPatch;
-	// 直接构造等价的档位计数，避免为验证极端高差而实际分配数百万个三角形。
+	// 场地预检需保证战局碰撞与水网可以完整铺设。直接构造等价的档位计数，避免分配数百万个三角形。
 	TestTrue(TEXT("常用大图可以保留全部格心"), CanPreviewGrid(1024, 1024));
 	TestFalse(TEXT("基础网格超预算时拒绝预览"), CanPreviewGrid(2048, 2048));
 	TArray<int32> Counts;
@@ -149,54 +139,81 @@ bool FWSFBattleGroundPreviewTest::RunTest(const FString& Parameters)
 	FWSFBattleField25D Field;
 	Field.Initialize(64, 34, 100.f, FVector2f(-3200, -1700));
 	const TArray<FLinearColor> Colors = { FLinearColor::Red, FLinearColor::Green };
-	Preview->SetGroundAppearance(nullptr, Colors);
-	Reference->SetGroundAppearance(nullptr, Colors);
+	// 故意不调用 SetTerrainLayers。空白关卡和已有图层的关卡应走相同的分块路径。
+	const auto View = FWSFTerrainView::Orthographic(FVector(0., 0., -1.), 25.f);
+	for (auto* Actor : {Preview, Reference})
+	{
+		Actor->SetGroundAppearance(nullptr, Colors);
+		Actor->UpdatePreviewView(Field, {}, FVector(0., 0., 10000.), View);
+	}
 	Preview->PreviewField(Field, {});
-	auto* Ground = Preview->GetGroundMeshComponent();
-	auto* Local = Ground->GetMesh();
-	auto* Full = Reference->GetGroundMeshComponent()->GetMesh();
-	TestTrue(TEXT("场地预览不生成水面或拾取碰撞"), !Preview->GetWaterMeshComponent()->IsVisible()
-		&& Preview->GetWaterMeshComponent()->GetMesh()->VertexCount() == 0
+	const auto* Ground = Preview->GetGroundMeshComponent();
+	TestTrue(TEXT("空白预览无全图地面、水面或拾取碰撞"), !Ground->IsVisible() && Ground->GetMesh()->VertexCount() == 0
+		&& !Preview->GetWaterMeshComponent()->IsVisible() && Preview->GetWaterMeshComponent()->GetMesh()->VertexCount() == 0
 		&& Ground->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
+	const auto Blocks = WSFTerrainChunkTests::Display(*Preview, Field);
+	if (!TestEqual(TEXT("默认预览包含一个可见分块"), Blocks.Num(), 1)) { return false; }
+	const auto& Local = Blocks[0];
+	const auto Initial = Preview->GetDisplayChunkCounts(0);
+	if (!TestTrue(TEXT("远看平地使用跨格档位，分块不可选且无碰撞"), Local.Grid().Level > 1
+		&& !Local.Component->bSelectable && Local.Component->GetCollisionEnabled() == ECollisionEnabled::NoCollision))
+	{
+		return false;
+	}
+	auto SameGround = [&]()
+	{
+		Reference->PreviewField(Field, {});
+		const auto Full = WSFTerrainChunkTests::Display(*Reference, Field);
+		return Full.Num() == 1 && Local.SameSurface(Full[0]);
+	};
 
+	// 相机始终不动。单点高峰造成的屏幕投影误差必须单独触发升档。
 	const FIntRect Center(32, 17, 33, 18);
 	auto& Peak = Field.GetCellMutable(32, 17);
 	Peak.BaseHeight = 400.f;
 	Preview->PreviewField(Field, {}, &Center);
-	Reference->PreviewField(Field, {});
-	TestTrue(TEXT("细分升级后与完整预览一致"), WSFBattleGroundTests::SameGround(*Local, *Full));
+	TestTrue(TEXT("细分升级后与完整预览一致"), SameGround());
 	const int32 BaseVertices = (Field.GridWidth + 2) * (Field.GridHeight + 2);
-	if (!TestTrue(TEXT("局部高峰触发细分"), Local->VertexCount() > BaseVertices))
+	if (!TestTrue(TEXT("局部高峰触发每格二倍细分且峰顶高度准确"), Local.Grid().Level == 0
+		&& Preview->GetDisplayChunkCounts(0).X > BaseVertices && Local.Regular(66, 36).Position.Z == 400.))
 	{
 		return false;
 	}
-	const auto FarNormal = Local->Attributes()->PrimaryNormals()->GetElement(0);
+	const FVector3f FarNormal = Local.Read(0).Normal;
+	const FVector3f Slope = Local.Regular(64, 36).Normal;
 	Peak.BaseHeight = 480.f;
 	Preview->PreviewField(Field, {}, &Center);
-	Reference->PreviewField(Field, {});
-	TestTrue(TEXT("同档局部高程、相邻法线与完整预览一致"), WSFBattleGroundTests::SameGround(*Local, *Full));
-	TestTrue(TEXT("远端法线保持原值"), Local->Attributes()->PrimaryNormals()->GetElement(0) == FarNormal);
+	TestTrue(TEXT("同档局部高程、相邻法线与完整预览一致"), SameGround()
+		&& Local.Regular(66, 36).Position.Z == 480. && Local.Regular(64, 36).Normal != Slope);
+	TestTrue(TEXT("远端法线保持原值"), Local.Read(0).Normal == FarNormal);
 
-	Local->SetShapeChangeStampEnabled(true);
-	const uint32 Stamp = Local->GetShapeChangeStamp();
+	const auto Grid = Local.Tile().Grid;
+	const auto Midpoint = Local.Regular(65, 36);
+	const auto Stamp = Preview->GetTerrainRenderStats().TopologyChanges;
 	Peak.TerrainPaletteIndex = 1;
 	Preview->PreviewField(Field, {}, &Center);
-	Reference->PreviewField(Field, {});
-	TestEqual(TEXT("涂绘不改写几何"), Local->GetShapeChangeStamp(), Stamp);
-	TestTrue(TEXT("细分点同步邻接底色"), WSFBattleGroundTests::SameGround(*Local, *Full));
-	const FVector4f Blend = Local->Attributes()->PrimaryColors()->GetElement(BaseVertices);
-	TestTrue(TEXT("高峰与周边地表连续过渡"), Blend.X > 0 && Blend.Y > 0 && Blend.Z == 0);
+	const auto Blend = Local.Regular(65, 36);
+	TestTrue(TEXT("涂绘不换索引或改变几何"), Grid == Local.Tile().Grid
+		&& Preview->GetTerrainRenderStats().TopologyChanges == Stamp
+		&& Blend.Position == Midpoint.Position && Blend.Normal == Midpoint.Normal);
+	TestTrue(TEXT("细分点同步邻接底色"), SameGround());
+	TestTrue(TEXT("峰顶与相邻格心的中点按等权混色"), Blend.Color.Equals(FVector4f(.5f, .5f, 0, 1), 1.e-5f)
+		&& Midpoint.Color == FVector4f(1, 0, 0, 1));
 
 	Field.GetCellMutable(0, 0).BaseHeight = 30.f;
 	const FIntRect Corner(-1, -1, 1, 1);
 	Preview->PreviewField(Field, {}, &Corner);
-	Reference->PreviewField(Field, {});
-	TestTrue(TEXT("边缘半格更新后与完整预览一致"), Local->GetVertex(0).Z == 30.0
-		&& WSFBattleGroundTests::SameGround(*Local, *Full));
+	TestTrue(TEXT("边缘半格更新后与完整预览一致"), Local.Read(0).Position.Z == 30. && SameGround());
 	Peak.BaseHeight = 0.f;
 	Preview->PreviewField(Field, {}, &Center);
-	TestEqual(TEXT("恢复地形时移除多余细分点"), Local->VertexCount(), BaseVertices);
-	return true;
+	TestTrue(TEXT("抹平高峰后移除额外细分，仍保留涂绘地表的格心"),
+		Preview->GetDisplayChunkCounts(0).X == BaseVertices && SameGround());
+	Peak.TerrainPaletteIndex = 0;
+	Field.GetCellMutable(0, 0).BaseHeight = 0.f;
+	const FIntRect Restore(0, 0, 33, 18);
+	Preview->PreviewField(Field, {}, &Restore);
+	TestTrue(TEXT("清除地表差异后恢复原先的跨格档位"), Initial == Preview->GetDisplayChunkCounts(0) && SameGround());
+	return !HasAnyErrors();
 }
 
 #endif

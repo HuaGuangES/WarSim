@@ -15,11 +15,11 @@ namespace WSFTerrainEditor
 	void RegisterTerrainActorFactory();
 	void UnregisterTerrainActorFactory();
 
-	/** 在当前可编辑关卡放置场地。相同场地优先复用，失败时不修改原有实例或资产。 */
+	/** 向空关卡放置地形副本。已有地形时拒绝放置，不改动模板或关卡。 */
 	AWSFTerrainActor* PlaceTerrainActor(UWorld& World, UWSFBattleFieldAsset& Asset);
 }
 
-/** 内容浏览器拖动的是场地资产，关卡实际保存的是引用该资产的地形 Actor。 */
+/** 内容浏览器提供模板，正式放置时将地形数据复制到关卡 Actor。 */
 UCLASS()
 class UWSFTerrainActorFactory final : public UActorFactory
 {
@@ -34,6 +34,5 @@ protected:
 	virtual bool PreSpawnActor(UObject* Asset, FTransform& InOutTransform) override;
 	virtual AActor* SpawnActor(UObject* Asset, ULevel* Level, const FTransform& Transform,
 		const FActorSpawnParameters& Params) override;
-	virtual void PostSpawnActor(UObject* Asset, AActor* NewActor) override;
 	virtual FString GetDefaultActorLabel(UObject* Asset) const override;
 };

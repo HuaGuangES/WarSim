@@ -52,7 +52,7 @@ namespace WSFTerrainEditor::Plants
 	void ShowTypeSettings(UWSFTerrainEdMode& Mode)
 	{
 		auto* Asset = Mode.GetField();
-		if (!GEditor || !IsValid(Asset) || !Mode.CanAutoSave() || !IsValid(Asset->Vegetation.Library)) { return; }
+		if (!GEditor || !IsValid(Asset) || !Mode.IsReady() || !Mode.CanAutoSave() || !IsValid(Asset->Vegetation.Library)) { return; }
 		auto* Selected = Asset->Vegetation.Library->Find(Mode.GetVegetationId());
 		if (!IsValid(Selected)) { return; }
 
@@ -60,7 +60,7 @@ namespace WSFTerrainEditor::Plants
 		TStrongObjectPtr<UWSFVegetationType> Draft(DuplicateObject<UWSFVegetationType>(Selected, GetTransientPackage()));
 		Draft->ClearFlags(RF_Transactional | RF_Public | RF_Standalone);
 		const bool bLocal = Selected->IsIn(Asset);
-		const FText Notice = FText::FromString(bLocal ? TEXT("只影响当前场地。应用后可撤销，保存场地时一同写盘。")
+		const FText Notice = FText::FromString(bLocal ? TEXT("只影响当前关卡。应用后可撤销，保存关卡时一同写盘。")
 			: FString::Printf(TEXT("修改会影响所有引用此类型的场地。应用后需另存共享资产「%s」。"),
 				*Selected->GetOutermost()->GetName()));
 		auto& Properties = FModuleManager::LoadModuleChecked<FPropertyEditorModule>(TEXT("PropertyEditor"));
@@ -119,8 +119,8 @@ namespace WSFTerrainEditor::Plants
 					SNew(SButton).ButtonStyle(FAppStyle::Get(), "PrimaryButton").Text(FText::FromString(bLocal ? TEXT("应用") : TEXT("应用到共享资产")))
 					.OnClicked_Lambda([WeakMode, Source, Original, Draft, Close]()
 					{
-						if (!WeakMode.IsValid() || !Original.IsValid() || !Source.IsValid() || !WeakMode->CanAutoSave()
-							|| Original.Get() != WeakMode->GetField() || !IsValid(Original->Vegetation.Library)
+						if (!WeakMode.IsValid() || !Original.IsValid() || !Source.IsValid() || !WeakMode->IsReady()
+							|| !WeakMode->CanCommitField(Original.Get()) || !IsValid(Original->Vegetation.Library)
 							|| Source.Get() != Original->Vegetation.Library->Find(WeakMode->GetVegetationId()))
 						{
 							FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(TEXT("编辑目标已变化，请重新打开类型设置。")));

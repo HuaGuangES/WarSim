@@ -200,9 +200,10 @@ bool FWSFVegetationBattleViewTest::RunTest(const FString&)
 		if (!TestTrue(TEXT("阶段回调不重筛原始株位，树干关联对应世代句柄"),
 			Sample && Sample->Handle.IsValid() == (Cell.Y == 8) && Sample->Initial.GetScale3D().X > 0.)) { return false; }
 		const FVector P = Sample->Initial.GetLocation();
-		const float Height = Sim.GetBattleField().SampleGroundHeight(FVector2f(P.X, P.Y));
-		TestTrue(TEXT("首次表现采样形变后的高度，并保留限幅后的细节偏移"),
-			FMath::IsNearlyEqual(P.Z, double(Height) + 5., .01) && (Cell.X != Control.X || Height > 2.f));
+		const float Height = Ground->SampleDisplayGround(BattleField, FVector2f(P.X, P.Y));
+		TestTrue(TEXT("首次表现跟随已提交的地面三角形，旧图平地保留限幅细节"),
+			FMath::IsNearlyEqual(P.Z, double(Height), .01)
+			&& (Cell.X == Control.X ? Height > 7.f : FMath::IsNearlyEqual(Height, 5.f, .01f)));
 	}
 	auto& Target = Samples.FindChecked(Cut);
 	if (!TestTrue(TEXT("进入交战阶段"), Battle->BeginCombatPhase())) { return false; }
@@ -213,6 +214,8 @@ bool FWSFVegetationBattleViewTest::RunTest(const FString&)
 		{
 			if (!Battle->StepPausedBattle()) { return false; }
 		}
+		// 手动推进的测试世界不会自动 Tick。实际地面先提交形变，再触发植被贴地。
+		Ground->Tick(.2f);
 		Sync();
 		return true;
 	};
@@ -224,7 +227,9 @@ bool FWSFVegetationBattleViewTest::RunTest(const FString&)
 	const auto* Shape = Obstacles.FindObstacle(Target.Handle);
 	TestTrue(TEXT("形变后实体与根部同步抬升，保留细节偏移、平面位置、朝向和缩放"),
 		RaisedRevision != InitialRevision && Shape && Shape->BottomZ > 0.f && Target.Read(Raised)
-		&& FMath::IsNearlyEqual(Raised.GetLocation().Z, double(Shape->BottomZ) + 5., .01)
+		&& Raised.GetLocation().Z > Target.Initial.GetLocation().Z
+		&& FMath::IsNearlyEqual(Raised.GetLocation().Z, double(Ground->SampleDisplayGround(BattleField,
+			FVector2f(Raised.GetLocation().X, Raised.GetLocation().Y))), .01)
 		&& FVector::DistSquared2D(Raised.GetLocation(), Target.Initial.GetLocation()) < .0001
 		&& Raised.GetRotation().Equals(Target.Initial.GetRotation()) && Raised.GetScale3D().Equals(Target.Initial.GetScale3D()));
 	TestTrue(TEXT("同技能后续破障只隐藏被命中的树"), Advance(12) && !Obstacles.FindObstacle(Target.Handle)

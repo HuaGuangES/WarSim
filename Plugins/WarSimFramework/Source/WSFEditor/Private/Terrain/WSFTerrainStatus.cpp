@@ -4,9 +4,12 @@
 
 #include "Battle/WSFScenarioAssets.h"
 #include "Engine/Level.h"
+#include "Engine/Texture2D.h"
 #include "FileHelpers.h"
+#include "Misc/MessageDialog.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFTerrainActor.h"
+#include "Terrain/WSFTerrainLevel.h"
 #include "Terrain/WSFTerrainPalette.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "Terrain/WSFVegetation.h"
@@ -18,12 +21,12 @@ void UWSFTerrainEdMode::RefreshDependencies()
 {
 	Dependencies.Reset();
 	if (!IsValid(Target)) { return; }
-	const UPackage* Local = Target->GetOutermost();
+	const UPackage* Local = Target->GetPackage();
 	auto Add = [&](const UObject* Object)
 	{
-		if (!IsValid(Object)) { return; }
-		UPackage* Package = Object->GetOutermost();
-		if (Package != Local && Package != GetTransientPackage()) { Dependencies.AddUnique(Package); }
+		if (!IsValid(Object) || Object->IsIn(Target)) { return; }
+		UPackage* Package = Object->GetPackage();
+		if (Package != Local && Package != GetTransientPackage() && !Package->ContainsMap()) { Dependencies.AddUnique(Package); }
 	};
 	if (const auto* Library = Target->PaletteLibrary.Get(); IsValid(Library))
 	{
@@ -35,6 +38,7 @@ void UWSFTerrainEdMode::RefreshDependencies()
 			if (!Bound.Contains(Entry.Id)) { continue; }
 			Add(Entry.Profile.Get());
 			Add(Entry.Style.Get());
+			if (IsValid(Entry.Style)) { Add(Entry.Style->NormalMap.Get()); }
 		}
 	}
 	else
@@ -58,21 +62,18 @@ TArray<UPackage*> UWSFTerrainEdMode::DirtyDependencies() const
 	return Dirty;
 }
 
-void UWSFTerrainEdMode::SaveField()
+void UWSFTerrainEdMode::SaveLevel()
 {
-	if (IsReady() && !Transaction) { SaveTargetPackage(Target->GetOutermost()); }
+	FString Error;
+	if (CanCommitField(Target.Get()) && !WSFTerrainEditor::SaveTerrainLevel(Error))
+	{
+		FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(Error));
+	}
 }
 
 void UWSFTerrainEdMode::SaveDependency(UPackage* Package)
 {
-	if (IsReady() && !Transaction && IsValid(Package) && DirtyDependencies().Contains(Package))
-	{
-		SaveTargetPackage(Package);
-	}
-}
-
-void UWSFTerrainEdMode::SaveTargetPackage(UPackage* Package)
-{
+	if (!IsReady() || !CanCommitField(Target.Get()) || !IsValid(Package) || !DirtyDependencies().Contains(Package)) { return; }
 	// 保存期间可能打开检出或只读提示。返回后只允许把结果挂回发起操作的场地。
 	const TWeakObjectPtr<UWSFBattleFieldAsset> Before = Target.Get();
 	const TWeakObjectPtr<UPackage> Pending = Package;
@@ -85,28 +86,31 @@ void UWSFTerrainEdMode::SaveTargetPackage(UPackage* Package)
 FText UWSFTerrainEdMode::GetStatus() const
 {
 	if (bSuspended) { return FText::FromString(TEXT("运行期间暂停地形编辑")); }
-	if (!IsValid(Target)) { return FText::FromString(TEXT("请在上方选择场地，或在「配置」页新建平地。")); }
-
-	const auto& Field = Target->Field;
-	FString StatusLine = FString::Printf(TEXT("%d × %d 格   ·   %g cm / 格   ·   %s   ·   %s"),
-		Field.GridWidth, Field.GridHeight, Field.CellSize, Placement.IsValid() ? TEXT("已放置") : TEXT("临时预览"),
-		Target->GetOutermost()->IsDirty() ? TEXT("场地未保存") : TEXT("场地已保存"));
-	if (Placement.IsValid() && Placement->GetLevel()
-		&& (Placement->GetLevel()->GetOutermost()->IsDirty() || Placement->GetPackage()->IsDirty()))
+	const auto* Terrain = GetLevelTerrain();
+	if (!Terrain || !IsValid(Terrain->FieldAsset))
 	{
-		StatusLine += TEXT("\n关卡有未保存的更改，请另存关卡。");
+		return CanInitializeTerrain() ? FText::FromString(TEXT("在当前关卡新建地形，或导入模板副本。")) : FText::GetEmpty();
 	}
-	return FText::FromString(StatusLine);
+	if (!Terrain->OwnsField())
+	{
+		return FText::FromString(FString::Printf(TEXT("旧版地形引用「%s」，当前只读。迁移会将数据复制到关卡，保留原模板，可撤销。"),
+			*Terrain->FieldAsset->GetName()));
+	}
+	const auto& Field = Terrain->FieldAsset->Field;
+	if (!CachedLevelDirty.IsSet()) { CachedLevelDirty = WSFTerrainEditor::IsTerrainLevelDirty(*Terrain->GetLevel()); }
+	const bool bDirty = CachedLevelDirty.GetValue();
+	return FText::FromString(FString::Printf(TEXT("%d × %d 格   ·   %g cm / 格   ·   %s"),
+		Field.GridWidth, Field.GridHeight, Field.CellSize, bDirty ? TEXT("关卡未保存") : TEXT("关卡已保存")));
 }
 
 FText UWSFTerrainEdMode::GetWarning() const
 {
-	if (bSuspended || !IsValid(Target)) { return FText::GetEmpty(); }
+	if (bSuspended) { return FText::GetEmpty(); }
+	if (!IsValid(Target)) { return FText::FromString(Status); }
 	FString Message;
 	for (const auto& Package : FailedSaves)
 	{
-		if (Package.IsValid() && Package->IsDirty()
-			&& (Package.Get() == Target->GetOutermost() || Dependencies.Contains(Package)))
+		if (Package.IsValid() && Package->IsDirty() && Dependencies.Contains(Package))
 		{
 			Message += FString::Printf(TEXT("保存未完成，请检查写入权限并重试  %s\n"), *Package->GetName());
 		}

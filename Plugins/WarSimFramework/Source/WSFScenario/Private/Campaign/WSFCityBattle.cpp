@@ -4,7 +4,9 @@
 #include "Battle/WSFScenarioPlan.h"
 #include "Camera/WSFBattleTerrainPicking.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Determinism/WSFChecksum.h"
 #include "Determinism/WSFFloatDeterminism.h"
+#include "Engine/Level.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
@@ -17,19 +19,70 @@ WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
 namespace WSFCityProjection
 {
-	static bool Resolve(const FWSFCampaignCity& City, const FWSFScenarioSettlement& Site,
-		UWSFBattleScenarioAsset*& Source, FIntPoint& Start, FString& Key, FString& Error)
+	/** 开局和读档只短暂读取源图。进城与战斗直接读取本次实例，不保留其它城市的世界。 */
+	struct FSource
 	{
-		Source = Site.CityPreset.LoadSynchronous();
-		if (!Source || !Source->FieldAsset || !City.Grid.IsValidGrid()
+		TStrongObjectPtr<UWorld> Map;
+		TStrongObjectPtr<UWSFBattleScenarioAsset> Rules;
+		ULevel* Level = nullptr;
+		UWSFBattleFieldAsset* Terrain = nullptr;
+	};
+
+	static bool Resolve(const FWSFCampaignCity& City, const FWSFScenarioSettlement& Site,
+		FWSFScenarioPlan& Plan, FSource& Source, FIntPoint& Start, FString& Key, FString& Error,
+		ULevel* LoadedLevel = nullptr)
+	{
+		Source.Rules.Reset(Site.CityPreset.LoadSynchronous());
+		if ((!Site.CityPreset.IsNull() && !Source.Rules.IsValid()) || !City.Grid.IsValidGrid()
 			|| Site.Node.NodeId != City.Id.ToGraphNodeId() || Site.CellsPerPlot < 1 || Site.CellsPerPlot > 32
 			|| Site.LayoutVersion <= 0 || City.Grid.GridWidth != Site.GridSize.X || City.Grid.GridHeight != Site.GridSize.Y)
 		{
 			Error = TEXT("城市网格、战场预设或建设格边长无效");
 			return false;
 		}
-		if (!Source->FieldAsset->ValidateField(Error)) { return false; }
-		const auto& Field = Source->FieldAsset->Field;
+		FString Identity;
+		if (!Site.CityMap.IsNull())
+		{
+			Source.Level = LoadedLevel;
+			if (!Source.Level)
+			{
+				Source.Map.Reset(Site.CityMap.LoadSynchronous());
+				if (Source.Map.IsValid()) { Source.Level = Source.Map->PersistentLevel; }
+			}
+			// 只取宿主指定的磁盘路径。PIE 前缀、动态关卡序号、Actor 和内嵌对象名称都不进存档。
+			Identity = UWorld::RemovePIEPrefix(Site.CityMap.ToSoftObjectPath().GetLongPackageName());
+			if (!IsValid(Source.Level) || Source.Level->GetWorldPartition())
+			{
+				Error = FString::Printf(TEXT("找不到城市关卡或使用了世界分区 %s"), *Identity);
+				return false;
+			}
+			if (Source.Map.IsValid() && !Source.Map->IsGameWorld() && !FWSFCityLevel::ValidateSource(*Source.Level, Error))
+			{
+				return false;
+			}
+			bool bAmbiguous = false;
+			const auto* Actor = AWSFTerrainActor::FindInLevel(Source.Level, bAmbiguous);
+			if (!Actor || !IsValid(Actor->FieldAsset))
+			{
+				Error = FString::Printf(TEXT("城市关卡 %s %s"), *Identity, bAmbiguous
+					? TEXT("存在多个地形 Actor") : TEXT("缺少有效地形 Actor"));
+				return false;
+			}
+			Source.Terrain = Actor->FieldAsset;
+		}
+		else
+		{
+			// 保持未配置城市关卡的旧布局签名逐字不变，便于原有战略存档直接续玩。
+			if (!Source.Rules.IsValid() || !IsValid(Source.Rules->FieldAsset))
+			{
+				Error = TEXT("旧版城市预设缺少场地");
+				return false;
+			}
+			Source.Terrain = Source.Rules->FieldAsset;
+			Identity = Source.Terrain->GetPathName();
+		}
+		if (!Source.Terrain->ValidateField(Error)) { return false; }
+		const auto& Field = Source.Terrain->Field;
 		if (Site.GridSize.X > Field.GridWidth / Site.CellsPerPlot || Site.GridSize.Y > Field.GridHeight / Site.CellsPerPlot
 			|| !AWSFDynamicBattleTerrainActor::CanPreviewField(Field))
 		{
@@ -38,9 +91,52 @@ namespace WSFCityProjection
 		}
 		Start = (FIntPoint(Field.GridWidth, Field.GridHeight) - Site.GridSize * Site.CellsPerPlot) / 2;
 		Key = FString::Printf(TEXT("%s|%d|%dx%d|%.9g,%.9g,%.9g|%d|%d"),
-			*Source->FieldAsset->GetPathName(), Site.LayoutVersion, Field.GridWidth, Field.GridHeight,
-			Field.Origin2D.X, Field.Origin2D.Y, Field.CellSize, Site.CellsPerPlot, Source->FieldAsset->Vegetation.Seed);
+			*Identity, Site.LayoutVersion, Field.GridWidth, Field.GridHeight,
+			Field.Origin2D.X, Field.Origin2D.Y, Field.CellSize, Site.CellsPerPlot, Source.Terrain->Vegetation.Seed);
+		if (Source.Level)
+		{
+			Plan.Retain(Source.Level);
+			if (!Plan.AddBarriers(*Source.Level, Field, Error)) { return false; }
+			// 预摆构筑物改变可建设区域。按稳定编号及切段后的实际几何校验，避免读档后在墙上盖房。
+			FWSFChecksum Layout;
+			for (const auto& Wall : Plan.Walls)
+			{
+				Layout.AddInt32(Wall.Source->BarrierNumber);
+				Layout.AddInt32(Wall.Shapes.Num());
+				for (const auto& Shape : Wall.Shapes) { Shape.AppendChecksum(Layout); }
+			}
+			for (const auto& Gate : Plan.Gates) { Layout.AddName(Gate.Key); }
+			Key += FString::Printf(TEXT("|%016llx"), Layout.Finalize());
+		}
 		return true;
+	}
+
+	/** 墙和门洞都需为城建留出位置。先以世界包围盒筛选建设格，再测墙体局部两轴，
+	 *  避免斜墙的大包围盒误封两侧空地。恰好贴边时允许建设。 */
+	static void ReserveWall(FWSFCityGrid2D& Grid, FVector2f Origin, float Pitch, const FWSFObstacleShape25D& Wall)
+	{
+		if (!(Wall.CollisionLayerMask & WSFToObstacleMask(EWSFObstacleCollisionLayer::Movement))) { return; }
+		FVector2f Min, Max;
+		Wall.ComputeWorldAABB2D(Min, Max);
+		Min = (Min - Origin) / Pitch;
+		Max = (Max - Origin) / Pitch;
+		const int32 FirstX = FMath::FloorToInt(FMath::Clamp(Min.X, 0.f, float(Grid.GridWidth)));
+		const int32 FirstY = FMath::FloorToInt(FMath::Clamp(Min.Y, 0.f, float(Grid.GridHeight)));
+		const int32 EndX = FMath::CeilToInt(FMath::Clamp(Max.X, 0.f, float(Grid.GridWidth)));
+		const int32 EndY = FMath::CeilToInt(FMath::Clamp(Max.Y, 0.f, float(Grid.GridHeight)));
+		const float Reach = Pitch * .5f * (FMath::Abs(Wall.CachedAxisX.X) + FMath::Abs(Wall.CachedAxisX.Y));
+		for (int32 Y = FirstY; Y < EndY; ++Y)
+		{
+			for (int32 X = FirstX; X < EndX; ++X)
+			{
+				const auto Delta = Origin + FVector2f(X + .5f, Y + .5f) * Pitch - Wall.Center2D;
+				if (FMath::Abs(FVector2f::DotProduct(Delta, Wall.CachedAxisX)) < Wall.HalfExtents2D.X + Reach
+					&& FMath::Abs(FVector2f::DotProduct(Delta, Wall.CachedAxisY)) < Wall.HalfExtents2D.Y + Reach)
+				{
+					Grid.SetCellTerrainMask(X, Y, static_cast<uint8>(EWSFGridTerrainMask::Blocked));
+				}
+			}
+		}
 	}
 
 	/** 固定按行遍历完整建设格，不使用相机、细节网格或碰撞回读。 */
@@ -57,12 +153,21 @@ namespace WSFCityProjection
 
 bool FWSFCityBattle::Bind(FWSFCampaignCity& City, const FWSFScenarioSettlement& Site, FString& Error)
 {
-	UWSFBattleScenarioAsset* Source;
+	WSFCityProjection::FSource Source;
 	FIntPoint Start;
 	FWSFCityGround Ground;
-	if (!WSFCityProjection::Resolve(City, Site, Source, Start, Ground.Layout, Error)) { return false; }
-	const auto& Field = Source->FieldAsset->Field;
+	FWSFScenarioPlan Plan;
+	if (!WSFCityProjection::Resolve(City, Site, Plan, Source, Start, Ground.Layout, Error)) { return false; }
+	const auto& Field = Source.Terrain->Field;
 	const int32 Edge = Site.CellsPerPlot;
+	const FVector2f Origin = Field.Origin2D + FVector2f(Start.X, Start.Y) * Field.CellSize;
+	for (const auto& Wall : Plan.Walls)
+	{
+		for (const auto& Shape : Wall.Shapes)
+		{
+			WSFCityProjection::ReserveWall(City.Grid, Origin, Field.CellSize * Edge, Shape);
+		}
+	}
 	Ground.Cleared.SetNumZeroed(City.Grid.Cells.Num());
 	Ground.Levels.Reserve(City.Grid.Cells.Num());
 	for (int32 I = 0; I < City.Grid.Cells.Num(); ++I)
@@ -93,12 +198,12 @@ const FWSFScenarioSettlement* FWSFCityBattle::Find(const FWSFCampaignScenarioSet
 }
 
 bool FWSFCityBattle::Prepare(const FWSFCampaignCity& City, const FWSFScenarioSettlement& Site,
-	FWSFScenarioPlan& Plan, FString& Error)
+	FWSFScenarioPlan& Plan, FString& Error, ULevel* LoadedLevel)
 {
-	UWSFBattleScenarioAsset* Source;
+	WSFCityProjection::FSource Source;
 	FIntPoint Start;
 	FString Layout;
-	if (!WSFCityProjection::Resolve(City, Site, Source, Start, Layout, Error)) { return false; }
+	if (!WSFCityProjection::Resolve(City, Site, Plan, Source, Start, Layout, Error, LoadedLevel)) { return false; }
 	const auto& Ground = City.Ground;
 	if (Layout != Ground.Layout || Ground.Levels.Num() != City.Grid.Cells.Num() || Ground.Cleared.Num() != Ground.Levels.Num())
 	{
@@ -107,9 +212,8 @@ bool FWSFCityBattle::Prepare(const FWSFCampaignCity& City, const FWSFScenarioSet
 	}
 
 	// 保留原场地引用的材质、兵种表和类型库，只把本城地基和清除记录应用到临时副本。
-	Preset = NewObject<UWSFBattleScenarioAsset>(GetTransientPackage(), Source->GetClass(), NAME_None, RF_Transient, Source);
-	Plan.Retain(Preset);
-	auto* Asset = NewObject<UWSFBattleFieldAsset>(Preset, Source->FieldAsset->GetClass(), NAME_None, RF_Transient, Source->FieldAsset.Get());
+	Preset = FWSFCityLevel::MakePreset(Plan, Source.Rules.Get(), *Source.Terrain);
+	auto* Asset = NewObject<UWSFBattleFieldAsset>(Preset, Source.Terrain->GetClass(), NAME_None, RF_Transient, Source.Terrain);
 	Preset->FieldAsset = Asset;
 	auto& Field = Asset->Field;
 	Pitch = Field.CellSize * Site.CellsPerPlot;
@@ -193,7 +297,9 @@ WSF_PRAGMA_END_DETERMINISTIC_FLOAT
 AActor* FWSFCityBattle::SpawnBuildings(UWorld& World) const
 {
 	if (Buildings.IsEmpty()) { return nullptr; }
-	AActor* Owner = World.SpawnActor<AActor>();
+	FActorSpawnParameters Params;
+	Params.ObjectFlags = RF_Transient;
+	AActor* Owner = World.SpawnActor<AActor>(Params);
 	if (!Owner) { return nullptr; }
 	auto* Root = NewObject<USceneComponent>(Owner);
 	Owner->SetRootComponent(Root);
@@ -218,6 +324,8 @@ AActor* FWSFCityBattle::SpawnBuildings(UWorld& World) const
 
 bool AWSFCampaignScenario::RefreshCityScene(const FWSFCampaignCity* City, FVector2f& OutOriginCm, float& OutCellSizeCm)
 {
+	if (bResolvingLevel) { return false; }
+	TGuardValue<bool> ResolveGuard(bResolvingLevel, true);
 	const bool bBound = City && City->Ground.IsBound();
 	int32 Finished = 0;
 	if (bBound)
@@ -229,31 +337,51 @@ bool AWSFCampaignScenario::RefreshCityScene(const FWSFCampaignCity* City, FVecto
 		|| VisibleBuildings != City->Buildings.Num() || VisibleFinished != Finished)
 	{
 		const bool bHadSurface = CitySurface.IsValid();
+		const bool bKeepLevel = bBound && VisibleCity == City->Id && CityLevel.GetLevel();
 		ON_SCOPE_EXIT
 		{
+			if (!VisibleCity.IsValid())
+			{
+				CityLevel.Release();
+				if (CitySurface.IsValid()) { CitySurface->Destroy(); }
+				CitySurface.Reset();
+				if (CityBuildings.IsValid()) { CityBuildings->Destroy(); }
+				CityBuildings.Reset();
+			}
 			// 进入、退出和准备失败都要恢复关卡原先的静态地面。普通施工刷新不重复扫描。
 			if (bHadSurface != CitySurface.IsValid()) { WSFTerrainTakeover::Refresh(GetWorld()); }
 		};
-		if (CitySurface.IsValid()) { CitySurface->Destroy(); }
-		CitySurface.Reset();
-		if (CityBuildings.IsValid()) { CityBuildings->Destroy(); }
 		VisibleCity.Invalidate();
 		if (!bBound || GetWorld()->bIsTearingDown) { return false; }
-		const auto* Site = FWSFCityBattle::Find(Settings, City->Id);
+		const FWSFSettlementId Target = City->Id;
+		if (!bKeepLevel) { CityLevel.Release(); }
+		const auto* Site = FWSFCityBattle::Find(Settings, Target);
 		FWSFScenarioPlan Plan;
 		FWSFCityBattle Scene;
 		FString Error;
-		if (!Site || !Scene.Prepare(*City, *Site, Plan, Error))
+		if (!Site || (!bKeepLevel && !CityLevel.Load(*GetWorld(), Site->CityMap, Error))
+			|| bLeaving || GetOpenCity() != Target
+			|| !Scene.Prepare(*City, *Site, Plan, Error, CityLevel.GetLevel()))
 		{
 			UE_LOG(LogWSFScenario, Warning, TEXT("无法显示同城地形 %s"), *Error);
-			Notify(TEXT("无法匹配城市底图，当前为网格预览"));
+			Notify(TEXT("无法匹配城市地形或构筑物，请检查城市关卡"));
 			return false;
 		}
-		CitySurface = GetWorld()->SpawnActor<AWSFTerrainActor>();
+		// 临时地面不可被误认为关卡数据源。原地更新时复用实例并直接更换地基副本。
+		if (!CitySurface.IsValid())
+		{
+			FActorSpawnParameters Params;
+			Params.ObjectFlags = RF_Transient;
+			CitySurface = GetWorld()->SpawnActor<AWSFTerrainActor>(Params);
+		}
 		if (!CitySurface.IsValid()) { return false; }
 		CitySurface->SetFieldAsset(Scene.Preset->FieldAsset);
+		if (CityBuildings.IsValid()) { CityBuildings->Destroy(); }
 		CityBuildings = Scene.SpawnBuildings(*GetWorld());
-		VisibleCity = City->Id;
+		if ((!Plan.CityStructures.IsEmpty() && !CityBuildings.IsValid())
+			|| !CityLevel.Show(GetLevel(), Plan, Scene.Preset->FieldAsset)
+			|| bLeaving || !CitySurface.IsValid() || GetOpenCity() != Target) { return false; }
+		VisibleCity = Target;
 		VisibleNextId = City->NextBuildingId;
 		VisibleBuildings = City->Buildings.Num();
 		VisibleFinished = Finished;
@@ -269,13 +397,19 @@ bool AWSFCampaignScenario::CanRestoreState(const FWSFCampaignState& Candidate) c
 {
 	for (const auto& City : Candidate.Cities)
 	{
-		if (!City.Ground.IsBound()) { continue; }
 		const auto* Site = FWSFCityBattle::Find(Settings, City.Id);
-		UWSFBattleScenarioAsset* Source;
+		if (!City.Ground.IsBound())
+		{
+			// 无布局的旧网格没有地基或版本，不能冒充已装配的城市关卡。
+			if (Site && !Site->CityMap.IsNull()) { return false; }
+			continue;
+		}
+		WSFCityProjection::FSource Source;
+		FWSFScenarioPlan Plan;
 		FIntPoint Start;
 		FString Layout, Error;
 		if (!Site || !GetActorQuat().IsIdentity() || !GetActorScale3D().Equals(FVector::OneVector)
-			|| !WSFCityProjection::Resolve(City, *Site, Source, Start, Layout, Error) || Layout != City.Ground.Layout)
+			|| !WSFCityProjection::Resolve(City, *Site, Plan, Source, Start, Layout, Error) || Layout != City.Ground.Layout)
 		{
 			UE_LOG(LogWSFScenario, Warning, TEXT("读档被拒绝，城市 %d 的底图或版本不匹配 %s"), City.Id.Value, *Error);
 			return false;
@@ -287,6 +421,12 @@ bool AWSFCampaignScenario::CanRestoreState(const FWSFCampaignState& Candidate) c
 const AWSFTerrainActor* AWSFCampaignScenario::GetCitySurface() const
 {
 	return CitySurface.Get();
+}
+
+bool AWSFCampaignScenario::RequiresCityLevel(FWSFSettlementId Id) const
+{
+	const auto* Site = FWSFCityBattle::Find(Settings, Id);
+	return Site && !Site->CityMap.IsNull();
 }
 
 float AWSFCampaignScenario::SampleCityGround(FVector2f Local) const

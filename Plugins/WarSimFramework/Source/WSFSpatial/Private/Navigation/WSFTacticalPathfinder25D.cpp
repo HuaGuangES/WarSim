@@ -70,18 +70,10 @@ const TArray<uint8>& FWSFTacticalPathfinder25D::GetOrBuildClearanceMap(
 	TargetKey.MaxClimbHeightDelta = GeometryOnlySpec.MaxClimbHeightDelta;
 	TargetKey.BlockingLayerMask = GeometryOnlySpec.BlockingLayerMask;
 
-	if (GeometryOnlySpec.TerrainCostProfile && !GeometryOnlySpec.TerrainCostProfile->PaletteMaxClimbScales.IsEmpty())
+	if (const auto* Profile = GeometryOnlySpec.TerrainCostProfile)
 	{
-		FWSFChecksum ScaleHash;
-		for (float Scale : GeometryOnlySpec.TerrainCostProfile->PaletteMaxClimbScales)
-		{
-			ScaleHash.AddFloat(Scale);
-		}
-		TargetKey.PaletteClimbScalesHash = ScaleHash.Finalize();
-	}
-	else
-	{
-		TargetKey.PaletteClimbScalesHash = 0;
+		TargetKey.PaletteClimbScalesHash = Profile->PaletteClimbHash != 0
+			? Profile->PaletteClimbHash : FWSFNavTerrainCostProfile::ComputeClimbHash(Profile->PaletteMaxClimbScales);
 	}
 
 	++CacheAccessCounter;

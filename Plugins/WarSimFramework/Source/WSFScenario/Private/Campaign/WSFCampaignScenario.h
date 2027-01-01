@@ -8,6 +8,7 @@
 #include "WSFBattleResult.h"
 #include "WSFMapScenario.h"
 #include "Campaign/WSFEncounterRoster.h"
+#include "Campaign/WSFCityLevel.h"
 #include "WSFCampaignScenario.generated.h"
 
 /** 据点只补充空间节点缺少的开局经济数据。名称用于地图标注，不参与路径和归属判断。 */
@@ -35,7 +36,11 @@ struct FWSFScenarioSettlement
 	UPROPERTY(EditAnywhere, Category = "WSF|Campaign")
 	FIntPoint GridSize = FIntPoint(6, 4);
 
-	/** 可选。同城遭遇直接使用此预设的整张场地，建设区位于场地中央。 */
+	/** 城建和同城战共用此关卡的唯一地形及预摆构筑物，开局只提取建设区地基。 */
+	UPROPERTY(EditAnywhere, Category = "WSF|City", meta = (DisplayName = "城市关卡"))
+	TSoftObjectPtr<UWorld> CityMap;
+
+	/** 可选规则、武将、天气等参数。只有未指定城市关卡的旧配置才从预设读取场地。 */
 	UPROPERTY(EditAnywhere, Category = "WSF|City", meta = (DisplayName = "同城战场预设"))
 	TSoftObjectPtr<class UWSFBattleScenarioAsset> CityPreset;
 
@@ -99,7 +104,7 @@ struct FWSFCampaignScenarioSettings
 	UPROPERTY(EditAnywhere, Category = "WSF|Campaign")
 	bool bEncounterStage = false;
 
-	/** 战场复用正式剧本中的场地、规则、武将表和技能引用。时辰与参战者来自战略快照。 */
+	/** 关卡地形优先。预设补充规则、武将表和技能，未配置地形及旧版同世界战略背景可沿用预设场地。 */
 	UPROPERTY(EditAnywhere, Category = "WSF|Campaign")
 	TSoftObjectPtr<class UWSFBattleScenarioAsset> EncounterPreset;
 
@@ -137,9 +142,10 @@ public:
 protected:
 	virtual void BeginPlay() override;
 	/** 首次阶段通知时尚未登记战报归属，地形接管版本也必须阻止同序号存档替换原遭遇。 */
-	virtual bool CanReplaceCampaign() const override { return !BattleRevision && !TerrainRevision && !bLeaving; }
+	virtual bool CanReplaceCampaign() const override { return !BattleRevision && !TerrainRevision && !bLeaving && !bResolvingLevel; }
 	virtual void OnMarchOrder(bool bAccepted, FWSFSettlementId Target) override;
 	virtual bool RefreshCityScene(const FWSFCampaignCity* City, FVector2f& OutOriginCm, float& OutCellSizeCm) override;
+	virtual bool RequiresCityLevel(FWSFSettlementId Id) const override;
 	virtual float SampleCityGround(FVector2f Local) const override;
 	virtual bool CanRestoreState(const FWSFCampaignState& Candidate) const override;
 	virtual bool TraceCityGround(const FVector& WorldStart, const FVector& WorldDirection, FVector& WorldHit) const override;
@@ -154,6 +160,7 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
 	// 临时世界没有跨地图旅程。测试直接触发本入口的开局与确认，战报仍由战局子系统正式派发。
 	friend class FWSFCityEncounterSessionTest;
+	friend class FWSFCityLevelSessionTest;
 #endif
 
 	/** 稳定句柄到地图标签的索引，避免逐帧为每座城遍历全图。 */
@@ -165,6 +172,8 @@ private:
 	void CancelEncounter();
 	void ConfigureCityLabels();
 	bool bLeaving = false;
+	/** 同步流送可能触发宿主 BeginPlay/EndPlay。此时不能替换正在读取的战略状态。 */
+	bool bResolvingLevel = false;
 	FString ReturnMap;
 	FDelegateHandle TravelFailure;
 	uint64 JourneyId = 0;
@@ -184,6 +193,9 @@ private:
 	void RetreatOrder();
 	TWeakObjectPtr<class AWSFTerrainActor> CitySurface;
 	TWeakObjectPtr<AActor> CityBuildings;
+	/** 城建和战局各自归还自己载入的关卡，提交战报触发的战略刷新不会提前拆掉战场。 */
+	FWSFCityLevel CityLevel;
+	FWSFCityLevel BattleLevel;
 	FWSFCityBattleChanges CityChanges;
 	TMap<uint64, FWSFObstacleId> CityTrees;
 	bool bVerticalApproach = false;

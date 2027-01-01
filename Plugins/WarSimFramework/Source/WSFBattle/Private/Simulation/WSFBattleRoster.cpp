@@ -5,6 +5,7 @@
 #include "Simulation/WSFBattleSimulation.h"
 #include "Determinism/WSFFloatDeterminism.h"
 #include "Simulation/WSFBattleSimulationInternal.h"
+#include "Terrain/WSFSurfaceBlend.h"
 #include "WSFBattleModule.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFBattleRoster)
@@ -272,13 +273,16 @@ FWSFSquadId FWSFBattleSimulation::SpawnPreparedSquad(const FWSFSquadSpawnSnapsho
 	if (!bInitial)
 	{
 		EnvironmentSimulator.RefreshHazardCosts(BattleField);
-		TArray<float, TInlineAllocator<16>> TraversalCosts;
-		TArray<float, TInlineAllocator<16>> ClimbScales;
+		TArray<float> TraversalCosts;
+		TArray<float> ClimbScales;
+		TraversalCosts.Reserve(BattleField.SurfaceTableSize(TerrainPalette.Num()));
+		ClimbScales.Reserve(BattleField.SurfaceTableSize(TerrainPalette.Num()));
 		for (const UWSFTerrainProfile* Profile : TerrainPalette)
 		{
 			TraversalCosts.Add(Profile ? Profile->GetTraversalCostForMoveType(TroopRow.MovementTypeTag) : 1.0f);
 			ClimbScales.Add(Profile ? FMath::Max(0.0f, Profile->MaxClimbScale) : 1.0f);
 		}
+		WSFSurfaceBlend::ExtendNavigation(BattleField, TraversalCosts, ClimbScales);
 		FWSFNavTerrainCostProfile Costs;
 		Costs.PaletteTraversalCosts = TraversalCosts;
 		Costs.PaletteMaxClimbScales = ClimbScales;

@@ -25,7 +25,7 @@ struct FWSFScenarioOptions;
 
 /**
  * @file WSFScenarioAssets.h
- * @brief 关卡制作数据。格子与地表索引表共同保存，同一块场地可供多套战术预设使用。
+ * @brief 关卡制作数据。格子与地表索引表由关卡地形共同保存，独立场地可作为导入模板。
  */
 
 /** 表现子资源由剧本和编辑器共用同一套检查。逐字段报告，便于作者一次定位全部缺项。 */
@@ -40,8 +40,11 @@ namespace WSFScenarioValidation
 	WSFSCENARIO_API void CheckVisual(const UWSFHeroVisualAsset& Visual, FReportIssue Report);
 }
 
-/** 仿真与地表表现共用厘米坐标，原点对应左下格的最小角。 */
-UCLASS(BlueprintType)
+/**
+ * 战术地形模板。拖入关卡时复制到地形 Actor，之后随该关卡独立编辑和保存。
+ * 仿真与地表表现共用厘米坐标，原点对应左下格的最小角。
+ */
+UCLASS(BlueprintType, meta=(DisplayName="战术地形模板"))
 class WSFSCENARIO_API UWSFBattleFieldAsset : public UDataAsset
 {
 	GENERATED_BODY()
@@ -82,6 +85,10 @@ public:
 	bool ResolveSurfaces(TArray<TObjectPtr<UWSFTerrainProfile>>& Profiles,
 		TArray<FLinearColor>& Colors, FString& Error) const;
 	UMaterialInterface* ResolveGroundMaterial() const;
+	/** 无贴图时返回空数组，有贴图时按八个绘制通道返回，未配置的通道保留空指针。 */
+	TArray<TObjectPtr<UTexture2D>> ResolveGroundNormals() const;
+	/** 仅校验高度和地表。用于迁移旧关卡后修复缺失的植被标识，常规装配必须使用完整校验。 */
+	bool ValidateGround(FString& OutError) const;
 	bool ValidateField(FString& OutError) const;
 };
 
@@ -117,7 +124,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
 	FText Title;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
+	/**
+	 * 普通战斗与独立遭遇优先使用入口所在关卡的地形，同城战优先使用城市关卡。
+	 * 旧关卡未放置地形、旧同世界野战只外链战略背景，或旧城市未配置城市关卡时，才读取此模板。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario", AdvancedDisplay, meta=(DisplayName="备用地形模板（旧版兼容）"))
 	TObjectPtr<UWSFBattleFieldAsset> FieldAsset;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Scenario")
@@ -212,7 +223,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Inspection")
 	TArray<FVector2D> SlopeSamples;
 
-	/** 完整资产预检包括所有可切换的候选兵种，未指定列表时按行名排序检查全表。 */
+	/** 独立资产预检包括全部候选兵种；未配置备用地形时，格号上界与行军半径上限留给关卡预检。 */
 	bool ValidatePreset(FString& OutError) const;
 
 private:
@@ -221,9 +232,9 @@ private:
 
 	/** 运行时只解析本局实际部署的表现，编辑器预检再检查候选列表，避免每次重开加载整表。 */
 	TArray<FName> CollectTroopNames() const;
-	/** 两种名单共用场地与初始水区的检查，不依赖兵种来源或调试选项。 */
-	bool ValidateFieldInputs(FString& OutError) const;
-	/** 以下两项均以场地已通过检查为前提。对照格只在显式预检时检查。 */
+	/** 普通战斗和遭遇均要求已解析的地形；只有独立预设校验允许省略地图。 */
+	bool ValidateFieldInputs(FString& OutError, bool bRequireField = true) const;
+	/** 对照格只在显式预检时检查。 */
 	bool ValidateInspectionLights(FString& OutError) const;
 	bool ValidateRosterReferences(FString& OutError) const;
 	bool ValidateTactics(TSet<int32>& GroupedSquads, FString& OutError) const;

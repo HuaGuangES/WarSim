@@ -64,9 +64,12 @@ void FWSFBattleSimulation::ReleaseSession()
 	ResetTactics();
 	bMovedDuringDeployment = false;
 	bTerrainGeometryDirty = false;
+	bCheckSurfaceChanges = false;
 	ActiveRuleConfig = nullptr;
 	ReactionMatrix = nullptr;
 	TerrainPalette.Reset();
+	SurfaceSources.Reset();
+	MixedSurfaces.Reset();
 	Heroes.Reset();
 	Squads.Reset();
 	ActiveSkills.Reset();

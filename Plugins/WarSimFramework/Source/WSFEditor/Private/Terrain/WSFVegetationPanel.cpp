@@ -78,7 +78,7 @@ namespace WSFVegetationPanel
 	static void Submit(FMode Mode, UWSFBattleFieldAsset* Asset, const TSharedRef<FJsonObject>& Args,
 		const TCHAR* Command = TEXT("vegetation_setup"))
 	{
-		if (!Asset || Asset != Field(Mode) || !Mode->IsReady() || !Mode->CanAutoSave()) { return; }
+		if (!Mode.IsValid() || !Mode->IsReady() || !Mode->CanCommitField(Asset)) { return; }
 		FString Error;
 		if (!WSFTerrainEditor::ExecuteTerrainCommand(*Asset, Command, Args, Error))
 		{
@@ -104,8 +104,8 @@ namespace WSFVegetationPanel
 		if (Asset.IsValid() && Mode->IsReady() && !Mode->IsBrushLayerLocked())
 		{
 			const FName Id = Mode->GetVegetationId();
-			const FText Prompt = FText::FromString(FString::Printf(TEXT("清除「%s」中所有 %s 密度？其他类型将保留，可用 Ctrl + Z 撤销。"),
-				*Asset->GetName(), *Id.ToString()));
+			const FText Prompt = FText::FromString(FString::Printf(TEXT("清除当前关卡中所有「%s」密度？其他类型将保留，可用 Ctrl + Z 撤销。"),
+				*Id.ToString()));
 			if (FMessageDialog::Open(EAppMsgType::YesNo, Prompt) == EAppReturnType::Yes
 				&& Asset.IsValid() && Asset.Get() == Field(Mode) && Id == Mode->GetVegetationId() && !Mode->IsBrushLayerLocked())
 			{
@@ -355,7 +355,7 @@ TSharedRef<SWidget> WSFTerrainEditor::VegetationTools(TWeakObjectPtr<UWSFTerrain
 						const auto* Type = Selected();
 						return FText::FromString(Type && Field(Mode) && !Type->IsIn(Field(Mode)) ? TEXT("共享类型设置…") : TEXT("类型设置…"));
 					})
-					.ToolTipText(FText::FromString(TEXT("设置模型与分布条件。按逻辑高程和地表筛选，视觉权重不影响分布。")))
+					.ToolTipText(FText::FromString(TEXT("设置模型与分布条件。按高程和主地表筛选。地表笔画改变主地表时会同步更新分布。")))
 					.OnClicked_Lambda([Mode]()
 					{
 						if (Mode.IsValid()) { Plants::ShowTypeSettings(*Mode.Get()); }

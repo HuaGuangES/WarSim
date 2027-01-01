@@ -140,13 +140,13 @@ bool FWSFTerrainBrushPaintTest::RunTest(const FString& Parameters)
 	Field.GetCellMutable(4, 3).BaseHeight = -81.f;
 	FSettings Brush;
 	Brush.Tool = ETool::Paint;
-	Brush.bPaintWeights = false;
+	Brush.SurfacePaint = ESurfacePaint::Override;
 	Brush.Radius = 480.f;
 	Brush.Strength = 0.25f;
 	Brush.Falloff = 1.f;
 	Brush.PaletteIndex = 1;
 	FIntRect Dirty;
-	TestTrue(TEXT("弱涂绘覆盖中心"), Apply(*Asset, Brush, Center, false, 0.f, Dirty));
+	TestTrue(TEXT("弱强度手动覆盖中心"), Apply(*Asset, Brush, Center, false, 0.f, Dirty));
 	TestEqual(TEXT("中心地表写入"), Field.GetCell(4, 3).TerrainPaletteIndex, uint8(1));
 	TestEqual(TEXT("保留原有高程"), Field.GetCell(4, 3).BaseHeight, -81.f);
 	TestEqual(TEXT("弱涂绘保留外圈"), Field.GetCell(6, 3).TerrainPaletteIndex, uint8(0));
@@ -192,7 +192,7 @@ bool FWSFTerrainBrushWeightsTest::RunTest(const FString& Parameters)
 	const int32 I = Field.GetCellIndex(4, 3);
 	TestTrue(TEXT("中心和半径中点按强度及平滑衰减混入，边界不变"),
 		L.Weights0[I].G == 64 && L.Weights0[I + 2].G == 32 && L.Weights0[I + 4].G == 0);
-	TestTrue(TEXT("再次涂绘逐渐加深，保留底色及原有逻辑地表"), Stamp()
+	TestTrue(TEXT("再次涂绘逐渐加深，林地尚未超过原始底层"), Stamp()
 		&& L.Weights0[I].G == 112 && Field.Cells[I].TerrainPaletteIndex == 0);
 
 	// 独立分辨率、非方形像素和重新映射的第二组 Alpha。第一组两层的原始总量超过 1。
@@ -259,7 +259,7 @@ bool FWSFTerrainWeightModifiersTest::RunTest(const FString& Parameters)
 		&& L.Weights1[I + 10].A == 16 && L.Weights1[I - 10].A == 16);
 	for (int32 K = 0; K < Field.Cells.Num(); ++K)
 	{
-		if (!TestTrue(TEXT("两层之间不露底，逻辑地表不变"), L.Weights0[K].R + L.Weights1[K].A == 255
+		if (!TestTrue(TEXT("两层之间不露底，平滑后的主导层为零号地表"), L.Weights0[K].R + L.Weights1[K].A == 255
 			&& Field.Cells[K].TerrainPaletteIndex == 0)) { return false; }
 	}
 
@@ -313,13 +313,115 @@ bool FWSFTerrainRepeatedSlotsTest::RunTest(const FString& Parameters)
 	L.Weights0[I] = FColor(80, 30, 0, 0);
 	L.Weights1[I] = FColor(20, 110, 0, 0);
 	WSFTerrainEditor::FStrokeChange Change(*Asset);
-	TestTrue(TEXT("同时擦除两个同编号通道，其余通道和逻辑格不动"), Stamp(&Change)
+	TestTrue(TEXT("同时擦除两个同编号通道，保留其余权重并恢复底层地表"), Stamp(&Change)
 		&& L.Weights0[I] == FColor(0, 30, 0, 0) && L.Weights1[I] == FColor(20, 0, 0, 0)
 		&& Field.Cells[I].TerrainPaletteIndex == 0);
 	Change.Revert(Asset);
 	TestTrue(TEXT("撤销恢复各通道原始值"), L.Weights0[I].R == 80 && L.Weights1[I].G == 110);
 	Brush.LockedSurfaces.Add(1);
 	TestFalse(TEXT("锁层后两个通道都不可擦除"), Stamp());
+	Brush.PaletteIndex = 0;
+	Brush.Radius = .6f * Field.CellSize;
+	L.Weights0[I] = FColor(160, 200, 0, 0);
+	L.Weights1[I] = FColor(0, 0, 0, 0);
+	TestFalse(TEXT("超量图擦除相邻层不能改变受保护通道的归一化占比"), Stamp());
+	TestTrue(TEXT("跳过后保持原始通道"), L.Weights0[I] == FColor(160, 200, 0, 0));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainBrushSurfaceTest, "WarSim.M2.Editor.TerrainBrush.Surface",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFTerrainBrushSurfaceTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFTerrainBrush;
+	auto* Asset = WSFTerrainBrushTests::MakeField();
+	auto& Field = Asset->Field;
+	const int32 Index = Field.GetCellIndex(4, 3);
+	const auto& Cell = Field.Cells[Index];
+	const FVector2f Center = Field.CellToWorldCenter(4, 3);
+	FSettings Brush;
+	Brush.Tool = ETool::Paint;
+	Brush.PaletteIndex = 1;
+	Brush.Radius = Field.CellSize * 1.25f;
+	Brush.Strength = .1f;
+	Brush.Falloff = 0.f;
+	FIntRect Dirty;
+	bool bChanged = false;
+	auto Stamp = [&](WSFTerrainEditor::FStrokeChange* Undo = nullptr)
+	{
+		return Apply(*Asset, Brush, Center, false, 0.f, Dirty, nullptr, Undo, &bChanged);
+	};
+	WSFTerrainEditor::FStrokeChange Change(*Asset);
+	if (!TestTrue(TEXT("首次轻刷同步记录底色与混合，植被无需刷新"), Stamp(&Change) && !bChanged
+		&& Cell.SurfaceMode == 1 && Cell.TerrainPaletteIndex == 0 && Cell.VisualBase() == 0
+		&& Asset->Layers.SurfaceAt(Field, Index).Count == 2)) { return false; }
+	TestTrue(TEXT("未落笔的矩形四角不启用自动烘焙"), Dirty == FIntRect(3, 2, 6, 5)
+		&& Field.GetCell(3, 2).SurfaceMode == 0 && Field.GetCell(5, 4).SurfaceMode == 0);
+	Brush.Strength = .6f;
+	TestTrue(TEXT("加深后主地表改变，触发植被刷新但不污染底层"), Stamp(&Change) && bChanged
+		&& Cell.TerrainPaletteIndex == 1 && Cell.VisualBase() == 0 && Asset->Layers.SurfaceAt(Field, Index).Count == 2);
+	Change.Revert(Asset);
+	TestTrue(TEXT("撤销连续笔画同步移除权重和烘焙状态"), Cell.SurfaceMode == 0 && Cell.TerrainPaletteIndex == 0
+		&& Asset->Layers.Weights0.IsEmpty());
+	Change.Apply(Asset);
+	TestTrue(TEXT("重做还原固定底层"), Cell.SurfaceMode == 1 && Cell.TerrainPaletteIndex == 1 && Cell.VisualBase() == 0);
+
+	Brush.SurfacePaint = ESurfacePaint::Override;
+	Brush.Strength = 1.f;
+	TestTrue(TEXT("即使编号相同也能锁定纯地表"), Stamp() && !bChanged && Cell.SurfaceMode == 2
+		&& Asset->Layers.SurfaceAt(Field, Index).Count == 1);
+	Brush.SurfacePaint = ESurfacePaint::Auto;
+	Brush.bErase = true;
+	TestTrue(TEXT("覆盖期间允许擦除外观，主地表仍固定"), Stamp() && !bChanged && Cell.TerrainPaletteIndex == 1
+		&& Asset->Layers.SurfaceAt(Field, Index, true).Slots[0] == 0);
+	Brush.bErase = false;
+	Brush.SurfacePaint = ESurfacePaint::ClearOverride;
+	TestTrue(TEXT("解除覆盖采用当前外观，重复解除不提交"), Stamp() && bChanged
+		&& Cell.SurfaceMode == 1 && Cell.TerrainPaletteIndex == 0 && !Stamp());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainBrushFootprintTest, "WarSim.M2.Editor.TerrainBrush.SamplingFootprint",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFTerrainBrushFootprintTest::RunTest(const FString& Parameters)
+{
+	using namespace WSFTerrainBrush;
+	auto* Asset = WSFTerrainBrushTests::MakeField();
+	auto& Field = Asset->Field;
+	const FVector2f Center = Field.CellToWorldCenter(4, 3);
+	auto& Layers = Asset->Layers;
+	Layers.MaskWidth = 3;
+	Layers.MaskHeight = Field.GridHeight;
+	Layers.Weights0.SetNumZeroed(3 * Field.GridHeight);
+	FSettings Brush;
+	Brush.Tool = ETool::Paint;
+	Brush.PaletteIndex = 1;
+	Brush.Radius = 20.f;
+	Brush.Strength = 1.f;
+	FIntRect Cells, Pixels;
+	WSFTerrainEditor::FStrokeChange Undo(*Asset);
+	if (!TestTrue(TEXT("粗图一个像素影响五个格心，左右各含一格低权重尾部"),
+		Apply(*Asset, Brush, Center, false, 0.f, Cells, &Pixels, &Undo) && Pixels == FIntRect(1, 3, 2, 4)
+		&& Cells == FIntRect(2, 3, 7, 4))) { return false; }
+	for (int32 X = 0; X < Field.GridWidth; ++X)
+	{
+		const auto& Cell = Field.GetCell(X, 3);
+		TestTrue(TEXT("格心非零支撑范围和主导地表一致"), Cell.SurfaceMode == uint8(X >= 2 && X <= 6)
+			&& Cell.TerrainPaletteIndex == uint8(X >= 3 && X <= 5));
+	}
+	Undo.Revert(Asset);
+	TestTrue(TEXT("低权重尾部也能撤销"), Field.GetCell(2, 3).SurfaceMode == 0 && Field.GetCell(6, 3).SurfaceMode == 0);
+
+	// 每格三个横向像素，只有中间那个会被格心采样。变更相邻像素不应隐式转换原来的玩法地表。
+	Layers.MaskWidth = 27;
+	Layers.Weights0.SetNumZeroed(27 * Field.GridHeight);
+	TestTrue(TEXT("高分辨率非格心笔画只改外观"), Apply(*Asset, Brush, Center + FVector2f(40.f, 0.f), false, 0.f, Cells, &Pixels)
+		&& Pixels == FIntRect(14, 3, 15, 4) && Field.GetCell(4, 3).SurfaceMode == 0);
+	TestTrue(TEXT("命中格心后只启用该格"), Apply(*Asset, Brush, Center, false, 0.f, Cells, &Pixels)
+		&& Field.GetCell(4, 3).TerrainPaletteIndex == 1 && Field.GetCell(3, 3).SurfaceMode == 0
+		&& Field.GetCell(5, 3).SurfaceMode == 0);
 	return true;
 }
 

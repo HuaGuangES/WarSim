@@ -3,12 +3,11 @@
 #include "Terrain/WSFTerrainActor.h"
 
 #include "Battle/WSFBattleScenario.h"
-#include "Camera/PlayerCameraManager.h"
 #include "Campaign/WSFCampaignScenario.h"
 #include "Components/SceneComponent.h"
+#include "Engine/Level.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
-#include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInterface.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFTerrainProfile.h"
@@ -42,7 +41,7 @@ namespace WSFTerrainTakeover
 	void Refresh(UWorld* World)
 	{
 		if (!World || World->bIsTearingDown) { return; }
-		// 恢复时重新遍历，兼顾战中载入或卸载的子关卡。摆放对象始终保留自己的场地资产。
+		// 恢复时重新遍历，兼顾战中载入或卸载的子关卡。摆放对象始终保留自己的地图数据。
 		for (TActorIterator<AWSFTerrainActor> It(World); It; ++It)
 		{
 			It->SetBattleActive(IsActive(*World, *It));
@@ -70,6 +69,59 @@ void AWSFTerrainActor::AlignToField()
 	{
 		SetActorTransform(FTransform::Identity);
 	}
+}
+
+AWSFTerrainActor* AWSFTerrainActor::FindInLevel(ULevel* Level, bool& bAmbiguous)
+{
+	bAmbiguous = false;
+	if (!IsValid(Level)) { return nullptr; }
+	AWSFTerrainActor* Found = nullptr;
+	for (AActor* Actor : Level->Actors)
+	{
+		auto* Terrain = Cast<AWSFTerrainActor>(Actor);
+		if (!IsValid(Terrain) || Terrain->IsActorBeingDestroyed() || Terrain->HasAnyFlags(RF_Transient)
+			|| Terrain->GetLevel() != Level)
+		{
+			continue;
+		}
+		if (Found)
+		{
+			bAmbiguous = true;
+			return nullptr;
+		}
+		Found = Terrain;
+	}
+	return Found;
+}
+
+bool AWSFTerrainActor::OwnsField() const
+{
+	return IsValid(FieldAsset) && FieldAsset->GetOuter() == this;
+}
+
+UWSFBattleFieldAsset* AWSFTerrainActor::AdoptFieldTemplate(const UWSFBattleFieldAsset& Source)
+{
+	if (IsTemplate() || IsActorBeingDestroyed() || !IsValid(&Source) || Source.IsTemplate()) { return nullptr; }
+
+	// 按 Outer 树复制并重映射全部内部联系，包含本地地表配置、植被库和库内类型。
+	// 不继承独立资产的 Public / Standalone 或草稿的 Transient，否则会泄露成独立资产或无法随图保存。
+	auto Params = InitStaticDuplicateObjectParams(&Source, this,
+		MakeUniqueObjectName(this, Source.GetClass(), TEXT("TerrainData")), RF_NoFlags);
+	Params.ApplyFlags = RF_Transactional;
+	auto* Copy = Cast<UWSFBattleFieldAsset>(StaticDuplicateObjectEx(Params));
+	if (!Copy) { return nullptr; }
+	Modify();
+	FieldAsset = Copy;
+#if WITH_EDITOR
+	// 拖放、属性通知和模式接管可能发生在同一帧，由编辑器刷新合并多次建网请求。
+	if (GetWorld() && GetWorld()->WorldType == EWorldType::Editor)
+	{
+		bRefreshPending = true;
+		return Copy;
+	}
+#endif
+	RefreshTerrain();
+	return Copy;
 }
 
 void AWSFTerrainActor::SetFieldAsset(UWSFBattleFieldAsset* Asset)
@@ -122,17 +174,13 @@ void AWSFTerrainActor::RefreshTerrain()
 	auto* Ground = EnsureRenderer(*World);
 	if (!Ground) { return; }
 	Ground->SetGroundAppearance(FieldAsset->ResolveGroundMaterial(), Colors);
+	Ground->SetGroundNormals(FieldAsset->ResolveGroundNormals());
+	Ground->SetLogicalSurfacePreview(false);
 	Ground->SetTerrainLayers(FieldAsset->Layers);
 	Ground->OptionalTerrainPalette = MoveTemp(Profiles);
-	if (World->IsGameWorld())
-	{
-		// 建城、切回关卡和恢复存档都可能在远离世界原点的位置生成地面。
-		// 先写入当前镜头，避免首帧按原点建图后立刻重建同一批区块。
-		const auto& Settings = FieldAsset->Layers;
-		const bool bFollow = Settings.RenderScale > 1 && (Settings.bChunked || Settings.HasImages());
-		SetActorTickEnabled(bFollow);
-		if (bFollow) { UpdateGameView(*Ground); }
-	}
+	if (World->IsGameWorld()) { SetActorTickEnabled(true); }
+	// 建城、恢复存档和退出地形编辑模式时都先读取镜头，避免按原点生成首帧后立即重建。
+	UpdateGameView(*Ground);
 	Ground->PreviewField(FieldAsset->Field, Ground->OptionalTerrainPalette);
 	WSFVegetationView::Refresh(*Ground, *FieldAsset);
 	Ground->SetActorHiddenInGame(IsHidden());
@@ -201,18 +249,11 @@ void AWSFTerrainActor::BeginPlay()
 
 void AWSFTerrainActor::UpdateGameView(AWSFDynamicBattleTerrainActor& Ground)
 {
-	auto* World = GetWorld();
-	if (!World || World->bIsTearingDown || !IsValid(FieldAsset)) { return; }
-	// 主视口使用本帧已更新的相机。没有玩家控制器的宿主也可以由上帧的视图位置驱动。
-	const auto* Player = World->GetFirstPlayerController();
-	if (Player && Player->PlayerCameraManager)
+	FVector Eye;
+	FWSFTerrainView View;
+	if (IsValid(FieldAsset) && FWSFTerrainView::ReadWorld(GetWorld(), Eye, View))
 	{
-		Ground.UpdatePreviewView(FieldAsset->Field, Ground.OptionalTerrainPalette,
-			Player->PlayerCameraManager->GetCameraLocation());
-	}
-	else if (!World->ViewLocationsRenderedLastFrame.IsEmpty())
-	{
-		Ground.UpdatePreviewView(FieldAsset->Field, Ground.OptionalTerrainPalette, World->ViewLocationsRenderedLastFrame[0]);
+		Ground.UpdatePreviewView(FieldAsset->Field, Ground.OptionalTerrainPalette, Eye, View);
 	}
 }
 
@@ -271,10 +312,7 @@ bool AWSFTerrainActor::TickEditor(float DeltaTime)
 	{
 		const bool bHiddenInView = bSuppressedByMode || IsHiddenEd();
 		Ground->SetIsTemporarilyHiddenInEditor(bHiddenInView);
-		if (!bBeingEdited && !bHiddenInView && IsValid(FieldAsset) && !World->ViewLocationsRenderedLastFrame.IsEmpty())
-		{
-			Ground->UpdatePreviewView(FieldAsset->Field, Ground->OptionalTerrainPalette, World->ViewLocationsRenderedLastFrame[0]);
-		}
+		if (!bBeingEdited && !bHiddenInView) { UpdateGameView(*Ground); }
 	}
 	return true;
 }

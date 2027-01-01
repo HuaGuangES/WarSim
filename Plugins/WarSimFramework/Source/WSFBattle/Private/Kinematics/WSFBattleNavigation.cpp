@@ -3,6 +3,7 @@
 #include "Simulation/WSFBattleSimulation.h"
 #include "Determinism/WSFFloatDeterminism.h"
 #include "Simulation/WSFBattleSimulationInternal.h"
+#include "Terrain/WSFSurfaceBlend.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "ProfilingDebugging/ScopedTimers.h"
 #endif
@@ -33,15 +34,24 @@ int32 FWSFBattleSimulation::RegisterNavigationGroup(FGameplayTag MoveType, float
 
 void FWSFBattleSimulation::RefreshNavigationCosts(bool bReserveFlowFields)
 {
-	// 地表资产可在布阵期间热更新。只比较调色板与通行组，实际变化时才使各军团路线失效。
-	bool bChanged = PaletteClimbScales.Num() != TerrainPalette.Num();
-	PaletteClimbScales.SetNumZeroed(TerrainPalette.Num(), EAllowShrinking::No);
-	for (int32 I = 0; I < TerrainPalette.Num(); ++I)
+	// 地表在布阵阶段可热更新。逐次只比对原始槽位，某组的源代价改变时才刷新该组的混合表。
+	// 每格索引及其配方在装配后不再变化，移动、流场与裁剪直接查询同一份结果。
+	const int32 SourceSize = FMath::Min(256, TerrainPalette.Num());
+	const int32 ExpectedSize = BattleField.SurfaceTableSize(SourceSize);
+	bool bChanged = PaletteClimbScales.Num() != ExpectedSize;
+	if (bChanged) { PaletteClimbScales.SetNumZeroed(SourceSize, EAllowShrinking::No); }
+	for (int32 I = 0; I < SourceSize; ++I)
 	{
 		const UWSFTerrainProfile* Profile = TerrainPalette[I];
 		const float Scale = Profile ? FMath::Max(0.0f, Profile->MaxClimbScale) : 1.0f;
 		bChanged |= Scale != PaletteClimbScales[I];
 		PaletteClimbScales[I] = Scale;
+	}
+	TArray<float> Unused;
+	if (bChanged)
+	{
+		WSFSurfaceBlend::ExtendNavigation(BattleField, Unused, PaletteClimbScales);
+		PaletteClimbHash = FWSFNavTerrainCostProfile::ComputeClimbHash(PaletteClimbScales);
 	}
 	for (FNavigationGroup& Group : NavigationGroups)
 	{
@@ -50,20 +60,27 @@ void FWSFBattleSimulation::RefreshNavigationCosts(bool bReserveFlowFields)
 			Group.ToRight.ReserveForGrid(BattleField.GridWidth, BattleField.GridHeight);
 			Group.ToLeft.ReserveForGrid(BattleField.GridWidth, BattleField.GridHeight);
 		}
-		Group.PaletteCosts.SetNumZeroed(TerrainPalette.Num(), EAllowShrinking::No);
-		for (int32 I = 0; I < TerrainPalette.Num(); ++I)
+		bool bCostChanged = Group.PaletteCosts.Num() != ExpectedSize;
+		if (bCostChanged) { Group.PaletteCosts.SetNumZeroed(SourceSize, EAllowShrinking::No); }
+		for (int32 I = 0; I < SourceSize; ++I)
 		{
 			// 保留非正代价的禁行语义，不能用其他兵种的正代价平均覆盖。
 			const UWSFTerrainProfile* Profile = TerrainPalette[I];
 			const float Cost = Profile ? Profile->GetTraversalCostForMoveType(Group.MoveType) : 1.0f;
-			bChanged |= Cost != Group.PaletteCosts[I];
+			bCostChanged |= Cost != Group.PaletteCosts[I];
 			Group.PaletteCosts[I] = Cost;
+		}
+		if (bCostChanged)
+		{
+			WSFSurfaceBlend::ExtendNavigation(BattleField, Group.PaletteCosts, Unused);
+			bChanged = true;
 		}
 	}
 	if (bChanged)
 	{
 		++PaletteRevision;
 	}
+	RefreshSurfaceProperties();
 }
 
 FWSFNavTerrainCostProfile FWSFBattleSimulation::GetNavigationCosts(int32 GroupIndex) const
@@ -71,6 +88,7 @@ FWSFNavTerrainCostProfile FWSFBattleSimulation::GetNavigationCosts(int32 GroupIn
 	FWSFNavTerrainCostProfile Costs;
 	Costs.PaletteTraversalCosts = NavigationGroups[GroupIndex].PaletteCosts;
 	Costs.PaletteMaxClimbScales = PaletteClimbScales;
+	Costs.PaletteClimbHash = PaletteClimbHash;
 	Costs.ExternalCellCostPenalties = EnvironmentSimulator.GetCellHazardCosts();
 	return Costs;
 }

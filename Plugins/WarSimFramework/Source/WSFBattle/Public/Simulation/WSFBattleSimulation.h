@@ -20,6 +20,7 @@
 #include "SpatialHash/WSFSpatialHash2D.h"
 #include "Templates/UniquePtr.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFSurfaceBlend.h"
 #include "UObject/GCObject.h"
 #include "UObject/ObjectKey.h"
 #include "WSFBattleContracts.h"
@@ -277,13 +278,17 @@ public:
 	/** 只读访问当前高度场，不触发地形刷新。 */
 	const FWSFBattleField25D& GetBattleField() const { return BattleField; }
 
-	/** 可集中修改格高或地表索引。每批修改须重新取得引用，最迟在下一有效逻辑步开始时同步贴地障碍与坡度屏障。 */
+	/**
+	 * 可集中修改格高或主地表编号，配方与索引表由装配器维护。每批修改须重新取得引用。
+	 * 最迟在下一有效逻辑步同步障碍和坡度屏障。改号的混合格切为指定的纯地表。
+	 */
 	FWSFBattleField25D& GetBattleFieldMutable()
 	{
 		++TerrainRenderRevision;
 		++GroundHeightRevision;
 		bFlowFieldsDirty = true;
 		bTerrainGeometryDirty = true;
+		bCheckSurfaceChanges = !BattleField.SurfaceKeys.IsEmpty();
 		return BattleField;
 	}
 
@@ -389,6 +394,14 @@ public:
 
 	/** 读取与地形格索引对应的配置表。 */
 	const TArray<TObjectPtr<UWSFTerrainProfile>>& GetTerrainPalette() const { return TerrainPalette; }
+
+	/** 纯地表沿用原配置指针。混合地表由战局持有紧凑属性表，射线和单位不访问权重图。 */
+	const FWSFSurfaceProperties* MixedProperties(int32 CellIndex) const
+	{
+		if (!BattleField.SurfaceKeys.IsValidIndex(CellIndex)) { return nullptr; }
+		const int32 Index = int32(BattleField.SurfaceKeys[CellIndex]) - 256;
+		return MixedSurfaces.IsValidIndex(Index) ? &MixedSurfaces[Index] : nullptr;
+	}
 
 	/** 读取本局规则，未配置时可能为空。 */
 	const UWSFBattleRuleConfig* GetRuleConfig() const { return ActiveRuleConfig; }
@@ -1130,6 +1143,10 @@ private:
 
 	/** 格子按索引引用的地表配置。 */
 	TArray<TObjectPtr<UWSFTerrainProfile>> TerrainPalette;
+	TArray<FWSFSurfaceProperties> SurfaceSources;
+	TArray<FWSFSurfaceProperties> MixedSurfaces;
+	bool bCheckSurfaceChanges = false;
+	void RefreshSurfaceProperties();
 
 	/** 士兵和武将共用的分列单位数据。 */
 	FWSFUnitSoA Units;
@@ -1211,6 +1228,9 @@ private:
 
 	/** 按地表索引排列的攀爬能力倍率。 */
 	TArray<float> PaletteClimbScales;
+
+	/** 当前完整抓地力表内容的指纹。每个通行组的战术寻路共享，只有实际地表属性更新时重算。 */
+	uint64 PaletteClimbHash = 0;
 
 	/** 复用参数相同的通行组，返回稳定的组索引。 */
 	int32 RegisterNavigationGroup(FGameplayTag MoveType, float MaxClimb, float Radius);

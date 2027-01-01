@@ -29,6 +29,10 @@ public class WSFBattleView : ModuleRules
 			// 无宿主模型时，用一次性构造的低多边形模型复用相同的实例化路径。
 			"MeshDescription",
 			"StaticMeshDescription",
+			"Projects",
+			"RHI",
+			"RenderCore",
+			"Renderer",
 			"Slate",
 			"SlateCore",
 		});

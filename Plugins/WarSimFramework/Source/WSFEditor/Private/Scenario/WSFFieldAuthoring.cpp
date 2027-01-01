@@ -13,8 +13,8 @@
 
 FText WSFFieldAuthoring::RebuildWarning(const UWSFBattleFieldAsset& Asset)
 {
-	return FText::FromString(FString::Printf(TEXT("重建「%s」将替换全部高度和逻辑地表，清空高频细节、视觉权重、通道映射及植被密度图（现有 %d 层），并重置渲染设置。\n地表库、植被库和种子会保留。要保留已有绘制，请改用地形编辑模式的「调整尺寸」。\n继续重建吗？"),
-		*Asset.GetName(), Asset.Vegetation.Layers.Num()));
+	return FText::FromString(FString::Printf(TEXT("重建「%s」将替换全部高度和逻辑地表，清空%s视觉权重、通道映射及植被密度图（现有 %d 层）。\n地表库、植被库和种子会保留。要保留已有绘制，请改用地形编辑模式的「调整尺寸」。\n继续重建吗？"),
+		*Asset.GetName(), Asset.Layers.DetailCm.IsEmpty() ? TEXT("") : TEXT("旧版高度细节、"), Asset.Vegetation.Layers.Num()));
 }
 
 void WSFFieldAuthoring::FBrush::Select(FIntPoint Cell, bool bExtend)
@@ -95,6 +95,9 @@ bool WSFFieldAuthoring::FBrush::Apply(UWSFBattleFieldAsset& Asset, EEdit Edit, F
 			auto& Cell = Field.Cells[Field.GetCellIndex(First.X + X, First.Y + Y)];
 			if (Edit == EEdit::Terrain)
 			{
+				// 选区编辑明确指定玩法编号，与视口的手动覆盖保持相同语义。
+				Cell.BaseSurfaceIndex = Cell.VisualBase();
+				Cell.SurfaceMode = 2;
 				Cell.TerrainPaletteIndex = static_cast<uint8>(PaletteIndex);
 				continue;
 			}

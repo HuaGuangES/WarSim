@@ -8,6 +8,8 @@
 #include "UObject/StrongObjectPtr.h"
 #include "WSFBattleContracts.h"
 
+class UTexture2D;
+
 /**
  * 只在装配期间保留的有序描述。编辑器预检与运行时都按同一顺序放置障碍、校验阵型和下令。
  * 不缓存上一次运行的槽位、格子视图或障碍句柄。
@@ -40,6 +42,8 @@ struct FWSFScenarioPlan
 	}
 
 	TArray<TStrongObjectPtr<UObject>> RetainedAssets;
+	/** 普通战术入口一次装配只解析一次关卡地形。预检、重开和会话快照共同读取这份临时剧本。 */
+	TStrongObjectPtr<UWSFBattleScenarioAsset> MapPreset;
 	FWSFBattleInitContext Context;
 	TMap<FName, FWSFTroopTableRow> Troops;
 	TMap<FName, FWSFHeroTableRow> Heroes;
@@ -58,10 +62,18 @@ struct FWSFScenarioPlan
 	TArray<FWSFScenarioGateState> Gates;
 	TArray<FWSFObstacleId> GateHandles;
 
-	/** 场地外观只供本次生成地面使用。材质由 RetainedAssets 保活，颜色与仿真调色板同步取样。 */
+	/** 场地外观只供本次生成地面使用。材质与法线由 RetainedAssets 保活，颜色与仿真调色板同步取样。 */
 	UMaterialInterface* GroundMaterial = nullptr;
+	TArray<TObjectPtr<UTexture2D>> GroundNormals;
 	TArray<FLinearColor> PaletteColors;
 	FWSFTerrainLayers GroundLayers;
+
+	/** 只为启用自动混合的场地生成。来路试排、战前预检和正式战局必须读取相同的配方索引。 */
+	TUniquePtr<FWSFBattleField25D> SurfaceField;
+	const FWSFBattleField25D& PreparedField(const FWSFBattleField25D& Source) const
+	{
+		return SurfaceField ? *SurfaceField : Source;
+	}
 	/** 本次校验的植被来源，由 RetainedAssets 持有，供静态与动态地面交接时使用。 */
 	UWSFBattleFieldAsset* VegetationField = nullptr;
 	FWSFVegetationBake VegetationBake;
@@ -82,6 +94,8 @@ struct FWSFScenarioPlan
 	bool ResolveHeroes(const UWSFBattleScenarioAsset* Preset, FString& Error);
 	/** 按已展开的战略编制解析独立兵种表。预设只提供场地约束和表现策略，失败时不发布部分兵种。 */
 	bool ResolveEncounterTroops(UDataTable* SourceTable, const UWSFBattleScenarioAsset* Preset, FString& Error);
+	/** 关卡战斗、城建和战略遭遇共用同一组墙体及编号顺序，不读取其他已加载地图的摆放。 */
+	bool AddBarriers(ULevel& Source, const FWSFBattleField25D& Field, FString& Error, float FirstWidth = -1.f);
 	bool AddBarrier(AWSFScenarioBarrier& Actor, const FWSFBattleField25D& Field, float FirstWidth, FString& Error);
 	/** 来路试排和正式部署使用相同的水区覆盖顺序及禁行代价。 */
 	void ApplyInitialWater(const FWSFBattleField25D& Grid, class FWSFEnvironmentSimulator& Env) const;

@@ -53,7 +53,7 @@ bool FWSFTerrainAssetMenuTest::RunTest(const FString& Parameters)
 			Asset && Asset->GetClass() == Type && Asset->HasAnyFlags(RF_Transactional));
 		return Asset;
 	};
-	auto* Field = Cast<UWSFBattleFieldAsset>(Create(UWSFBattleFieldAsset::StaticClass(), TEXT("战术场地")));
+	auto* Field = Cast<UWSFBattleFieldAsset>(Create(UWSFBattleFieldAsset::StaticClass(), TEXT("战术地形模板")));
 	auto* Library = Cast<UWSFTerrainPalette>(Create(UWSFTerrainPalette::StaticClass(), TEXT("共享地表库")));
 	Create(UWSFTerrainProfile::StaticClass(), TEXT("地表配置"));
 	Create(UWSFTerrainSurfaceStyle::StaticClass(), TEXT("地表外观"));

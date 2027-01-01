@@ -2,7 +2,8 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "Tests/WSFTerrainScaleView.h"
+#include "Tests/WSFTerrainScaleGPU.h"
+#include "Tests/WSFTerrainScaleMix.h"
 #include "Engine/Engine.h"
 #include "GameFramework/PlayerController.h"
 #include "Misc/App.h"
@@ -19,17 +20,19 @@
  */
 namespace WSFTerrainScale
 {
-	enum class EPhase : uint8 { Setup, Flow, Water, Plants, Terrain, Far, Near, Foliage, Release, Combat };
+	enum class EPhase : uint8 { Setup, Flow, Water, Plants, Terrain, Far, Sweep, Near, NearHidden,
+		NearRestored, Probe, GPU, Foliage, Release, Combat };
 
 	class FScaleRun final : public IAutomationLatentCommand
 	{
 	public:
-		FScaleRun(FAutomationTestBase& InTest, int32 InSide) : Test(InTest), Side(InSide),
+		FScaleRun(FAutomationTestBase& InTest, int32 InSide, EMixCase InMix) : Test(InTest), Side(InSide), Mix(InMix),
 			bSoak(InSide == 256 && FParse::Param(FCommandLine::Get(), TEXT("WSFTerrainScaleSoak"))) {}
 
 		~FScaleRun()
 		{
 			Samples.Stop();
+			RestoreView();
 			if (auto* PC = Player.Get(); PC && PC->GetViewTarget() == Camera.Get() && Original.IsValid())
 			{
 				PC->SetViewTarget(Original.Get());
@@ -46,7 +49,8 @@ namespace WSFTerrainScale
 			if (LastFrame == GFrameCounter) { return false; }
 			LastFrame = GFrameCounter;
 			if (Begin == 0.) { Begin = FPlatformTime::Seconds(); }
-			if (ElapsedMs(Begin) > (bSoak ? 420000. : 180000.))
+			// 扩展视口多 1,080 个测量帧和 60 帧预热。按每秒 6 帧额外预留 190 秒。
+			if (ElapsedMs(Begin) > (bSoak ? 420000. : 180000.) + (bMeasureGPU ? 190000. : 0.))
 			{
 				Test.AddError(FString::Printf(TEXT("%d 格大图专项超时，阶段 %d"), Side, int32(Phase)));
 				return true;
@@ -125,6 +129,50 @@ namespace WSFTerrainScale
 			return true;
 		}
 
+		/** 控制组只屏蔽主视口的地面。不注销代理，不触碰光追开关，随后原样恢复。 */
+		void RestoreView()
+		{
+			if (bMasked && Player.IsValid() && Ground.IsValid())
+			{
+				Player->HiddenActors.RemoveSingle(Ground.Get());
+			}
+			bMasked = false;
+		}
+
+		/** 核验三次实际投影、相机、布局和主视口遮蔽集合。窗口间重做预热，抵消异步计时的延迟。 */
+		bool CheckNearView()
+		{
+			auto* Local = Player->GetLocalPlayer();
+			FViewport* Viewport = Local && Local->ViewportClient ? Local->ViewportClient->Viewport : nullptr;
+			FSceneViewProjectionData Projection;
+			if (!Test.TestTrue(TEXT("近景控制组有有效投影"), Viewport && Local->GetProjectionData(Viewport, Projection)
+				&& Projection.IsValidViewRectangle())) { return false; }
+			const FMatrix Matrix = Projection.ComputeViewProjectionMatrix();
+			const auto Levels = Ground->GetDisplayLODLevels();
+			if (Phase == EPhase::Near && NearLevels.IsEmpty())
+			{
+				if (!Test.TestFalse(TEXT("主视口未预先隐藏测试地面"), Player->HiddenActors.Contains(Ground.Get()))) { return false; }
+				NearProjection = Matrix;
+				NearLevels.Append(Levels.GetData(), Levels.Num());
+			}
+			TSet<FPrimitiveComponentId> Hidden;
+			Player->BuildHiddenComponentList(Projection.ViewOrigin, Hidden);
+			if (!Test.TestTrue(TEXT("近景显示、隐藏、恢复时视角与布局一致"),
+				NearProjection.Equals(Matrix) && !Levels.IsEmpty() && Levels.Num() == NearLevels.Num()
+				&& bMasked == (Phase == EPhase::NearHidden))) { return false; }
+			for (int32 I = 0; I < Levels.Num(); ++I)
+			{
+				const UMeshComponent* Chunk = Ground->GetDisplayChunk(I);
+				if (!Chunk || !Chunk->IsRegistered() || NearLevels[I] != Levels[I]
+					|| Hidden.Contains(Chunk->GetPrimitiveSceneId()) != bMasked)
+				{
+					Test.AddError(TEXT("近景控制组的分块、精度或视口遮蔽不符"));
+					return false;
+				}
+			}
+			return true;
+		}
+
 		bool AdvanceView(UWorld& World, UWSFBattleWorldSubsystem& Session)
 		{
 			if (!Camera.IsValid() || !Ground.IsValid() || Player->GetViewTarget() != Camera.Get())
@@ -132,20 +180,72 @@ namespace WSFTerrainScale
 				Test.AddError(TEXT("大图视口没有使用预期相机和地面"));
 				return true;
 			}
-			if (++Warm == WarmFrames) { Samples.Start(World); }
-			if (Warm <= WarmFrames || !Samples.Enough(36)) { return false; }
-			const TCHAR* Name = Phase == EPhase::Far ? TEXT("Far") : Phase == EPhase::Near ? TEXT("Near") : TEXT("Foliage");
-			if (!Samples.Report(Test, World, Side, Name, *Ground.Get())) { return true; }
+			if (Phase == EPhase::GPU && GPU.IsMoving() && Warm == WarmFrames / 2
+				&& !GPU.ReadProjection(Test, *Asset, *Ground.Get(), *Camera.Get())) { return true; }
+			const bool bControl = Phase == EPhase::NearHidden || Phase == EPhase::NearRestored;
+			if (++Warm == WarmFrames)
+			{
+				if (bMeasureGPU && (Phase == EPhase::Near || bControl) && !CheckNearView()) { return true; }
+				Samples.Start(World, bMeasureGPU ? Ground.Get() : nullptr);
+			}
+			if (Warm <= WarmFrames) { return false; }
+			if (Phase == EPhase::GPU) { return AdvanceGPU(World); }
+			const bool bTrackCamera = Phase == EPhase::Sweep || Phase == EPhase::Probe;
+			if (bTrackCamera && Sweep.Times.Num() < FScaleLOD::Frames)
+			{
+				Sweep.Advance(*Asset, *Ground.Get(), *Camera.Get());
+				return false;
+			}
+			if (!Samples.Enough(bMeasureLOD ? FScaleLOD::Frames : 36)) { return false; }
+			const TCHAR* Name = bTrackCamera ? Sweep.Name() : Phase == EPhase::Far ? TEXT("Far")
+				: Phase == EPhase::Near ? TEXT("Near") : Phase == EPhase::NearHidden ? TEXT("NearHidden")
+				: Phase == EPhase::NearRestored ? TEXT("NearRestored") : TEXT("Foliage");
+			const TCHAR* Tag = bControl ? TEXT("T17") : Phase == EPhase::Probe ? TEXT("T15") : TEXT("T10");
+			if (!Samples.Report(Test, World, Side, Name, *Ground.Get(), INDEX_NONE, Tag)
+				|| (bTrackCamera && !Sweep.Report(Test, Side))) { return true; }
 			Warm = 0;
-			if (Phase == EPhase::Far)
+			if (bMeasureGPU && (Phase == EPhase::Near || bControl))
+			{
+				if (!CheckNearView()) { return true; }
+				if (Phase == EPhase::Near)
+				{
+					Player->HiddenActors.Add(Ground.Get());
+					bMasked = true;
+					Phase = EPhase::NearHidden;
+					return false;
+				}
+				if (Phase == EPhase::NearHidden)
+				{
+					RestoreView();
+					Phase = EPhase::NearRestored;
+					return false;
+				}
+				Phase = EPhase::Near;
+			}
+			if (Phase == EPhase::Far && bMeasureLOD)
+			{
+				Phase = EPhase::Sweep;
+				return false;
+			}
+			if (Phase == EPhase::Far || Phase == EPhase::Sweep)
 			{
 				Phase = EPhase::Near;
 				return !PrepareNear(Test, *Asset, *Ground.Get(), *Camera.Get());
 			}
-			if (Phase == EPhase::Near)
+			if (Phase == EPhase::Near || Phase == EPhase::Probe)
 			{
-				Phase = EPhase::Foliage;
-				return !ShowPlants(Test, *Asset, *Ground.Get());
+				if (bMeasureLOD && Side == 256 && Sweep.Path != EPath::Teleport)
+				{
+					Phase = EPhase::Probe;
+					return !Sweep.Prepare(Test, EPath(uint8(Sweep.Path) + 1), *Asset, *Ground.Get(), *Camera.Get());
+				}
+				if (bMeasureGPU)
+				{
+					Phase = EPhase::GPU;
+					GPU.Begin(*Asset, *Ground.Get(), *Camera.Get());
+					return false;
+				}
+				return !BeginFoliage();
 			}
 
 			if (Side == 256) { return !BeginCombat(World, Session); }
@@ -156,12 +256,47 @@ namespace WSFTerrainScale
 			return false;
 		}
 
+		bool AdvanceGPU(UWorld& World)
+		{
+			const int32 Count = GPU.FrameCount();
+			if (GPU.Times.Num() < Count)
+			{
+				GPU.Advance(*Asset, *Ground.Get(), *Camera.Get());
+				return false;
+			}
+			if (!Samples.Enough(Count)) { return false; }
+			if (!Samples.Report(Test, World, Side, GPU.Name(), *Ground.Get(), INDEX_NONE, TEXT("T16"))
+				|| !GPU.Report(Test, Side)) { return true; }
+			Warm = 0;
+			if (GPU.Next(*Asset, *Ground.Get(), *Camera.Get())) { return false; }
+			return !BeginFoliage();
+		}
+
+		bool BeginFoliage()
+		{
+			if (Phase != EPhase::Near)
+			{
+				// 按旧近景的进场顺序复现远景、左移和右移，避免实测轨迹留下的迟滞状态影响植被对照。
+				Ground->UpdatePreviewView(Asset->Field, Asset->Palette, FVector(0., Side * 38., Side * 115.));
+				Ground->UpdatePreviewView(Asset->Field, Asset->Palette, FVector(-3200., -1800., 2700.));
+				const FVector Eye(3200., -1800., 2700.);
+				Camera->SetActorLocationAndRotation(Eye, FRotator(-63., -90., 0.));
+				Ground->UpdatePreviewView(Asset->Field, Asset->Palette, Eye);
+			}
+			Phase = EPhase::Foliage;
+			return ShowPlants(Test, *Asset, *Ground.Get());
+		}
+
 		bool BeginCombat(UWorld& World, UWSFBattleWorldSubsystem& Session)
 		{
 			if (!CheckMemory(false)) { return false; }
+			if (Mix.Enabled() && !Mix.Prepare(Test, *Asset)) { return false; }
+			FWSFBattleField25D Runtime;
 			const double Start = FPlatformTime::Seconds();
+			if (Mix.Enabled() && !Mix.Compile(Test, *Asset, Runtime)) { return false; }
 			TMap<uint64, FWSFObstacleId> Handles;
-			if (!Test.TestTrue(TEXT("两军各五百人、实体阻挡和交战军令"), StartSession(Test, Session, *Asset, Revision, Handles)))
+			if (!Test.TestTrue(TEXT("两军各五百人、实体阻挡和交战军令"),
+				StartSession(Test, Session, *Asset, Mix.Enabled() ? Runtime : Asset->Field, Revision, Handles)))
 			{
 				return false;
 			}
@@ -171,11 +306,13 @@ namespace WSFTerrainScale
 				// 同一地面由静态预览切为实际战斗网格，检查可拾取碰撞、植被和兵群都已激活。
 				const double RenderStart = FPlatformTime::Seconds();
 				Camera->SetActorLocationAndRotation(FVector(0., 5700., 8000.), FRotator(-54.5, -90., 0.));
+				if (Mix.Enabled()) { Ground->SetTerrainLayers(Asset->Layers); }
 				Ground->ForceRebuildTerrain();
 				const int32 Plants = WSFVegetationView::Refresh(*Ground.Get(), *Asset, nullptr, true, false, &Handles);
 				Crowd = World.SpawnActor<AWSFBattleCrowdRendererActor>();
 				if (!Test.TestTrue(TEXT("真实战斗地形、兵群与植被就绪"), Crowd.IsValid() && Plants > 0
 					&& Ground->GetGroundMeshComponent()->GetCollisionEnabled() == ECollisionEnabled::QueryOnly)) { return false; }
+				Crowd->BindDisplayGround(Ground.Get());
 				BattleViewMs = ElapsedMs(RenderStart);
 			}
 			Warm = 0;
@@ -198,6 +335,7 @@ namespace WSFTerrainScale
 			if (Steps.Num() < Count)
 			{
 				if (!Test.TestTrue(TEXT("执行一个完整战斗逻辑步"), Session.StepPausedBattle())) { return true; }
+				if (Mix.Enabled()) { Mix.Observe(Session.GetSimulation()); }
 				if (Warm < WarmFrames)
 				{
 					if (Warm == 0) { FirstStepMs = Probe.LastWorldStepMs; }
@@ -205,7 +343,7 @@ namespace WSFTerrainScale
 					{
 						FlowSeconds = Probe.FlowSeconds;
 						FlowDirections = Probe.FlowDirections;
-						if (bDynamic) { Samples.Start(World); }
+						if (bDynamic) { Samples.Start(World, bMeasureGPU ? Ground.Get() : nullptr); }
 					}
 				}
 				else
@@ -216,27 +354,37 @@ namespace WSFTerrainScale
 				return false;
 			}
 			if (bDynamic && !Samples.Report(Test, World, Side, TEXT("Battle"), *Ground.Get(), Steps.Num())) { return true; }
+			if (Mix.Enabled() && !Mix.Report(Test, *Asset, Session.GetSimulation())) { return true; }
 			Steps.Sort();
 			Sync.Sort();
 			int32 Slow = 0;
 			for (double Ms : Steps) { Slow += int32(Ms > 1000. / 30.); }
 			const auto Memory = FPlatformMemory::GetStats();
 			Test.AddInfo(FString::Printf(TEXT("T10|%d|Sim|units=%d trunks=16 dynamic=%d initMs=%.5f viewMs=%.5f firstMs=%.5f ")
-				TEXT("warm=%d steps=%d step50=%.5f step95=%.5f stepMax=%.5f slow=%d flowUpdates=%lld flowMs=%.5f sync50=%.5f rss=%llu"),
+				TEXT("warm=%d steps=%d step50=%.5f step95=%.5f stepMax=%.5f slow=%d flowUpdates=%lld flowMs=%.5f sync50=%.5f rss=%llu step99=%.5f"),
 				Side, Session.GetSimulation().GetUnits().NumUnits, int32(bDynamic), SessionMs, BattleViewMs, FirstStepMs,
 				WarmFrames, Steps.Num(), Percentile(Steps, 50), Percentile(Steps, 95), Steps.Last(), Slow,
 				int64(Probe.FlowDirections - FlowDirections), 1000. * (Probe.FlowSeconds - FlowSeconds),
-				Percentile(Sync, 50), uint64(Memory.UsedPhysical)));
+				Percentile(Sync, 50), uint64(Memory.UsedPhysical), Percentile(Steps, 99)));
 			Test.TestTrue(TEXT("千人场景采样完整且同步有效"), Session.GetStepAccumulator().CurrentTickIndex == WarmFrames + Count
 				&& Steps.Last() > 0. && (!bDynamic || Percentile(Sync, 50) > 0.));
 			Test.TestTrue(TEXT("千人场景预热后的采样区间包含流场更新"), Probe.FlowDirections > FlowDirections);
+			if (bDynamic && bMeasureLOD) { MeasureDynamic(Test, *Ground.Get(), Session.GetSimulation()); }
 			return true;
 		}
 
 		static constexpr int32 WarmFrames = 12;
 		FAutomationTestBase& Test;
 		const int32 Side;
+		FMixTrial Mix;
 		const bool bSoak;
+		const bool bMeasureGPU = FParse::Param(FCommandLine::Get(), TEXT("WSFTerrainScaleGPU"));
+		const bool bMeasureLOD = bMeasureGPU || FParse::Param(FCommandLine::Get(), TEXT("WSFTerrainScaleLOD"));
+		FScaleLOD Sweep;
+		FScaleGPU GPU;
+		TArray<uint8> NearLevels;
+		FMatrix NearProjection = FMatrix::Identity;
+		bool bMasked = false;
 		EPhase Phase = EPhase::Setup;
 		FViewportSamples Samples;
 		TStrongObjectPtr<UWSFBattleFieldAsset> Asset;
@@ -268,12 +416,22 @@ bool FWSFTerrainScaleTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	const bool bFull = FParse::Param(FCommandLine::Get(), TEXT("WSFTerrainScaleFull"));
+	using WSFTerrainScale::EMixCase;
+	const bool bMix = FParse::Param(FCommandLine::Get(), TEXT("WSFTerrainScaleMix"));
+	const bool bControl = FParse::Param(FCommandLine::Get(), TEXT("WSFTerrainScaleMix=Control"));
+	FString Variant;
+	if ((bMix && bControl) || (!bControl && FParse::Value(FCommandLine::Get(), TEXT("WSFTerrainScaleMix="), Variant)))
+	{
+		AddError(TEXT("请选择 -WSFTerrainScaleMix 或 -WSFTerrainScaleMix=Control，不能同时指定"));
+		return false;
+	}
+	const EMixCase Mode = bMix ? EMixCase::Mixed : bControl ? EMixCase::Control : EMixCase::Off;
 	if (!AutomationOpenMap(TEXT("/Engine/Maps/Entry"), true)) { return false; }
 	for (int32 Side : {256, 512, 1024})
 	{
 		if (Only ? Side == Only : (bFull || Side == 256))
 		{
-			FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<WSFTerrainScale::FScaleRun>(*this, Side));
+			FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<WSFTerrainScale::FScaleRun>(*this, Side, Mode));
 		}
 	}
 	return true;

@@ -2,13 +2,43 @@
 
 #include "Battle/WSFScenarioPlan.h"
 
+#include "Components/SceneComponent.h"
 #include "Determinism/WSFFloatDeterminism.h"
+#include "Engine/Level.h"
 #include "WSFBattleWorldSubsystem.h"
 
 /**
  * @file WSFScenarioBarriers.cpp
  * @brief 按门的局部偏移切分实墙，显示顺序沿用编辑器数组。门使用固定句柄，开关只更新启用状态。
  */
+
+bool FWSFScenarioPlan::AddBarriers(ULevel& Source, const FWSFBattleField25D& Field, FString& Error, float FirstWidth)
+{
+	TArray<AWSFScenarioBarrier*> Ordered;
+	for (AActor* Actor : Source.Actors)
+	{
+		auto* Wall = Cast<AWSFScenarioBarrier>(Actor);
+		if (IsValid(Wall) && !Wall->HasAnyFlags(RF_Transient) && !Wall->IsActorBeingDestroyed() && Wall->GetLevel() == &Source)
+		{
+			Ordered.Add(Wall);
+		}
+	}
+	Ordered.Sort([](const auto& A, const auto& B) { return A.BarrierNumber < B.BarrierNumber; });
+	int32 Previous = 0;
+	for (auto* Wall : Ordered)
+	{
+		if (Wall->BarrierNumber <= Previous)
+		{
+			Error = FString::Printf(TEXT("%s 墙体编号必须为本关卡唯一正数"), *Wall->GetName());
+			return false;
+		}
+		Previous = Wall->BarrierNumber;
+		// 流式关卡在隐藏状态下预检时，组件还未注册。先更新根组件，避免用单位变换烘焙墙段。
+		if (auto* Root = Wall->GetRootComponent()) { Root->ConditionalUpdateComponentToWorld(); }
+		if (!AddBarrier(*Wall, Field, FirstWidth, Error)) { return false; }
+	}
+	return true;
+}
 
 bool FWSFScenarioPlan::AddBarrier(AWSFScenarioBarrier& Actor, const FWSFBattleField25D& Field,
 	float FirstWidth, FString& Error)
@@ -66,6 +96,8 @@ bool FWSFScenarioPlan::AddBarrier(AWSFScenarioBarrier& Actor, const FWSFBattleFi
 		Shape.BottomZ = Actor.BottomZ;
 		Shape.TopZ = Actor.TopZ;
 		Shape.CollisionLayerMask = static_cast<uint8>(Actor.CollisionLayerMask);
+		// 已经由墙体独立绘制的段不能再由战场地表抬高，城建与战斗使用相同的地面高程。
+		Shape.bHasOwnVisual = Actor.FenceMesh != nullptr;
 		Shape.bEnabled = Gate == INDEX_NONE || Gates[Gate].bClosed;
 		Wall.Shapes.Add(Shape);
 		Wall.GateIndices.Add(Gate);

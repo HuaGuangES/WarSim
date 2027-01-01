@@ -46,11 +46,9 @@ namespace WSFLayerGrid
 bool FWSFTerrainLayers::Validate(int32 PaletteSize, FString& Error) const
 {
 	Error.Reset();
-	if ((RenderScale != 1 && RenderScale != 2 && RenderScale != 4)
-		|| !FMath::IsFinite(DetailLimitCm) || DetailLimitCm < 0.f
-		|| !FMath::IsFinite(LodDistanceCm) || LodDistanceCm < 1.f)
+	if (!FMath::IsFinite(DetailLimitCm) || DetailLimitCm < 0.f)
 	{
-		Error = TEXT("细分倍率须为 1、2 或 4，细节上限须非负，LOD 距离至少为 1 cm");
+		Error = TEXT("旧图细节上限须为非负有限值");
 		return false;
 	}
 	if (!LayerSlots.IsEmpty() && LayerSlots.Num() != 8)

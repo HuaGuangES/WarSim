@@ -1,0 +1,147 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#ifndef WSF_TERRAIN_SURFACE_USH
+#define WSF_TERRAIN_SURFACE_USH
+
+// 地形顶点工厂和自动化回读共同调用这一入口。所有采样均以逻辑格为单位，地图原点只在输出时加入。
+struct FWSFTerrainSurface
+{
+	float3 Position;
+	float3 Normal;
+	float2 UV;
+	float4 Color;
+};
+
+// 地图两端各有一个独立半格。先还原各端点的实际坐标，再求扇心和父级重心权重。
+// 此处不能直接把最后一个不完整间隔按普通整格处理。
+float2 WSFTerrainGridCoord(uint2 Tick)
+{
+	float2 Interval = float2(WSFGridVF.TileStart) + float2(Tick) * 0.5f;
+	float2 Cells = float2(WSFGridVF.GridSize);
+	return Interval - 0.5f + 0.5f * (max(1.0f - Interval, 0.0f) - max(Interval - Cells, 0.0f));
+}
+
+// 旧图残差的信号分辨率可以与格心完全无关。显式插值，避免硬件纹理权重精度影响脚下残差。
+float WSFTerrainDetail(float2 UV)
+{
+	uint Width, Height;
+	WSFGridVF.DetailTexture.GetDimensions(Width, Height);
+	int2 Size = int2(Width, Height);
+	float2 P = clamp(UV * float2(Size) - 0.5f, 0.0f, float2(Size - 1));
+	int2 A = int2(P);
+	int2 B = min(A + 1, Size - 1);
+	float2 Fraction = P - float2(A);
+	float First = lerp(WSFGridVF.DetailTexture.Load(int3(A, 0)).x,
+		WSFGridVF.DetailTexture.Load(int3(B.x, A.y, 0)).x, Fraction.x);
+	float Last = lerp(WSFGridVF.DetailTexture.Load(int3(A.x, B.y, 0)).x,
+		WSFGridVF.DetailTexture.Load(int3(B, 0)).x, Fraction.x);
+	float Offset = clamp(lerp(First, Last, Fraction.y), -WSFGridVF.DetailLimitCm, WSFGridVF.DetailLimitCm);
+	// 湿格保留水面下的四厘米净空上限，岸线按格心湿度平滑过渡。
+	float Wet = WSFGridVF.WetTexture.SampleLevel(WSFGridVF.LinearClamp, UV, 0).x;
+	return lerp(Offset, min(Offset, 4.0f), Wet);
+}
+
+float WSFTerrainHeight(float2 XY)
+{
+	float2 UV = XY / float2(WSFGridVF.GridSize);
+	// 规则点、边补点、扇心与中心差分均落在半区间或其二等分处，格心纹理用硬件线性采样。
+	float Z = WSFGridVF.CellHeights.SampleLevel(WSFGridVF.LinearClamp, UV, 0).x;
+	[branch]
+	if (WSFGridVF.DetailLimitCm > 0.0f)
+	{
+		Z += WSFTerrainDetail(UV);
+	}
+	return Z;
+}
+
+// 与 CPU 地面统一使用一格半径的差分，避免换档时改变采样跨度使山脊出现明暗突跳。
+float4 WSFTerrainNormalHeight(float2 XY)
+{
+	const float2 DX = float2(1.0f, 0.0f);
+	const float2 DY = float2(0.0f, 1.0f);
+	float3 N = float3(WSFTerrainHeight(XY - DX) - WSFTerrainHeight(XY + DX),
+		WSFTerrainHeight(XY - DY) - WSFTerrainHeight(XY + DY), 2.0f * WSFGridVF.CellSize);
+	return float4(normalize(N), WSFTerrainHeight(XY));
+}
+
+FWSFTerrainSurface WSFSampleTerrain(float3 GridVertex)
+{
+	uint2 Tick = uint2(GridVertex.xy);
+	uint2 End = uint2(WSFGridVF.TileSize) * 2u;
+	uint Step = 1u << WSFGridVF.Level;
+	uint2 Lower, Upper;
+	float2 XY;
+	float Alpha;
+	if (GridVertex.z > 0.0f)
+	{
+		// 扇心的编码是单元左下角。两个细边共用同一个扇心时，要到两个过渡都完成后才能收拢。
+		Lower = Tick;
+		Upper = min(Lower + Step, End);
+		bool2 CanSplit = Lower + (Step >> 1u) < End;
+		bool2 WestSouth = Lower == 0u;
+		bool2 EastNorth = Upper == End;
+		float4 Edges = WSFGridVF.EdgeMorph;
+		uint Mask = WSFGridVF.EdgeMask;
+		Alpha = 1.0f;
+		if (CanSplit.y && WestSouth.x && (Mask & 1u)) { Alpha = min(Alpha, Edges.x); }
+		if (CanSplit.y && EastNorth.x && (Mask & 2u)) { Alpha = min(Alpha, Edges.y); }
+		if (CanSplit.x && WestSouth.y && (Mask & 4u)) { Alpha = min(Alpha, Edges.z); }
+		if (CanSplit.x && EastNorth.y && (Mask & 8u)) { Alpha = min(Alpha, Edges.w); }
+		XY = (WSFTerrainGridCoord(Lower) + WSFTerrainGridCoord(Upper)) * 0.5f;
+	}
+	else
+	{
+		// 角点归属沿用 CPU 的西、东、南、北优先级。补点的父级就是本块，普通点的父级更粗一档。
+		uint Group = Tick.x == 0u ? 1u : Tick.x == End.x ? 2u : Tick.y == 0u ? 3u : Tick.y == End.y ? 4u : 0u;
+		uint Edge = (Group - 1u) & 3u;
+		Alpha = Group == 0u ? WSFGridVF.InteriorMorph : WSFGridVF.EdgeMorph[Edge];
+		uint Span = Group != 0u && (WSFGridVF.EdgeMask & (1u << Edge)) ? Step : Step * 2u;
+		// Span 是二的幂；末端点落入前一段，不能产生宽度为零的父级单元。
+		Lower = min(Tick, End - 1u) & ~(Span - 1u);
+		Upper = min(Lower + Span, End);
+		XY = WSFTerrainGridCoord(Tick);
+		if (all(min(Tick - Lower, Upper - Tick) == 0u)) { Alpha = 0.0f; }
+	}
+
+	// 已在父级角点的顶点仅采样自己；完全收拢时只需读取目标，不再读取原始法线和高度。
+	float4 NormalHeight = 0.0f;
+	[branch]
+	if (Alpha < 1.0f) { NormalHeight = WSFTerrainNormalHeight(XY); }
+	[branch]
+	if (Alpha > 0.0f)
+	{
+		// 水平坐标保持固定，按照父级网格左下至右上的对角线对高度和法线做同一组三角形插值。
+		// 实际端点间距可短于普通格，不能对父级高度做四角双线性滤波。
+		float2 A = WSFTerrainGridCoord(Lower);
+		float2 B = WSFTerrainGridCoord(Upper);
+		float2 P = (XY - A) / (B - A);
+		float2 C = P.x > P.y ? float2(B.x, A.y) : float2(A.x, B.y);
+		float3 Weights = float3(1.0f - max(P.x, P.y), min(P.x, P.y), abs(P.x - P.y));
+		// 规则网格的非角点落在父格边或对角线上。用 C 替换权重为零的端点，
+		// 只有半格或不等宽尾段中的非对角内部点才需要三组高度和法线采样。
+		bool UseA = Weights.x > 0.0f;
+		bool UseB = Weights.y > 0.0f;
+		float4 Parent = WSFTerrainNormalHeight(UseA ? A : C) * (UseA ? Weights.x : Weights.z)
+			+ WSFTerrainNormalHeight(UseB ? B : C) * (UseB ? Weights.y : Weights.z);
+		[branch]
+		if (UseA && UseB && Weights.z > 0.0f) { Parent += WSFTerrainNormalHeight(C) * Weights.z; }
+		NormalHeight = lerp(NormalHeight, Parent, Alpha);
+		NormalHeight.xyz = normalize(NormalHeight.xyz);
+	}
+
+	FWSFTerrainSurface Out;
+	Out.Position = float3(WSFGridVF.MapOrigin + XY * WSFGridVF.CellSize, NormalHeight.w);
+	Out.Normal = NormalHeight.xyz;
+	Out.UV = XY / float2(WSFGridVF.GridSize);
+	float2 ColorUV = WSFGridVF.ColorScale > 1.0f
+		? (XY * 2.0f + 0.5f) / (float2(WSFGridVF.GridSize) * 2.0f + 1.0f) : Out.UV;
+	Out.Color = WSFGridVF.CellColors.SampleLevel(WSFGridVF.LinearClamp, ColorUV, 0);
+	if (WSFGridVF.PreviewLight > 0.0f)
+	{
+		float Light = clamp(dot(Out.Normal, float3(-0.85f, -0.55f, 1.0f)), 0.36f, 1.45f);
+		Out.Color = float4(saturate(Out.Color.rgb * Light), 1.0f);
+	}
+	return Out;
+}
+
+#endif

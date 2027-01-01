@@ -146,7 +146,7 @@ namespace WSFTerrainEditor
 			}
 			if (!PaletteDialog::Choose(*Source.Get(), *Library.Get(), Ids)) { return; }
 			if (!Source.IsValid() || !Library.IsValid() || !Mode.IsValid() || !Mode->IsReady()
-				|| Mode->GetField() != Source.Get() || Library->GetPathName() != Item.GetObjectPathString())
+				|| !Mode->CanCommitField(Source.Get()) || Library->GetPathName() != Item.GetObjectPathString())
 			{
 				Error = TEXT("场地或地表库已变化，请重新选择地表库。");
 			}

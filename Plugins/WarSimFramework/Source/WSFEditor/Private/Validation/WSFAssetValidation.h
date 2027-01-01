@@ -41,6 +41,9 @@ namespace WSFAssetValidation
 	/** 显式选中的每套战斗规则分别与技能配对。未选择规则时只检查资产自身约束。 */
 	FWSFAssetReport Check(TConstArrayView<UObject*> Assets);
 
+	/** 城市和纯地形关卡可以独立检查，无需为了校验临时添加战术入口。 */
+	FWSFAssetReport CheckLevelTerrain(UWorld& World);
+
 	/** 当前关卡使用与正式启动相同的装配预检，不创建运行时战局或改变关卡。 */
 	FWSFAssetReport CheckScenario(UWorld& World);
 }

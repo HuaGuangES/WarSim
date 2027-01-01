@@ -7,6 +7,7 @@
 #include "DummyViewport.h"
 #include "Editor.h"
 #include "EditorModeManager.h"
+#include "Engine/Level.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Framework/Application/SlateApplication.h"
@@ -19,6 +20,7 @@
 #include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainActorFactory.h"
 #include "Terrain/WSFTerrainEdMode.h"
+#include "Terrain/WSFTerrainLevel.h"
 #include "Terrain/WSFTerrainService.h"
 #include "Terrain/WSFVegetation.h"
 #include "Toolkits/BaseToolkit.h"
@@ -40,6 +42,8 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 {
 	using WSFTerrainEditor::EPanelTab;
 	using WSFTerrainBrush::ETool;
+	using WSFTerrainBrush::ESurfacePaint;
+	using WSFTerrainEditor::ESurfacePreview;
 	if (!FApp::IsUnattended() || IsRunningCommandlet())
 	{
 		AddInfo(TEXT("模式切换与全局撤销仅在无人值守关卡编辑器运行"));
@@ -81,10 +85,81 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("模式面板已装配"), Mode->GetToolkit().IsValid() && Mode->GetToolkit().Pin()->GetInlineContent().IsValid());
 
-	const FName TrialName = bCapture ? MakeUniqueObjectName(GetTransientPackage(), UWSFBattleFieldAsset::StaticClass(), TEXT("丘陵")) : NAME_None;
-	auto* Asset = NewObject<UWSFBattleFieldAsset>(GetTransientPackage(), TrialName, RF_Transactional);
-	WSFTerrainEditor::InitializeFlatField(*Asset);
-	Mode->SetField(Asset);
+	if (!TestTrue(TEXT("空关卡只提供新建与模板导入"), Mode->CanInitializeTerrain()
+		&& !Mode->GetLevelTerrain() && !Mode->GetField() && !Mode->IsReady()))
+	{
+		Manager.DeactivateMode(UWSFTerrainEdMode::ModeId);
+		Manager.Tick(GCurrentLevelEditingViewportClient, 0.f);
+		return false;
+	}
+	FString Error;
+	// 加载旧版外部引用只展示迁移入口，不让面板或笔刷写入源模板。
+	if (auto* Legacy = World->SpawnActor<AWSFTerrainActor>())
+	{
+		auto* Template = NewObject<UWSFBattleFieldAsset>();
+		WSFTerrainEditor::InitializeFlatField(*Template);
+		Legacy->SetFieldAsset(Template);
+		Mode->ModeTick(0.f);
+		TestTrue(TEXT("外部引用仅允许显式迁移"), Mode->GetLevelTerrain() == Legacy && Mode->CanMigrateTerrain()
+			&& !Mode->CanInitializeTerrain() && !Mode->GetField() && !Mode->CanCommitField(Template));
+		if (TestTrue(TEXT("迁移到关卡"), WSFTerrainEditor::MigrateLevelTerrain(*Legacy, Error)))
+		{
+			Mode->ModeTick(0.f);
+			TestTrue(TEXT("迁移后只编辑副本"), Mode->IsReady() && Mode->GetField() != Template
+				&& Mode->GetField() == Legacy->FieldAsset && !Mode->CanMigrateTerrain());
+			TestTrue(TEXT("撤销迁移"), GEditor->UndoTransaction());
+			Mode->ModeTick(0.f);
+			TestTrue(TEXT("撤销后恢复只读引用"), Legacy->FieldAsset == Template && Mode->CanMigrateTerrain()
+				&& !Mode->GetField() && !Mode->IsReady());
+		}
+		World->EditorDestroyActor(Legacy, false);
+		Mode->ModeTick(0.f);
+	}
+	else { AddError(TEXT("未能构造旧版地形")); }
+	const TWeakObjectPtr<AWSFTerrainActor> Placed = WSFTerrainEditor::CreateLevelTerrain({}, Error);
+	Mode->ModeTick(0.f);
+	auto* Asset = Mode->GetField();
+	if (!TestTrue(TEXT("新建后自动绑定到唯一关卡地形"), Placed.IsValid() && Placed->OwnsField()
+		&& Mode->GetLevelTerrain() == Placed.Get() && Asset && Asset == Placed->FieldAsset
+		&& !Mode->CanInitializeTerrain() && !Mode->CanMigrateTerrain() && Mode->IsReady()))
+	{
+		AddError(Error.IsEmpty() ? TEXT("新建地形后未就绪") : Error);
+		Manager.DeactivateMode(UWSFTerrainEdMode::ModeId);
+		Manager.Tick(GCurrentLevelEditingViewportClient, 0.f);
+		if (Placed.IsValid()) { World->EditorDestroyActor(Placed.Get(), false); }
+		World->GetPackage()->SetDirtyFlag(bDirty);
+		return false;
+	}
+	TestTrue(TEXT("地形随关卡标脏，内置地表没有独立保存项"),
+		Mode->GetStatus().ToString().Contains(TEXT("关卡未保存")) && Mode->DirtyDependencies().IsEmpty());
+	GEditor->SelectNone(false, true, false);
+	Mode->ModeTick(0.f);
+	TestTrue(TEXT("清空大纲选择不改变编辑目标"), Mode->IsReady() && Mode->GetField() == Asset);
+	// 切换当前子关卡与切换地图共用同一绑定逻辑。下一帧之前也不能沿用上一层的写目标。
+	auto* Home = World->GetCurrentLevel();
+	auto* Other = NewObject<ULevel>(World, NAME_None, RF_Transient);
+	Other->OwningWorld = World;
+	World->SetCurrentLevel(Other);
+	TestTrue(TEXT("切换当前层后立即停止向原地形写入"), !Mode->GetField() && !Mode->IsReady());
+	Mode->ModeTick(0.f);
+	TestTrue(TEXT("其他关卡不借用原层地形"), !Mode->GetLevelTerrain() && !Mode->GetField());
+	World->SetCurrentLevel(Home);
+	Mode->ModeTick(0.f);
+	TestTrue(TEXT("返回原层后自动绑定，无需选择 Actor"), Mode->IsReady() && Mode->GetField() == Asset);
+	// 模拟复制粘贴绕过模板工厂。即使选中第一块，也不能在冲突关卡中任意落笔。
+	FActorSpawnParameters Params;
+	Params.OverrideLevel = World->GetCurrentLevel();
+	if (auto* Extra = World->SpawnActor<AWSFTerrainActor>(Params))
+	{
+		GEditor->SelectActor(Placed.Get(), true, true);
+		Mode->ModeTick(0.f);
+		TestTrue(TEXT("同层出现多个地形时停止编辑并提示冲突"), !Mode->IsReady() && !Mode->GetField()
+			&& !Mode->CanInitializeTerrain() && Mode->GetWarning().ToString().Contains(TEXT("多个")));
+		World->EditorDestroyActor(Extra, false);
+		Mode->ModeTick(0.f);
+		TestTrue(TEXT("删除多余地形后自动恢复原目标"), Mode->IsReady() && Mode->GetField() == Asset);
+	}
+	else { AddError(TEXT("未能构造多个地形的测试关卡")); }
 	// 离屏布局可能还没有给关卡视口分配首帧尺寸。零尺寸下视口中心变成左上角，生成的射线会偏离地面。
 	// 使用引擎的初始尺寸入口，仅初始化从未绘制的视口，不锁定大小，也不替换真实视口和输入路由。
 	auto* Client = GCurrentLevelEditingViewportClient;
@@ -93,7 +168,7 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 		Client->Viewport->SetInitialSize(FIntPoint(1280, 720));
 	}
 	Mode->FocusField();
-	TestTrue(TEXT("预览只生成一个临时地面"), Mode->IsReady() && Count() == Original + 1);
+	TestTrue(TEXT("唯一关卡地形只生成一个渲染器"), Mode->IsReady() && Count() == Original + 1);
 	auto* Router = Mode->GetInteractiveToolsContext()->InputRouter.Get();
 	auto MouseState = [](double X, double Y, bool bPress, bool bRelease, bool bShift = false, bool bAlt = false)
 	{
@@ -233,21 +308,25 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 	Mouse(-1250, -550, true, false);
 	Mouse(-1250, -550, false, true);
 	const int32 Painted = Field.GetCellIndex(19, 10);
-	TestTrue(TEXT("默认只混入四分之一视觉权重"), Asset->Layers.Weights0.IsValidIndex(Painted)
-		&& Asset->Layers.Weights0[Painted].G == 64 && Field.Cells[Painted].TerrainPaletteIndex == 0);
+	TestTrue(TEXT("默认笔画同步烘焙四分之一权重，底层仍占主导"), Asset->Layers.Weights0.IsValidIndex(Painted)
+		&& Asset->Layers.Weights0[Painted].G == 64 && Field.Cells[Painted].TerrainPaletteIndex == 0
+		&& Field.Cells[Painted].SurfaceMode == 1 && Field.Cells[Painted].VisualBase() == 0);
 	Mode->Brush.PaletteIndex = 2;
 	Mode->bPickSurface = true;
 	Mouse(-1250, -550, true, false);
-	TestTrue(TEXT("视觉吸管选取最强非零通道，不创建笔画"), !Mode->bPickSurface && Mode->Brush.PaletteIndex == 1
+	TestTrue(TEXT("外观吸管计入隐式底色，不创建笔画"), !Mode->bPickSurface && Mode->Brush.PaletteIndex == 0
 		&& Mode->CanAutoSave() && Mode->GetHoverText().ToString().Contains(TEXT("权重")));
 	Mouse(-1250, -550, false, true);
+	Mode->Brush.PaletteIndex = 1;
 	Mode->LockedSurfaces.Add(1);
 	Mouse(-1250, -550, true, false);
 	Mouse(-1250, -550, false, true);
 	TestTrue(TEXT("锁定时提示且原权重不变"), !Mode->GetWarning().IsEmpty() && Asset->Layers.Weights0[Painted].G == 64);
 	Mode->LockedSurfaces.Reset();
-	TestTrue(TEXT("首次涂绘撤销释放权重图"), GEditor->UndoTransaction() && !Asset->Layers.HasImages());
-	TestTrue(TEXT("重做恢复权重图和像素"), GEditor->RedoTransaction() && Asset->Layers.Weights0.IsValidIndex(Painted)
+	TestTrue(TEXT("首次涂绘撤销释放权重图并恢复原始格"), GEditor->UndoTransaction() && !Asset->Layers.HasImages()
+		&& Field.Cells[Painted].SurfaceMode == 0);
+	TestTrue(TEXT("重做恢复权重图及其逻辑格"), GEditor->RedoTransaction() && Asset->Layers.Weights0.IsValidIndex(Painted)
+		&& Field.Cells[Painted].SurfaceMode == 1
 		&& Asset->Layers.Weights0[Painted].G == 64);
 	Mode->ModeTick(0);
 	Mode->Brush.Strength = .5f;
@@ -262,38 +341,68 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 	Mode->Brush.Strength = 1.f;
 	Mouse(1250, -550, true, false);
 	Mouse(1250, -550, false, true);
+	TestEqual(TEXT("满强度画笔同步改变主地表"), Field.GetCell(44, 10).TerrainPaletteIndex, uint8(1));
 	Mouse(1250, -550, true, false, true);
 	Mouse(1250, -550, false, true);
 	const int32 SmoothPixel = Field.GetCellIndex(44, 10);
 	TestTrue(TEXT("视觉权重 Shift 平滑孤立像素"), Asset->Layers.Weights0.IsValidIndex(SmoothPixel)
-		&& Asset->Layers.Weights0[SmoothPixel].G == 64);
+		&& Asset->Layers.Weights0[SmoothPixel].G == 64 && Field.Cells[SmoothPixel].TerrainPaletteIndex == 0);
 	Mode->Brush.Radius = OriginalRadius;
 	Mode->Brush.Strength = 1.f;
-	Mode->Brush.bPaintWeights = false;
-	TestFalse(TEXT("逻辑地表 Alt 留给视口导航"), Mode->InputKey(Client, &AltViewport, EKeys::LeftMouseButton, IE_Pressed));
+	Mode->SetSurfacePaint(ESurfacePaint::Override);
+	Mode->ModeTick(0.f);
+	TestTrue(TEXT("高级工具默认显示主地表"), Mode->ShowsLogicOnly() && Mode->IsReady());
+	const auto* SurfaceRenderer = Placed.IsValid() ? Placed->GetTerrainRenderer() : nullptr;
+	const FWSFTerrainRenderStats BeforeOverride = SurfaceRenderer ? SurfaceRenderer->GetTerrainRenderStats() : FWSFTerrainRenderStats{};
+	TestFalse(TEXT("手动覆盖 Alt 留给视口导航"), Mode->InputKey(Client, &AltViewport, EKeys::LeftMouseButton, IE_Pressed));
 	Mouse(-1250, -550, true, false);
 	Mouse(150, -550, false, false);
 	Mouse(150, -550, false, true);
-	TestEqual(TEXT("切换工具后涂绘"), Field.GetCell(25, 10).TerrainPaletteIndex, uint8(1));
-
-	// 通过同一服务开启分块，再往返逻辑预览。普通回归不需要工程资产或外部图片。
-	auto Settings = MakeShared<FJsonObject>();
-	Settings->SetBoolField(TEXT("bChunked"), true);
-	Settings->SetNumberField(TEXT("renderScale"), 2);
-	FString Error;
-	TestTrue(TEXT("编辑服务切换预览模式"), WSFTerrainEditor::ExecuteTerrainCommand(*Asset, TEXT("render"), Settings, Error));
-	Mode->ModeTick(0.f);
-	Mode->ShowLogicOnly(true);
-	Mode->ModeTick(0.f);
-	Mode->Brush.bPaintWeights = true;
+	TestTrue(TEXT("拖动覆盖固定玩法地表，不改变原始底色"), Field.GetCell(25, 10).TerrainPaletteIndex == 1
+		&& Field.GetCell(25, 10).SurfaceMode == 2 && Field.GetCell(25, 10).VisualBase() == 0);
+	Mode->SetSurfacePaint(ESurfacePaint::ClearOverride);
+	Mode->Brush.Radius = 75.f;
+	// 解除覆盖时不写当前选择的图层，只应检查目标格的锁。
+	Mode->Brush.PaletteIndex = 2;
+	Mode->LockedSurfaces.Add(2);
 	Mouse(-1250, -550, true, false);
 	Mouse(-1250, -550, false, true);
-	TestTrue(TEXT("逻辑预览期间不盲画隐藏的权重图"), Asset->Layers.Weights0.IsValidIndex(Painted)
-		&& Asset->Layers.Weights0[Painted].G == 64 && Mode->CanAutoSave());
-	Mode->ShowLogicOnly(false);
+	Mode->LockedSurfaces.Remove(2);
+	Mode->Brush.PaletteIndex = 1;
+	TestTrue(TEXT("解除中心覆盖后只在原位重新推导主地表"), Field.Cells[Painted].SurfaceMode == 1
+		&& Field.Cells[Painted].TerrainPaletteIndex == 0 && Field.GetCell(25, 10).SurfaceMode == 2);
+
+	TestTrue(TEXT("手动覆盖与解除只刷新颜色，无高度和光追几何提交"), IsValid(SurfaceRenderer)
+		&& SurfaceRenderer->GetTerrainRenderStats().HeightBytes == BeforeOverride.HeightBytes
+		&& SurfaceRenderer->GetTerrainRenderStats().RayUpdates == BeforeOverride.RayUpdates);
+
+	// 分块由渲染器自动管理。旧服务调用必须失败，状态和已有权重均不能发生变化。
+	auto Settings = MakeShared<FJsonObject>();
+	Settings->SetNumberField(TEXT("renderScale"), 4);
+	TestFalse(TEXT("拒绝旧版手动渲染设置"), WSFTerrainEditor::ExecuteTerrainCommand(*Asset, TEXT("render"), Settings, Error));
+	Mode->SetSurfacePaint(ESurfacePaint::Auto);
+	Mode->ShowLogicOnly(true);
 	Mode->ModeTick(0.f);
-	TestTrue(TEXT("切换显示保留同一临时地面和逻辑数据"), Mode->IsReady() && Count() == Original + 1
-		&& Asset->Layers.bChunked && Field.GetCell(25, 10).TerrainPaletteIndex == 1);
+	Mouse(-1250, -550, true, false);
+	Mouse(-1250, -550, false, true);
+	TestTrue(TEXT("主地表预览下自动笔画仍更新权重和主地表"), Asset->Layers.Weights0.IsValidIndex(Painted)
+		&& Asset->Layers.Weights0[Painted].G == 255 && Field.Cells[Painted].TerrainPaletteIndex == 1 && Mode->CanAutoSave());
+	TestTrue(TEXT("撤销一次恢复两个结果"), GEditor->UndoTransaction() && Field.Cells[Painted].TerrainPaletteIndex == 0
+		&& Asset->Layers.Weights0[Painted].G == 64);
+	Mode->SetSurfacePreview(ESurfacePreview::Cost);
+	Mode->ModeTick(0.f);
+	Mode->bPickSurface = true;
+	Mouse(-1250, -550, true, false);
+	Mouse(-1250, -550, false, true);
+	TestTrue(TEXT("通行代价可读并按实际玩法地表取样"), Mode->Brush.PaletteIndex == 0
+		&& Mode->GetHoverText().ToString().Contains(TEXT("通行代价")));
+	Mode->Brush.PaletteIndex = 1;
+	Mode->Brush.Radius = OriginalRadius;
+	Mode->SetSurfacePreview(ESurfacePreview::Appearance);
+	Mode->ModeTick(0.f);
+	TestTrue(TEXT("切换显示复用关卡地面且保留逻辑数据"), Mode->IsReady() && Count() == Original + 1
+		&& Asset->Layers.Weights0.IsValidIndex(Painted) && Asset->Layers.Weights0[Painted].G == 64
+		&& Field.GetCell(25, 10).TerrainPaletteIndex == 1);
 
 	// 默认库与手工选择共用同一场地。验证按下时确定植被类型、整笔撤销、重做和临时平滑。
 	Mode->SetPanelTab(EPanelTab::Vegetation);
@@ -316,7 +425,8 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 	Mode->SetPanelTab(EPanelTab::Paint);
 	Mouse(-1250, -550, false, true);
 	TestTrue(TEXT("收笔前不切页且只写入植被密度"), Mode->GetPanelTab() == EPanelTab::Vegetation
-		&& TreeDensity() == 255 && Field.Cells[Painted].TerrainPaletteIndex == 1);
+		&& TreeDensity() == 255 && Field.Cells[Painted].TerrainPaletteIndex == 0
+		&& Field.Cells[Painted].SurfaceMode == 1 && Asset->Layers.Weights0[Painted].G == 64);
 	TestTrue(TEXT("植被首笔撤销释放新增密度图"), GEditor->UndoTransaction() && TreeDensity() == INDEX_NONE);
 	TestTrue(TEXT("植被重做恢复原层"), GEditor->RedoTransaction() && TreeDensity() == 255);
 	Mode->ModeTick(0.f);
@@ -344,9 +454,8 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 		auto* Source = LoadObject<UWSFBattleFieldAsset>(nullptr, *ReviewPath);
 		if (TestNotNull(TEXT("加载审片场地"), Source))
 		{
-			const FName CopyName = MakeUniqueObjectName(GetTransientPackage(), UWSFBattleFieldAsset::StaticClass(), Source->GetFName());
-			auto* Copy = DuplicateObject<UWSFBattleFieldAsset>(Source, GetTransientPackage(), CopyName);
-			Mode->SetField(Copy);
+			TestNotNull(TEXT("审片模板复制到测试关卡"), Placed->AdoptFieldTemplate(*Source));
+			Mode->RefreshLevelTerrain();
 			Mode->FocusField();
 			TestTrue(TEXT("重开的场地可在关卡中显示"), Mode->IsReady());
 		}
@@ -358,7 +467,8 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 		auto Args = MakeShared<FJsonObject>();
 		Args->SetStringField(TEXT("manifest"), Manifest);
 		if (!WSFTerrainEditor::ExecuteTerrainCommand(*Review, TEXT("import"), Args, Error)) { AddError(Error); }
-		Mode->SetField(Review);
+		TestNotNull(TEXT("清单地形复制到测试关卡"), Placed->AdoptFieldTemplate(*Review));
+		Mode->RefreshLevelTerrain();
 		Mode->FocusField();
 		TestTrue(TEXT("导入清单并实际预览"), Mode->IsReady() && Review->Layers.HasImages());
 	}
@@ -367,20 +477,36 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 	// 截图必须包含停靠面板，单独读取三维视口无法确认当前标签及其控件。
 	if (bCapture)
 	{
-		// 审片时复用正在预览的场地，大纲、面板与三维地面同帧可见。只放置内存资产，不保存地图。
-		const TWeakObjectPtr<AWSFTerrainActor> Placed = WSFTerrainEditor::PlaceTerrainActor(*World, *Mode->GetField());
+		// 审片复用原有的关卡地形，不另建临时目标。
+		if (Placed.IsValid()) { GEditor->SelectActor(Placed.Get(), true, true); }
 		Mode->ModeTick(0.f);
 		TestTrue(TEXT("审片场地已选中且仅有一个网格"), Placed.IsValid() && Placed->IsSelected()
 			&& Mode->IsReady() && Mode->GetField() == Placed->FieldAsset && Count() == Original + 1);
-		auto CaptureTab = [this](EPanelTab Tab, const TCHAR* FileName)
+		auto CaptureTab = [this, MouseState](EPanelTab Tab, const TCHAR* FileName,
+			ESurfacePreview Preview = ESurfacePreview::Appearance)
 		{
-			ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Tab]()
+			ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Tab, Preview, MouseState]()
 			{
 				auto* Active = Cast<UWSFTerrainEdMode>(GLevelEditorModeTools().GetActiveScriptableMode(UWSFTerrainEdMode::ModeId));
 				if (TestNotNull(TEXT("截图时地形模式仍然有效"), Active))
 				{
 					Active->SetPanelTab(Tab);
 					if (Tab == EPanelTab::Sculpt) { Active->Brush.Tool = ETool::Sculpt; }
+					if (Tab == EPanelTab::Paint)
+					{
+						Active->SetSurfacePreview(Preview);
+						Active->ModeTick(0.f);
+						if (Preview == ESurfacePreview::Cost && Active->GetField())
+						{
+							// 通过真实悬停路由在格心生成通行标记，不产生笔画，不修改美术场地。
+							const auto& Map = Active->GetField()->Field;
+							const auto P = Map.CellToWorldCenter(Map.GridWidth / 2, Map.GridHeight / 2);
+							auto Hover = MouseState(P.X, P.Y, false, false);
+							Hover.Mouse.Left.SetStates(false, false, false);
+							Active->GetInteractiveToolsContext()->InputRouter->PostHoverInputEvent(Hover);
+							GEditor->RedrawLevelEditingViewports();
+						}
+					}
 				}
 				return true;
 			}));
@@ -404,48 +530,46 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 		CaptureTab(EPanelTab::Config, TEXT("Mode.png"));
 		CaptureTab(EPanelTab::Sculpt, TEXT("Sculpt.png"));
 		CaptureTab(EPanelTab::Paint, TEXT("Paint.png"));
+		CaptureTab(EPanelTab::Paint, TEXT("MainSurface.png"), ESurfacePreview::Dominant);
+		CaptureTab(EPanelTab::Paint, TEXT("TravelCost.png"), ESurfacePreview::Cost);
 		CaptureTab(EPanelTab::Vegetation, TEXT("Vegetation.png"));
-		ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Placed, Count, Original, bDirty]()
-		{
-			auto& Modes = GLevelEditorModeTools();
-			auto* Active = Cast<UWSFTerrainEdMode>(Modes.GetActiveScriptableMode(UWSFTerrainEdMode::ModeId));
-			if (Placed.IsValid())
-			{
-				GEditor->SelectNone(false, true, false);
-				Modes.GetWorld()->EditorDestroyActor(Placed.Get(), false);
-				Modes.GetWorld()->GetPackage()->SetDirtyFlag(bDirty);
-			}
-			if (Active) { Active->ModeTick(0.f); }
-			TestTrue(TEXT("删除实例不遗留同名预览"), Active && !Active->GetField() && Count() == Original);
-			return true;
-		}));
 	}
 
 	auto Standalone = MakeShared<TWeakObjectPtr<AWSFTerrainActor>>();
-	ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([this, Count, Original, bDirty, Standalone]()
+	ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([this, Count, Original, bDirty, Placed, Standalone]()
 	{
 		auto& Modes = GLevelEditorModeTools();
-		if (auto* Active = Cast<UWSFTerrainEdMode>(Modes.GetActiveScriptableMode(UWSFTerrainEdMode::ModeId)))
+		auto* Active = Cast<UWSFTerrainEdMode>(Modes.GetActiveScriptableMode(UWSFTerrainEdMode::ModeId));
+		if (Placed.IsValid())
 		{
-			Active->SetField(nullptr);
-			TestEqual(TEXT("取消选中即清理"), Count(), Original);
-			auto* Second = NewObject<UWSFBattleFieldAsset>();
-			WSFTerrainEditor::InitializeFlatField(*Second);
-			Active->SetField(Second);
-			TestTrue(TEXT("可再次切换场地"), Active->IsReady() && Count() == Original + 1);
+			GEditor->SelectNone(false, true, false);
+			Modes.GetWorld()->EditorDestroyActor(Placed.Get(), false);
 		}
+		if (Active) { Active->ModeTick(0.f); }
+		TestTrue(TEXT("删除实例不遗留同名预览"), Active && !Active->GetField() && Active->CanInitializeTerrain() && Count() == Original);
+		auto* Second = NewObject<UWSFBattleFieldAsset>();
+		WSFTerrainEditor::InitializeFlatField(*Second);
+		auto* SecondActor = WSFTerrainEditor::PlaceTerrainActor(*Modes.GetWorld(), *Second);
+		if (Active) { Active->ModeTick(0.f); }
+		TestTrue(TEXT("再次放置只编辑新建的关卡副本"), Active && SecondActor && Active->IsReady() && Active->GetField() != Second
+			&& Active->GetField() == SecondActor->FieldAsset && Count() == Original + 1);
 		Modes.DeactivateMode(UWSFTerrainEdMode::ModeId);
-		// UE 将 Exit 排入模式管理器下一次更新。离屏慢帧可能跨过固定延时，必须实际推进
-		// 模式生命周期，不能在预览仍然等待释放时检查，也不能手工销毁预览来代替 Exit。
+		// UE 将 Exit 排入模式管理器下一次更新，必须推进生命周期后再验证关卡接管。
 		Modes.Tick(GCurrentLevelEditingViewportClient, 0.f);
 		TestFalse(TEXT("地形模式已关闭"), Modes.IsModeActive(UWSFTerrainEdMode::ModeId));
-		TestEqual(TEXT("退出模式不遗留预览"), Count(), Original);
-		TestEqual(TEXT("不改变关卡脏状态"), Modes.GetWorld()->GetOutermost()->IsDirty(), bDirty);
+		TestEqual(TEXT("退出模式保留关卡地形"), Count(), Original + 1);
+		if (SecondActor)
+		{
+			GEditor->SelectNone(false, true, false);
+			Modes.GetWorld()->EditorDestroyActor(SecondActor, false);
+		}
+		Modes.GetWorld()->GetPackage()->SetDirtyFlag(bDirty);
+		TestEqual(TEXT("删除后不遗留额外预览"), Count(), Original);
 		// 常规选择模式下，拖入或重开地图没有地形面板协助。等待真正的编辑器帧，不能手调刷新。
 		auto* StandaloneField = NewObject<UWSFBattleFieldAsset>();
 		WSFTerrainEditor::InitializeFlatField(*StandaloneField);
 		*Standalone = WSFTerrainEditor::PlaceTerrainActor(*Modes.GetWorld(), *StandaloneField);
-		TestTrue(TEXT("放置事务中只绑定资产"), Standalone->IsValid() && Count() == Original);
+		TestTrue(TEXT("放置事务完成后网格仍延后构建"), Standalone->IsValid() && Count() == Original);
 	}, .5f));
 	ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([this, Count, Original, bDirty, Standalone]()
 	{

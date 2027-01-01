@@ -97,6 +97,8 @@ protected:
 	 * 返回 false 沿用居中的百厘米方格。收到空指针时释放场景，不跨调用持有城市数据地址。
 	 */
 	virtual bool RefreshCityScene(const FWSFCampaignCity* City, FVector2f& OutOriginCm, float& OutCellSizeCm) { return false; }
+	/** 宿主指定关卡是城建的必要条件时，装配失败就退回战略界面，避免在错误坐标的网格上施工。 */
+	virtual bool RequiresCityLevel(FWSFSettlementId Id) const { return false; }
 	/** 与城市场地共用连续逻辑高程。输入局部平面坐标，输出局部 Z，忽略建筑与视觉细节。 */
 	virtual float SampleCityGround(FVector2f Local) const { return 0.f; }
 	/** 由宿主按真实场地求地表首交点。输入与输出均为世界坐标，未命中时禁止回退到零高平面。 */

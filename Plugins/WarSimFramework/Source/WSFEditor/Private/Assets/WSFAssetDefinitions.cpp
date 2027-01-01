@@ -120,7 +120,7 @@ UObject* UWSFBattleRuleFactory::FactoryCreateNew(UClass* InClass, UObject* InPar
 
 FText UAssetDefinition_WSFBattleField::GetAssetDisplayName() const
 {
-	return LOCTEXT("BattleField", "战术场地");
+	return LOCTEXT("BattleFieldTemplate", "战术地形模板");
 }
 
 TSoftClassPtr<UObject> UAssetDefinition_WSFBattleField::GetAssetClass() const

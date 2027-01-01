@@ -12,7 +12,7 @@
 /**
  * @file WSFTerrainSizeDialog.cpp
  * @brief 新建和调整复用尺寸窗口。编辑中的空值和超限数值立即阻止提交，
- *        确认前不分配网格，也不修改当前资产或撤销历史。
+ *        确认前不分配网格，也不修改当前关卡或撤销历史。
  */
 
 namespace WSFTerrainEditor
@@ -51,7 +51,7 @@ namespace WSFTerrainEditor
 		auto Validate = [Draft, Asset, bResize](FString& Error, FString* Summary)
 		{
 			if (!bResize) { return Draft->Validate(Error); }
-			if (!Asset.IsValid()) { Error = TEXT("原场地已不可用，请关闭窗口并重新选择场地。"); return false; }
+			if (!Asset.IsValid()) { Error = TEXT("原地形已不可用，请返回当前关卡后重试。"); return false; }
 			return CheckResize(*Asset.Get(), *Draft, Error, Summary);
 		};
 		auto CanApply = [Draft, Original, bResize, Validate]()
@@ -94,12 +94,12 @@ namespace WSFTerrainEditor
 		using FButton = SCustomDialog::FButton;
 		using ERole = SCustomDialog::EButtonRole;
 		TArray<FButton> Buttons;
-		Buttons.Add(FButton(FText::FromString(bResize ? TEXT("应用尺寸") : TEXT("下一步")))
+		Buttons.Add(FButton(FText::FromString(bResize ? TEXT("应用尺寸") : TEXT("创建地形")))
 			.SetButtonRole(ERole::Confirm).SetPrimary(true).SetIsEnabled(TAttribute<bool>::CreateLambda(CanApply)));
 		Buttons.Add(FButton(FText::FromString(TEXT("取消"))).SetButtonRole(ERole::Cancel));
 
 		auto Dialog = SNew(SCustomDialog)
-			.Title(FText::FromString(bResize ? TEXT("调整场地尺寸") : TEXT("新建平地")))
+			.Title(FText::FromString(bResize ? TEXT("调整地形尺寸") : TEXT("新建平地")))
 			.Buttons(Buttons).UseScrollBox(false).RootPadding(FMargin(18))
 			.Content()
 			[
@@ -111,7 +111,7 @@ namespace WSFTerrainEditor
 						SNew(STextBlock).WrapTextAt(360)
 						.Text(FText::FromString(bResize
 							? TEXT("固定左下角，保留重叠区域的高度和地表。场景对象不会自动移动，请检查关联剧本。")
-							: TEXT("平地以世界原点为中心。下一步选好资产保存位置后，地形将自动放入当前关卡。")))
+							: TEXT("平地以世界原点为中心，创建后随当前关卡一起保存。")))
 					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
 					[

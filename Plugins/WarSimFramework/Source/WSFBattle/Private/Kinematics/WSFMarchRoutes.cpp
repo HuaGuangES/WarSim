@@ -182,11 +182,13 @@ bool FWSFBattleSimulation::RefreshDeploymentMarches()
 bool FWSFBattleSimulation::IsMarchPaletteCurrent() const
 {
 	// 资产热改没有写入通知。只读查询核对各通行组的小型调色板，避免扫描整个战场。
-	if (PaletteClimbScales.Num() != TerrainPalette.Num())
+	const int32 SourceSize = FMath::Min(256, TerrainPalette.Num());
+	const int32 ExpectedSize = BattleField.SurfaceTableSize(SourceSize);
+	if (PaletteClimbScales.Num() != ExpectedSize)
 	{
 		return false;
 	}
-	for (int32 Index = 0; Index < TerrainPalette.Num(); ++Index)
+	for (int32 Index = 0; Index < SourceSize; ++Index)
 	{
 		const UWSFTerrainProfile* Profile = TerrainPalette[Index];
 		const float Scale = Profile ? FMath::Max(0.0f, Profile->MaxClimbScale) : 1.0f;
@@ -197,7 +199,7 @@ bool FWSFBattleSimulation::IsMarchPaletteCurrent() const
 		for (const auto& Group : NavigationGroups)
 		{
 			const float Cost = Profile ? Profile->GetTraversalCostForMoveType(Group.MoveType) : 1.0f;
-			if (!Group.PaletteCosts.IsValidIndex(Index) || Group.PaletteCosts[Index] != Cost)
+			if (Group.PaletteCosts.Num() != ExpectedSize || Group.PaletteCosts[Index] != Cost)
 			{
 				return false;
 			}

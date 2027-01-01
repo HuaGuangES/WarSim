@@ -286,7 +286,37 @@ namespace WSFEncounterAssemblyTests
 		return true;
 	}
 
-	/** 让关卡地面与遭遇预设刻意使用不同的场地。装配中断、取消及外部关闭都必须归还原显示。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEncounterStageTerrain, "WarSim.M2.Scenario.EncounterStageTerrain", Flags)
+
+	bool FEncounterStageTerrain::RunTest(const FString&)
+	{
+		FEncounterWorld Fixture;
+		if (!TestTrue(TEXT("准备独立遭遇舞台"), Fixture.Initialize(1))) { return false; }
+		Fixture.Entry->Settings.bEncounterStage = true;
+		auto* Placed = Fixture.World->SpawnActor<AWSFTerrainActor>();
+		auto* Field = Placed->AdoptFieldTemplate(*Fixture.Preset->FieldAsset);
+		if (!TestNotNull(TEXT("舞台关卡有自己的地形"), Field)) { return false; }
+		Field->Field.Initialize(48, 32, 100.f, FVector2f(-2400.f, -1600.f));
+		Field->Field.GetCellMutable(9, 9).BaseHeight = 17.f;
+		auto* Other = Fixture.World->SpawnActor<AWSFTerrainActor>();
+		TestTrue(TEXT("关卡有两个地形时保留遭遇，不退回预设"), Fixture.Press(EKeys::Enter)
+			&& !Fixture.Battle->IsBattleActive() && Fixture.Entry->GetSimulation().HasEncounter());
+		Other->Destroy();
+		if (!TestTrue(TEXT("独立舞台采用本关卡坐标和高度"), Fixture.Press(EKeys::Enter)
+			&& Fixture.Battle->IsBattleActive()
+			&& Fixture.Battle->GetSimulation().GetBattleField().GridWidth == 48
+			&& Fixture.Battle->GetSimulation().GetBattleField().GetCell(9, 9).BaseHeight == 17.f
+			&& Fixture.Preset->FieldAsset->Field.GridWidth == 40)) { return false; }
+		if (!TestTrue(TEXT("结束后关卡仍持有原地形"), Fixture.Press(EKeys::End)
+			&& !Fixture.Battle->IsBattleActive() && Placed->FieldAsset == Field && Placed->OwnsField())) { return false; }
+		Fixture.Entry->Settings.bEncounterStage = false;
+		return TestTrue(TEXT("同世界野战也优先读取入口关卡内嵌地形"), Fixture.Press(EKeys::Enter)
+			&& Fixture.Battle->IsBattleActive()
+			&& Fixture.Battle->GetSimulation().GetBattleField().GetCell(9, 9).BaseHeight == 17.f
+			&& Fixture.Press(EKeys::End) && !Fixture.Battle->IsBattleActive());
+	}
+
+	/** 旧版同世界战略背景使用外部引用，装配中断、取消及外部关闭都必须归还原显示。 */
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEncounterPlacedTerrain, "WarSim.M2.Scenario.EncounterPlacedTerrain", Flags)
 
 	bool FEncounterPlacedTerrain::RunTest(const FString&)
@@ -338,6 +368,9 @@ namespace WSFEncounterAssemblyTests
 			&& Placed->FieldAsset == Field && Placed->GetTerrainRenderer() && Late->GetTerrainRenderer() && GroundCount() == 2);
 
 		// 旧调用栈返回时新局已经完成接管，旧局的失败清理不能提前恢复静态显示。
+		TestTrue(TEXT("同关卡多个正式地形时拒绝重开"), Fixture.Press(EKeys::Enter)
+			&& !Battle->IsBattleActive() && Fixture.Entry->GetSimulation().HasEncounter());
+		Late->Destroy();
 		Fixture.Entry->Settings.EncounterPreset.Reset();
 		bool bRetried = false;
 		const auto Replace = Battle->OnBattlePhaseChanged.AddLambda([&](EWSFBattlePhase Phase)
@@ -351,7 +384,8 @@ namespace WSFEncounterAssemblyTests
 		Battle->OnBattlePhaseChanged.Remove(Replace);
 		TestTrue(TEXT("回调重开默认平原后仍由新局独占地面"), bRetried && Battle->IsBattleActive()
 			&& Battle->GetSimulation().GetBattleField().GridWidth == 48 && GroundCount() == 1
-			&& !Placed->GetTerrainRenderer() && !Late->GetTerrainRenderer());
+			&& !Placed->GetTerrainRenderer());
+		Late = Place();
 		Battle->EndBattleSession();
 		TestTrue(TEXT("外部结束战局也恢复显示并保留遭遇"), Fixture.Entry->GetSimulation().HasEncounter()
 			&& !Fixture.Entry->HasDynamicTerrain() && !Fixture.Entry->IsHidden() && Field->Field.GridWidth == 7

@@ -27,12 +27,16 @@ void FWSFBattleField25D::Initialize(
 	CellSize = FMath::Max(1.0f, InCellSize);
 	Origin2D = InOrigin2D;
 
+	SurfaceKeys.Empty();
+	SurfaceRecipes.Empty();
 	Cells.Init(DefaultCell, TotalCells);
 }
 
 void FWSFBattleField25D::Reset()
 {
 	Cells.Reset();
+	SurfaceKeys.Empty();
+	SurfaceRecipes.Empty();
 	GridWidth = 0;
 	GridHeight = 0;
 }
@@ -402,6 +406,22 @@ void FWSFBattleField25D::AppendChecksum(FWSFChecksum& Checksum) const
 	for (const FWSFBattleCell& Cell : Cells)
 	{
 		Cell.AppendChecksum(Checksum);
+	}
+	// 纯图不写入新增字段，保留旧战局指纹。混合图同时核对各格映射和配方本身。
+	if (!SurfaceKeys.IsEmpty() || !SurfaceRecipes.IsEmpty())
+	{
+		Checksum.AddInt32(SurfaceKeys.Num());
+		for (int32 I = 0; I < SurfaceKeys.Num(); ++I)
+		{
+			Checksum.AddUInt16(Cells.IsValidIndex(I) ? SurfaceKey(I) : SurfaceKeys[I]);
+		}
+		Checksum.AddInt32(SurfaceRecipes.Num());
+		for (const FWSFSurfaceRecipe& Recipe : SurfaceRecipes)
+		{
+			Checksum.AddUInt8(Recipe.Count);
+			Checksum.AddBytes(Recipe.Slots, sizeof(Recipe.Slots));
+			Checksum.AddBytes(Recipe.Weights, sizeof(Recipe.Weights));
+		}
 	}
 }
 

@@ -187,7 +187,7 @@ namespace WSFTerrainScale
 
 	/** 两军各五支百人队，使用单一通行能力，避免换图时改变流场组数。 */
 	inline bool StartSession(FAutomationTestBase& Test, UWSFBattleWorldSubsystem& Session, const UWSFBattleFieldAsset& Asset,
-		uint64& Revision, TMap<uint64, FWSFObstacleId>& Handles)
+		const FWSFBattleField25D& Runtime, uint64& Revision, TMap<uint64, FWSFObstacleId>& Handles)
 	{
 		FWSFBattleInitContext Init;
 		Init.LeftSideFactionId = FWSFFactionId(1);
@@ -209,7 +209,7 @@ namespace WSFTerrainScale
 		FWSFVegetationBake Bake;
 		FString Error;
 		if (Session.IsBattleActive() || !Bake.Bake(Asset, Error)
-			|| !Session.StartNewBattleSession(Init, Asset.Field, {{Name, Troop}}, {}, nullptr, [&](FWSFBattleSimulation& Sim)
+			|| !Session.StartNewBattleSession(Init, Runtime, {{Name, Troop}}, {}, nullptr, [&](FWSFBattleSimulation& Sim)
 			{
 				return Bake.Deploy(Sim, Handles, Error);
 			}))

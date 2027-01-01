@@ -4,7 +4,6 @@
 
 #include "BattleField/WSFBattleField25D.h"
 #include "Terrain/WSFBattleGroundPatch.h"
-#include "Terrain/WSFTerrainLayers.h"
 
 /**
  * @file WSFTerrainChunkGrid.h
@@ -37,68 +36,52 @@ namespace WSFTerrainChunkGrid
 		return Interval - .5f;
 	}
 
-	/** 档位取决于相机到区块的距离。边界以区块中部地高估计，不依赖碰撞、世界原点或相机朝向。 */
-	inline TArray<uint8> ChooseScales(const FWSFBattleField25D& Field, FIntPoint Size,
-		const FWSFTerrainLayers& Settings, const FVector& Camera)
+	/** 从全图格坐标反解格心区间。首尾半格各占一个区间，含只有一格的窄图。 */
+	inline float Interval(float Coordinate, int32 Cells)
 	{
-		struct FRequest { double Distance; int32 Index; uint8 Scale; };
-		TArray<FRequest> Requests;
-		TArray<uint8> Scales;
-		Scales.Init(1, Size.X * Size.Y);
-		const double Limit = FMath::Max(1.f, Settings.LodDistanceCm);
-		const FVector2D Eye((Camera.X - Field.Origin2D.X) / Field.CellSize, (Camera.Y - Field.Origin2D.Y) / Field.CellSize);
-		for (int32 Index = 0; Index < Scales.Num() && Settings.RenderScale > 1; ++Index)
-		{
-			const FIntRect Tile = Bounds(Field, Size, Index);
-			const double DX = (Eye.X - FMath::Clamp(Eye.X, double(GridCoord(Tile.Min.X, Field.GridWidth)),
-				double(GridCoord(Tile.Max.X, Field.GridWidth)))) * Field.CellSize;
-			const double DY = (Eye.Y - FMath::Clamp(Eye.Y, double(GridCoord(Tile.Min.Y, Field.GridHeight)),
-				double(GridCoord(Tile.Max.Y, Field.GridHeight)))) * Field.CellSize;
-			const double DZ = Camera.Z - Field.GetCell((Tile.Min.X + Tile.Max.X - 1) / 2, (Tile.Min.Y + Tile.Max.Y - 1) / 2).BaseHeight;
-			const double Distance = DX * DX + DY * DY + DZ * DZ;
-			const int32 Wanted = Distance <= Limit * Limit ? Settings.RenderScale
-				: (Distance <= 4 * Limit * Limit ? Settings.RenderScale / 2 : 1);
-			if (Wanted > 1) { Requests.Add({ Distance, Index, uint8(Wanted >= 4 ? 4 : 2) }); }
-		}
-
-		// 优先近处，平距以行优先块号固定次序。升档时同时给邻块接缝预留最坏开销。
-		// 粗边每个小四边形拆为中心扇后，相对基础两面增加 1 + 细/粗 个面。
-		Requests.Sort([](const FRequest& A, const FRequest& B)
-		{
-			return A.Distance == B.Distance ? A.Index < B.Index : A.Distance < B.Distance;
-		});
-		int64 Available = WSFBattleGroundPatch::MeshTriangleBudget - 2LL * (Field.GridWidth + 1) * (Field.GridHeight + 1);
-		for (const FRequest& Request : Requests)
-		{
-			const FIntRect Tile = Bounds(Field, Size, Request.Index);
-			for (uint8 Scale = Request.Scale; Scale > 1; Scale /= 2)
-			{
-				const int32 Extra = 2 * Tile.Width() * Tile.Height() * (Scale * Scale - 1)
-					+ 3 * (Tile.Width() + Tile.Height()) * Scale;
-				if (Extra <= Available)
-				{
-					Scales[Request.Index] = Scale;
-					Available -= Extra;
-					break;
-				}
-			}
-		}
-		return Scales;
+		if (Coordinate < .5f) { return 2.f * Coordinate; }
+		return Coordinate > Cells - .5f ? Cells + 1.f - 2.f * (Cells - Coordinate) : Coordinate + .5f;
 	}
 
-	/** 四边各记录本侧每个区间需拆成几段。只有比邻块更粗的一侧会补点。 */
+	constexpr uint8 LastLevel = 4;
+
+	/** 每个整数刻度是半个格心间隔。所有档位都含首尾两个端点。 */
+	inline int32 Segments(int32 Length, int32 Step)
+	{
+		return FMath::DivideAndRoundUp(2 * Length, Step);
+	}
+
+	inline float Axis(int32 Start, int32 Length, int32 Tick, int32 Cells)
+	{
+		return GridCoord(Start + .5f * FMath::Min(Tick, 2 * Length), Cells);
+	}
+
+	/** 同一边最多相差一级。仅由较粗侧补点，尾段短于或等于半步时没有内部点。 */
 	struct FEdges
 	{
-		int32 West, East, South, North;
+		bool West, East, South, North;
 
-		FEdges(const TArray<uint8>& Scales, FIntPoint Size, int32 Index)
+		FEdges(const TArray<uint8>& Levels, FIntPoint Size, int32 Index)
 		{
-			auto Ratio = [&](int32 Neighbor) { return FMath::Max(1, Scales[Neighbor] / Scales[Index]); };
-			West = Index % Size.X > 0 ? Ratio(Index - 1) : 1;
-			East = Index % Size.X + 1 < Size.X ? Ratio(Index + 1) : 1;
-			South = Index >= Size.X ? Ratio(Index - Size.X) : 1;
-			North = Index + Size.X < Scales.Num() ? Ratio(Index + Size.X) : 1;
+			West = Index % Size.X > 0 && Levels[Index - 1] < Levels[Index];
+			East = Index % Size.X + 1 < Size.X && Levels[Index + 1] < Levels[Index];
+			South = Index >= Size.X && Levels[Index - Size.X] < Levels[Index];
+			North = Index + Size.X < Levels.Num() && Levels[Index + Size.X] < Levels[Index];
 		}
+		bool IsPlain() const { return !West && !East && !South && !North; }
+		uint8 Mask() const { return uint8(int32(West) | (East << 1) | (South << 2) | (North << 3)); }
 		bool operator==(const FEdges&) const = default;
 	};
+
+	/** 全部尺寸和档位复用同一顶点缓冲。XY 是局部整数刻度，Z 标识扇心。 */
+	TArray<FVector3f> MakeVertices();
+
+	int64 CountTriangles(const FWSFBattleField25D& Field, const TArray<uint8>& Levels);
+
+	/**
+	 * 按优先级尝试整组细化。Coarsest 非空时逐块指定允许的最粗档，保护水网等必须保留的几何。
+	 * 强制档位连同邻块过渡和接缝仍超预算时返回空，不能挪用这部分预算去提升其他块。
+	 */
+	TArray<uint8> FitLevels(const FWSFBattleField25D& Field, const TArray<uint8>& Desired,
+		const TArray<float>& Priority, int64 Budget, const TArray<uint8>& Coarsest = {});
 }

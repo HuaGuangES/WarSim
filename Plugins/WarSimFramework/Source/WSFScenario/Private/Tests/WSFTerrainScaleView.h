@@ -5,6 +5,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Tests/WSFTerrainScaleWorkloads.h"
+#include "Tests/WSFTerrainScaleStats.h"
 #include "Camera/CameraActor.h"
 #include "Components/DynamicMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -30,9 +31,11 @@ namespace WSFTerrainScale
 	public:
 		~FViewportSamples() { Stop(); }
 
-		void Start(UWorld& World)
+		void Start(UWorld& World, AWSFDynamicBattleTerrainActor* TrackRender = nullptr)
 		{
 			Stop();
+			RenderStats.Reset();
+			if (TrackRender) { RenderStats.Emplace(*TrackRender); }
 			RenderStart = float(World.GetTimeSeconds());
 			Wall.Reset();
 			GPU.Reset();
@@ -44,18 +47,24 @@ namespace WSFTerrainScale
 		bool Enough(int32 Count) const { return Wall.Num() >= Count; }
 
 		bool Report(FAutomationTestBase& Test, UWorld& World, int32 Side, const TCHAR* Phase,
-			const AWSFDynamicBattleTerrainActor& Ground, int32 BattleSteps = INDEX_NONE)
+			const AWSFDynamicBattleTerrainActor& Ground, int32 BattleSteps = INDEX_NONE, const TCHAR* Tag = TEXT("T10"))
 		{
 			Stop();
 			FVector2D ViewportSize = FVector2D::ZeroVector;
 			if (const auto* Client = World.GetGameViewport()) { Client->GetViewportSize(ViewportSize); }
-			TArray<UDynamicMeshComponent*> Meshes;
-			Ground.GetComponents(Meshes);
-			int32 Visible = 0;
-			for (const auto* Item : Meshes)
+			int32 Visible = 0, Screen = 0, ShownTriangles = 0, AllTriangles = 0;
+			for (int32 I = 0; I < Ground.GetDisplayLODLevels().Num(); ++I)
 			{
-				if (Item != Ground.GetGroundMeshComponent() && Item != Ground.GetWaterMeshComponent()
-					&& Item->IsVisible() && Item->GetLastRenderTime() > RenderStart) { ++Visible; }
+				const auto* Item = Ground.GetDisplayChunk(I);
+				if (!Item || !Item->IsVisible()) { continue; }
+				const int32 Triangles = Ground.GetDisplayChunkCounts(I).Y;
+				AllTriangles += Triangles;
+				if (RenderStats && Item->GetLastRenderTimeOnScreen() > RenderStart) { ++Screen; }
+				if (Item->GetLastRenderTime() > RenderStart)
+				{
+					++Visible;
+					ShownTriangles += Triangles;
+				}
 			}
 			TArray<UInstancedStaticMeshComponent*> Parts;
 			Ground.GetComponents(Parts);
@@ -67,14 +76,25 @@ namespace WSFTerrainScale
 			Wall.Sort();
 			GPU.Sort();
 			const auto Memory = FPlatformMemory::GetStats();
-			Test.AddInfo(FString::Printf(TEXT("T10|%d|%s|width=%d height=%d visible=%d plantParts=%d frames=%d wall50=%.5f wall95=%.5f ")
-				TEXT("gpuFrames=%d gpu50=%.5f gpu95=%.5f disjoint=%d rss=%llu"), Side, Phase, int32(ViewportSize.X),
+			Test.AddInfo(FString::Printf(TEXT("%s|%d|%s|width=%d height=%d visible=%d plantParts=%d frames=%d wall50=%.5f wall95=%.5f ")
+				TEXT("gpuFrames=%d gpu50=%.5f gpu95=%.5f disjoint=%d rss=%llu wall99=%.5f wallMax=%.5f gpu99=%.5f gpuMax=%.5f ")
+				TEXT("triangles=%d seenTriangles=%d baseTriangles=%d waterTriangles=%d"), Tag, Side, Phase, int32(ViewportSize.X),
 				int32(ViewportSize.Y), Visible, PlantParts, Wall.Num(), Percentile(Wall, 50), Percentile(Wall, 95),
-				GPU.Num(), Percentile(GPU, 50), Percentile(GPU, 95), Disjoint, uint64(Memory.UsedPhysical)));
+				GPU.Num(), Percentile(GPU, 50), Percentile(GPU, 95), Disjoint, uint64(Memory.UsedPhysical),
+				Percentile(Wall, 99), Percentile(Wall, 100), Percentile(GPU, 99), Percentile(GPU, 100),
+				AllTriangles, ShownTriangles, Ground.GetGroundMeshComponent()->GetMesh()->TriangleCount(),
+				Ground.GetWaterMeshComponent()->GetMesh()->TriangleCount()));
+			if (RenderStats)
+			{
+				const bool bValid = RenderStats->Report(Test, Side, Phase, Wall.Num(), Screen);
+				RenderStats.Reset();
+				if (!bValid) { return false; }
+			}
+			const bool bMasked = FCString::Strcmp(Phase, TEXT("NearHidden")) == 0;
 			const bool bBattle = FCString::Strcmp(Phase, TEXT("Battle")) == 0;
 			const bool bPlants = bBattle || FCString::Strcmp(Phase, TEXT("Foliage")) == 0;
-			return Test.TestTrue(TEXT("视口存在且本窗口确有分块被渲染"),
-				ViewportSize.X > 0 && ViewportSize.Y > 0 && Visible > 0 && Wall.Num() >= 36)
+			return Test.TestTrue(TEXT("视口存在，非遮蔽窗口确有分块被渲染"),
+				ViewportSize.X > 0 && ViewportSize.Y > 0 && (bMasked || Visible > 0) && Wall.Num() >= 36)
 				&& Test.TestTrue(TEXT("植被和战斗窗口均有植被组件实际渲染"), !bPlants || PlantParts > 0)
 				&& Test.TestTrue(TEXT("战斗窗口的引擎帧数与预热后逻辑步数一致"), !bBattle || Wall.Num() == BattleSteps)
 				&& Test.TestTrue(TEXT("窗口有有效的 GPU 整帧计时"), !GPU.IsEmpty()
@@ -99,6 +119,7 @@ namespace WSFTerrainScale
 			const double Now = FPlatformTime::Seconds();
 			const bool bDiscard = Previous == 0.;
 			if (!bDiscard) { Wall.Add(1000. * (Now - Previous)); }
+			if (RenderStats) { RenderStats->Capture(bDiscard); }
 			Previous = Now;
 
 			// 首帧清掉预热期间积累的历史。同一条 GPU 记录只消费一次。
@@ -117,6 +138,7 @@ namespace WSFTerrainScale
 		}
 
 		FDelegateHandle Handle;
+		TOptional<FScaleRenderStats> RenderStats;
 		FRHIGPUFrameTimeHistory::FState History;
 		TArray<double> Wall, GPU;
 		double Previous = 0.;
@@ -125,31 +147,49 @@ namespace WSFTerrainScale
 
 	struct FTopology
 	{
-		int32 Chunks = 0, Vertices = 0, Triangles = 0;
-		bool bRaised = false;
+		int32 Chunks = 0, Vertices = 0, Triangles = 0, LargestChunk = 0;
 
-		explicit FTopology(const AWSFDynamicBattleTerrainActor& Ground, bool bCheckPatch = false)
+		explicit FTopology(const AWSFDynamicBattleTerrainActor& Ground)
 		{
-			TArray<UDynamicMeshComponent*> Meshes;
-			Ground.GetComponents(Meshes);
-			for (auto* Component : Meshes)
+			for (int32 I = 0; I < Ground.GetDisplayLODLevels().Num(); ++I)
 			{
-				if (Component == Ground.GetGroundMeshComponent() || Component == Ground.GetWaterMeshComponent()
-					|| !Component->IsVisible()) { continue; }
-				const auto& Mesh = *Component->GetMesh();
+				const auto* Component = Ground.GetDisplayChunk(I);
+				if (!Component || !Component->IsVisible()) { continue; }
+				const FIntPoint Counts = Ground.GetDisplayChunkCounts(I);
 				++Chunks;
-				Vertices += Mesh.VertexCount();
-				Triangles += Mesh.TriangleCount();
-				if (bCheckPatch && !bRaised)
-				{
-					for (int32 Id : Mesh.VertexIndicesItr())
-					{
-						if (Mesh.GetVertex(Id).Z >= 200.) { bRaised = true; break; }
-					}
-				}
+				Vertices += Counts.X;
+				Triangles += Counts.Y;
+				LargestChunk = FMath::Max(LargestChunk, Counts.Y);
 			}
 		}
 	};
+
+	/** 千人战采样结束后单独测量干地整图重建、显式碰撞刷新和首次带水重建。
+	 * 两次整图重建均含地面及碰撞提交，不能把差值直接当作水网耗时。 */
+	inline bool MeasureDynamic(FAutomationTestBase& Test, AWSFDynamicBattleTerrainActor& Ground, FWSFBattleSimulation& Sim)
+	{
+		const auto& Field = Sim.GetBattleField();
+		const double DryStart = FPlatformTime::Seconds();
+		Ground.ForceRebuildTerrain();
+		const double Dry = ElapsedMs(DryStart);
+		auto* Base = Ground.GetGroundMeshComponent();
+		auto* Water = Ground.GetWaterMeshComponent();
+		const int32 DryWater = Water->GetMesh()->TriangleCount();
+		const double CollisionStart = FPlatformTime::Seconds();
+		Base->UpdateCollision(false);
+		const double Collision = ElapsedMs(CollisionStart);
+		Sim.GetEnvironmentSimulator().SetWaterDepth(Field.GetCellIndex(Field.GridWidth / 2, Field.GridHeight / 2), 40.f);
+		const double WetStart = FPlatformTime::Seconds();
+		Ground.ForceRebuildTerrain();
+		const double Wet = ElapsedMs(WetStart);
+		Test.AddInfo(FString::Printf(TEXT("T10|%d|Dynamic|dryMs=%.5f collisionMs=%.5f wetMs=%.5f baseTriangles=%d ")
+			TEXT("dryWater=%d wetWater=%d rss=%llu"), Field.GridWidth, Dry, Collision, Wet,
+			Base->GetMesh()->TriangleCount(), DryWater, Water->GetMesh()->TriangleCount(),
+			uint64(FPlatformMemory::GetStats().UsedPhysical)));
+		return Test.TestTrue(TEXT("干地无水网，首次注水构造独立水网并保留可拾取基础网格"),
+			DryWater == 0 && Water->GetMesh()->TriangleCount() > 0 && Water->IsVisible()
+			&& Base->GetCollisionEnabled() == ECollisionEnabled::QueryOnly && Base->GetMesh()->TriangleCount() > 0);
+	}
 
 	inline bool PrepareFar(FAutomationTestBase& Test, const UWSFBattleFieldAsset& Asset,
 		AWSFDynamicBattleTerrainActor& Ground, ACameraActor& Camera)
@@ -157,11 +197,7 @@ namespace WSFTerrainScale
 		const int32 N = Asset.Field.GridWidth;
 		const FVector Eye(0., N * 38., N * 115.);
 		Camera.SetActorLocationAndRotation(Eye, FRotator(-72., -90., 0.));
-		FWSFTerrainLayers Settings;
-		Settings.bChunked = true;
-		Settings.RenderScale = 2;
-		Settings.LodDistanceCm = 3300.f;
-		Ground.SetTerrainLayers(Settings);
+		Ground.SetTerrainLayers({});
 		Ground.UpdatePreviewView(Asset.Field, Asset.Palette, Eye);
 		const double Start = FPlatformTime::Seconds();
 		Ground.PreviewField(Asset.Field, Asset.Palette);
@@ -169,8 +205,8 @@ namespace WSFTerrainScale
 		const FTopology Far(Ground);
 		Test.AddInfo(FString::Printf(TEXT("T10|%d|Base|buildMs=%.5f chunks=%d vertices=%d triangles=%d"),
 			N, Build, Far.Chunks, Far.Vertices, Far.Triangles));
-		return Test.TestTrue(TEXT("远景保留格心和半格边，分块数正确"),
-			Far.Chunks == (N / 64) * (N / 64) && Far.Triangles == 2 * (N + 1) * (N + 1));
+		return Test.TestTrue(TEXT("远景分块数正确且不超过全图每格一段的面数"),
+			Far.Chunks == (N / 64) * (N / 64) && Far.Triangles > 0 && Far.Triangles <= 2 * (N + 1) * (N + 1));
 	}
 
 	/** 近景笔刷位于一个完整分块内部。固定 9×9 格，和百万格场地的全图成本分开计量。 */
@@ -214,13 +250,16 @@ namespace WSFTerrainScale
 			Times.Add(ElapsedMs(Start));
 		}
 		Times.Sort();
-		const FTopology Near(Ground, true);
+		const FTopology Near(Ground);
+		// CPU 贴地从发布过的曲面按需采样。核对本笔内部及边沿，不依赖已移除的整块动态网格镜像。
+		const bool bRaised = Ground.SampleDisplayGround(Field, Field.CellToWorldCenter(Area.Min.X + 4, Area.Min.Y + 4)) >= 200.f
+			&& Ground.SampleDisplayGround(Field, Field.CellToWorldCenter(Area.Min.X + 1, Area.Min.Y + 1)) >= 200.f;
 		Elevate(0.f);
 		Ground.PreviewField(Field, Asset.Palette, &Area);
-		Test.AddInfo(FString::Printf(TEXT("T10|%d|Detail|zoomMs=%.5f panMs=%.5f patch50=%.5f patchMax=%.5f vertices=%d triangles=%d"),
-			N, Zoom, Pan, Percentile(Times, 50), Times.Last(), Near.Vertices, Near.Triangles));
+		Test.AddInfo(FString::Printf(TEXT("T10|%d|Detail|zoomMs=%.5f panMs=%.5f patch50=%.5f patchMax=%.5f vertices=%d triangles=%d tileMax=%d"),
+			N, Zoom, Pan, Percentile(Times, 50), Times.Last(), Near.Vertices, Near.Triangles, Near.LargestChunk));
 		return Test.TestTrue(TEXT("近景细分、生效的局部高程与三角形预算"),
-			Near.bRaised && Near.Triangles > 2 * (N + 1) * (N + 1) && Near.Triangles <= 3000000);
+			bRaised && Near.LargestChunk >= 2 * 128 * 128 && Near.Triangles <= 3000000);
 	}
 
 	inline bool ShowPlants(FAutomationTestBase& Test, UWSFBattleFieldAsset& Asset, AWSFDynamicBattleTerrainActor& Ground)

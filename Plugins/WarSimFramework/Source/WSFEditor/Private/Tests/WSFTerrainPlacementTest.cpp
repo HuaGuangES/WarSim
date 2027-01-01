@@ -18,6 +18,7 @@
 #include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainActorFactory.h"
 #include "Terrain/WSFTerrainDefaults.h"
+#include "Terrain/WSFTerrainProfile.h"
 #include "UObject/Linker.h"
 #include "UObject/SavePackage.h"
 #include "UObject/StrongObjectPtr.h"
@@ -95,9 +96,10 @@ bool FWSFTerrainPlacementTest::RunTest(const FString& Parameters)
 
 	auto* PanelActor = WSFTerrainEditor::PlaceTerrainActor(*World, *Field);
 	if (!TestTrue(TEXT("面板在当前关卡放置可保存的地形实例"), PanelActor && PanelActor->GetLevel() == World->GetCurrentLevel()
-		&& !PanelActor->HasAnyFlags(RF_Transient) && PanelActor->FieldAsset == Field)) { return false; }
-	if (!TestTrue(TEXT("面板放置可撤销且同一场地复用已有实例"), PanelActor->HasAnyFlags(RF_Transactional)
-		&& PanelActor == WSFTerrainEditor::PlaceTerrainActor(*World, *Field)
+		&& !PanelActor->HasAnyFlags(RF_Transient) && PanelActor->OwnsField() && PanelActor->FieldAsset != Field
+		&& PanelActor->FieldAsset->GetPackage() == MapPackage)) { return false; }
+	if (!TestTrue(TEXT("面板放置可撤销且重复放置不会新建事务"), PanelActor->HasAnyFlags(RF_Transactional)
+		&& !WSFTerrainEditor::PlaceTerrainActor(*World, *Field)
 		&& Buffer->GetQueueLength() == 1)) { return false; }
 	if (!TestTrue(TEXT("撤销放置保留场地资产"), Buffer->Undo() && !World->PersistentLevel->Actors.Contains(PanelActor)
 		&& IsValid(Field) && Field->Field.IsValidGrid())) { return false; }
@@ -113,6 +115,9 @@ bool FWSFTerrainPlacementTest::RunTest(const FString& Parameters)
 	Options.bIsCreatingPreviewElements = false;
 	if (!TestEqual(TEXT("松手生成一个正式实例"), Placement->PlaceAsset(Drop, Options).Num(), 1)) { return false; }
 	TestTrue(TEXT("重复拖放同一资产不会叠放第二块地形"), Placement->PlaceAsset(Drop, Options).IsEmpty());
+	auto* Other = NewObject<UWSFBattleFieldAsset>();
+	TestTrue(TEXT("更换模板也不能在同一关卡叠放第二块地形"), WSFTerrainEditor::InitializeFlatField(*Other)
+		&& !WSFTerrainEditor::PlaceTerrainActor(*World, *Other));
 	AWSFTerrainActor* Placed = nullptr;
 	AWSFTerrainActor* Preview = nullptr;
 	for (AActor* Actor : World->PersistentLevel->Actors)
@@ -126,10 +131,18 @@ bool FWSFTerrainPlacementTest::RunTest(const FString& Parameters)
 	if (!TestTrue(TEXT("大纲只列出可选的正式实例，位置与高度场坐标一致"), Preview && !Preview->IsListedInSceneOutliner()
 		&& Placed && Placed->IsListedInSceneOutliner() && Placed->IsSelectable()
 		&& Placed->GetActorLabel().Contains(Field->GetName())
-		&& Placed->GetActorTransform().Equals(FTransform::Identity) && Factory->GetAssetFromActorInstance(Placed) == Field))
+		&& Placed->GetActorTransform().Equals(FTransform::Identity) && !Factory->GetAssetFromActorInstance(Placed)
+		&& Placed->OwnsField() && Placed->FieldAsset != Field && !Placed->FieldAsset->IsAsset()
+		&& Placed->FieldAsset->Palette.IsValidIndex(0) && IsValid(Placed->FieldAsset->Palette[0])
+		&& Placed->FieldAsset->Palette[0] != Field->Palette[0] && Placed->FieldAsset->Palette[0]->IsIn(Placed)))
 	{
 		return false;
 	}
+	// 让关卡副本与模板产生可观测差异，重载后同时验证格值、子对象归属及模板未被回写。
+	Placed->FieldAsset->Field.GetCellMutable(3, 2).BaseHeight = 131.f;
+	Placed->FieldAsset->MarkPackageDirty();
+	TestTrue(TEXT("修改关卡副本不触及原模板"), Field->Field.GetCell(3, 2).BaseHeight == 0.f
+		&& !FieldPackage->IsDirty() && MapPackage->IsDirty());
 	Placed->RefreshTerrain();
 	auto* Ground = Placed->GetTerrainRenderer();
 	if (!TestTrue(TEXT("网格仅用于显示，不随关卡存储"), IsValid(Ground) && Ground->HasAnyFlags(RF_Transient)
@@ -151,14 +164,20 @@ bool FWSFTerrainPlacementTest::RunTest(const FString& Parameters)
 		}
 		TestFalse(TEXT("地图包不含临时渲染器"), Actor && Actor->IsA<AWSFDynamicBattleTerrainActor>());
 	}
-	if (!TestTrue(TEXT("只恢复一个实例及其原始场地引用"), Instances == 1 && Restored != Placed
-		&& Restored->FieldAsset == Field && !Restored->GetTerrainRenderer())) { return false; }
+	if (!TestTrue(TEXT("只恢复单个实例及其关卡内数据"), Instances == 1 && Restored && Restored != Placed
+		&& Restored->OwnsField() && Restored->FieldAsset->GetPackage() == Reload && !Restored->GetTerrainRenderer()
+		&& Restored->FieldAsset != Field && Restored->FieldAsset != Placed->FieldAsset
+		&& Restored->FieldAsset->Field.IsValidGrid() && Restored->FieldAsset->Field.GridWidth == 17 && Restored->FieldAsset->Field.GridHeight == 9
+		&& Restored->FieldAsset->Field.GetCell(3, 2).BaseHeight == 131.f
+		&& Restored->FieldAsset->Palette.Num() == Field->Palette.Num()
+		&& IsValid(Restored->FieldAsset->Palette[0]) && Restored->FieldAsset->Palette[0]->IsIn(Restored)
+		&& Field->Field.GetCell(3, 2).BaseHeight == 0.f && !FieldPackage->IsDirty())) { return false; }
 	Copy->WorldType = EWorldType::Editor;
 	if (!Copy->IsInitialized()) { Copy->InitWorld(Settings); }
 	Copy->UpdateWorldComponents(true, false);
 	Restored->RefreshTerrain();
 	auto* Rebuilt = Restored->GetTerrainRenderer();
-	TestTrue(TEXT("重开关卡后能依据资产重新生成地面"), IsValid(Rebuilt) && Rebuilt != Ground && Rebuilt->GetWorld() == Copy
+	TestTrue(TEXT("重开关卡后能依据关卡内数据重新生成地面"), IsValid(Rebuilt) && Rebuilt != Ground && Rebuilt->GetWorld() == Copy
 		&& Rebuilt->GetComponentsBoundingBox(true).GetSize().X > 0. && Restored->GetActorTransform().Equals(FTransform::Identity));
 	return true;
 }

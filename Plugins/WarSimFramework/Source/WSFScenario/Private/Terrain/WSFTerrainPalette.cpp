@@ -3,6 +3,7 @@
 #include "Terrain/WSFTerrainPalette.h"
 
 #include "Battle/WSFScenarioAssets.h"
+#include "Engine/Texture2D.h"
 #include "Materials/MaterialInterface.h"
 #include "Terrain/WSFTerrainProfile.h"
 
@@ -81,7 +82,7 @@ bool UWSFBattleFieldAsset::ApplyPalette(UWSFTerrainPalette* Library, FString& Er
 	}
 	for (const auto& Cell : Field.Cells)
 	{
-		if (!Ids.IsValidIndex(Cell.TerrainPaletteIndex))
+		if (Cell.SurfaceMode > 2 || !Ids.IsValidIndex(Cell.TerrainPaletteIndex) || !Ids.IsValidIndex(Cell.VisualBase()))
 		{
 			Error = FString::Printf(TEXT("地表库没有覆盖场地使用的编号 %d"), int32(Cell.TerrainPaletteIndex));
 			return false;
@@ -122,4 +123,24 @@ bool UWSFBattleFieldAsset::ResolveSurfaces(TArray<TObjectPtr<UWSFTerrainProfile>
 UMaterialInterface* UWSFBattleFieldAsset::ResolveGroundMaterial() const
 {
 	return !GroundMaterial && PaletteLibrary ? PaletteLibrary->GroundMaterial.Get() : GroundMaterial.Get();
+}
+
+TArray<TObjectPtr<UTexture2D>> UWSFBattleFieldAsset::ResolveGroundNormals() const
+{
+	TArray<TObjectPtr<UTexture2D>> Normals;
+	if (!IsValid(PaletteLibrary)) { return Normals; }
+	// 权重图的通道顺序、场地的本地编号和共享库的条目顺序各自独立。只在装配或刷新时解析。
+	for (int32 Channel = 0; Channel < 8; ++Channel)
+	{
+		const int32 Index = Layers.Slot(Channel);
+		if (!PaletteIds.IsValidIndex(Index)) { continue; }
+		const auto* Entry = PaletteLibrary->Entries.FindByPredicate(
+			[Id = PaletteIds[Index]](const FWSFTerrainEntry& Item) { return Item.Id == Id; });
+		if (Entry && IsValid(Entry->Style) && IsValid(Entry->Style->NormalMap))
+		{
+			if (Normals.IsEmpty()) { Normals.SetNum(8); }
+			Normals[Channel] = Entry->Style->NormalMap;
+		}
+	}
+	return Normals;
 }

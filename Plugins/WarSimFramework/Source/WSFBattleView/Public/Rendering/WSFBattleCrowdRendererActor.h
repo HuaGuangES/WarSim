@@ -10,6 +10,7 @@
 #include "WSFBattleCrowdRendererActor.generated.h"
 
 class ACharacter;
+class AWSFDynamicBattleTerrainActor;
 class UAnimMontage;
 class UWSFTroopVisualAsset;
 class UWSFHeroVisualAsset;
@@ -36,6 +37,11 @@ public:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaTime) override;
+
+	/** 战局显式指定本局地面，避免同世界的其他关卡干扰。静态地图的渲染器可能晚于战局创建或被重建，
+	 * 因此允许在每帧同步开始时通过关卡地形解析一次。空指针恢复逻辑高度采样。 */
+	DECLARE_DELEGATE_RetVal(AWSFDynamicBattleTerrainActor*, FResolveDisplayGround);
+	void BindDisplayGround(AActor* Source, FResolveDisplayGround Resolver = {});
 
 	/** 先重置旧后端和本局绑定，再初始化传入的后端。重复传入同一后端仍重新初始化，空指针恢复内置实现。 */
 	void SetRenderBackend(TSharedPtr<IWSFSoldierRenderBackend> NewBackend);
@@ -119,6 +125,9 @@ public:
 	TObjectPtr<UInstancedStaticMeshComponent> RightBannerFlagISM;
 
 private:
+	TWeakObjectPtr<AActor> GroundSource;
+	FResolveDisplayGround ResolveDisplayGround;
+
 	/** 每个兵种保留一组连续实例缓冲，复用上一帧容量。组件由表现对象注册和销毁。 */
 	struct FVertexBatch
 	{
@@ -148,9 +157,9 @@ private:
 	UMaterialInstanceDynamic* ApplyTintedMaterial(UInstancedStaticMeshComponent* TargetISM, const FLinearColor& ColorTint);
 	void SyncISMTransforms(UInstancedStaticMeshComponent* TargetISM, const TArray<FTransform>& DesiredTransforms);
 
-	void RenderUnitsAndHeroes(const FWSFBattleSimulation& Simulation, float InterpAlpha);
+	void RenderUnitsAndHeroes(const FWSFBattleSimulation& Simulation, float InterpAlpha, const AWSFDynamicBattleTerrainActor* Ground);
 	void RenderProjectiles(const FWSFBattleSimulation& Simulation, float InterpAlpha);
-	void RenderSquadBanners(const FWSFBattleSimulation& Simulation);
+	void RenderSquadBanners(const FWSFBattleSimulation& Simulation, const AWSFDynamicBattleTerrainActor* Ground);
 
 private:
 	UPROPERTY(Transient)

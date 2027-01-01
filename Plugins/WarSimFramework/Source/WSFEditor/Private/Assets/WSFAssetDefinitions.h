@@ -66,7 +66,7 @@ public:
 		UObject* Context, FFeedbackContext* Warn) override;
 };
 
-/** 战术场地的资产类型、名称与筛选分类。 */
+/** 独立战术地形模板的名称与筛选分类。 */
 UCLASS()
 class UAssetDefinition_WSFBattleField final : public UAssetDefinition_DataAsset
 {
@@ -80,7 +80,7 @@ public:
 	virtual TConstArrayView<FAssetCategoryPath> GetAssetCategories() const override;
 };
 
-/** 从内容浏览器直接创建战术场地，无需手动查找数据资产子类。 */
+/** 从内容浏览器创建可复用的模板。地形面板新建平地时直接写入关卡。 */
 UCLASS()
 class UWSFBattleFieldFactory final : public UFactory
 {
@@ -172,7 +172,7 @@ public:
 		UObject* Context, FFeedbackContext* Warn) override;
 };
 
-/** 植被类型与战术场地共用地形子菜单，详情页可直接编辑。 */
+/** 植被类型与战术地形模板共用地形子菜单，详情页可直接编辑。 */
 UCLASS()
 class UAssetDefinition_WSFVegetationType final : public UAssetDefinition_DataAsset
 {
@@ -197,7 +197,7 @@ public:
 		UObject* Context, FFeedbackContext* Warn) override;
 };
 
-/** 植被库与战术场地共用地形子菜单，详情页可直接编辑。 */
+/** 植被库与战术地形模板共用地形子菜单，详情页可直接编辑。 */
 UCLASS()
 class UAssetDefinition_WSFVegetationLibrary final : public UAssetDefinition_DataAsset
 {

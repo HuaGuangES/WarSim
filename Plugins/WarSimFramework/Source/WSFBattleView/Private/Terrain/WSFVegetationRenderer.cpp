@@ -134,6 +134,69 @@ void UWSFVegetationRenderer::MarkShoreCell(int32 X, int32 Y)
 	}
 }
 
+void UWSFVegetationRenderer::AlignDisplayGround(const FWSFBattleField25D& Field, TConstArrayView<FIntRect> Regions)
+{
+	if (Blocks.IsEmpty() || Regions.IsEmpty() || !Field.IsValidGrid()) { return; }
+	const auto* Ground = Cast<AWSFDynamicBattleTerrainActor>(GetOwner());
+	if (!Ground || !Ground->GetDisplayGroundRevision()) { return; }
+
+	// 显示网格多一个格心区间。首尾半格先保留，再外扩一格覆盖接缝两侧可能受影响的株位。
+	// 每块只合并落在本块的脏区，相距很远的两次换档不会顺带扫描中间的树林。
+	const FIntRect Intervals(0, 0, Field.GridWidth + 1, Field.GridHeight + 1);
+	const FIntRect Bounds(0, 0, Field.GridWidth, Field.GridHeight);
+	TMap<FIntPoint, FIntRect, TInlineSetAllocator<16>> Affected;
+	for (FIntRect Cells : Regions)
+	{
+		Cells.Clip(Intervals);
+		if (Cells.Min.X >= Cells.Max.X || Cells.Min.Y >= Cells.Max.Y) { continue; }
+		Cells.InflateRect(1);
+		Cells.Clip(Bounds);
+		const FIntPoint First = Cells.Min / TileSize;
+		const FIntPoint Last = (Cells.Max - FIntPoint(1, 1)) / TileSize;
+		for (int32 Y = First.Y; Y <= Last.Y; ++Y)
+		{
+			for (int32 X = First.X; X <= Last.X; ++X)
+			{
+				const FIntPoint Tile(X, Y);
+				if (auto* Previous = Affected.Find(Tile)) { Previous->Union(Cells); }
+				else { Affected.Add(Tile, Cells); }
+			}
+		}
+	}
+	if (Affected.IsEmpty()) { return; }
+	for (const auto& Pair : Blocks)
+	{
+		const auto* Cells = Affected.Find(Pair.Key.Value);
+		if (!Cells) { continue; }
+		auto* Mesh = Pair.Value.Mesh.Get();
+		if (!Mesh) { continue; }
+		const FIntPoint Origin = Pair.Key.Value * TileSize;
+		FIntRect Tile(Origin, Origin + FIntPoint(TileSize, TileSize));
+		Tile.Clip(Bounds);
+		const bool bPartial = !Cells->Contains(Tile);
+		const auto& Anchors = Pair.Value.Anchors;
+		bool bChanged = false;
+		for (int32 Index = 0; Index < Mesh->GetInstanceCount(); ++Index)
+		{
+			// 战局有原始株位，可在读取实例变换前排除；预览只保存变换，需要由坐标反查格子。
+			if (bPartial && Anchors.IsValidIndex(Index) && !Cells->Contains(Anchors[Index].Cell)) { continue; }
+			FTransform Instance;
+			if (!Mesh->GetInstanceTransform(Index, Instance)) { continue; }
+			auto P = Instance.GetLocation();
+			const FVector2f XY(P.X, P.Y);
+			if (bPartial && !Anchors.IsValidIndex(Index) && !Cells->Contains(Field.WorldToCell(XY))) { continue; }
+			const float Height = Ground->SampleDisplayGround(Field, XY);
+			if (FMath::Abs(P.Z - Height) < .01) { continue; }
+			P.Z = Height;
+			Instance.SetLocation(P);
+			// 只改变 Z，保留实例标识、障碍句柄、已烧毁或隐藏状态和缩放。
+			Mesh->UpdateInstanceTransform(Index, Instance, false, false, true);
+			bChanged = true;
+		}
+		if (bChanged) { Mesh->MarkRenderStateDirty(); }
+	}
+}
+
 void UWSFVegetationRenderer::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTick)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTick);
@@ -145,11 +208,14 @@ void UWSFVegetationRenderer::TickComponent(float DeltaTime, ELevelTick TickType,
 	const auto& Field = Sim.GetBattleField();
 	const auto& Obstacles = Sim.GetObstacleField();
 	const auto CoverRevision = Sim.GetEnvironmentSimulator().GetGroundCoverRevision();
-	const bool bHeight = bNeedsSync || LastTerrainRevision != Sim.GetGroundHeightRevision();
+	const auto* Ground = Cast<AWSFDynamicBattleTerrainActor>(GetOwner());
+	// 已有显示网格时，形变、换档和干湿切换都由提交网格时的回调精确贴地。
+	// 独立植被调用方可能只提供了逻辑场地，保留原先的高度刷新逻辑。
+	const bool bStandalone = !Ground || !Ground->GetDisplayGroundRevision();
+	const bool bHeight = bStandalone && (bNeedsSync || LastTerrainRevision != Sim.GetGroundHeightRevision());
 	const bool bSolid = bNeedsSync || LastGeometryRevision != Obstacles.GetGeometryRevision();
 	const bool bCover = bNeedsSync || LastCoverRevision != CoverRevision;
 	if (!bHeight && !bSolid && !bCover && ShoreTiles.IsEmpty()) { return; }
-	const auto* Ground = Cast<AWSFDynamicBattleTerrainActor>(GetOwner());
 	bNeedsSync = false;
 	LastTerrainRevision = Sim.GetGroundHeightRevision();
 	LastGeometryRevision = Obstacles.GetGeometryRevision();
@@ -160,7 +226,7 @@ void UWSFVegetationRenderer::TickComponent(float DeltaTime, ELevelTick TickType,
 	for (auto& Pair : Blocks)
 	{
 		const auto& Block = Pair.Value;
-		const bool bShore = ShoreTiles.Contains(Pair.Key.Value);
+		const bool bShore = bStandalone && ShoreTiles.Contains(Pair.Key.Value);
 		if (!bHeight && !bSolid && !bCover && !bShore) { continue; }
 		auto* Mesh = Block.Mesh.Get();
 		if (!Mesh || Mesh->GetInstanceCount() != Block.Anchors.Num()) { continue; }

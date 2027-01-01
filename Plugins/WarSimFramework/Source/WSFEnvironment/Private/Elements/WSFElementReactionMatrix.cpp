@@ -1,6 +1,7 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Elements/WSFElementReactionMatrix.h"
+#include "Terrain/WSFSurfaceBlend.h"
 #include "Hydrology/WSFHydrologySolver.h"
 #include "Determinism/WSFFloatDeterminism.h"
 
@@ -321,12 +322,10 @@ bool FWSFElementalSurfaceSolver::ApplySurfaceElementCircle(
 
 				const bool bIgnitingOil = (Elem.ElementIndex == static_cast<uint8>(EWSFBuiltinElementType::FlammableOil)) && (Elem.RemainingTicks > 0);
 				uint16 EffectiveFireTicks = Ticks;
-				if (DurationTicks <= 0
-					&& TerrainPalette.IsValidIndex(Cell.TerrainPaletteIndex)
-					&& TerrainPalette[Cell.TerrainPaletteIndex] != nullptr
-					&& TerrainPalette[Cell.TerrainPaletteIndex]->DefaultFuelTicks > 0)
+				if (DurationTicks <= 0)
 				{
-					EffectiveFireTicks = static_cast<uint16>(FMath::Clamp(TerrainPalette[Cell.TerrainPaletteIndex]->DefaultFuelTicks, 1, 65535));
+					const int32 Fuel = WSFSurfaceBlend::At(Field, CellIdx, TerrainPalette).FuelTicks;
+					if (Fuel > 0) { EffectiveFireTicks = uint16(FMath::Min(Fuel, 65535)); }
 				}
 				// 反应表已经在上面截获显式规则，技能明确给定时长时也无需叠加区域燃料。
 				if (DurationTicks <= 0 && GroundCover.IsValidIndex(CellIdx))
@@ -453,7 +452,6 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 				}
 
 				const int32 NeighborIdx = NY * Field.GridWidth + NX;
-				const FWSFBattleCell& Neighbor = Field.Cells[NeighborIdx];
 				const FWSFCellElementState& NeighborElem = ElementCells[NeighborIdx];
 				const float NeighborWaterDepth = (NeighborIdx < WaterDepthCells.Num()) ? WaterDepthCells[NeighborIdx] : 0.0f;
 				if (NeighborElem.HasHydraulicStructure()
@@ -473,11 +471,9 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 					&& (NeighborElem.RemainingTicks > 0);
 
 				bool bFlammableTerrain = false;
-				if (NeighborWaterDepth <= KINDA_SMALL_NUMBER
-					&& TerrainPalette.IsValidIndex(Neighbor.TerrainPaletteIndex)
-					&& TerrainPalette[Neighbor.TerrainPaletteIndex] != nullptr)
+				if (NeighborWaterDepth <= KINDA_SMALL_NUMBER)
 				{
-					bFlammableTerrain = TerrainPalette[Neighbor.TerrainPaletteIndex]->bFlammable;
+					bFlammableTerrain = WSFSurfaceBlend::At(Field, NeighborIdx, TerrainPalette).bFlammable;
 				}
 				// 有燃料的地表覆盖物可独立传火。冰面上的地面覆盖物仍受原来的积水判定约束。
 				if (!bFlammableTerrain && NeighborWaterDepth <= KINDA_SMALL_NUMBER
@@ -661,17 +657,11 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 			continue;
 		}
 
-		const FWSFBattleCell& Cell = Field.Cells[CellIdx];
+		const auto Surface = WSFSurfaceBlend::At(Field, CellIdx, TerrainPalette);
 		int32 FuelTicks = (QueuedIgnition == 2) ? 65 : 75;
-		if (TerrainPalette.IsValidIndex(Cell.TerrainPaletteIndex) && TerrainPalette[Cell.TerrainPaletteIndex] != nullptr)
+		if (Surface.bFlammable || Surface.FuelTicks > 0)
 		{
-			const UWSFTerrainProfile* Profile = TerrainPalette[Cell.TerrainPaletteIndex];
-			if (Profile->bFlammable || Profile->DefaultFuelTicks > 0)
-			{
-				FuelTicks = (QueuedIgnition == 2)
-					? FMath::Max(65, Profile->DefaultFuelTicks)
-					: FMath::Max(15, Profile->DefaultFuelTicks);
-			}
+			FuelTicks = FMath::Max(QueuedIgnition == 2 ? 65 : 15, Surface.FuelTicks);
 		}
 
 		if (GroundCover.IsValidIndex(CellIdx))

@@ -7,6 +7,7 @@
 #include "WSFTerrainPalette.generated.h"
 
 class UMaterialInterface;
+class UTexture2D;
 class UWSFTerrainProfile;
 
 /** 共享外观只持有表现参数。使用相同规则的地表可以在不同库里使用不同配色。 */
@@ -18,6 +19,10 @@ class WSFSCENARIO_API UWSFTerrainSurfaceStyle : public UDataAsset
 public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="WSF|Surface", meta=(HideAlphaChannel))
 	FLinearColor BaseColor = FLinearColor::White;
+
+	/** 仅用于宿主材质中的地表细节。按绘制通道绑定，不参与高度、坡度、贴地或通行计算。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="WSF|Surface", meta=(DisplayName="地表法线贴图"))
+	TObjectPtr<UTexture2D> NormalMap;
 };
 
 /** 标识在库内唯一。库中的次序可以改变，已绑定场地只依赖标识查找。 */

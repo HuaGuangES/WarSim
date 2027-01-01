@@ -3,9 +3,11 @@
 #include "Rendering/WSFBattleCrowdRendererActor.h"
 
 #include "BattleField/WSFBattleField25D.h"
+#include "Components/DynamicMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SceneComponent.h"
 #include "Data/WSFTroopTypes.h"
+#include "DynamicMesh/DynamicMesh3.h"
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -13,6 +15,8 @@
 #include "Materials/MaterialInterface.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Tags/WSFUnitTags.h"
+#include "Terrain/WSFBattleGroundPatch.h"
+#include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "UObject/ConstructorHelpers.h"
 #include "WSFBattleWorldSubsystem.h"
 
@@ -52,6 +56,55 @@ namespace WSFCrowdColors
 
 namespace
 {
+	/** 仅兵、将和军旗可由冰面支撑。浅水仍涉水前进，植被根部始终留在地床。 */
+	float SampleCrowdSupport(const FWSFBattleSimulation& Sim, const AWSFDynamicBattleTerrainActor* Ground, FVector2f XY)
+	{
+		const auto& Field = Sim.GetBattleField();
+		if (!Ground) { return Field.SampleGroundHeight(XY); }
+		const float Floor = Ground->SampleDisplayGround(Field, XY);
+		const auto* Water = Ground->GetWaterMeshComponent();
+		if (!Ground->GetDisplayGroundRevision() || !Water || !Water->IsVisible() || XY.ContainsNaN()
+			|| !Sim.GetCellElement(Field.WorldToCell(XY)).bFrozenSurface)
+		{
+			return Floor;
+		}
+
+		// 水面使用独立的格心网，内部自适应细分，外圈半格保持完整。先定位脚下格间面片的底边，
+		// 再根据负重心坐标跨越对边，直接读本帧已提交的冰面，避免另算一次水深带来穿插。
+		const auto* WaterMesh = Water->GetMesh();
+		if (!WaterMesh) { return Floor; }
+		const auto& Mesh = *WaterMesh;
+		const FVector2f Grid = (XY - Field.Origin2D) / Field.CellSize;
+		const int32 X = FMath::Clamp(int32(Grid.X + .5f), 0, Field.GridWidth);
+		const int32 Y = FMath::Clamp(int32(Grid.Y + .5f), 0, Field.GridHeight);
+		const int32 Start = Y * (Field.GridWidth + 2) + X;
+		if (!Mesh.IsVertex(Start) || !Mesh.IsVertex(Start + 1)) { return Floor; }
+		const int32 Edge = Mesh.FindEdge(Start, Start + 1);
+		if (Edge < 0) { return Floor; }
+		const auto Adjacent = Mesh.GetEdgeT(Edge);
+		int32 Triangle = Adjacent.B >= 0 ? Adjacent.B : Adjacent.A;
+		const int32 Limit = WSFBattleGroundPatch::GetPattern(WSFBattleGroundPatch::MaxLevel).Triangles.Num() + 1;
+		for (int32 Step = 0; Step < Limit && Triangle >= 0; ++Step)
+		{
+			FVector3d A, B, C;
+			Mesh.GetTriVertices(Triangle, A, B, C);
+			const FVector2d AB(B.X - A.X, B.Y - A.Y), AC(C.X - A.X, C.Y - A.Y), AP(XY.X - A.X, XY.Y - A.Y);
+			const double Area = FVector2d::CrossProduct(AB, AC);
+			if (FMath::Abs(Area) < UE_DOUBLE_SMALL_NUMBER) { break; }
+			const double V = FVector2d::CrossProduct(AP, AC) / Area;
+			const double W = FVector2d::CrossProduct(AB, AP) / Area;
+			const double U = 1. - V - W;
+			if (FMath::Min3(U, V, W) >= -1.e-6)
+			{
+				// 岸边冰网会下探到干格的地床之下，不能把脚拉进坡面。
+				return FMath::Max(Floor, float(U * A.Z + V * B.Z + W * C.Z));
+			}
+			const auto Neighbors = Mesh.GetTriNeighbourTris(Triangle);
+			Triangle = U <= V && U <= W ? Neighbors.B : (V <= W ? Neighbors.C : Neighbors.A);
+		}
+		return Floor;
+	}
+
 	/**
 	 * 默认后端通过基础几何体和实例批次表现士兵与主将。
 	 */
@@ -216,6 +269,7 @@ float AWSFBattleCrowdRendererActor::GetBattleAnimationSeconds() const
 
 void AWSFBattleCrowdRendererActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	BindDisplayGround(nullptr);
 	if (UWSFBattleWorldSubsystem* Subsystem = GetWorld()->GetSubsystem<UWSFBattleWorldSubsystem>())
 	{
 		Subsystem->GetSimulation().OnSkillAnimation.RemoveAll(this);
@@ -223,6 +277,20 @@ void AWSFBattleCrowdRendererActor::EndPlay(const EEndPlayReason::Type EndPlayRea
 	}
 	ResetRenderState();
 	Super::EndPlay(EndPlayReason);
+}
+
+void AWSFBattleCrowdRendererActor::BindDisplayGround(AActor* Source, FResolveDisplayGround Resolver)
+{
+	if (auto* Previous = GroundSource.Get()) { RemoveTickPrerequisiteActor(Previous); }
+	GroundSource.Reset();
+	ResolveDisplayGround.Unbind();
+	if (IsValid(Source) && Source != this && Source->GetWorld() == GetWorld())
+	{
+		// 两者都在 PostUpdateWork，同帧必须先提交地面拓扑，再定位军旗和单位。
+		AddTickPrerequisiteActor(Source);
+		GroundSource = Source;
+		ResolveDisplayGround = MoveTemp(Resolver);
+	}
 }
 
 void AWSFBattleCrowdRendererActor::EnsureDefaultRenderBackend()
@@ -306,9 +374,13 @@ void AWSFBattleCrowdRendererActor::SyncBuiltinISMFrame(
 			LastDayRadius = Radius;
 		}
 	}
-	RenderUnitsAndHeroes(Simulation, InterpAlpha);
+	const auto* Source = GroundSource.Get();
+	const auto* Ground = Source && ResolveDisplayGround.IsBound() ? ResolveDisplayGround.Execute()
+		: Cast<AWSFDynamicBattleTerrainActor>(Source);
+	if (!IsValid(Ground) || Ground->GetWorld() != GetWorld()) { Ground = nullptr; }
+	RenderUnitsAndHeroes(Simulation, InterpAlpha, Ground);
 	RenderProjectiles(Simulation, InterpAlpha);
-	RenderSquadBanners(Simulation);
+	RenderSquadBanners(Simulation, Ground);
 }
 
 void AWSFBattleCrowdRendererActor::InitializeDynamicMaterials()
@@ -496,7 +568,8 @@ void AWSFBattleCrowdRendererActor::Tick(float DeltaTime)
 	}
 }
 
-void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulation& Simulation, float InterpAlpha)
+void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulation& Simulation, float InterpAlpha,
+	const AWSFDynamicBattleTerrainActor* Ground)
 {
 	BeginMixedFrame();
 	ScratchLeftInfantry.Reset();
@@ -512,7 +585,6 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 	ScratchHitFlashes.Reset();
 	ScratchTorches.Reset();
 
-	const FWSFBattleField25D& Field = Simulation.GetBattleField();
 	const FWSFBattleEnvironmentState& Env = Simulation.GetEnvironment();
 	const FWSFUnitSoA& Units = Simulation.GetUnits();
 	const TArray<FWSFSquadRuntime>& Squads = Simulation.GetSquads();
@@ -560,7 +632,7 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 			continue;
 		}
 
-		const float GroundZ = Field.IsValidGrid() ? Field.SampleGroundHeight(InterpPos2D) : 0.0f;
+		const float GroundZ = SampleCrowdSupport(Simulation, Ground, InterpPos2D);
 		const float Facing = Units.GetInterpolatedFacingRad(UnitIdx, InterpAlpha);
 		const float FacingYawDeg = FMath::RadiansToDegrees(Facing);
 		const FVector Forward2D(FMath::Cos(Facing), FMath::Sin(Facing), 0.0f);
@@ -881,13 +953,13 @@ void AWSFBattleCrowdRendererActor::RenderProjectiles(const FWSFBattleSimulation&
 	SyncISMTransforms(FireProjectileISM, ScratchFireProjectiles);
 }
 
-void AWSFBattleCrowdRendererActor::RenderSquadBanners(const FWSFBattleSimulation& Simulation)
+void AWSFBattleCrowdRendererActor::RenderSquadBanners(const FWSFBattleSimulation& Simulation,
+	const AWSFDynamicBattleTerrainActor* Ground)
 {
 	ScratchBannerPoles.Reset();
 	ScratchLeftFlags.Reset();
 	ScratchRightFlags.Reset();
 
-	const FWSFBattleField25D& Field = Simulation.GetBattleField();
 	const FWSFBattleEnvironmentState& Env = Simulation.GetEnvironment();
 	const TArray<FWSFSquadRuntime>& Squads = Simulation.GetSquads();
 	const FWSFFactionId LeftFaction = Simulation.GetLeftFactionId();
@@ -915,7 +987,7 @@ void AWSFBattleCrowdRendererActor::RenderSquadBanners(const FWSFBattleSimulation
 			continue;
 		}
 
-		const float GroundZ = Field.IsValidGrid() ? Field.SampleGroundHeight(Squad.AnchorPos2D) : 0.0f;
+		const float GroundZ = SampleCrowdSupport(Simulation, Ground, Squad.AnchorPos2D);
 		constexpr float PoleHeight = 410.0f;
 		const FVector PoleScale(0.13f, 0.13f, PoleHeight / 100.0f);
 		const FVector PoleCenter(Squad.AnchorPos2D.X, Squad.AnchorPos2D.Y, GroundZ + PoleHeight * 0.5f);

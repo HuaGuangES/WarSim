@@ -6,10 +6,13 @@
 #include "Containers/ArrayView.h"
 #include "GameFramework/Actor.h"
 #include "Terrain/WSFTerrainLayers.h"
+#include "Terrain/WSFTerrainView.h"
 #include "Time/WSFFixedTickClock.h"
 #include "WSFDynamicBattleTerrainActor.generated.h"
 
 class UDynamicMeshComponent;
+class UMeshComponent;
+class UWSFTerrainRenderComponent;
 class UMaterialInterface;
 class USceneComponent;
 class UTexture2D;
@@ -18,6 +21,26 @@ class FWSFBattleSimulation;
 struct FWSFBattleCell;
 struct FWSFBattleEnvironmentState;
 struct FWSFBattleField25D;
+struct FWSFTerrainRenderCache;
+class FCanvas;
+class FSceneView;
+
+/** 分块调度与上传观测。字节数是游戏线程提交的有效数据，排除驱动对齐、共享模板与索引初始化。 */
+struct FWSFTerrainRenderStats
+{
+	bool bGPU = false;
+	int32 Chunks = 0;
+	int32 Outside = 0;
+	int32 Deferred = 0;
+	int32 Predicted = 0;
+	uint64 TopologyChanges = 0;
+	uint64 SeamChanges = 0;
+	uint64 MorphChanges = 0;
+	uint64 HeightBytes = 0;
+	uint64 AttributeBytes = 0;
+	uint64 ProxyRebuilds = 0;
+	uint64 RayUpdates = 0;
+};
 
 /**
  * 从连续高度场生成可形变的战场地面和水面。
@@ -48,8 +71,36 @@ public:
 	 */
 	void SetGroundAppearance(UMaterialInterface* Material, const TArray<FLinearColor>& PaletteColors);
 
+	/** 按八个视觉权重通道为宿主材质绑定可选法线贴图。缺失通道保留材质原值。 */
+	void SetGroundNormals(const TArray<TObjectPtr<UTexture2D>>& Normals);
+
 	/** 接收一次外观快照。导入、撤销或修改设置后重送，普通笔刷只提交脏格。 */
 	void SetTerrainLayers(const FWSFTerrainLayers& InLayers);
+
+	/** 仅关卡编辑预览按主地表显示。手动覆盖和自动切换主地表均不改外观的底色来源。 */
+	void SetLogicalSurfacePreview(bool bEnabled) { bLogicalSurfacePreview = bEnabled; }
+
+	/** 采样已提交的可行走三角面，仅供表现贴地。无显示网格时回退逻辑高度，不参与仿真。 */
+	float SampleDisplayGround(const FWSFBattleField25D& Field, FVector2f XY) const;
+	const FWSFTerrainRenderStats& GetTerrainRenderStats() const { return TerrainStats; }
+#if !UE_BUILD_SHIPPING
+	/** 在当前视口绘制分块精度、可见性候选和更新计数。 */
+	void DrawTerrainStats(FCanvas& Canvas, const FSceneView& View, float& Top) const;
+#endif
+	uint32 GetDisplayGroundRevision() const { return bHasBuiltTopology && !DisplayTiles.IsEmpty() ? DisplayGroundRevision : 0; }
+#if WITH_DEV_AUTOMATION_TESTS
+	/** 仅供离屏验收，累计指标以相邻采样差值计量。 */
+	void InspectDisplayPoint(const FWSFBattleField25D& Field, FVector2f XY, float& Height, FVector4f& Color, FVector3f& Normal) const;
+	UMeshComponent* GetDisplayChunk(int32 Index) const;
+	FIntPoint GetDisplayChunkCounts(int32 Index) const;
+	TConstArrayView<uint8> GetDisplayLODLevels() const { return ChunkLevels; }
+	uint64 GetDisplayRebuildCount() const { return TerrainStats.TopologyChanges; }
+	uint64 GetDisplayBudgetRejects() const { return DisplayBudgetRejects; }
+	int32 GetDisplayOverTargetCount() const { return DisplayOverTargetCount; }
+	int32 GetDisplayTriangleBudget() const;
+	double GetDisplayBuildMs() const { return DisplayBuildMs; }
+	double GetDisplaySubmitMs() const { return DisplaySubmitMs; }
+#endif
 
 	/** 战斗显示中，水下的正残差需要给冰面和浅水留出空间。地面和植被共用这份视觉限幅。 */
 	float LimitWetDetail(const FWSFBattleField25D& Field, float GridX, float GridY, float OffsetCm) const;
@@ -62,9 +113,12 @@ public:
 	 */
 	void PreviewWeights(const FWSFTerrainLayers& InLayers, const FIntRect& DirtyPixels);
 
-	/** 编辑模式显式转发当前视口位置。仅在距离档位变化时改建对应区块，不保留场地或调色板指针。 */
+	/** 标记只改表面颜色的逻辑格，紧接 PreviewField。主地表预览和手动覆盖不提交高程或光追几何。 */
+	void PreviewSurfaceColors(const FIntRect& Cells);
+
+	/** 只缓存当前视口的位置和投影，不保留场地或调色板指针。 */
 	void UpdatePreviewView(const FWSFBattleField25D& Field, const TArray<TObjectPtr<UWSFTerrainProfile>>& Palette,
-		const FVector& Camera);
+		const FVector& Camera, const FWSFTerrainView& View = {});
 
 	/** 预览与战斗共用的基础网格容量检查，包含外圈半格，供编辑器和开战预检使用。 */
 	static bool CanPreviewGrid(int32 Width, int32 Height);
@@ -103,16 +157,17 @@ public:
 	float EnvironmentShadingRefreshInterval = 0.14f;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FWSFTerrainProbe;
+#endif
+	struct FSurfaceSource;
 	/** 网格基础尺寸、原点或格长变化时，连边界上的半格顶点也需要重建。 */
 	bool MatchesTopology(const FWSFBattleField25D& Field) const;
 	/** 更新格间细分档位，仅档位切换时才需要重建索引和顶点属性。 */
-	bool UpdatePatchLevels(const FWSFBattleField25D& Field, const FIntRect* DirtyCells = nullptr);
+	bool UpdatePatchLevels(const FWSFBattleField25D& Field);
 	void RebuildMeshTopology(const FWSFBattleField25D& Field);
 	void BuildGridTopology(const FWSFBattleField25D& Field, bool bWater);
-	void RefreshGroundBuffers();
-	bool UpdatePreviewVertices(const FWSFBattleField25D& Field, const TArray<TObjectPtr<UWSFTerrainProfile>>& Palette,
-		const FIntRect& Cells, TArray<int32>* OutVertices);
-	void UpdateTerrainMeshes(const FWSFBattleSimulation& Simulation, bool bForceGeometry);
+	void UpdateTerrainMeshes(const FWSFBattleSimulation& Simulation, bool bForceGeometry, bool bSameBattle = false);
 
 	/** 表现分类只取决于地貌标签，调色板顺序和可燃性不参与判定。 */
 	enum class EGroundStyle : uint8
@@ -140,13 +195,15 @@ private:
 		float AnimTimeSeconds, const FLinearColor* LayerColor = nullptr) const;
 
 	/** 每块覆盖至多 64 格，边缘采用较细一侧的共同采样序列。显示网格不参与碰撞。 */
-	bool UsesChunks() const;
 	void ResetChunks();
 	void RefreshChunkMaterial();
-	void UpdateBattleViewPosition();
+	bool UpdateBattleViewPosition();
 	void UpdateChunks(const FWSFBattleField25D& Field, const TArray<TObjectPtr<UWSFTerrainProfile>>& Palette,
 		const FWSFBattleSimulation* Simulation, const FIntRect* DirtyCells, bool bAll);
-	void MarkChunkCells(int32 X, int32 Y);
+	void MarkChunkCells(int32 X, int32 Y, bool bGeometry, bool bShore = false);
+	void MeasureChunk(const FWSFBattleField25D& Field, const FWSFBattleSimulation* Simulation, FIntRect Tile, int32 Index);
+	TArray<uint8> SelectChunkLevels(const FWSFBattleField25D& Field, const FWSFBattleSimulation* Simulation,
+		const FIntRect* Dirty, bool bAll);
 
 	/** 仅对可能穿出干地的大幅负残差，预计算每个水网顶点邻域所需的下沉量。 */
 	void PrepareDryWaterOffsets(const FWSFBattleField25D& Field);
@@ -158,18 +215,51 @@ private:
 	TBitArray<> WetDetailCells;
 
 	UPROPERTY(Transient)
-	TArray<TObjectPtr<UDynamicMeshComponent>> ChunkMeshes;
+	TArray<TObjectPtr<UWSFTerrainRenderComponent>> ChunkMeshes;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> ChunkMaterial;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UTexture2D>> GroundNormals;
 
 	/** 动态材质持有纹理。这里只定位自己创建的两张临时图，绝不写入宿主材质的默认贴图。 */
 	TWeakObjectPtr<UTexture2D> WeightTextures[2];
 	FIntRect PendingWeightCells = FIntRect(0, 0, 0, 0);
 	FWSFTerrainLayers TerrainLayers;
-	TArray<uint8> ChunkScales;
+	bool bLogicalSurfacePreview = false;
+	TArray<uint8> ChunkLevels;
+	FWSFTerrainRenderStats TerrainStats;
+	/** 跨分块共享索引布局和纹理，离屏或无图形设备时贴地仍可按同一套布局采样。 */
+	TSharedPtr<FWSFTerrainRenderCache> RenderCache;
+#if WITH_DEV_AUTOMATION_TESTS
+	uint64 DisplayBudgetRejects = 0;
+	int32 DisplayOverTargetCount = 0;
+	double DisplayBuildMs = 0.;
+	double DisplaySubmitMs = 0.;
+#endif
+	/** 分块仅保留误差、边界和选档状态。贴地按需解码局部三角形。 */
+	struct FDisplayTile
+	{
+		/** 仅在几何、地表分界和岸线变化时重算。每个档位存相对近景的最大高差估计（厘米）。 */
+		float ErrorCm[5] = {};
+		float Low = 0.f, High = 0.f;
+		uint8 Coarsest = 4;
+		bool bMeasure = true;
+		bool bHeightDirty = true;
+		bool bOutside = false;
+		bool bPredicted = false;
+		bool bDeferred = false;
+		/** 本次选档对应的像素尺度。当前档与父档的过渡由屏幕尺寸和地形误差共同约束。 */
+		float PixelsPerCm = 0.f;
+		float MergeScale[5] = {};
+		uint8 AllowedLevel = 4;
+	};
+	TArray<FDisplayTile> DisplayTiles;
+	uint32 DisplayGroundRevision = 0;
 	TBitArray<> ChangedChunks;
 	FVector ChunkCamera = FVector::ZeroVector;
+	FWSFTerrainView ChunkView;
 	bool bChunkMaterialDirty = true;
 
 private:
@@ -183,12 +273,13 @@ private:
 	TArray<uint8> PatchLevels;
 	TArray<FPatchVertex> PatchVertices;
 	TArray<FLinearColor> GroundPaletteColors;
+	/** 战局每格仅缓存一次环境配色，索引与逻辑格一致。碰撞网格无需材质属性。 */
+	TArray<FVector4f> BattleCellColors;
 
-	/** PatchLevels 记录未截断的请求档位，按面片数量决定细分上限。预览增量更新，战局形变后重新核算。 */
+	/** PatchLevels 记录未截断的请求档位，按面片数量决定细分上限。仅供战局碰撞和水面使用。 */
 	TArray<int32> PatchLevelCounts;
 	uint8 PatchLevelLimit = MAX_uint8;
 	bool bGroundPreview = false;
-	bool bHasPreviewBuffers = false;
 	bool bGroundPaletteDirty = false;
 	bool bSavedGroundSelectable = true;
 	bool bSavedWaterSelectable = true;

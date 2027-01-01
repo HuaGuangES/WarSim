@@ -10,7 +10,7 @@
 
 /**
  * @file WSFBattleGroundTopology.cpp
- * @brief 在顶点分配前核算全图拓扑。预览、战斗、局部形变共用同一套限额，不改变逻辑格或视觉分块。
+ * @brief 在顶点分配前核算全图拓扑。战斗拾取和水面共用限额，不改变逻辑格或视觉分块。
  */
 
 bool AWSFDynamicBattleTerrainActor::MatchesTopology(const FWSFBattleField25D& Field) const
@@ -19,34 +19,19 @@ bool AWSFDynamicBattleTerrainActor::MatchesTopology(const FWSFBattleField25D& Fi
 		&& Field.Origin2D == CachedOrigin && Field.CellSize == CachedCellSize;
 }
 
-bool AWSFDynamicBattleTerrainActor::UpdatePatchLevels(const FWSFBattleField25D& Field, const FIntRect* DirtyCells)
+bool AWSFDynamicBattleTerrainActor::UpdatePatchLevels(const FWSFBattleField25D& Field)
 {
 	const int32 Width = Field.GridWidth - 1;
 	const int32 Height = Field.GridHeight - 1;
 	bool bChanged = PatchLevels.Num() != Width * Height;
 	PatchLevels.SetNumZeroed(Width * Height, EAllowShrinking::No);
-	// 完整刷新时从头计数。预览拖动期间只增减脏区内的面片，避免逐笔扫描全图。
-	const bool bRecount = !DirtyCells || bChanged || !MatchesTopology(Field) || PatchLevelCounts.IsEmpty();
-	if (bRecount)
+	PatchLevelCounts.Init(0, WSFBattleGroundPatch::MaxLevel + 1);
+	for (int32 Y = 0; Y < Height; ++Y)
 	{
-		PatchLevelCounts.Init(0, WSFBattleGroundPatch::MaxLevel + 1);
-	}
-	FIntRect Patches(0, 0, Width, Height);
-	if (!bRecount && !bChanged && DirtyCells)
-	{
-		// 每个改动格都是至多四个面片的角点。左下角可能比改动范围早一列或一行。
-		Patches.Clip(FIntRect(DirtyCells->Min - FIntPoint(1, 1), DirtyCells->Max));
-	}
-	for (int32 Y = Patches.Min.Y; Y < Patches.Max.Y; ++Y)
-	{
-		for (int32 X = Patches.Min.X; X < Patches.Max.X; ++X)
+		for (int32 X = 0; X < Width; ++X)
 		{
 			uint8& Level = PatchLevels[Y * Width + X];
 			const uint8 NewLevel = WSFBattleGroundPatch::ChooseLevel(Field, X, Y);
-			if (!bRecount)
-			{
-				--PatchLevelCounts[Level];
-			}
 			++PatchLevelCounts[NewLevel];
 			// 高于上限的请求仍保留真实档位，局部地形变平后可以恢复精度。
 			bChanged |= FMath::Min(Level, PatchLevelLimit) != FMath::Min(NewLevel, PatchLevelLimit);
@@ -62,8 +47,8 @@ bool AWSFDynamicBattleTerrainActor::UpdatePatchLevels(const FWSFBattleField25D& 
 void AWSFDynamicBattleTerrainActor::RebuildMeshTopology(const FWSFBattleField25D& Field)
 {
 	// 新场地可能只改变原点或尾块宽度，区块总数恰好相等时也需要重置原顶点位置。
-	if (UsesChunks() && (CachedGridWidth != Field.GridWidth || CachedGridHeight != Field.GridHeight
-		|| CachedOrigin != Field.Origin2D || CachedCellSize != Field.CellSize))
+	if (CachedGridWidth != Field.GridWidth || CachedGridHeight != Field.GridHeight
+		|| CachedOrigin != Field.Origin2D || CachedCellSize != Field.CellSize)
 	{
 		ResetChunks();
 	}
@@ -78,7 +63,7 @@ void AWSFDynamicBattleTerrainActor::RebuildMeshTopology(const FWSFBattleField25D
 	bHasBuiltTopology = true;
 }
 
-/** 地面记录格内细分点供形变和着色插值。水面使用同一套编号，延迟到首次出现水或冰才分配。 */
+/** 地面记录格内细分点供形变插值。水面使用同一套编号，延迟到首次出现水或冰才分配。 */
 void AWSFDynamicBattleTerrainActor::BuildGridTopology(const FWSFBattleField25D& Field, bool bWater)
 {
 	using namespace UE::Geometry;
@@ -89,12 +74,19 @@ void AWSFDynamicBattleTerrainActor::BuildGridTopology(const FWSFBattleField25D& 
 	const int32 TotalVertices = NumVertsX * NumVertsY;
 
 	EditMesh.Clear();
-	EditMesh.EnableAttributes();
-	EditMesh.Attributes()->EnablePrimaryColors();
-
-	FDynamicMeshNormalOverlay* NormalOverlay = EditMesh.Attributes()->PrimaryNormals();
-	FDynamicMeshUVOverlay* UVOverlay = EditMesh.Attributes()->PrimaryUV();
-	FDynamicMeshColorOverlay* ColorOverlay = EditMesh.Attributes()->PrimaryColors();
+	// 只有可见的水面需要法线、UV 和颜色。拾取碰撞保留位置与三角形即可。
+	FDynamicMeshNormalOverlay* NormalOverlay = nullptr;
+	FDynamicMeshUVOverlay* UVOverlay = nullptr;
+	FDynamicMeshColorOverlay* ColorOverlay = nullptr;
+	if (bWater)
+	{
+		EditMesh.EnableAttributes();
+		EditMesh.Attributes()->EnablePrimaryColors();
+		NormalOverlay = EditMesh.Attributes()->PrimaryNormals();
+		UVOverlay = EditMesh.Attributes()->PrimaryUV();
+		ColorOverlay = EditMesh.Attributes()->PrimaryColors();
+	}
+	else { EditMesh.DiscardAttributes(); }
 
 	auto AddVertex = [&](const FVector3d& Position, const FVector2f& UV)
 	{

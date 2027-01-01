@@ -66,8 +66,10 @@ bool FWSFTerrainLayerLockTest::RunTest(const FString& Parameters)
 		return WSFTerrainBrush::Apply(*Asset, Brush, Field.CellToWorldCenter(1, 1), false, 0.f, Dirty);
 	};
 	TestTrue(TEXT("跨层混色不能降低锁定通道权重"), !Stamp() && Asset->Layers.Weights0[4].G == 200);
-	Brush.bPaintWeights = false;
-	TestTrue(TEXT("其他逻辑笔刷不能覆盖已锁定编号"), !Stamp() && Field.GetCell(1, 1).TerrainPaletteIndex == 1);
+	Asset->Layers.Weights0[4].G = 0;
+	TestTrue(TEXT("透明底层同样受锁保护"), !Stamp() && Asset->Layers.Weights0[4].B == 0);
+	Brush.SurfacePaint = WSFTerrainBrush::ESurfacePaint::Override;
+	TestTrue(TEXT("手动覆盖不能改写已锁定编号"), !Stamp() && Field.GetCell(1, 1).TerrainPaletteIndex == 1);
 	Brush.LockedSurfaces.Reset();
 	TestTrue(TEXT("解锁后可写入"), Stamp() && Field.GetCell(1, 1).TerrainPaletteIndex == 2);
 	return true;

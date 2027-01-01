@@ -8,11 +8,12 @@
 #include "WSFTerrainActor.generated.h"
 
 class AWSFDynamicBattleTerrainActor;
+class ULevel;
 class UWSFBattleFieldAsset;
 
 /**
- * 保存在关卡中的地形实例。场地资产拥有高度场和图层，关卡仅保存资产引用。
- * 静态地面按需生成，开战时让出显示权，结束后从原资产恢复，战时形变不会写回资产。
+ * 一张地图的地形由同关卡唯一的摆放实例持有，高度场、图层和植被分布随关卡保存。
+ * 静态地面按需生成，开战时让出显示权，结束后从关卡恢复，战时形变不会写回地图。
  */
 UCLASS(BlueprintType, meta=(DisplayName="WSF 地形"), HideCategories=(Transform, Physics, Collision, Replication))
 class WSFSCENARIO_API AWSFTerrainActor final : public AActor
@@ -22,15 +23,22 @@ class WSFSCENARIO_API AWSFTerrainActor final : public AActor
 public:
 	AWSFTerrainActor();
 
-	/** 逻辑坐标、网格和地表均由此场地提供。修改它会影响所有引用同一资产的关卡。 */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="WSF|Terrain", meta=(DisplayName="战术场地"))
+	/** 保留旧属性名以读取旧地图的外部引用。编辑器通过模板导入或迁移创建内嵌数据，详情面板不能换绑。 */
+	UPROPERTY(BlueprintReadOnly, Category="WSF|Terrain", meta=(DisplayName="关卡地形数据"))
 	TObjectPtr<UWSFBattleFieldAsset> FieldAsset;
 
+	/** 在指定关卡查找正式地形。多个实例时返回空并置歧义标志，临时拖放预览和城建地面不参与。 */
+	static AWSFTerrainActor* FindInLevel(ULevel* Level, bool& bAmbiguous);
+	/** 复制模板及它拥有的子对象，保留外部共享库、材质等引用。失败返回空且保持原地形。 */
+	UWSFBattleFieldAsset* AdoptFieldTemplate(const UWSFBattleFieldAsset& Source);
+	bool OwnsField() const;
+
+	/** 供运行时临时城建地面绑定本局数据；编辑器的关卡地形应使用 AdoptFieldTemplate。 */
 	void SetFieldAsset(UWSFBattleFieldAsset* Asset);
 	void RefreshTerrain();
 	AWSFDynamicBattleTerrainActor* GetTerrainRenderer() const;
 
-	/** 战局的动态地形由场景统一创建，保留摆放实例及其资产引用。 */
+	/** 战局的动态地形由场景统一创建，保留摆放实例及其地图数据。 */
 	void SetBattleActive(bool bActive);
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;

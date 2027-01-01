@@ -18,7 +18,7 @@ namespace WSFTerrainBrush
 	}
 
 	/**
-	 * 沿用渲染层的混合规则。总量不足 255 的余量是逻辑底色，超量的导入像素先按比例归一。
+	 * 沿用渲染层的混合规则。总量不足 255 的余量是固定底色，超量的导入像素先按比例归一。
 	 * 选中通道向满权重靠拢，其余七层和底色按相同比例让出权重。按累计值量化后再作差，
 	 * 避免逐层独立取整使总量偏离 255 或让本应为零的未绑定通道染色。
 	 */
@@ -42,7 +42,7 @@ namespace WSFTerrainBrush
 		B = FColor(Values[4], Values[5], Values[6], Values[7]);
 	}
 
-	/** 擦除只减去所选通道的原始权重。其余通道保持不变，释放出的余量自然显露逻辑底色。 */
+	/** 擦除只减去所选通道的原始权重。其余通道保持不变，释放出的余量自然显露固定底色。 */
 	static void ErasePixel(FColor& A, FColor& B, int32 Channel, double Alpha)
 	{
 		FColor& Color = Channel < 4 ? A : B;
@@ -100,10 +100,45 @@ namespace WSFTerrainBrush
 		B = FColor(Values[4], Values[5], Values[6], Values[7]);
 	}
 
-	bool PaintWeights(UWSFBattleFieldAsset& Asset, const FSettings& Settings, FVector2f Center,
-		FIntRect& OutDirty, FIntRect* OutDirtyPixels, WSFTerrainEditor::FStrokeChange* Change)
+	/**
+	 * 求双线性采样中真正依赖 [P0, P1) 像素的格心范围。一个格心 X 的像素坐标为
+	 * (X + 0.5) * Pixels / Cells - 0.5，只有坐标严格落在 (P0 - 1, P1) 时才有非零贡献。
+	 * 整数计算保证同分辨率恰好一格对一像素。精细图可能只改外观，粗图则可能影响多格。
+	 */
+	static FIntRect InfluencedCells(FIntRect Pixels, const FWSFBattleField25D& Field, int32 W, int32 H)
 	{
-		const auto& Field = Asset.Field;
+		if (W == Field.GridWidth && H == Field.GridHeight) { return Pixels; }
+		auto First = [](int32 P, int32 Size, int32 Count)
+		{
+			const int64 Numerator = (2LL * P - 1) * Count - Size;
+			return Numerator < 0 ? 0 : int32(Numerator / (2 * Size)) + 1;
+		};
+		auto End = [](int32 P, int32 Size, int32 Count)
+		{
+			const int64 Numerator = (2LL * P + 1) * Count - Size;
+			return FMath::Min(Count, int32((Numerator + 2 * Size - 1) / (2 * Size)));
+		};
+		return FIntRect(First(Pixels.Min.X, W, Field.GridWidth), First(Pixels.Min.Y, H, Field.GridHeight),
+			End(Pixels.Max.X, W, Field.GridWidth), End(Pixels.Max.Y, H, Field.GridHeight));
+	}
+
+	/** 权重不足一时，底层和显式通道一样受保护。防止从此前没有权重图的场地直接涂掉被锁的底层。 */
+	static bool AffectsLockedBase(const FWSFBattleField25D& Field, FIntRect Cells, const TSet<int32>& Locked)
+	{
+		for (int32 Y = Cells.Min.Y; Y < Cells.Max.Y; ++Y)
+		{
+			for (int32 X = Cells.Min.X; X < Cells.Max.X; ++X)
+			{
+				if (Locked.Contains(Field.GetCell(X, Y).VisualBase())) { return true; }
+			}
+		}
+		return false;
+	}
+
+	bool PaintWeights(UWSFBattleFieldAsset& Asset, const FSettings& Settings, FVector2f Center,
+		FIntRect& OutDirty, FIntRect* OutDirtyPixels, WSFTerrainEditor::FStrokeChange* Change, bool* bOutDominantChanged)
+	{
+		auto& Field = Asset.Field;
 		auto& L = Asset.Layers;
 		// 导入允许多个通道指向同一个地表。新增时仍使用首通道，擦除和平滑则按地表匹配所有已存在的通道。
 		TArray<int32, TInlineAllocator<8>> Channels;
@@ -149,6 +184,10 @@ namespace WSFTerrainBrush
 		{
 			if (Settings.LockedSurfaces.Contains(L.Slot(K))) { Protected.Add(K); }
 		}
+		// 仅记录实际改变的像素所影响的格子。圆外、被锁定和未写入的旧图区域仍使用原来的地表。
+		// 一个格子的四个邻像素可能先后写入，所有像素提交后统一求一次主导地表。
+		const FIntRect Candidates = InfluencedCells(Bounds, Field, W, H);
+		TBitArray<TInlineAllocator<8>> Touched(false, Candidates.Area());
 		bool bChanged = false;
 		TMaskRows<FMaskSample> Samples;
 		if (Settings.bSmooth) { Samples.Initialize(Bounds, W, H); }
@@ -185,12 +224,31 @@ namespace WSFTerrainBrush
 				{
 					const uint8 Before[] = { OldA.R, OldA.G, OldA.B, OldA.A, OldB.R, OldB.G, OldB.B, OldB.A };
 					const uint8 After[] = { A.R, A.G, A.B, A.A, B.R, B.G, B.B, B.A };
-					if (Protected.ContainsByPredicate([&](int32 K) { return Before[K] != After[K]; })) { continue; }
+					// 超量图的有效覆盖率还取决于分母。锁定通道不变但擦掉其他层也会令该层变浓。
+					auto Denominator = [](const uint8 (&Values)[8])
+					{
+						int32 Sum = 0;
+						for (uint8 Value : Values) { Sum += Value; }
+						return FMath::Max(255, Sum);
+					};
+					const bool bRescaled = Denominator(Before) != Denominator(After);
+					if (Protected.ContainsByPredicate([&](int32 K)
+						{ return Before[K] != After[K] || (bRescaled && Before[K] != 0); })) { continue; }
+				}
+				const FIntRect Cells = InfluencedCells(FIntRect(X, Y, X + 1, Y + 1), Field, W, H);
+				if (!Settings.LockedSurfaces.IsEmpty())
+				{
+					auto Total = [](FColor First, FColor Second)
+					{
+						return First.R + First.G + First.B + First.A + Second.R + Second.G + Second.B + Second.A;
+					};
+					if (FMath::Min(255, Total(OldA, OldB)) != FMath::Min(255, Total(A, B))
+						&& AffectsLockedBase(Field, Cells, Settings.LockedSurfaces)) { continue; }
 				}
 				if (!bChanged)
 				{
 					// 确认有实际变化之后才创建新图。撤销记录必须先看到原有尺寸和缺失的通道组。
-					if (Change) { Change->Capture(Asset, FIntRect(), Bounds); }
+					if (Change) { Change->Capture(Asset, Candidates, Bounds); }
 					L.MaskWidth = W;
 					L.MaskHeight = H;
 					auto& Group = Channel < 4 ? L.Weights0 : L.Weights1;
@@ -200,16 +258,34 @@ namespace WSFTerrainBrush
 				if (!L.Weights0.IsEmpty()) { L.Weights0[I] = A; }
 				if (!L.Weights1.IsEmpty()) { L.Weights1[I] = B; }
 				Dirty.Union(FIntRect(X, Y, X + 1, Y + 1));
+				if (!Cells.IsEmpty())
+				{
+					for (int32 Row = Cells.Min.Y; Row < Cells.Max.Y; ++Row)
+					{
+						const int32 Offset = (Row - Candidates.Min.Y) * Candidates.Width() + Cells.Min.X - Candidates.Min.X;
+						Touched.SetRange(Offset, Cells.Width(), true);
+					}
+				}
 			}
 		}
 		if (!bChanged) { return false; }
 		if (OutDirtyPixels) { *OutDirtyPixels = Dirty; }
-		// 预览还会根据双线性采样的支撑范围补刷相邻分块。
+		// 高分辨率图中部分像素不会被任何格心采到，仍然要刷新相应的外观与材质。
 		OutDirty = FIntRect(
 			int32(int64(Dirty.Min.X) * Field.GridWidth / W),
 			int32(int64(Dirty.Min.Y) * Field.GridHeight / H),
 			int32((int64(Dirty.Max.X) * Field.GridWidth + W - 1) / W),
 			int32((int64(Dirty.Max.Y) * Field.GridHeight + H - 1) / H));
+		for (TConstSetBitIterator<TInlineAllocator<8>> It(Touched); It; ++It)
+		{
+			const int32 X = Candidates.Min.X + It.GetIndex() % Candidates.Width();
+			const int32 Y = Candidates.Min.Y + It.GetIndex() / Candidates.Width();
+			const int32 Index = Field.GetCellIndex(X, Y);
+			const uint8 Previous = Field.Cells[Index].TerrainPaletteIndex;
+			L.BakeSurface(Field, Index);
+			if (bOutDominantChanged && Previous != Field.Cells[Index].TerrainPaletteIndex) { *bOutDominantChanged = true; }
+			OutDirty.Union(FIntRect(X, Y, X + 1, Y + 1));
+		}
 		return true;
 	}
 }

@@ -32,8 +32,11 @@ namespace WSFTerrainBrush
 		case ETool::Flatten:
 			return FMath::IsFinite(FlattenHeight);
 		case ETool::Paint:
-			return Asset.Palette.Num() <= MAX_uint8 + 1 && Asset.Palette.IsValidIndex(Settings.PaletteIndex)
-				&& IsValid(Asset.Palette[Settings.PaletteIndex]) && !Settings.LockedSurfaces.Contains(Settings.PaletteIndex);
+			if (Asset.Palette.IsEmpty() || Asset.Palette.Num() > MAX_uint8 + 1) { return false; }
+			if (Settings.SurfacePaint == ESurfacePaint::ClearOverride) { return true; }
+			return (Settings.SurfacePaint == ESurfacePaint::Auto || Settings.SurfacePaint == ESurfacePaint::Override)
+				&& Asset.Palette.IsValidIndex(Settings.PaletteIndex) && IsValid(Asset.Palette[Settings.PaletteIndex])
+				&& !Settings.LockedSurfaces.Contains(Settings.PaletteIndex);
 		case ETool::Vegetation:
 			return FMath::IsFinite(Settings.VegetationDensity) && Settings.VegetationDensity >= 0.f
 				&& Settings.VegetationDensity <= 1.f && IsValid(Asset.Vegetation.Library) && !Settings.VegetationId.IsNone()
@@ -83,17 +86,18 @@ namespace WSFTerrainBrush
 
 	bool Apply(UWSFBattleFieldAsset& Asset, const FSettings& Settings, FVector2f Center,
 		bool bLower, float FlattenHeight, FIntRect& OutDirty, FIntRect* OutDirtyPixels,
-		WSFTerrainEditor::FStrokeChange* Change)
+		WSFTerrainEditor::FStrokeChange* Change, bool* bOutDominantChanged)
 	{
+		if (bOutDominantChanged) { *bOutDominantChanged = false; }
 		OutDirty = FIntRect();
 		if (OutDirtyPixels) { *OutDirtyPixels = FIntRect(); }
 		if (!CanApply(Asset, Settings, Center, FlattenHeight))
 		{
 			return false;
 		}
-		if (Settings.Tool == ETool::Paint && Settings.bPaintWeights)
+		if (Settings.Tool == ETool::Paint && Settings.SurfacePaint == ESurfacePaint::Auto)
 		{
-			return PaintWeights(Asset, Settings, Center, OutDirty, OutDirtyPixels, Change);
+			return PaintWeights(Asset, Settings, Center, OutDirty, OutDirtyPixels, Change, bOutDominantChanged);
 		}
 		if (Settings.Tool == ETool::Vegetation)
 		{
@@ -142,7 +146,11 @@ namespace WSFTerrainBrush
 				{
 					// 地表编号离散，强度控制衰减带中通过阈值的区域。至少覆盖圆内距笔心半个
 					// 对角线以内的格心，保证小笔刷在格子交点处连续涂绘，重复盖章也不会随机扩散。
-				if (Cell.TerrainPaletteIndex == Settings.PaletteIndex || Settings.LockedSurfaces.Contains(Cell.TerrainPaletteIndex)
+					// 即使当前编号已相同，手动固定也会阻止后续自动烘焙改变玩法，必须记入撤销栈。
+					const bool bNoChange = Settings.SurfacePaint == ESurfacePaint::ClearOverride
+						? Cell.SurfaceMode != 2
+						: Cell.SurfaceMode == 2 && Cell.TerrainPaletteIndex == Settings.PaletteIndex;
+					if (bNoChange || Settings.LockedSurfaces.Contains(Cell.TerrainPaletteIndex)
 						|| (DistSq > 0.5 && Weight < 1.0 - Settings.Strength))
 					{
 						continue;
@@ -184,7 +192,18 @@ namespace WSFTerrainBrush
 			auto& Cell = Field.Cells[Edit.Index];
 			if (Settings.Tool == ETool::Paint)
 			{
-				Cell.TerrainPaletteIndex = static_cast<uint8>(Settings.PaletteIndex);
+				const uint8 Previous = Cell.TerrainPaletteIndex;
+				if (Settings.SurfacePaint == ESurfacePaint::ClearOverride)
+				{
+					Asset.Layers.BakeSurface(Field, Edit.Index, true);
+				}
+				else
+				{
+					Cell.BaseSurfaceIndex = Cell.VisualBase();
+					Cell.SurfaceMode = 2;
+					Cell.TerrainPaletteIndex = static_cast<uint8>(Settings.PaletteIndex);
+				}
+				if (bOutDominantChanged && Previous != Cell.TerrainPaletteIndex) { *bOutDominantChanged = true; }
 			}
 			else
 			{

@@ -6,10 +6,12 @@
 #include "Assets/WSFAssetDefinitions.h"
 #include "Battle/WSFBattleScenario.h"
 #include "Data/WSFTroopTypes.h"
+#include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "Scenario/WSFFieldAuthoring.h"
+#include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "Terrain/WSFVegetation.h"
 #include "Validation/WSFAssetValidation.h"
@@ -94,12 +96,14 @@ bool FWSFEditorFieldBrushTest::RunTest(const FString& Parameters)
 	Grass.TypeId = TEXT("Grass");
 	Grass.Density.Init(180, Field.Cells.Num());
 	Asset->Layers.RenderScale = 4;
+	Asset->Layers.DetailWidth = Asset->Layers.DetailHeight = 1;
+	Asset->Layers.DetailCm.Add(1.f);
 	Asset->Layers.MaskWidth = Asset->Layers.MaskHeight = 1;
 	Asset->Layers.Weights0.Add(FColor(255, 0, 0, 0));
 	const FString Warning = RebuildWarning(*Asset).ToString();
 	TestTrue(TEXT("重建前说明清除内容及保留绘制的入口"), Warning.Contains(TEXT("植被密度图"))
-		&& Warning.Contains(TEXT("视觉权重")) && Warning.Contains(TEXT("高频细节"))
-		&& Warning.Contains(TEXT("渲染设置")) && Warning.Contains(TEXT("调整尺寸")));
+		&& Warning.Contains(TEXT("视觉权重")) && Warning.Contains(TEXT("旧版高度细节"))
+		&& Warning.Contains(TEXT("调整尺寸")));
 	TestTrue(TEXT("重建平地清除附加数据并保留植被库与种子"),
 		FBrush().Apply(*Asset, EEdit::Initialize, Error) && !Asset->Layers.HasImages()
 		&& Asset->Layers.RenderScale == FWSFTerrainLayers().RenderScale && Asset->Vegetation.Layers.IsEmpty()
@@ -141,12 +145,25 @@ bool FWSFEditorScenarioCheckTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
+	// 纯地形预检后会删除测试 Actor，保持与正式游戏世界相同的销毁上下文。
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
 	ON_SCOPE_EXIT
 	{
+		GEngine->DestroyWorldContext(World);
 		World->DestroyWorld(false);
 	};
 	const auto MissingEntry = CheckScenario(*World);
 	TestTrue(TEXT("缺少场景入口时定位到当前世界"), MissingEntry.NumErrors == 1 && MissingEntry.Issues[0].bInWorld);
+	auto* Standalone = World->SpawnActor<AWSFTerrainActor>();
+	if (!TestNotNull(TEXT("纯地图无需战术入口"), Standalone)) { return false; }
+	TestEqual(TEXT("空地形提示初始化"), CheckLevelTerrain(*World).NumErrors, 1);
+	Standalone->FieldAsset = Asset;
+	const auto Legacy = CheckLevelTerrain(*World);
+	TestTrue(TEXT("旧引用只提示迁移且定位到关卡 Actor"), !Legacy.NumErrors && Legacy.Issues.Num() == 1
+		&& Legacy.Issues[0].bInWorld && Legacy.Issues[0].Source.ResolveObject() == Standalone);
+	TestTrue(TEXT("只有地形的城市关卡可独立预检"), Standalone->AdoptFieldTemplate(*Asset)
+		&& CheckLevelTerrain(*World).Issues.IsEmpty());
+	World->DestroyActor(Standalone);
 	auto* Entry = World->SpawnActor<AWSFBattleScenario>();
 	auto* Start = World->SpawnActor<AWSFSquadSpawner>();
 	if (!Entry || !Start)
@@ -157,6 +174,22 @@ bool FWSFEditorScenarioCheckTest::RunTest(const FString& Parameters)
 	Start->TroopRow = TEXT("TestUnit");
 	TestEqual(TEXT("可独立预检军团和场地"), CheckScenario(*World).NumErrors, 0);
 	TestFalse(TEXT("预检不启动真实战局"), Entry->IsReady());
+	Preset->FieldAsset = nullptr;
+	TestEqual(TEXT("独立剧本可以只提供战术规则和名单"), Check(MakeArrayView(Sources)).NumErrors, 0);
+	TestEqual(TEXT("没有地形的关卡不能通过战术预检"), CheckScenario(*World).NumErrors, 1);
+	auto* Terrain = World->SpawnActor<AWSFTerrainActor>();
+	auto* Embedded = Terrain ? Terrain->AdoptFieldTemplate(*Asset) : nullptr;
+	if (!TestNotNull(TEXT("模板导入到关卡"), Embedded)) { return false; }
+	TestTrue(TEXT("关卡预检采用内嵌地形，不向独立剧本回写引用"),
+		CheckScenario(*World).NumErrors == 0 && !Preset->FieldAsset);
+	Preset->FieldAsset = Asset;
+	Embedded->Field.Cells[0].TerrainPaletteIndex = 1;
+	TestTrue(TEXT("备用模板不能遮蔽实际地图错误"), Check(MakeArrayView(Sources)).NumErrors == 0
+		&& CheckScenario(*World).NumErrors == 1 && CheckLevelTerrain(*World).NumErrors == 1);
+	Embedded->Field.Cells[0].TerrainPaletteIndex = 0;
+	Asset->Field.Cells[0].TerrainPaletteIndex = 1;
+	TestEqual(TEXT("备用模板损坏不影响已放置关卡的预检"), CheckScenario(*World).NumErrors, 0);
+	Asset->Field.Cells[0].TerrainPaletteIndex = 0;
 	Start->InitialTarget = TEXT("Missing");
 	TestEqual(TEXT("找不到目标时与运行时一样拒绝"), CheckScenario(*World).NumErrors, 1);
 	Start->InitialTarget = NAME_None;

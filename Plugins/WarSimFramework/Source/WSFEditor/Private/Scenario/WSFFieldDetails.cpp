@@ -168,7 +168,7 @@ namespace WSFFieldAuthoring
 				Brush->Dimensions = FIntPoint(Asset->Field.GridWidth, Asset->Field.GridHeight);
 				Brush->CellSize = Asset->Field.CellSize;
 			}
-			const FText Title = FText::FromString(TEXT("战场地表与坡面"));
+			const FText Title = FText::FromString(TEXT("地形模板 · 地表与坡面"));
 			auto& Panel = Details.EditCategory(TEXT("WSFFieldAuthoring"), Title, ECategoryPriority::Important);
 			Panel.AddCustomRow(Title).WholeRowContent()
 			[
@@ -176,7 +176,7 @@ namespace WSFFieldAuthoring
 				+ SVerticalBox::Slot().AutoHeight()
 				[
 					SNew(STextBlock).AutoWrapText(true)
-					.Text(FText::FromString(TEXT("在地形模式中绑定地表库，或在未绑定时填写 Palette。示意图左上格为 (0,0)，向右为 X，向下为 Y。颜色表示地表，高处较亮，红色表示无效数据。单击选择起点，按住 Shift 单击另一角扩选。")))
+					.Text(FText::FromString(TEXT("这里编辑独立模板。将模板拖入关卡后，请在地形模式中编辑该关卡的副本。\n示意图左上格为 (0,0)，向右为 X，向下为 Y。颜色表示地表，高处较亮，红色表示无效数据。单击选择起点，按住 Shift 单击另一角扩选。")))
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(0, 6)
 				[
@@ -189,7 +189,7 @@ namespace WSFFieldAuthoring
 						const auto* Current = Weak.Get();
 						if (!Current || !Current->Field.IsValidGrid())
 						{
-							return FText::FromString(TEXT("尚未创建有效场地"));
+							return FText::FromString(TEXT("模板中尚无有效地形"));
 						}
 						const auto& Field = Current->Field;
 						return FText::FromString(FString::Printf(TEXT("当前 %d × %d 格，格长 %g cm，原点 (%g, %g)"),
@@ -198,7 +198,7 @@ namespace WSFFieldAuthoring
 				]
 			];
 
-			AddPair(Panel, TEXT("新场地宽、高（格）"), Brush->Dimensions.X, Brush->Dimensions.Y);
+			AddPair(Panel, TEXT("模板宽、高（格）"), Brush->Dimensions.X, Brush->Dimensions.Y);
 			AddPair(Panel, TEXT("格长（cm）、地表编号"), Brush->CellSize, Brush->PaletteIndex);
 			AddPair(Panel, TEXT("起点格 X、Y"), Brush->First.X, Brush->First.Y);
 			AddPair(Panel, TEXT("选区宽、高（格）"), Brush->Extent.X, Brush->Extent.Y);
@@ -217,7 +217,7 @@ namespace WSFFieldAuthoring
 				+ SVerticalBox::Slot().AutoHeight().Padding(0, 6)
 				[
 					SNew(STextBlock).AutoWrapText(true)
-					.Text(FText::FromString(TEXT("创建平地使用首高度与地表编号。涂地表保留高程，铺坡保留地表。编辑后请在剧本中启用 Dynamic Terrain，由场地实时生成地面。")))
+					.Text(FText::FromString(TEXT("创建平地使用首高度与地表编号。涂地表保留高程，铺坡保留地表。修改模板不会更新已导入的关卡副本。")))
 				]
 			];
 		}

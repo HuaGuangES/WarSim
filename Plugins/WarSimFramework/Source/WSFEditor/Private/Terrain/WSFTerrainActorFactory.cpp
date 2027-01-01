@@ -6,6 +6,7 @@
 #include "Battle/WSFScenarioAssets.h"
 #include "Editor.h"
 #include "Engine/Level.h"
+#include "Engine/World.h"
 #include "LevelUtils.h"
 #include "ScopedTransaction.h"
 #include "Subsystems/PlacementSubsystem.h"
@@ -55,47 +56,34 @@ namespace WSFTerrainEditor
 		AddedActorFactory.Reset();
 	}
 
-	static AWSFTerrainActor* FindPlacedTerrain(ULevel& Level, const UWSFBattleFieldAsset& Asset)
+	static bool CanPlace(ULevel* Level)
 	{
-		// 只查当前关卡，不把其他流送关卡的地形或鼠标下的临时拖放对象当成已放置实例。
-		for (AActor* Actor : Level.Actors)
-		{
-			auto* Terrain = Cast<AWSFTerrainActor>(Actor);
-			if (IsValid(Terrain) && !Terrain->HasAnyFlags(RF_Transient) && Terrain->FieldAsset == &Asset)
-			{
-				return Terrain;
-			}
-		}
-		return nullptr;
+		if (!GEditor || GEditor->PlayWorld || !IsValid(Level) || !IsValid(Level->OwningWorld)
+			|| Level->OwningWorld->WorldType != EWorldType::Editor || Level != Level->OwningWorld->GetCurrentLevel()
+			|| !Level->bIsVisible || FLevelUtils::IsLevelLocked(Level)) { return false; }
+		bool bAmbiguous = false;
+		return !AWSFTerrainActor::FindInLevel(Level, bAmbiguous) && !bAmbiguous;
 	}
 
 	AWSFTerrainActor* PlaceTerrainActor(UWorld& World, UWSFBattleFieldAsset& Asset)
 	{
 		ULevel* Level = World.GetCurrentLevel();
-		if (!GEditor || GEditor->PlayWorld || World.WorldType != EWorldType::Editor || !IsValid(Level)
-			|| FLevelUtils::IsLevelLocked(Level) || !IsValid(&Asset))
-		{
-			return nullptr;
-		}
-		auto* Terrain = FindPlacedTerrain(*Level, Asset);
+		if (!CanPlace(Level) || !IsValid(&Asset)) { return nullptr; }
+		auto* Factory = GEditor->FindActorFactoryByClass(UWSFTerrainActorFactory::StaticClass());
+		TArray<FTransform> Transforms{ FTransform::Identity };
+		if (!Factory || !ActorPlacementUtils::IsLevelValidForActorPlacement(Level, Transforms)) { return nullptr; }
+
+		// 地形和关卡内副本属于同一笔事务。撤销放置不触及内容浏览器中的源模板。
+		FScopedTransaction Transaction(NSLOCTEXT("WSFEditor", "PlaceTerrainActor", "创建关卡地形"));
+		auto* Terrain = Cast<AWSFTerrainActor>(Factory->CreateActor(&Asset, Level, FTransform::Identity));
 		if (!Terrain)
 		{
-			auto* Factory = GEditor->FindActorFactoryByClass(UWSFTerrainActorFactory::StaticClass());
-			TArray<FTransform> Transforms{ FTransform::Identity };
-			if (!Factory || !ActorPlacementUtils::IsLevelValidForActorPlacement(Level, Transforms)) { return nullptr; }
-
-			// 只把关卡放置记为一次撤销。撤销时不应连同先前在内容浏览器创建的场地一起删除。
-			FScopedTransaction Transaction(NSLOCTEXT("WSFEditor", "PlaceTerrainActor", "放置 WSF 地形"));
-			Terrain = Cast<AWSFTerrainActor>(Factory->CreateActor(&Asset, Level, FTransform::Identity));
-			if (!Terrain)
-			{
-				Transaction.Cancel();
-				return nullptr;
-			}
-			Terrain->MarkPackageDirty();
-			ULevel::LevelDirtiedEvent.Broadcast();
-			FEditorDelegates::OnNewActorsPlaced.Broadcast(&Asset, { Terrain });
+			Transaction.Cancel();
+			return nullptr;
 		}
+		Terrain->MarkPackageDirty();
+		ULevel::LevelDirtiedEvent.Broadcast();
+		FEditorDelegates::OnNewActorsPlaced.Broadcast(&Asset, { Terrain });
 		if (GEditor->GetEditorWorldContext().World() == &World)
 		{
 			GEditor->SelectNone(false, true, false);
@@ -118,14 +106,15 @@ bool UWSFTerrainActorFactory::CanCreateActorFrom(const FAssetData& AssetData, FT
 {
 	// 拖动悬停时只判断类型，不加载资产，也不接收地表库、配置和外观。
 	if (AssetData.IsValid() && AssetData.IsInstanceOf<UWSFBattleFieldAsset>()) { return true; }
-	OutErrorMsg = NSLOCTEXT("WSFEditor", "TerrainActorAssetRequired", "请选择战术场地资产。");
+	OutErrorMsg = NSLOCTEXT("WSFEditor", "TerrainActorAssetRequired", "请选择战术地形模板。");
 	return false;
 }
 
 UObject* UWSFTerrainActorFactory::GetAssetFromActorInstance(AActor* ActorInstance)
 {
 	auto* Terrain = Cast<AWSFTerrainActor>(ActorInstance);
-	return Terrain ? Terrain->FieldAsset.Get() : nullptr;
+	// 关卡内副本不能作为内容浏览器资产返回，避免把内部对象当作可再次拖放的模板。
+	return Terrain && IsValid(Terrain->FieldAsset) && Terrain->FieldAsset->IsAsset() ? Terrain->FieldAsset.Get() : nullptr;
 }
 
 bool UWSFTerrainActorFactory::PreSpawnActor(UObject* Asset, FTransform& InOutTransform)
@@ -139,9 +128,9 @@ AActor* UWSFTerrainActorFactory::SpawnActor(UObject* Asset, ULevel* Level, const
 	const FActorSpawnParameters& Params)
 {
 	ULevel* Destination = Level ? Level : Params.OverrideLevel;
-	if (!IsValid(Destination) || !Destination->OwningWorld || Destination->OwningWorld->WorldType != EWorldType::Editor
-		|| FLevelUtils::IsLevelLocked(Destination)
-		|| WSFTerrainEditor::FindPlacedTerrain(*Destination, *CastChecked<UWSFBattleFieldAsset>(Asset)))
+	auto* Source = Cast<UWSFBattleFieldAsset>(Asset);
+	FString Error;
+	if (!WSFTerrainEditor::CanPlace(Destination) || !IsValid(Source) || !Source->ValidateField(Error))
 	{
 		// 绝不把已有实例交给拖放系统，取消拖动时引擎会销毁它认为是预览的对象。
 		return nullptr;
@@ -154,17 +143,20 @@ AActor* UWSFTerrainActorFactory::SpawnActor(UObject* Asset, ULevel* Level, const
 		SpawnParams.bHideFromSceneOutliner = true;
 		SpawnParams.bCreateActorPackage = false;
 	}
-	return Super::SpawnActor(Asset, Destination, Transform, SpawnParams);
-}
-
-void UWSFTerrainActorFactory::PostSpawnActor(UObject* Asset, AActor* NewActor)
-{
-	// UE 的 CreateActor 和 PostPlaceAsset 都会在此之后调用 PostEditChange。
-	// 这里只绑定引用，让下一帧或当前编辑模式统一构建一次，避免在拖放事务内重复生成整张网格。
-	CastChecked<AWSFTerrainActor>(NewActor)->FieldAsset = CastChecked<UWSFBattleFieldAsset>(Asset);
+	// 原生拖放会经 CreateActor 和 PostPlaceAsset 两次调用 PostSpawnActor。
+	// 在唯一一次 SpawnActor 中完成复制，避免重复克隆大图或在导入失败后留下空 Actor。
+	auto* Terrain = Cast<AWSFTerrainActor>(Super::SpawnActor(Asset, Destination, Transform, SpawnParams));
+	if (!Terrain) { return nullptr; }
+	if (Terrain->HasAnyFlags(RF_Transient)) { Terrain->FieldAsset = Source; }
+	else if (!Terrain->AdoptFieldTemplate(*Source))
+	{
+		Destination->OwningWorld->EditorDestroyActor(Terrain, false);
+		return nullptr;
+	}
+	return Terrain;
 }
 
 FString UWSFTerrainActorFactory::GetDefaultActorLabel(UObject* Asset) const
 {
-	return FString::Printf(TEXT("WSF 地形 - %s"), *GetNameSafe(Asset));
+	return Asset && Asset->IsAsset() ? FString::Printf(TEXT("WSF 地形 - %s"), *Asset->GetName()) : TEXT("WSF 地形");
 }

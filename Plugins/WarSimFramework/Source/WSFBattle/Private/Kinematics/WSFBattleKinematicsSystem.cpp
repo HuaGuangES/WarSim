@@ -135,6 +135,7 @@ namespace WSFBattleKinematicsInternal
 			const FWSFNavTerrainCostProfile& Original = *Body.TerrainCostProfile;
 			FWSFNavTerrainCostProfile Transit;
 			Transit.PaletteMaxClimbScales = Original.PaletteMaxClimbScales;
+			Transit.PaletteClimbHash = Original.PaletteClimbHash;
 			FWSFMovementBodySpec Probe = Body;
 			Probe.TerrainCostProfile = &Transit;
 			if (StepBudget <= 0.0f || !Obstacles.IsFree(Field, Start, Probe))

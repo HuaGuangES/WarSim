@@ -71,7 +71,7 @@ struct WSFSPATIAL_API FWSFNavTerrainCostProfile
 	static constexpr float UnreachableCost = 1.0e30f;
 
 	/**
-	 * 按 FWSFBattleCell::TerrainPaletteIndex 索引的静态地形通行代价倍率表：
+	 * 按 FWSFBattleField25D::SurfaceKey 索引的静态地形通行代价倍率表，只有主地表表项时按主编号回退：
 	 * - `<= 0.0f`：该兵种在此地形上【禁止通行】（如山体岩壁、深渊，或战车禁入密林/沼泽）；
 	 * - `< 1.0f`（如 0.7f）：官道/石板路加速偏好；
 	 * - `1.0f`：标准平地代价；
@@ -89,7 +89,7 @@ struct WSFSPATIAL_API FWSFNavTerrainCostProfile
 	float DownhillSlopePenaltyScale = 0.0f;
 
 	/**
-	 * 可选：按 FWSFBattleCell::TerrainPaletteIndex 索引的静态地表爬坡抓地力缩放系数表（默认空 = 全部 1.0f）：
+	 * 可选：按 FWSFBattleField25D::SurfaceKey 索引的静态地表爬坡抓地力缩放系数表（默认空 = 全部 1.0f）：
 	 * - `1.0f`：标准抓地力（不改变兵种自身的最大爬坡角）；
 	 * - `> 1.0f`（如 1.3f）：石阶/铺装官道，允许更陡的攀爬；
 	 * - `(0.0f, 1.0f)`（如 0.6f）：湿滑泥坡/碎石滑坡/光滑冰坡，按比例折减有效可攀爬高差；
@@ -106,6 +106,20 @@ struct WSFSPATIAL_API FWSFNavTerrainCostProfile
 	TConstArrayView<float> ExternalCellCostPenalties;
 
 	/**
+	 * 不可变视图可携带抓地力表指纹，避免净空查询重复扫描所有混合项。
+	 * 更换表或改写内容后必须重新取视图。临时调用者保留 0，查询时按实际内容计算。
+	 */
+	uint64 PaletteClimbHash = 0;
+
+	static uint64 ComputeClimbHash(TConstArrayView<float> Scales)
+	{
+		if (Scales.IsEmpty()) { return 0; }
+		FWSFChecksum Hash;
+		for (float Scale : Scales) { Hash.AddFloat(Scale); }
+		return Hash.Finalize();
+	}
+
+	/**
 	 * 统一单格通行性与行动代价倍率求值（供流场、战术 A*、几何约束三方共用，杜绝重复实现）。
 	 */
 	FORCEINLINE float EvaluateCellCost(
@@ -119,9 +133,8 @@ struct WSFSPATIAL_API FWSFNavTerrainCostProfile
 			return UnreachableCost;
 		}
 
-		const FWSFBattleCell& Cell = Field.Cells[CellIndex];
 		float CostMultiplier = DefaultTerrainCostMultiplier;
-		const int32 PaletteIdx = static_cast<int32>(Cell.TerrainPaletteIndex);
+		const int32 PaletteIdx = Field.SurfaceKeyForTable(CellIndex, PaletteTraversalCosts.Num());
 		if (!PaletteTraversalCosts.IsEmpty() && PaletteIdx < PaletteTraversalCosts.Num())
 		{
 			CostMultiplier = PaletteTraversalCosts[PaletteIdx];
@@ -178,7 +191,7 @@ struct WSFSPATIAL_API FWSFNavTerrainCostProfile
 	}
 
 	/** 查询指定地形调色板对应的爬坡抓地力缩放系数（未配置时默认返回 1.0f）。 */
-	FORCEINLINE float GetPaletteClimbScale(uint8 TerrainPaletteIndex) const
+	FORCEINLINE float GetPaletteClimbScale(uint16 TerrainPaletteIndex) const
 	{
 		const int32 Idx = static_cast<int32>(TerrainPaletteIndex);
 		if (!PaletteMaxClimbScales.IsEmpty() && Idx < PaletteMaxClimbScales.Num())
@@ -196,8 +209,8 @@ struct WSFSPATIAL_API FWSFNavTerrainCostProfile
 	 */
 	FORCEINLINE float ComputeEffectiveMaxClimb(
 		float BaseMaxClimbHeightDelta,
-		uint8 PaletteA,
-		uint8 PaletteB) const
+		uint16 PaletteA,
+		uint16 PaletteB) const
 	{
 		if (BaseMaxClimbHeightDelta < 0.0f || PaletteMaxClimbScales.IsEmpty())
 		{
@@ -220,12 +233,9 @@ struct WSFSPATIAL_API FWSFNavTerrainCostProfile
 		{
 			return false;
 		}
-		const FWSFBattleCell& FromCell = Field.GetCell(FromX, FromY);
-		const FWSFBattleCell& ToCell = Field.GetCell(ToX, ToY);
-		const float EffectiveMaxClimb = ComputeEffectiveMaxClimb(
-			BaseMaxClimbHeightDelta,
-			FromCell.TerrainPaletteIndex,
-			ToCell.TerrainPaletteIndex);
+		const float EffectiveMaxClimb = ComputeEffectiveMaxClimb(BaseMaxClimbHeightDelta,
+			Field.SurfaceKeyForTable(Field.GetCellIndex(FromX, FromY), PaletteMaxClimbScales.Num()),
+			Field.SurfaceKeyForTable(Field.GetCellIndex(ToX, ToY), PaletteMaxClimbScales.Num()));
 		return Field.CanTraverseBetweenAdjacentCells(FromX, FromY, ToX, ToY, EffectiveMaxClimb);
 	}
 };

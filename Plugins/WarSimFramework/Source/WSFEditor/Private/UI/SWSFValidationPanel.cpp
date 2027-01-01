@@ -8,6 +8,7 @@
 #include "Data/WSFTroopTypes.h"
 #include "Editor.h"
 #include "Engine/DataTable.h"
+#include "Engine/World.h"
 #include "IContentBrowserSingleton.h"
 #include "WSFBattleContracts.h"
 #include "Skills/WSFSkillDataAsset.h"
@@ -30,7 +31,7 @@ void SWSFValidationPanel::Construct(const FArguments& Args)
 		+ SVerticalBox::Slot().AutoHeight()
 		[
 			SNew(STextBlock).AutoWrapText(true)
-			.Text(FText::FromString(TEXT("可校验当前场景，或从内容浏览器选择场地、剧本、战术编组、行为模式、阵型、技能、战斗规则、武将表、兵种表、表现资产。一起选择规则和技能或武将表可检查施放阶段。双击问题定位来源。")))
+			.Text(FText::FromString(TEXT("可校验当前场景，或从内容浏览器选择战术地形模板、剧本、战术编组、行为模式、阵型、技能、战斗规则、武将表、兵种表、表现资产。一起选择规则和技能或武将表可检查施放阶段。双击问题定位来源。")))
 		]
 		+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(0, 10)
 		[
@@ -42,6 +43,20 @@ void SWSFValidationPanel::Construct(const FArguments& Args)
 				.OnClicked(this, &SWSFValidationPanel::CheckSelection)
 			]
 			+ SHorizontalBox::Slot().AutoWidth().Padding(8, 0)
+			[
+				SNew(SButton)
+				.Text(FText::FromString(TEXT("校验当前地形")))
+				.ToolTipText(FText::FromString(TEXT("检查当前关卡的地形、地表和植被，适用于没有战术入口的城市地图。")))
+				.OnClicked_Lambda([this]()
+				{
+					if (UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr)
+					{
+						ShowReport(WSFAssetValidation::CheckLevelTerrain(*World));
+					}
+					return FReply::Handled();
+				})
+			]
+			+ SHorizontalBox::Slot().AutoWidth()
 			[
 				SNew(SButton)
 				.Text(FText::FromString(TEXT("校验当前战术场景")))
@@ -143,11 +158,12 @@ void SWSFValidationPanel::OpenSource(FItem Item)
 {
 	if (GEditor && Item.IsValid())
 	{
-		// 场景问题直接选中入口。关卡切换后禁止从旧诊断中重新加载地图。
+		// 场景和地形问题直接选中来源。关卡切换后禁止从旧诊断中重新加载地图。
 		if (Item->bInWorld)
 		{
-			if (auto* Entry = Cast<AWSFBattleScenario>(Item->Source.ResolveObject());
-				Entry && Entry->GetWorld() == GEditor->GetEditorWorldContext().World())
+			auto* World = GEditor->GetEditorWorldContext().World();
+			if (auto* Entry = Cast<AActor>(Item->Source.ResolveObject());
+				World && IsValid(Entry) && Entry->GetWorld() == World && Entry->GetLevel() == World->GetCurrentLevel())
 			{
 				GEditor->SelectNone(false, true);
 				GEditor->SelectActor(Entry, true, true);

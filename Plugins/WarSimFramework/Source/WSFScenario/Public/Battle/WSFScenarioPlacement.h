@@ -155,6 +155,8 @@ public:
 
 	/** 刷新显示时直接读取仿真墙段，两扇门之间没有单独的模型位置表。 */
 	void ShowSections(const FWSFBattleSimulation& Battle, TConstArrayView<FWSFObstacleId> Sections);
+	/** 城建没有战局句柄，直接使用同一装配计划在地基整平后的场地上显示各段。 */
+	void ShowSections(const FWSFBattleField25D& Field, TConstArrayView<FWSFObstacleShape25D> Sections);
 	void ClearSections();
 
 private:

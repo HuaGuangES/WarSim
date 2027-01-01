@@ -74,7 +74,8 @@ namespace WSFVegetationView
 			SolidsLeft -= Renderer->CountTreesOutside(Tiles);
 		}
 		const bool bDetail = !bLogicOnly && !Detail.DetailCm.IsEmpty();
-		const auto* Terrain = bBattle && bDetail ? Cast<AWSFDynamicBattleTerrainActor>(&Ground) : nullptr;
+		const auto* Terrain = Cast<AWSFDynamicBattleTerrainActor>(&Ground);
+		const bool bDisplay = Terrain && Terrain->GetDisplayGroundRevision() && (!bLogicOnly || Detail.DetailCm.IsEmpty());
 		const int32 Tiles = FMath::DivideAndRoundUp(Field.GridWidth, Edge) * FMath::DivideAndRoundUp(Field.GridHeight, Edge);
 		// 避免大图满密度或极多类型一次生成数百万个变换。按库而非已绘层数分配预算，
 		// 首次喷刷其他类型时已显示的地块无需重算。已通过战局实体预算检查的树全部保留。
@@ -132,13 +133,18 @@ namespace WSFVegetationView
 						if (!bSolid && Quality < 1.f && double(uint32(Item.StableId)) >= double(Quality) * 4294967296.0) { continue; }
 						auto Point = Item.Location;
 						float Offset = 0.f;
-						if (bDetail)
+						if (bDisplay)
+						{
+							// 只替换根部高度。选址、密度、遮蔽与战局障碍仍完全取决于逻辑场地。
+							Point.Z = Terrain->SampleDisplayGround(Field, FVector2f(Point.X, Point.Y));
+						}
+						else if (bDetail)
 						{
 							const float U = float((Point.X - Field.Origin2D.X) / (Field.GridWidth * Field.CellSize));
 							const float V = float((Point.Y - Field.Origin2D.Y) / (Field.GridHeight * Field.CellSize));
 							const float Max = FMath::Max(0.f, Detail.DetailLimitCm);
 							Offset = FMath::Clamp(Detail.SampleDetail(U, V), -Max, Max);
-							Point.Z += Terrain ? Terrain->LimitWetDetail(Field, U * Field.GridWidth, V * Field.GridHeight, Offset) : Offset;
+							Point.Z += bBattle && Terrain ? Terrain->LimitWetDetail(Field, U * Field.GridWidth, V * Field.GridHeight, Offset) : Offset;
 						}
 						Batch.Transforms.Emplace(FRotator(0, Item.YawDegrees, 0), Point, FVector(Item.Scale));
 						if (bBattle)

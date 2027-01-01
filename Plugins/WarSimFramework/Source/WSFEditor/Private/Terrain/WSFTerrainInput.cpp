@@ -26,7 +26,7 @@ namespace WSFTerrainEditor
 	{
 		using WSFTerrainBrush::ETool;
 		return Brush.Tool == ETool::Sculpt || Brush.Tool == ETool::Vegetation
-			|| (Brush.Tool == ETool::Paint && Brush.bPaintWeights);
+			|| (Brush.Tool == ETool::Paint && Brush.SurfacePaint == WSFTerrainBrush::ESurfacePaint::Auto);
 	}
 }
 
@@ -64,6 +64,17 @@ void UWSFTerrainEdMode::RegisterInput()
 	UEditorInteractiveToolsContext* Context = GetInteractiveToolsContext();
 	Context->InputRouter->RegisterSource(this);
 	Context->OnRender.AddUObject(this, &UWSFTerrainEdMode::RenderBrush);
+#if !UE_BUILD_SHIPPING
+	// 编辑器的调试画布可能由独立图层合成。模式使用和笔刷相同的视口，离屏审片也能捕捉分块图。
+	Context->OnDrawHUD.AddWeakLambda(this, [this](FCanvas* Canvas, IToolsContextRenderAPI* API)
+	{
+		if (Canvas && API && API->GetSceneView() && Preview.IsValid() && !bSuspended)
+		{
+			float Top = 52.f;
+			Preview->DrawTerrainStats(*Canvas, *API->GetSceneView(), Top);
+		}
+	});
+#endif
 }
 
 bool UWSFTerrainEdMode::InputKey(FEditorViewportClient* ViewportClient, FViewport* Viewport, FKey Key, EInputEvent Event)
@@ -154,20 +165,17 @@ void UWSFTerrainEdMode::BeginStroke(const FInputDeviceRay& Ray)
 	{
 		return;
 	}
+	// 起笔时核实当前关卡的唯一实例。高频悬停与拖动只检查缓存绑定及失效标志。
+	if (!CanCommitField(Target.Get())) { return; }
 	if (bPickSurface && Brush.Tool == ETool::Paint)
 	{
 		SelectSurfaceAtCursor();
 		return;
 	}
-	if (IsBrushLayerLocked())
+	if (IsBrushLayerLocked() && !(Brush.Tool == WSFTerrainBrush::ETool::Paint
+		&& Brush.SurfacePaint == WSFTerrainBrush::ESurfacePaint::ClearOverride))
 	{
 		Status = TEXT("当前图层已锁定。请解锁后再落笔，或选择其他图层。");
-		return;
-	}
-	if (Brush.Tool == ETool::Paint && Brush.bPaintWeights && bLogicOnly)
-	{
-		// 不在隐藏的权重图上盲画，也不能因临时切换预览就把美术笔画写入玩法地表。
-		Status = TEXT("已隐藏权重图，请取消「仅预览逻辑地形」后再涂绘视觉权重。");
 		return;
 	}
 	if (Brush.Strength <= 0.f)
@@ -182,7 +190,7 @@ void UWSFTerrainEdMode::BeginStroke(const FInputDeviceRay& Ray)
 	{
 		Stroke.Tool = ETool::Smooth;
 	}
-	else if (Stroke.Tool == ETool::Vegetation || (Stroke.Tool == ETool::Paint && Stroke.bPaintWeights))
+	else if (Stroke.Tool == ETool::Vegetation || (Stroke.Tool == ETool::Paint && Stroke.SurfacePaint == WSFTerrainBrush::ESurfacePaint::Auto))
 	{
 		Stroke.bSmooth = bShiftPressed;
 		Stroke.bErase = bAltPressed;
@@ -232,12 +240,15 @@ void UWSFTerrainEdMode::StampToCursor()
 	FIntRect Dirty;
 	FIntRect DirtyPixels;
 	bool bStamped = false;
+	bool bRefreshPlants = Stroke.Tool != WSFTerrainBrush::ETool::Paint;
 	auto Stamp = [&](FVector2f Center)
 	{
 		FIntRect Area;
 		FIntRect Pixels;
-		if (WSFTerrainBrush::Apply(*Target, Stroke, Center, bLower, FlattenHeight, Area, &Pixels, StrokeChange.Get()))
+		bool bDominantChanged = false;
+		if (WSFTerrainBrush::Apply(*Target, Stroke, Center, bLower, FlattenHeight, Area, &Pixels, StrokeChange.Get(), &bDominantChanged))
 		{
+			bRefreshPlants |= bDominantChanged;
 			if (bStamped)
 			{
 				Dirty.Union(Area);
@@ -282,16 +293,21 @@ void UWSFTerrainEdMode::StampToCursor()
 	{
 		Status.Reset();
 		bChanged = true;
-		// 植被密度不改变地面。逻辑地表和高度会影响可种植区域，视觉权重则只改底色。
+		// 主地表变化可能让植被通过或失去筛选。仅连续属性或权重变化时无需重新撒点。
 		if (Stroke.Tool != WSFTerrainBrush::ETool::Vegetation)
 		{
-			if (!bLogicOnly && !DirtyPixels.IsEmpty())
+			if (!ShowsLogicOnly() && !DirtyPixels.IsEmpty())
 			{
 				Preview->PreviewWeights(Target->Layers, DirtyPixels);
 			}
+			else if (Stroke.Tool == WSFTerrainBrush::ETool::Paint)
+			{
+				// 主地表预览和手动覆盖没有像素上传，仍须标明仅更新颜色，避免误触发高度、光追几何更新。
+				Preview->PreviewSurfaceColors(Dirty);
+			}
 			Preview->PreviewField(Target->Field, Profiles, &Dirty);
 		}
-		if (DirtyPixels.IsEmpty() && !Target->Vegetation.Layers.IsEmpty()) { RefreshVegetation(&Dirty); }
+		if (bRefreshPlants && !Target->Vegetation.Layers.IsEmpty()) { RefreshVegetation(&Dirty); }
 	}
 }
 
