@@ -4,7 +4,7 @@
 
 ### 地形与构筑物（T 系列设计共识）
 
-**T18 地表属性**　[统一地表绘制](TerrainSurfaces.md)将视觉底层、玩法主地表和手动覆盖分开记录。WSFEnvironment 在格心合并同槽通道和底色。WSFScenario 在战局装配时为私有战场副本建立去重配方。WSFSpatial 保留 8 字节空间格和可选的 16 位索引表。主编号决定标签与植被，战斗与导航按配方查询属性，原始视觉图不进入逐帧仿真。
+**T19 地表属性**　[统一地表绘制](TerrainSurfaces.md)以底色和视觉权重作为唯一编辑来源。格内的玩法主地表是可重建的缓存。WSFEnvironment 在格心合并同槽通道和底色。WSFScenario 在战局装配时为私有战场副本建立去重配方。WSFSpatial 保留 8 字节空间格和可选的 16 位索引表。主编号决定标签与植被，战斗与导航按配方查询属性，原始视觉图不进入逐帧仿真。
 
 **T17 地形渲染**　[共享网格与顶点工厂](TerrainVF.md)保持单一格心高度来源。WSFBattleView 在 PostConfigInit 注册插件着色器。关卡、地形模式、城建与战斗共用按块独立裁剪的场景代理。每个特性级共享一份规则顶点，各种块尺寸分别预生成多档索引和接缝区间。GPU 读取高度与颜色，计算法线和父面过渡。CPU 按需解码命中的三角形供贴地。旧高度残差作为附加输入沿用，未保留单独的显示后端。战局碰撞、水面与光追几何各自更新。
 
@@ -49,7 +49,7 @@
 
 #### T5～T8 的接口和兼容性
 
-- **WSFEnvironment** 的[附加栅格](../Plugins/WarSimFramework/Source/WSFEnvironment/Public/Terrain/WSFTerrainLayers.h)是按格心采样的数据结构，保存两组线性 RGBA8 权重和旧图已有的视觉残差。各自独立分辨率，不改变战术高程。战斗指纹覆盖主地表编号、装配后的混合索引和配方，排除原始图像和手动覆盖的编辑状态。逻辑格仍为 8 字节。
+- **WSFEnvironment** 的[附加栅格](../Plugins/WarSimFramework/Source/WSFEnvironment/Public/Terrain/WSFTerrainLayers.h)是按格心采样的数据结构，保存两组线性 RGBA8 权重和旧图已有的视觉残差。各自独立分辨率，不改变战术高程。战斗指纹覆盖主地表编号、装配后的混合索引和配方，排除原始图像和旧图迁移标记。逻辑格仍为 8 字节。
 - **WSFScenario** 的[共享地表库](../Plugins/WarSimFramework/Source/WSFScenario/Public/Terrain/WSFTerrainPalette.h)按场地保存的稳定 Id 列表解析玩法资产和颜色。地形内保存库引用、稳定映射和附加图层。没有库时读取原数组。战术与战略两条装配路径共用地表解析、保活与表现快照。
 - **WSFScenario** 的[关卡地形 Actor](../Plugins/WarSimFramework/Source/WSFScenario/Public/Terrain/WSFTerrainActor.h)持有关卡内的地形副本，沿用场地世界坐标。静态地面复用 WSFBattleView 的预览网格，按需重建，不写入地图包。开启动态地形的[战术剧本](../Plugins/WarSimFramework/Source/WSFScenario/Private/Battle/WSFBattleScenario.cpp)接管显示，停止或启动失败后恢复关卡地形。战局与预检优先读取入口同关卡的地形与摆放物，缺失时兼容旧预设，空 Actor 或多个地形均拒绝装配。对外提供本局临时剧本，不修改源预设。
 - **WSFBattleView** 的[分块地面](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainChunks.cpp)统一接收场地快照，按投影与预算自动分档，旧图的手动倍率和距离设置不参与选档。格心和世界坐标均由同一套区间映射得出，粗边按相邻细边实际序列补点。
@@ -60,7 +60,7 @@
 - **WSFEditor** 的[资产定义与创建工厂](../Plugins/WarSimFramework/Source/WSFEditor/Private/Assets/WSFAssetDefinitions.cpp)使用 UE 内容浏览器的原生分类路径。地形与战场配置共用 WSF 根菜单。地形模板、共享库、面板和 MCP 使用同一份[地表默认值](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainDefaults.cpp)。已有场地复制为共享库时保留源配置。
 - **WSFScenario** 在[地形数据](../Plugins/WarSimFramework/Source/WSFScenario/Public/Battle/WSFScenarioAssets.h)追加可选的 `GroundMaterial` 和 `PaletteColors`。场景和战略遭遇由[装配计划](../Plugins/WarSimFramework/Source/WSFScenario/Private/Battle/WSFScenarioPlan.cpp)保留材质引用和配色快照，生成地面时传给表现层。旧资产缺省沿用原地貌。格子仍为 8 字节，仿真指纹不含外观。
 - **WSFBattleView** 在[动态地形](../Plugins/WarSimFramework/Source/WSFBattleView/Public/Terrain/WSFDynamicBattleTerrainActor.h)提供外观设置、容量检查和静态预览。运行时与预览共享拓扑和底色。静态预览支持脏格局部刷新，关闭水面和碰撞。[网格细分](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFBattleGroundPatch.h)在战局维护独立的基础网格预算，兼顾拾取和水网。
-- **WSFEditor** 私有依赖战场表现和交互工具框架。[关卡模式](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainEdMode.cpp)托管临时地面与目标资产。[地形面板](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainToolkit.cpp)与视口共享当前标签，配置页只预览，雕刻和绘制页分别启用对应工具。[输入](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainInput.cpp)按落笔组合键选择整笔操作并按距离补点。[笔刷](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainBrush.cpp)在固定格心换算法线偏移，并仅在明确选择手动覆盖时指定玩法地表。[地表涂绘](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainPaint.cpp)在权重图原分辨率混合八通道，按实际改动像素反查受影响格心，保留固定底色与手动覆盖，更新主地表。表现层通过 `PreviewWeights`、`PreviewSurfaceColors` 和 `PreviewField` 局部同步权重、材质纹理和地表颜色。首次创建权重图或新增通道组允许完整刷新。
+- **WSFEditor** 私有依赖战场表现和交互工具框架。[关卡模式](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainEdMode.cpp)托管临时地面与目标资产。[地形面板](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainToolkit.cpp)与视口共享当前标签，配置页只预览，雕刻和绘制页分别启用对应工具。[输入](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainInput.cpp)按落笔组合键选择整笔操作并按距离补点。[笔刷](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainBrush.cpp)在固定格心换算法线偏移。[地表涂绘](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainPaint.cpp)在权重图原分辨率混合八通道，按实际改动像素反查受影响格心，保留固定底色，自动更新主地表。未映射的地表首次画入时只复用整张图均为零的通道。绘制页只保留美术操作。表现层通过 `PreviewWeights`、`PreviewSurfaceColors` 和 `PreviewField` 局部同步权重、材质纹理和地表颜色。首次创建权重图或新增通道组允许完整刷新。
 - 视口的[逐笔撤销](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainStrokeChange.cpp)记录首次触及的 16 × 16 格或像素块，撤销与重做交换同一份原值。新增的通道组随整笔交换数组。导入、缩放和编辑服务保留完整资产事务。操作见[试用说明](Terrain.md#试用步骤)。
 
 ### 战略遭遇默认部署（维护轮 R8）

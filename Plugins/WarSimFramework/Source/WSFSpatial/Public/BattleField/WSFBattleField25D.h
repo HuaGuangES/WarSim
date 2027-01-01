@@ -35,15 +35,22 @@ struct WSFSPATIAL_API FWSFBattleCell
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category = "WSF|BattleField")
 	uint8 TerrainPaletteIndex = 0;
 
-	/** 首次改权重或覆盖时固定的底色编号。透明部分始终补这个底层，避免主导地表反过来改变颜色。 */
+	/** 首次改权重时固定的底色编号。透明部分始终补这个底层，避免主导地表反过来改变颜色。 */
 	UPROPERTY(SaveGame)
 	uint8 BaseSurfaceIndex = 0;
 
-	/** 0 沿用旧图原始编号，1 由权重推导，2 手动指定逻辑地表。两项都利用原有单格尾部填充。 */
+	/** 序列化兼容标记。0 表示主编号本身就是底色，1 表示已保存独立底色。历史值 2 只在读入时使用。 */
 	UPROPERTY(SaveGame)
 	uint8 SurfaceMode = 0;
 
 	FORCEINLINE uint8 VisualBase() const { return SurfaceMode ? BaseSurfaceIndex : TerrainPaletteIndex; }
+
+	/** 只能在创建底图或替换底色时调用。已有权重的区域随后统一推导主编号。 */
+	void SetVisualBase(uint8 Slot)
+	{
+		BaseSurfaceIndex = TerrainPaletteIndex = Slot;
+		SurfaceMode = 1;
+	}
 
 	/** 将单格纯空间几何状态写入确定性校验指纹。 */
 	void AppendChecksum(FWSFChecksum& Checksum) const

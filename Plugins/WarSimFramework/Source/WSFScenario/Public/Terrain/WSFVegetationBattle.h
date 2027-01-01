@@ -35,6 +35,9 @@ struct WSFSCENARIO_API FWSFVegetationBake
 	static constexpr int32 MaxSolids = 65536;
 
 	bool Bake(const UWSFBattleFieldAsset& Asset, FString& Error, bool bCaptureVisuals = false);
+	/** 装配时与导航共用已经从最新权重推导的战场副本，不能再从模板读取旧编号。 */
+	bool Bake(const FWSFBattleField25D& Field, const FWSFVegetationData& Data, FString& Error, bool bCaptureVisuals,
+		const FWSFTerrainLayers* SourceLayers = nullptr);
 	bool Deploy(FWSFBattleSimulation& Sim, TMap<uint64, FWSFObstacleId>& Handles, FString& Error) const;
 	const FWSFVegetationData& GetVisualData() const { return VisualData; }
 	/** 城市入口试排使用的只读形状，和 Deploy 提交顺序一致。 */

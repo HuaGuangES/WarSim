@@ -186,16 +186,19 @@ bool FWSFScenarioPlan::BindField(const UWSFBattleScenarioAsset& Preset, FString&
 	for (const auto& Normal : GroundNormals) { Retain(Normal.Get()); }
 	GroundLayers = Preset.FieldAsset->Layers;
 	SurfaceField.Reset();
-	if (Grid.Cells.ContainsByPredicate([](const FWSFBattleCell& Cell) { return Cell.SurfaceMode == 1; }))
+	// 内存模板有可能来自已编译的战场。即使删掉权重后主编号恰好不变，也得丢弃旧的混合配方。
+	if (!Grid.SurfaceKeys.IsEmpty() || !Grid.SurfaceRecipes.IsEmpty()
+		|| !GroundLayers.Weights0.IsEmpty() || !GroundLayers.Weights1.IsEmpty()
+		|| Grid.Cells.ContainsByPredicate([](const FWSFBattleCell& Cell)
+			{ return Cell.SurfaceMode == 2 || Cell.VisualBase() != Cell.TerrainPaletteIndex; }))
 	{
 		SurfaceField = MakeUnique<FWSFBattleField25D>(Grid);
 		if (!GroundLayers.CompileSurfaces(*SurfaceField, Error)) { return false; }
-		if (SurfaceField->SurfaceRecipes.IsEmpty()) { SurfaceField.Reset(); }
 	}
 	VegetationField = Preset.FieldAsset->Vegetation.Layers.IsEmpty() ? nullptr : Preset.FieldAsset.Get();
 	Retain(VegetationField);
 	// 战略遭遇始终创建动态地面，关卡入口则遵循剧本的动态地形开关。
-	return VegetationBake.Bake(*Preset.FieldAsset, Error, bEncounter || Preset.bDynamicTerrain);
+	return VegetationBake.Bake(PreparedField(Grid), Preset.FieldAsset->Vegetation, Error, bEncounter || Preset.bDynamicTerrain);
 }
 
 bool FWSFScenarioPlan::ValidateDamGates(FString& Error) const

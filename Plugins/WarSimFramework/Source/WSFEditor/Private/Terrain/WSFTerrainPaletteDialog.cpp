@@ -61,7 +61,7 @@ namespace WSFTerrainEditor
 					*Name(*Entry.Profile), *Entry.Id.ToString())));
 			}
 			int32 Counts[256] = {};
-			for (const auto& Cell : Asset.Field.Cells) { ++Counts[Cell.TerrainPaletteIndex]; }
+			for (const auto& Cell : Asset.Field.Cells) { ++Counts[Cell.VisualBase()]; }
 			auto Rows = SNew(SScrollBox);
 			const int32 Num = FMath::Max(Ids.Num(), Asset.Palette.Num());
 			for (int32 Slot = 0; Slot < Num; ++Slot)
@@ -108,7 +108,7 @@ namespace WSFTerrainEditor
 						+ SVerticalBox::Slot().AutoHeight().Padding(0, 8)
 						[
 							SNew(STextBlock).WrapTextAt(540)
-							.Text(FText::FromString(TEXT("左侧是原编号和逻辑格数，右侧是新地表和标识。格号与权重保持原位，通行规则和外观将使用新配置。选择已占用的地表会交换两行。确认后可用 Ctrl + Z 撤销。")))
+							.Text(FText::FromString(TEXT("左侧是原地表和用作底色的格数，绘制层不计入格数。右侧是对应的新地表和标识。底色和权重保持原位，选择已占用的地表会交换两行。确认后可用 Ctrl + Z 撤销。")))
 						]
 						+ SVerticalBox::Slot().AutoHeight()[SNew(SBox).MaxDesiredHeight(350)[Rows]]
 					]
@@ -135,11 +135,16 @@ namespace WSFTerrainEditor
 		if (Library->Resolve(Ids, true, Profiles, Colors, Error)
 			&& ExecuteTerrainCommand(*Source.Get(), TEXT("describe"), Args, Error, &Before))
 		{
+			if (!Source->Layers.Validate(Ids.Num(), Error))
+			{
+				FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(Error));
+				return;
+			}
 			for (const auto& Cell : Source->Field.Cells)
 			{
-				if (!Ids.IsValidIndex(Cell.TerrainPaletteIndex))
+				if (!Ids.IsValidIndex(Cell.VisualBase()))
 				{
-					Error = FString::Printf(TEXT("地表库缺少场地正在使用的编号 %d，请先补齐库。"), int32(Cell.TerrainPaletteIndex));
+					Error = FString::Printf(TEXT("地表库缺少底色编号 %d，请先补齐库。"), int32(Cell.VisualBase()));
 					FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(Error));
 					return;
 				}

@@ -33,10 +33,6 @@ namespace WSFTerrainEditor
 		Vegetation
 	};
 
-	/** 通行代价只在绘制页作为局部热力图叠加，使用与战局相同的移动介质。 */
-	enum class ESurfacePreview : uint8 { Appearance, Dominant, Cost };
-	enum class ETravelMode : uint8 { Infantry, Cavalry, Aquatic, Siege };
-
 	/** 由最近使用的磁盘目录或资产所在包目录生成保存建议。输出目录不带尾斜杠，不改全局目录记录。 */
 	void SuggestTerrainAsset(const FString& Directory, const FString& BaseName, FString& OutFolder, FString& OutName);
 
@@ -89,6 +85,7 @@ public:
 	virtual const UInputBehaviorSet* GetInputBehaviors() const override { return Behaviors; }
 	/** 传统视口额外补接 Alt 笔画首键、半径与强度快捷键，保留正常的相机导航。 */
 	virtual bool RequiresLegacyViewportInteractions() const override { return false; }
+	virtual bool LostFocus(FEditorViewportClient*, FViewport*) override { bHoldPicker = false; return false; }
 	virtual bool InputKey(FEditorViewportClient* ViewportClient, FViewport* Viewport, FKey Key, EInputEvent Event) override;
 
 	/** 在创建、模板导入和迁移后立刻同步。调用方不能指定任意编辑资产。 */
@@ -115,27 +112,19 @@ public:
 	FText GetWarning() const;
 	const TArray<TObjectPtr<UWSFTerrainProfile>>& GetProfiles() const { return Profiles; }
 	const TArray<FLinearColor>& GetColors() const { return Colors; }
-	/** 仅切换当前视口。主地表显示整个逻辑格，通行代价在外观上叠加鼠标附近的采样结果。 */
-	void SetSurfacePreview(WSFTerrainEditor::ESurfacePreview Value);
-	WSFTerrainEditor::ESurfacePreview GetSurfacePreview() const { return SurfacePreview; }
-	void ShowLogicOnly(bool bShow)
-	{
-		SetSurfacePreview(bShow ? WSFTerrainEditor::ESurfacePreview::Dominant : WSFTerrainEditor::ESurfacePreview::Appearance);
-	}
-	bool ShowsLogicOnly() const { return SurfacePreview == WSFTerrainEditor::ESurfacePreview::Dominant; }
-	WSFTerrainEditor::ETravelMode TravelMode = WSFTerrainEditor::ETravelMode::Infantry;
-	void SetSurfacePaint(WSFTerrainBrush::ESurfacePaint Value);
 	WSFTerrainBrush::FSettings Brush;
 
 	/** 仅在当前编辑目标生效，不写入关卡，不改变运行时配置。 */
-	int32 InspectLayer = 0;
+	bool bShowLayerWeight = false;
 	bool bSoloVegetation = false;
 	bool bPickSurface = false;
+	/** I 键只临时取样，与面板单次吸管分开，释放和失焦均复位。 */
+	bool bHoldPicker = false;
 	TSet<FName> LockedPlants;
 	TSet<int32> LockedSurfaces;
 	bool IsBrushLayerLocked() const;
 	void DrawBrushOverlay(IToolsContextRenderAPI* API);
-	/** 按当前工具显示格心、高程、地表、权重和植被筛选依据。吸管只切换选择，不产生笔画或撤销记录。 */
+	/** 只显示当前工具的创作反馈。吸管只切换选择，不产生笔画或撤销记录。 */
 	FText GetHoverText() const;
 	void SelectSurfaceAtCursor();
 	void ClearBrushNotice() { if (IsReady()) { Status.Reset(); } }
@@ -201,7 +190,6 @@ private:
 	bool bManagesMCP = false;
 	/** EndPIE 早于 PlayWorld 释放，等编辑器恢复的第一帧再发布新会话。 */
 	bool bResumeMCP = false;
-	WSFTerrainEditor::ESurfacePreview SurfacePreview = WSFTerrainEditor::ESurfacePreview::Appearance;
 	bool bNeedsRefresh = false;
 	bool bOverField = false;
 	bool bLower = false;

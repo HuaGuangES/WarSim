@@ -3,7 +3,6 @@
 #include "Terrain/WSFTerrainBrush.h"
 
 #include "Battle/WSFScenarioAssets.h"
-#include "Terrain/WSFTerrainProfile.h"
 #include "Terrain/WSFTerrainStrokeChange.h"
 
 namespace WSFTerrainBrush
@@ -32,11 +31,8 @@ namespace WSFTerrainBrush
 		case ETool::Flatten:
 			return FMath::IsFinite(FlattenHeight);
 		case ETool::Paint:
-			if (Asset.Palette.IsEmpty() || Asset.Palette.Num() > MAX_uint8 + 1) { return false; }
-			if (Settings.SurfacePaint == ESurfacePaint::ClearOverride) { return true; }
-			return (Settings.SurfacePaint == ESurfacePaint::Auto || Settings.SurfacePaint == ESurfacePaint::Override)
-				&& Asset.Palette.IsValidIndex(Settings.PaletteIndex) && IsValid(Asset.Palette[Settings.PaletteIndex])
-				&& !Settings.LockedSurfaces.Contains(Settings.PaletteIndex);
+			// 地表配置由权重笔刷统一校验，和起笔预检使用同一套共享库解析规则。
+			return !Settings.LockedSurfaces.Contains(Settings.PaletteIndex);
 		case ETool::Vegetation:
 			return FMath::IsFinite(Settings.VegetationDensity) && Settings.VegetationDensity >= 0.f
 				&& Settings.VegetationDensity <= 1.f && IsValid(Asset.Vegetation.Library) && !Settings.VegetationId.IsNone()
@@ -95,7 +91,7 @@ namespace WSFTerrainBrush
 		{
 			return false;
 		}
-		if (Settings.Tool == ETool::Paint && Settings.SurfacePaint == ESurfacePaint::Auto)
+		if (Settings.Tool == ETool::Paint)
 		{
 			return PaintWeights(Asset, Settings, Center, OutDirty, OutDirtyPixels, Change, bOutDominantChanged);
 		}
@@ -142,40 +138,23 @@ namespace WSFTerrainBrush
 				const double Weight = Band > 0.0 ? FMath::SmoothStep(0.0, Band, Radius - FMath::Sqrt(DistSq)) : 1.0;
 				const auto& Cell = Field.GetCell(X, Y);
 				double Height = Cell.BaseHeight;
-				if (Settings.Tool == ETool::Paint)
+				const double Alpha = Weight * Settings.Strength;
+				if (Settings.Tool == ETool::Sculpt)
 				{
-					// 地表编号离散，强度控制衰减带中通过阈值的区域。至少覆盖圆内距笔心半个
-					// 对角线以内的格心，保证小笔刷在格子交点处连续涂绘，重复盖章也不会随机扩散。
-					// 即使当前编号已相同，手动固定也会阻止后续自动烘焙改变玩法，必须记入撤销栈。
-					const bool bNoChange = Settings.SurfacePaint == ESurfacePaint::ClearOverride
-						? Cell.SurfaceMode != 2
-						: Cell.SurfaceMode == 2 && Cell.TerrainPaletteIndex == Settings.PaletteIndex;
-					if (bNoChange || Settings.LockedSurfaces.Contains(Cell.TerrainPaletteIndex)
-						|| (DistSq > 0.5 && Weight < 1.0 - Settings.Strength))
-					{
-						continue;
-					}
+					Height += (bLower ? -0.5 : 0.5) * Alpha * NormalStepHeight(Field, X, Y, Height);
 				}
 				else
 				{
-					const double Alpha = Weight * Settings.Strength;
-					if (Settings.Tool == ETool::Sculpt)
-					{
-						Height += (bLower ? -0.5 : 0.5) * Alpha * NormalStepHeight(Field, X, Y, Height);
-					}
-					else
-					{
-						const double Target = Settings.Tool == ETool::Flatten ? FlattenHeight : SmoothHeight(Field, X, Y);
-						Height = Height * (1.0 - Alpha) + Target * Alpha;
-					}
-					if (!FMath::IsFinite(Height) || FMath::Abs(Height) > MAX_flt)
-					{
-						return false;
-					}
-					if (static_cast<float>(Height) == Cell.BaseHeight)
-					{
-						continue;
-					}
+					const double Target = Settings.Tool == ETool::Flatten ? FlattenHeight : SmoothHeight(Field, X, Y);
+					Height = Height * (1.0 - Alpha) + Target * Alpha;
+				}
+				if (!FMath::IsFinite(Height) || FMath::Abs(Height) > MAX_flt)
+				{
+					return false;
+				}
+				if (static_cast<float>(Height) == Cell.BaseHeight)
+				{
+					continue;
 				}
 				Edits.Add(FEdit{Field.GetCellIndex(X, Y), static_cast<float>(Height)});
 				Dirty.Union(FIntRect(X, Y, X + 1, Y + 1));
@@ -189,26 +168,7 @@ namespace WSFTerrainBrush
 		if (Change) { Change->Capture(Asset, Dirty); }
 		for (const FEdit& Edit : Edits)
 		{
-			auto& Cell = Field.Cells[Edit.Index];
-			if (Settings.Tool == ETool::Paint)
-			{
-				const uint8 Previous = Cell.TerrainPaletteIndex;
-				if (Settings.SurfacePaint == ESurfacePaint::ClearOverride)
-				{
-					Asset.Layers.BakeSurface(Field, Edit.Index, true);
-				}
-				else
-				{
-					Cell.BaseSurfaceIndex = Cell.VisualBase();
-					Cell.SurfaceMode = 2;
-					Cell.TerrainPaletteIndex = static_cast<uint8>(Settings.PaletteIndex);
-				}
-				if (bOutDominantChanged && Previous != Cell.TerrainPaletteIndex) { *bOutDominantChanged = true; }
-			}
-			else
-			{
-				Cell.BaseHeight = Edit.Height;
-			}
+			Field.Cells[Edit.Index].BaseHeight = Edit.Height;
 		}
 		OutDirty = Dirty;
 		return true;

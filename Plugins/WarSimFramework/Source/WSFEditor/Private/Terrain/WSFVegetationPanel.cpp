@@ -18,6 +18,8 @@
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SComboButton.h"
 #include "Widgets/Input/SNumericEntryBox.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SExpandableArea.h"
 #include "Widgets/Layout/SSeparator.h"
 #include "Widgets/Text/STextBlock.h"
 
@@ -52,17 +54,6 @@ namespace WSFVegetationPanel
 	{
 		const auto* Source = Library(Mode);
 		return Source && Source->Types.IsValidIndex(Index) && IsValid(Source->Types[Index]) ? Source->Types[Index].Get() : nullptr;
-	}
-
-	static const TCHAR* Purpose(EWSFVegetationKind Kind)
-	{
-		switch (Kind)
-		{
-		case EWSFVegetationKind::Decorative: return TEXT("纯表现");
-		case EWSFVegetationKind::Area: return TEXT("区域");
-		case EWSFVegetationKind::Solid: return TEXT("实体");
-		}
-		return TEXT("");
 	}
 
 	static FText TypeName(const UWSFVegetationType* Type)
@@ -101,11 +92,12 @@ namespace WSFVegetationPanel
 	static FReply Clear(FMode Mode)
 	{
 		const TWeakObjectPtr<UWSFBattleFieldAsset> Asset = Field(Mode);
-		if (Asset.IsValid() && Mode->IsReady() && !Mode->IsBrushLayerLocked())
+		const auto* Source = Library(Mode);
+		if (Asset.IsValid() && Source && Mode->IsReady() && !Mode->IsBrushLayerLocked())
 		{
 			const FName Id = Mode->GetVegetationId();
-			const FText Prompt = FText::FromString(FString::Printf(TEXT("清除当前关卡中所有「%s」密度？其他类型将保留，可用 Ctrl + Z 撤销。"),
-				*Id.ToString()));
+			const FText Prompt = FText::FromString(FString::Printf(TEXT("清除当前关卡中的全部「%s」？其他植被将保留，可用 Ctrl + Z 撤销。"),
+				*TypeName(Source->Find(Id)).ToString()));
 			if (FMessageDialog::Open(EAppMsgType::YesNo, Prompt) == EAppReturnType::Yes
 				&& Asset.IsValid() && Asset.Get() == Field(Mode) && Id == Mode->GetVegetationId() && !Mode->IsBrushLayerLocked())
 			{
@@ -133,27 +125,10 @@ namespace WSFVegetationPanel
 				const auto* Type = TypeAt(Mode, Index);
 				if (Type && State == ECheckBoxState::Checked) { Mode->Brush.VegetationId = Type->Id; }
 			})
-			.ToolTipText_Lambda([Mode, Index]()
-			{
-				const auto* Type = TypeAt(Mode, Index);
-				return Type ? FText::FromName(Type->Id) : FText::GetEmpty();
-			})
+			.ToolTipText_Lambda([Mode, Index]() { return TypeName(TypeAt(Mode, Index)); })
 			[
-				SNew(SVerticalBox)
-				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
-				[
-					SNew(STextBlock).OverflowPolicy(ETextOverflowPolicy::Ellipsis)
-					.Text_Lambda([Mode, Index]() { return TypeName(TypeAt(Mode, Index)); })
-				]
-				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0, 2, 0, 0)
-				[
-					SNew(STextBlock).Font(FAppStyle::GetFontStyle("SmallFont"))
-					.Text_Lambda([Mode, Index]()
-					{
-						const auto* Type = TypeAt(Mode, Index);
-						return Type ? FText::FromString(Purpose(Type->Kind)) : FText::GetEmpty();
-					})
-				]
+				SNew(STextBlock).OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+				.Text_Lambda([Mode, Index]() { return TypeName(TypeAt(Mode, Index)); })
 			];
 	}
 
@@ -167,8 +142,7 @@ namespace WSFVegetationPanel
 			{
 				if (!IsValid(Type)) { continue; }
 				const FName Id = Type->Id;
-				Menu.AddMenuEntry(FText::FromString(FString::Printf(TEXT("%s　·　%s"), *TypeName(Type).ToString(), Purpose(Type->Kind))),
-					FText::FromName(Id), FSlateIcon(), FUIAction(FExecuteAction::CreateLambda([Mode, Asset, Id]()
+				Menu.AddMenuEntry(TypeName(Type), FText::GetEmpty(), FSlateIcon(), FUIAction(FExecuteAction::CreateLambda([Mode, Asset, Id]()
 					{
 						const auto* Current = Library(Mode);
 						if (Current && Asset.Get() == Field(Mode) && Current->Find(Id)) { Mode->Brush.VegetationId = Id; }
@@ -193,7 +167,7 @@ namespace WSFVegetationPanel
 			+ SVerticalBox::Slot().AutoHeight()
 			[
 				SNew(STextBlock).Font(FAppStyle::GetFontStyle("SmallFont"))
-				.Text(FText::FromString(bMesh ? TEXT("模型") : TEXT("覆盖材质")))
+				.Text(FText::FromString(bMesh ? TEXT("模型") : TEXT("材质")))
 			]
 			+ SVerticalBox::Slot().AutoHeight()
 			[
@@ -231,99 +205,55 @@ TSharedRef<SWidget> WSFTerrainEditor::VegetationTools(TWeakObjectPtr<UWSFTerrain
 		const auto* Source = Library(Mode);
 		return Source ? Source->Find(Mode->GetVegetationId()) : nullptr;
 	};
-	return SNew(SVerticalBox)
-		+ SVerticalBox::Slot().AutoHeight()
-		[
-			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
+	// 未选库时直接展示创建与选择入口。选好后优先显示画笔类型，将换库和整图重新分布收进同一组。
+	auto LibraryTools = [Mode, Embedded]()
+	{
+		return SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight()
 			[
-				SNew(STextBlock).Font(FAppStyle::GetFontStyle("BoldFont"))
-				.Text_Lambda([Embedded]() { return FText::FromString(Embedded() ? TEXT("植被库　·　内置") : TEXT("植被库")); })
-			]
-			+ SHorizontalBox::Slot().AutoWidth()
-			[
-				SNew(SButton).Text(FText::FromString(TEXT("使用默认植被")))
-				.IsEnabled_Lambda([Embedded]() { return !Embedded(); })
-				.ToolTipText(FText::FromString(TEXT("在当前场地内创建草丛、灌木和乔木。切换库时保留同名密度层。")))
-				.OnClicked_Lambda([Mode]()
-				{
-					auto Args = MakeShared<FJsonObject>();
-					Args->SetBoolField(TEXT("defaults"), true);
-					Submit(Mode, Field(Mode), Args);
-					return FReply::Handled();
-				})
-			]
-		]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 6)
-		[
-			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
-			[SNew(STextBlock).Text(FText::FromString(TEXT("共享库")))]
-			+ SHorizontalBox::Slot().FillWidth(1)
-			[
-				SNew(SObjectPropertyEntryBox).AllowedClass(UWSFVegetationLibrary::StaticClass())
-				.AllowClear(false).AllowCreate(false).DisplayThumbnail(false)
-				.ObjectPath_Lambda([Mode, Embedded]() { return Embedded() ? FString() : GetPathNameSafe(Library(Mode)); })
-				.OnObjectChanged_Lambda([Mode](const FAssetData& Item)
-				{
-					if (!Item.IsValid() || Item.GetObjectPathString() == GetPathNameSafe(Library(Mode))) { return; }
-					auto Args = MakeShared<FJsonObject>();
-					Args->SetStringField(TEXT("library"), Item.GetObjectPathString());
-					Submit(Mode, Field(Mode), Args);
-				})
-			]
-		]
-		+ SVerticalBox::Slot().AutoHeight()
-		[
-			SNew(SHorizontalBox)
-			.Visibility_Lambda([Selected]() { return Selected() ? EVisibility::Visible : EVisibility::Collapsed; })
-			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
-			[SNew(STextBlock).Text(FText::FromString(TEXT("全场种子")))]
-			+ SHorizontalBox::Slot().FillWidth(1)
-			[
-				SNew(SNumericEntryBox<int32>).AllowSpin(false)
-				.ToolTipText(FText::FromString(TEXT("回车应用新种子。所有类型将重新分布，保留已画的密度。")))
-				.Value_Lambda([Mode]() -> TOptional<int32> { return Field(Mode) ? Field(Mode)->Vegetation.Seed : 0; })
-				.OnValueCommitted_Lambda([Mode](int32 Value, ETextCommit::Type How)
-				{
-					if (How == ETextCommit::OnEnter) { SetSeed(Mode, Value); }
-				})
-			]
-			+ SHorizontalBox::Slot().AutoWidth().Padding(6, 0, 0, 0)
-			[
-				SNew(SButton).Text(FText::FromString(TEXT("下一种子")))
-				.ToolTipText(FText::FromString(TEXT("让所有类型按下一个种子重新分布，保留密度图。实体阻挡位置也会改变。")))
-				.OnClicked_Lambda([Mode]()
-				{
-					if (auto* Target = Field(Mode))
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
+				[
+					SNew(STextBlock).Font(FAppStyle::GetFontStyle("BoldFont"))
+					.Text_Lambda([Embedded]() { return FText::FromString(Embedded() ? TEXT("植被库　·　当前关卡") : TEXT("植被库")); })
+				]
+				+ SHorizontalBox::Slot().AutoWidth()
+				[
+					SNew(SButton).Text(FText::FromString(TEXT("使用默认植被")))
+					.IsEnabled_Lambda([Embedded]() { return !Embedded(); })
+					.ToolTipText(FText::FromString(TEXT("在当前场地内创建草丛、灌木和乔木。切换库时保留同名密度层。")))
+					.OnClicked_Lambda([Mode]()
 					{
-						const int32 Seed = Target->Vegetation.Seed;
-						SetSeed(Mode, Seed == MAX_int32 ? MIN_int32 : Seed + 1);
-					}
-					return FReply::Handled();
-				})
+						auto Args = MakeShared<FJsonObject>();
+						Args->SetBoolField(TEXT("defaults"), true);
+						Submit(Mode, Field(Mode), Args);
+						return FReply::Handled();
+					})
+				]
 			]
-		]
-		+ SVerticalBox::Slot().AutoHeight()
-		[
-			SNew(SVerticalBox)
-			.Visibility_Lambda([Selected]() { return Selected() ? EVisibility::Visible : EVisibility::Collapsed; })
-			+ SVerticalBox::Slot().AutoHeight().Padding(0, 10, 0, 2)[SNew(SSeparator)]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 6)
 			[
 				SNew(SHorizontalBox)
-				.Visibility_Lambda([Mode]() { return Library(Mode) && Library(Mode)->Types.Num() <= 3 ? EVisibility::Visible : EVisibility::Collapsed; })
-				+ SHorizontalBox::Slot().FillWidth(1)[TypeButton(Mode, 0)]
-				+ SHorizontalBox::Slot().FillWidth(1).Padding(4, 0)[TypeButton(Mode, 1)]
-				+ SHorizontalBox::Slot().FillWidth(1)[TypeButton(Mode, 2)]
-			]
-			+ SVerticalBox::Slot().AutoHeight()
-			[
-				SNew(SComboButton)
-				.Visibility_Lambda([Mode]() { return Library(Mode) && Library(Mode)->Types.Num() > 3 ? EVisibility::Visible : EVisibility::Collapsed; })
-				.OnGetMenuContent_Lambda([Mode]() { return TypeMenu(Mode); })
-				.ButtonContent()[SNew(STextBlock).Text_Lambda([Selected]() { return TypeName(Selected()); })]
-			]
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
+				[SNew(STextBlock).Text(FText::FromString(TEXT("共享库")))]
+				+ SHorizontalBox::Slot().FillWidth(1)
+				[
+					SNew(SObjectPropertyEntryBox).AllowedClass(UWSFVegetationLibrary::StaticClass())
+					.AllowClear(false).AllowCreate(false).DisplayThumbnail(false)
+					.ObjectPath_Lambda([Mode, Embedded]() { return Embedded() ? FString() : GetPathNameSafe(Library(Mode)); })
+					.OnObjectChanged_Lambda([Mode](const FAssetData& Item)
+					{
+						if (!Item.IsValid() || Item.GetObjectPathString() == GetPathNameSafe(Library(Mode))) { return; }
+						auto Args = MakeShared<FJsonObject>();
+						Args->SetStringField(TEXT("library"), Item.GetObjectPathString());
+						Submit(Mode, Field(Mode), Args);
+					})
+				]
+			];
+	};
+	auto Distribution = [Mode, Selected]()
+	{
+		return SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 2)
 			[
 				SNew(SHorizontalBox)
@@ -345,6 +275,66 @@ TSharedRef<SWidget> WSFTerrainEditor::VegetationTools(TWeakObjectPtr<UWSFTerrain
 					})
 				]
 			]
+			+ SVerticalBox::Slot().AutoHeight()
+			[
+				SNew(SHorizontalBox)
+				.Visibility_Lambda([Selected]() { return Selected() ? EVisibility::Visible : EVisibility::Collapsed; })
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+				[SNew(STextBlock).Text(FText::FromString(TEXT("分布种子")))]
+				+ SHorizontalBox::Slot().FillWidth(1)
+				[
+					SNew(SNumericEntryBox<int32>).AllowSpin(false)
+					.ToolTipText(FText::FromString(TEXT("回车应用新种子。所有类型将重新分布，保留已画的密度。")))
+					.Value_Lambda([Mode]() -> TOptional<int32> { return Field(Mode) ? Field(Mode)->Vegetation.Seed : 0; })
+					.OnValueCommitted_Lambda([Mode](int32 Value, ETextCommit::Type How)
+					{
+						if (How == ETextCommit::OnEnter) { SetSeed(Mode, Value); }
+					})
+				]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(6, 0, 0, 0)
+				[
+					SNew(SButton).Text(FText::FromString(TEXT("重新分布")))
+					.ToolTipText(FText::FromString(TEXT("保留绘制的密度，重新安排全图所有植被的位置。")))
+					.OnClicked_Lambda([Mode]()
+					{
+						if (auto* Target = Field(Mode))
+						{
+							const int32 Seed = Target->Vegetation.Seed;
+							SetSeed(Mode, Seed == MAX_int32 ? MIN_int32 : Seed + 1);
+						}
+						return FReply::Handled();
+					})
+				]
+			];
+	};
+	return SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight()
+		[
+			SNew(SBox)
+			.Visibility_Lambda([Selected]() { return Selected() ? EVisibility::Collapsed : EVisibility::Visible; })
+			[LibraryTools()]
+		]
+		+ SVerticalBox::Slot().AutoHeight()
+		[
+			SNew(SVerticalBox)
+			.Visibility_Lambda([Selected]() { return Selected() ? EVisibility::Visible : EVisibility::Collapsed; })
+			+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+			[SNew(STextBlock).Text(FText::FromString(TEXT("绘制植被"))).Font(FAppStyle::GetFontStyle("BoldFont"))]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0, 6)
+			[
+				SNew(SHorizontalBox)
+				.Visibility_Lambda([Mode]() { return Library(Mode) && Library(Mode)->Types.Num() <= 3 ? EVisibility::Visible : EVisibility::Collapsed; })
+				+ SHorizontalBox::Slot().FillWidth(1)[TypeButton(Mode, 0)]
+				+ SHorizontalBox::Slot().FillWidth(1).Padding(4, 0)[TypeButton(Mode, 1)]
+				+ SHorizontalBox::Slot().FillWidth(1)[TypeButton(Mode, 2)]
+			]
+			+ SVerticalBox::Slot().AutoHeight()
+			[
+				SNew(SComboButton)
+				.Visibility_Lambda([Mode]() { return Library(Mode) && Library(Mode)->Types.Num() > 3 ? EVisibility::Visible : EVisibility::Collapsed; })
+				.OnGetMenuContent_Lambda([Mode]() { return TypeMenu(Mode); })
+				.ButtonContent()[SNew(STextBlock).Text_Lambda([Selected]() { return TypeName(Selected()); })]
+			]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 2)
 			[
 				SNew(SHorizontalBox)
@@ -355,7 +345,7 @@ TSharedRef<SWidget> WSFTerrainEditor::VegetationTools(TWeakObjectPtr<UWSFTerrain
 						const auto* Type = Selected();
 						return FText::FromString(Type && Field(Mode) && !Type->IsIn(Field(Mode)) ? TEXT("共享类型设置…") : TEXT("类型设置…"));
 					})
-					.ToolTipText(FText::FromString(TEXT("设置模型与分布条件。按高程和主地表筛选。地表笔画改变主地表时会同步更新分布。")))
+					.ToolTipText(FText::FromString(TEXT("设置模型、材质和生长条件。地形变化时自动更新分布。")))
 					.OnClicked_Lambda([Mode]()
 					{
 						if (Mode.IsValid()) { Plants::ShowTypeSettings(*Mode.Get()); }
@@ -368,6 +358,21 @@ TSharedRef<SWidget> WSFTerrainEditor::VegetationTools(TWeakObjectPtr<UWSFTerrain
 					.IsEnabled_Lambda([Mode]() { return Field(Mode) && !Mode->IsBrushLayerLocked() && Field(Mode)->Vegetation.FindLayer(Mode->GetVegetationId()); })
 					.ToolTipText(FText::FromString(TEXT("移除当前场地中所选类型的整张密度图，可撤销。")))
 					.OnClicked_Lambda([Mode]() { return Clear(Mode); })
+				]
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0, 6)
+			[
+				SNew(SExpandableArea)
+				.AreaTitle(FText::FromString(TEXT("植被库与分布")))
+				.InitiallyCollapsed(true)
+				.HeaderPadding(FMargin(6, 5))
+				.Padding(FMargin(6))
+				.BodyContent()
+				[
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot().AutoHeight()[LibraryTools()]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0, 8)[SNew(SSeparator)]
+					+ SVerticalBox::Slot().AutoHeight()[Distribution()]
 				]
 			]
 		];

@@ -11,6 +11,7 @@
 #include "Navigation/WSFTacticalPathfinder25D.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "UObject/StrongObjectPtr.h"
+#include "WSFScenarioModule.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFScenarioAssets)
 
@@ -123,6 +124,38 @@ namespace WSFScenarioValidation
 	}
 }
 
+void UWSFBattleFieldAsset::PostLoad()
+{
+	Super::PostLoad();
+	// T18 之前的原始格以主编号为底色，T18 另有可能阻止后续笔画生效的旧覆盖标记。
+	// 先完整检查、报告差异，再更新内存副本。加载期间不启动事务，不脏包，不自动保存。
+	FString Error;
+	if (!Field.IsValidGrid() || !Layers.Validate(Palette.Num(), Error)) { return; }
+	const bool bHasWeights = !Layers.Weights0.IsEmpty() || !Layers.Weights1.IsEmpty();
+	int32 Changes = 0;
+	bool bNeedsRefresh = false;
+	for (int32 I = 0; I < Field.Cells.Num(); ++I)
+	{
+		const auto& Cell = Field.Cells[I];
+		if (Cell.SurfaceMode > 2 || !Palette.IsValidIndex(Cell.VisualBase())) { return; }
+		if (!bHasWeights && Cell.SurfaceMode == 0) { continue; }
+		const auto Mix = Layers.SurfaceAt(Field, I);
+		const bool bChanged = Cell.TerrainPaletteIndex != Mix.Slots[0] || (Cell.SurfaceMode != 1 && Mix.Count > 1);
+		Changes += int32(bChanged);
+		bNeedsRefresh |= bChanged || Cell.SurfaceMode == 2;
+	}
+	if (!bNeedsRefresh) { return; }
+	if (Changes)
+	{
+		UE_LOG(LogWSFScenario, Warning, TEXT("%s 旧地表与当前外观有差异，将按底色和权重更新 %d 格玩法属性。原文件尚未写入。"),
+			*GetPathName(), Changes);
+#if WITH_EDITOR
+		MigratedSurfaceCount = Changes;
+#endif
+	}
+	Layers.BakeSurfaces(Field, FIntRect(0, 0, Field.GridWidth, Field.GridHeight));
+}
+
 bool UWSFBattleFieldAsset::ValidateField(FString& OutError) const
 {
 	return ValidateGround(OutError) && Vegetation.Validate(Field.GridWidth, Field.GridHeight, OutError);
@@ -146,8 +179,8 @@ bool UWSFBattleFieldAsset::ValidateGround(FString& OutError) const
 	for (int32 Index = 0; Index < Field.Cells.Num(); ++Index)
 	{
 		const auto& Cell = Field.Cells[Index];
-		if (Cell.SurfaceMode > 2 || !Palette.IsValidIndex(Cell.VisualBase())
-			|| !Palette.IsValidIndex(Cell.TerrainPaletteIndex) || !FMath::IsFinite(Cell.BaseHeight))
+		// 旧格的主编号就是底色。已有独立底色时主编号只是可重建的缓存，过期值不能阻止装配。
+		if (Cell.SurfaceMode > 2 || !Resolved.IsValidIndex(Cell.VisualBase()) || !FMath::IsFinite(Cell.BaseHeight))
 		{
 			OutError = FString::Printf(TEXT("格子 (%d, %d) 的高度或地表索引无效"), Index % Field.GridWidth, Index / Field.GridWidth);
 			return false;

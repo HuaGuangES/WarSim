@@ -89,6 +89,8 @@ namespace WSFTerrainStorage
 			Images.DetailCm[I] = (I % 113 - 56) * .125f;
 			Images.Weights0[I] = FColor(uint8(I % 128), uint8(127 - I % 128), 128, 0);
 		}
+		// 测量正常关卡的写盘和重载。手工构造的像素必须先更新派生格，旧图迁移另由关卡往返用例覆盖。
+		Images.BakeSurfaces(Asset->Field, FIntRect(0, 0, Side, Side));
 		FString Error;
 		if (!Asset->ValidateField(Error)) { Test.AddError(Error); return false; }
 		FSavePackageArgs Args;
@@ -110,7 +112,7 @@ namespace WSFTerrainStorage
 		FWSFChecksum Before, After;
 		Asset->Field.AppendChecksum(Before);
 		Copy->Field.AppendChecksum(After);
-		Test.TestTrue(TEXT("逻辑格、高频残差与四通道权重逐项一致"), Before.Finalize() == After.Finalize()
+		Test.TestTrue(TEXT("逻辑格、高频残差与四通道权重逐项一致"), Copy->MigratedSurfaceCount == 0 && Before.Finalize() == After.Finalize()
 			&& Copy->Layers.DetailCm == Images.DetailCm && Copy->Layers.Weights0 == Images.Weights0);
 		for (const auto& Layer : Data.Layers)
 		{

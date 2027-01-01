@@ -83,19 +83,8 @@ bool FWSFTerrainServiceTest::RunTest(const FString& Parameters)
 		&& Asset->Field.Cells[38].TerrainPaletteIndex == 0 && Asset->Field.Cells[38].SurfaceMode == 1
 		&& ExecuteTerrainCommand(*Asset, TEXT("sample"), Brush, Error, &Result)
 		&& Result.GetArrayField(TEXT("surfaceMix")).Num() == 2 && Result.HasField(TEXT("traversalCosts")));
-	const auto FirstMask = Asset->Layers.Weights0;
-	TestTrue(TEXT("策划覆盖不改底色和权重"), ExecuteTerrainCommand(*Asset, TEXT("override_surface"), Paint, Error)
-		&& Asset->Field.Cells[38].SurfaceMode == 2 && Asset->Field.Cells[38].VisualBase() == 0
-		&& Asset->Field.Cells[38].TerrainPaletteIndex == 2 && FirstMask == Asset->Layers.Weights0);
-	TestTrue(TEXT("重烘焙保留显式覆盖，解除后立即恢复实际主地表"),
-		ExecuteTerrainCommand(*Asset, TEXT("bake_surfaces"), Empty, Error)
-		&& Asset->Field.Cells[38].SurfaceMode == 2 && Asset->Field.Cells[38].TerrainPaletteIndex == 2
-		&& ExecuteTerrainCommand(*Asset, TEXT("clear_override"), Brush, Error)
-		&& Asset->Field.Cells[38].TerrainPaletteIndex == 0 && Asset->Field.Cells[38].SurfaceMode == 1);
-	TestTrue(TEXT("分步撤销清除、重烘焙和手动覆盖"),
-		ExecuteTerrainCommand(*Asset, TEXT("undo"), Empty, Error) && Asset->Field.Cells[38].SurfaceMode == 2
-		&& ExecuteTerrainCommand(*Asset, TEXT("undo"), Empty, Error) && Asset->Field.Cells[0].SurfaceMode == 0
-		&& ExecuteTerrainCommand(*Asset, TEXT("undo"), Empty, Error) && Asset->Field.Cells[38].SurfaceMode == 1);
+	TestTrue(TEXT("只返回统一的地表配方与移动配置"), !Result.HasField(TEXT("surfaceMode"))
+		&& !Result.HasField(TEXT("visualMix")) && Result.GetNumberField(TEXT("defaultTraversalCost")) == 1.);
 	TestTrue(TEXT("涂绘可单独撤销并恢复原版本"), ExecuteTerrainCommand(*Asset, TEXT("undo"), Empty, Error)
 		&& ExecuteTerrainCommand(*Asset, TEXT("validate"), Before, Error) && !Asset->Layers.HasImages());
 	TestTrue(TEXT("手工操作随后入栈"), ResizeField(*Asset, {14, 8, 100.f}));
@@ -255,6 +244,17 @@ bool FWSFTerrainProfileRevisionTest::RunTest(const FString& Parameters)
 	Costs.Add(Second, 2.f);
 	Costs.Add(First, 1.f);
 	TestTrue(TEXT("通行代价插入顺序不改变版本"), Matches());
+	auto Point = MakeShared<FJsonObject>();
+	Point->SetNumberField(TEXT("x"), 0.);
+	Point->SetNumberField(TEXT("y"), 0.);
+	if (!TestTrue(TEXT("采样当前场地的自定义标签"), ExecuteTerrainCommand(*Asset.Get(), TEXT("sample"), Point, Error, &Result)))
+	{
+		return false;
+	}
+	const auto& Travel = Result.GetObjectField(TEXT("traversalCosts"));
+	TestTrue(TEXT("移动类型由配置决定，不限定预设兵种"), Travel.IsValid() && Travel->Values.Num() == 2
+		&& Travel->GetNumberField(Second.ToString()) == 2. && Travel->GetNumberField(First.ToString()) == 1.);
+
 	Costs[First] = 0.f;
 	TestFalse(TEXT("同一配置改禁行后拒绝旧版本"), Matches());
 	Costs[First] = 1.f;

@@ -19,14 +19,6 @@ namespace WSFTerrainBrush
 		Vegetation
 	};
 
-	/** 日常笔画自动烘焙受影响的格子。只有明确指定的例外才会固定玩法地表。 */
-	enum class ESurfacePaint : uint8
-	{
-		Auto,
-		Override,
-		ClearOverride
-	};
-
 	/** 用格数限制单次盖章的临时内存。格长变化时，面板据此换算世界厘米上限。 */
 	inline constexpr int32 MaxRadiusCells = 512;
 
@@ -46,9 +38,6 @@ namespace WSFTerrainBrush
 		/** 涂绘写入的地表编号，须能在当前场地调色板中查到有效配置。 */
 		int32 PaletteIndex = 0;
 
-		/** 自动笔刷写权重。覆盖与解除只操作玩法地表，均保留原始底色和权重。 */
-		ESurfacePaint SurfacePaint = ESurfacePaint::Auto;
-
 		/** 以植被库的稳定标识定位密度层，库内重新排序不会把笔画写到别的类型上。 */
 		FName VegetationId;
 
@@ -59,14 +48,18 @@ namespace WSFTerrainBrush
 		bool bErase = false;
 		bool bSmooth = false;
 
-		/** 视口落笔时复制锁定集合。禁止跨层混色或改写逻辑格间接改变受保护地表，服务命令默认留空。 */
+		/** 起笔时复制当前目标的锁定集合，禁止跨层混色间接改变受保护地表。 */
 		TSet<int32> LockedSurfaces;
 	};
 
-	/** 按场地映射查找第一个对应通道。未映射的地表仍可用于手动覆盖。 */
+	/** 只查已有映射。未绑定时返回 INDEX_NONE，不会触碰图像或更改场地。 */
 	int32 PaintChannel(const UWSFBattleFieldAsset& Asset, int32 PaletteIndex);
 
-	/** Apply 完成通用校验后转入权重图空间。保留导入图片的分辨率和通道映射。 */
+	/** 普通涂绘落笔前的容量检查。未映射地表可能需要扫描已有权重图，不能放在逐帧悬停或色板绘制中。 */
+	bool CanPaintSurface(const UWSFBattleFieldAsset& Asset, int32 PaletteIndex,
+		WSFTerrainEditor::FStrokeChange* Change = nullptr);
+
+	/** Apply 完成通用校验后转入权重图空间。保留导入图片分辨率，首次实际写入时才绑定空闲通道。 */
 	bool PaintWeights(UWSFBattleFieldAsset& Asset, const FSettings& Settings, FVector2f Center,
 		FIntRect& OutDirty, FIntRect* OutDirtyPixels, WSFTerrainEditor::FStrokeChange* Change, bool* bOutDominantChanged);
 

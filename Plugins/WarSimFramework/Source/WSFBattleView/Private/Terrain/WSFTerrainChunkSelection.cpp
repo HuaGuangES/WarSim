@@ -70,7 +70,7 @@ void AWSFDynamicBattleTerrainActor::MeasureChunk(const FWSFBattleField25D& Field
 			Z[Y * Stride + X] = Value;
 			Info.Low = FMath::Min(Info.Low, Value);
 			Info.High = FMath::Max(Info.High, Value);
-			const uint8 BaseSlot = bLogicalSurfacePreview ? Cell.TerrainPaletteIndex : Cell.VisualBase();
+			const uint8 BaseSlot = Cell.VisualBase();
 			if (X == 0 && Y == 0) { FirstSlot = BaseSlot; }
 			if (BaseSlot != FirstSlot || Value != Cell.BaseHeight
 				|| (Simulation && WetDetailCells.Num() == Field.GetNumCells() && WetDetailCells[Field.GetCellIndex(CX, CY)]))

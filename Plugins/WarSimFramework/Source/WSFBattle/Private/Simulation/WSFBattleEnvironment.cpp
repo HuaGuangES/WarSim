@@ -231,7 +231,6 @@ void FWSFBattleSimulation::SynchronizeTerrainGeometry()
 			if (Recipe && Cell.TerrainPaletteIndex != Recipe->Slots[0])
 			{
 				BattleField.SurfaceKeys[I] = Cell.TerrainPaletteIndex;
-				Cell.SurfaceMode = 2;
 			}
 		}
 	}

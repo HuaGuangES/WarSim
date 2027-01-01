@@ -59,13 +59,12 @@ struct WSFENVIRONMENT_API FWSFTerrainLayers
 	float SampleDetail(float U, float V) const;
 	void SampleWeights(float U, float V, float* Out8) const;
 
-	/** 默认查询玩法。视觉查询包含固定底色，即使策划手动覆盖了通行规则也不改变底色。 */
-	FWSFSurfaceRecipe SurfaceAt(const FWSFBattleField25D& Field, int32 CellIndex, bool bVisual = false) const;
+	/** 同一份底色与权重用于编辑反馈、植被筛选和玩法属性，不按用途切换采样规则。 */
+	FWSFSurfaceRecipe SurfaceAt(const FWSFBattleField25D& Field, int32 CellIndex) const;
 
-	/** 首次绘制记录底层。清除覆盖后从当前权重重新求主地表，重复执行不改变底色。 */
-	void BakeSurface(FWSFBattleField25D& Field, int32 CellIndex, bool bClearOverrides = false) const;
-	void BakeSurfaces(FWSFBattleField25D& Field, FIntRect DirtyCells,
-		bool bClearOverrides = false, bool bActiveOnly = false) const;
+	/** 笔刷只更新实际命中的格心，导入与调整尺寸可一次更新受影响的矩形。 */
+	void BakeSurface(FWSFBattleField25D& Field, int32 CellIndex) const;
+	void BakeSurfaces(FWSFBattleField25D& Field, FIntRect DirtyCells) const;
 
 	/** 只在场景装配的私有副本生成配方索引。纯地表不分配索引表，绝不改写关卡源数据。 */
 	bool CompileSurfaces(FWSFBattleField25D& Field, FString& Error) const;

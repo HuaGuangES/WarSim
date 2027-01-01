@@ -80,14 +80,20 @@ bool UWSFBattleFieldAsset::ApplyPalette(UWSFTerrainPalette* Library, FString& Er
 			return false;
 		}
 	}
+	bool bUpdateSurfaces = !Layers.Weights0.IsEmpty() || !Layers.Weights1.IsEmpty();
 	for (const auto& Cell : Field.Cells)
 	{
-		if (Cell.SurfaceMode > 2 || !Ids.IsValidIndex(Cell.TerrainPaletteIndex) || !Ids.IsValidIndex(Cell.VisualBase()))
+		if (Cell.SurfaceMode > 2 || !Ids.IsValidIndex(Cell.VisualBase()))
 		{
-			Error = FString::Printf(TEXT("地表库没有覆盖场地使用的编号 %d"), int32(Cell.TerrainPaletteIndex));
+			Error = FString::Printf(TEXT("地表底色数据无效或地表库缺少编号 %d"), int32(Cell.VisualBase()));
 			return false;
 		}
+		bUpdateSurfaces |= Cell.SurfaceMode == 2 || Cell.VisualBase() != Cell.TerrainPaletteIndex;
 	}
+	// 外部工具可能替换了权重或缩小了可用编号范围。只有全部校验通过后，才更新场地的派生数据。
+	Field.SurfaceKeys.Reset();
+	Field.SurfaceRecipes.Reset();
+	if (bUpdateSurfaces) { Layers.BakeSurfaces(Field, FIntRect(0, 0, Field.GridWidth, Field.GridHeight)); }
 	// 保留本地快照供旧版工具读取。正式场景与编辑预览均按稳定标识解析当前库。
 	PaletteLibrary = Library;
 	PaletteIds = MoveTemp(Ids);

@@ -68,7 +68,7 @@ struct FWSFScenarioPlan
 	TArray<FLinearColor> PaletteColors;
 	FWSFTerrainLayers GroundLayers;
 
-	/** 只为启用自动混合的场地生成。来路试排、战前预检和正式战局必须读取相同的配方索引。 */
+	/** 仅在需要从权重推导或清理旧缓存时复制。来路试排、战前预检和正式战局共用同一配方索引。 */
 	TUniquePtr<FWSFBattleField25D> SurfaceField;
 	const FWSFBattleField25D& PreparedField(const FWSFBattleField25D& Source) const
 	{

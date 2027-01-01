@@ -47,8 +47,8 @@ def main():
         rpc("initialize", protocolVersion="2025-06-18", clientInfo={"name": "WSF-check", "version": "1"})
         names = {tool["name"] for tool in rpc("tools/list")["tools"]}
         assert "terrain.render" not in names
-        assert len(names) == 24 and {"terrain.vegetation", "terrain.from_template", "terrain.migrate",
-                                    "terrain.override_surface", "terrain.clear_override", "terrain.bake_surfaces"} <= names
+        assert len(names) == 21 and {"terrain.vegetation", "terrain.from_template", "terrain.migrate", "terrain.paint"} <= names
+        assert names.isdisjoint({"terrain.override_surface", "terrain.clear_override", "terrain.bake_surfaces"})
         initial = call("describe")
         if args.inspect:
             print(initial)
@@ -83,13 +83,13 @@ def main():
         call("batch", steps=[dict(op="resize", width=48), dict(op="flatten", x=0, y=0, radiusCm=200, targetCm=120),
                              dict(op="paint", x=0, y=0, radiusCm=100, slot=2, strength=0.75, falloff=0)])
         surface = call("sample", x=0, y=0)
-        assert surface["slot"] == 2 and len(surface["surfaceMix"]) == 2 and surface["surfaceMode"] == "auto"
-        assert surface["surfaceMix"] == surface["visualMix"] and len(surface["traversalCosts"]) == 4
-        call("override_surface", x=0, y=0, radiusCm=150, slot=1, strength=1)
-        call("bake_surfaces")
-        locked = call("sample", x=0, y=0)
-        assert locked["slot"] == 1 and locked["visualMix"] == surface["visualMix"] and len(locked["surfaceMix"]) == 1
-        call("clear_override", x=0, y=0, radiusCm=150, strength=1)
+        assert surface["slot"] == 2 and len(surface["surfaceMix"]) == 2
+        assert "surfaceMode" not in surface and "visualMix" not in surface
+        assert isinstance(surface["traversalCosts"], dict) and surface["defaultTraversalCost"] == 1
+        call("override_surface", fail=True, x=0, y=0, radiusCm=150, slot=1)
+        call("bake_surfaces", fail=True)
+        call("clear_override", fail=True, x=0, y=0, radiusCm=150)
+        call("import", fail=True, bake=False, indices="test.png")
         assert call("sample", x=0, y=0)["surfaceMix"] == surface["surfaceMix"]
         call("smooth", x=0, y=0, radiusCm=250)
         call("render", fail=True, bChunked=True, renderScale=4)

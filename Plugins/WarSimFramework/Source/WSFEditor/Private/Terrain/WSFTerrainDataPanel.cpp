@@ -21,6 +21,7 @@
 #include "Styling/AppStyle.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "Terrain/WSFTerrainService.h"
+#include "Terrain/WSFTerrainSwatches.h"
 #include "Terrain/WSFTerrainLibrary.h"
 #include "Terrain/WSFTerrainLevel.h"
 #include "Terrain/WSFTerrainPaletteDialog.h"
@@ -99,7 +100,24 @@ namespace WSFTerrainPanel
 		Body->AddSlot().AutoHeight().Padding(0, 4)[SNew(STextBlock).WrapTextAt(380).Text(FText::FromString(Text))];
 	}
 
-	static void Transfer(FMode Mode, bool bExport, const FString& Key, const FString& Only)
+	/** 单层按美术名称选择。仅当同一地表有多个来源时附加图层次序，避免误选旧图的重复层。 */
+	static FText LayerName(const UWSFTerrainEdMode& Mode, int32 Channel)
+	{
+		const auto& Layers = Mode.GetField()->Layers;
+		const int32 Slot = Layers.Slot(Channel);
+		const FText Name = SurfaceLabel(Mode, Slot);
+		if (Name.IsEmpty()) { return FText::FromString(TEXT("未使用")); }
+		int32 Count = 0, Order = 1;
+		for (int32 K = 0; K < 8; ++K)
+		{
+			if (Layers.Slot(K) != Slot) { continue; }
+			++Count;
+			if (K < Channel) { ++Order; }
+		}
+		return Count > 1 ? FText::FromString(FString::Printf(TEXT("%s · 第 %d 层"), *Name.ToString(), Order)) : Name;
+	}
+
+	static void Transfer(FMode Mode, bool bExport, const FString& Key, const FString& Only, int32 Channel = INDEX_NONE)
 	{
 		auto* Platform = FDesktopPlatformModule::Get();
 		if (!Platform || !Mode.IsValid() || !Mode->IsReady()) { return; }
@@ -110,6 +128,7 @@ namespace WSFTerrainPanel
 		const bool bSet = Key == TEXT("manifest");
 		const bool bHeight = Key == TEXT("height");
 		const bool bSingle = Key == TEXT("mask");
+		const auto Slots = Asset->Layers.LayerSlots;
 		const TCHAR* Types = bSet ? TEXT("地形描述 (*.json)|*.json")
 			: bHeight ? TEXT("16 位灰度 PNG (*.png)|*.png|小端 R16 (*.r16)|*.r16") : TEXT("PNG (*.png)|*.png");
 		const FString Root = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("WSFTerrain"));
@@ -128,17 +147,17 @@ namespace WSFTerrainPanel
 		Hint(Body, Files[0]);
 		if (bExport)
 		{
-			if (bSet) { Hint(Body, TEXT("整套文件包含高度、权重、地表编号、底色及手动覆盖状态。配套图像与 JSON 使用相同的文件名前缀。")); }
+			if (bSet) { Hint(Body, TEXT("整套文件包含高度、地表底色和权重。请将配套图像与 JSON 放在一起。")); }
 			if (bHeight) { Hint(Body, TEXT("单张高度图会按当前高程范围量化。若需保留高度比例与朝向，请选择整套 JSON。")); }
 			Check(Body, Args, TEXT("overwrite"), TEXT("允许替换同名输出文件（含配套图像）"), false);
 		}
 		else
 		{
-			Hint(Body, FString::Printf(TEXT("导入到 %s，保持 %d × %d 逻辑格。应用后可整体撤销。"),
+			Hint(Body, FString::Printf(TEXT("导入到 %s，保持 %d × %d 格。应用后可整体撤销。"),
 				*LevelName, Asset->Field.GridWidth, Asset->Field.GridHeight));
 			if (bHeight || (bSet && (Only.IsEmpty() || Only == TEXT("height"))))
 			{
-				Hint(Body, TEXT("高度按格心重采样，高分辨率源图请另行保留。"));
+				Hint(Body, TEXT("高度图会缩放至当前地形尺寸，请另行保留原图。"));
 				if (!Asset->Layers.DetailCm.IsEmpty())
 				{
 					Hint(Body, TEXT("此地形含旧版高度细节。建议先导出高度图，重导高度将同时清除旧细节。"));
@@ -157,24 +176,39 @@ namespace WSFTerrainPanel
 			}
 			if (!bSet)
 			{
-				Check(Body, Args, TEXT("flipY"), TEXT("图像顶部对应场地 +Y"), true);
+				Check(Body, Args, TEXT("flipY"), TEXT("图像顶部对应地形上方（+Y）"), true);
 				Check(Body, Args, TEXT("flipX"), TEXT("水平翻转"), false);
 			}
-			if (Key.StartsWith(TEXT("mask")) || Only == TEXT("weights"))
+			if (Key == TEXT("indices") || Only == TEXT("indices"))
 			{
-				Hint(Body, TEXT("默认按权重自动计算地表属性，保留手动覆盖。通道 0～7 默认对应同编号地表，未绑定通道须为零，含 Alpha。JSON 可用 slots 指定映射。"));
-			}
-			else if (Key == TEXT("indices") || Only == TEXT("indices"))
-			{
-				Hint(Body, TEXT("全图使用导入的编号覆盖地表规则，保留原有外观。之后可在绘制页解除覆盖。"));
+				Hint(Body, TEXT("仅替换地表底色，保留已绘制的权重。请确认底色图来自相同的地表库。"));
 			}
 			else if (bSet && Only.IsEmpty())
 			{
-				Hint(Body, TEXT("整套导入会恢复原图的底色和覆盖状态。旧清单带地表编号时保留原规则，仅有权重时默认自动计算。"));
+				Hint(Body, TEXT("完整地形将替换高度、地表底色和权重。请先核对使用的地表库。"));
 			}
 		}
-		if (bSingle) { Number(Body, Args, TEXT("channel"), TEXT("权重通道"), 0, 0, 7); }
+		if (bSingle)
+		{
+			Args->SetNumberField(TEXT("channel"), Channel);
+			Hint(Body, FString::Printf(TEXT("单层权重   ·   %s"), *LayerName(*Mode.Get(), Channel).ToString()));
+		}
+		else if (Key == TEXT("mask0") || Key == TEXT("mask1"))
+		{
+			// 仅在交换四通道图像时显示文件所需的通道顺序，未绑定的颜色通道必须为零。
+			const int32 Start = Key == TEXT("mask0") ? 0 : 4;
+			TArray<FString> Names;
+			for (int32 K = Start; K < Start + 4; ++K) { Names.Add(LayerName(*Mode.Get(), K).ToString()); }
+			Hint(Body, TEXT("RGBA 顺序   ·   ") + FString::Join(Names, TEXT("、")));
+			if (!bExport) { Hint(Body, TEXT("透明度也表示权重，未使用的通道请填 0。")); }
+		}
 		if (!Confirm(bExport ? TEXT("导出地形") : TEXT("导入地形"), bExport ? TEXT("导出") : TEXT("应用"), Body)) { return; }
+		if (!Mode.IsValid() || !Mode->IsReady() || Asset != Mode->GetField()) { return; }
+		if (Key.StartsWith(TEXT("mask")) && Slots != Asset->Layers.LayerSlots)
+		{
+			FMessageDialog::Open(EAppMsgType::Ok, Caption(TEXT("地表图层已变化，请重新选择。")));
+			return;
+		}
 		if (Submit(Mode, Asset, bExport ? TEXT("export") : TEXT("import"), Args) && bExport)
 		{
 			FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(TEXT("地形数据已导出至 ") + Files[0]));
@@ -191,15 +225,34 @@ namespace WSFTerrainPanel
 		};
 		Item(TEXT("整套地形 · JSON"), TEXT("manifest"));
 		Item(TEXT("高度图 · PNG16 / R16"), TEXT("height"));
-		Item(bExport ? TEXT("地表编号 · PNG8") : TEXT("手动覆盖地表编号 · PNG8"), TEXT("indices"));
-		Item(TEXT("权重 0～3 · RGBA"), TEXT("mask0"));
-		Item(TEXT("权重 4～7 · RGBA"), TEXT("mask1"));
-		Item(TEXT("单通道权重 · PNG8"), TEXT("mask"));
+		Item(TEXT("地表底色图 · PNG8"), TEXT("indices"));
+		Menu.AddSubMenu(Caption(TEXT("单层权重 · PNG8")), Caption(TEXT("选择需要交换的地表层。")),
+			FNewMenuDelegate::CreateLambda([Mode, bExport](FMenuBuilder& Layers)
+			{
+				if (!Mode.IsValid() || !Mode->IsReady()) { return; }
+				const TWeakObjectPtr<UWSFBattleFieldAsset> Target = Mode->GetField();
+				for (int32 K = 0; K < 8; ++K)
+				{
+					const int32 Slot = Target->Layers.Slot(K);
+					if (!Mode->GetProfiles().IsValidIndex(Slot)) { continue; }
+					Layers.AddMenuEntry(LayerName(*Mode.Get(), K), FText::GetEmpty(), FSlateIcon(),
+						FUIAction(FExecuteAction::CreateLambda([Mode, bExport, Target, K, Slot]()
+						{
+							if (Mode.IsValid() && Mode->IsReady() && Target.IsValid()
+								&& Target.Get() == Mode->GetField() && Target->Layers.Slot(K) == Slot)
+							{
+								Transfer(Mode, bExport, TEXT("mask"), FString(), K);
+							}
+						})));
+				}
+			}));
+		Item(TEXT("第一组权重 · RGBA"), TEXT("mask0"));
+		Item(TEXT("第二组权重 · RGBA"), TEXT("mask1"));
 		if (!bExport)
 		{
 			Menu.AddMenuSeparator();
 			Item(TEXT("从 JSON 只重导高度"), TEXT("manifest"), TEXT("height"));
-			Item(TEXT("从 JSON 只重导地表编号"), TEXT("manifest"), TEXT("indices"));
+			Item(TEXT("从 JSON 只重导底色"), TEXT("manifest"), TEXT("indices"));
 			Item(TEXT("从 JSON 只重导权重"), TEXT("manifest"), TEXT("weights"));
 		}
 		return Menu.MakeWidget();
@@ -255,7 +308,7 @@ TSharedRef<SWidget> WSFTerrainEditor::TerrainDataPanel(TWeakObjectPtr<UWSFTerrai
 			[
 				SNew(SButton).Text(Caption(TEXT("同步")))
 				.IsEnabled_Lambda([Mode, Ready]() { return Ready() && Mode->GetField()->PaletteLibrary != nullptr; })
-				.ToolTipText(Caption(TEXT("按稳定标识保留原编号，将新增的地表类型追加到本地列表。")))
+				.ToolTipText(Caption(TEXT("将库中新增的地表加入绘制色板，保留已有地表。")))
 				.OnClicked_Lambda([Mode, Ready]()
 				{
 					if (Ready() && Mode->GetField()->PaletteLibrary)
@@ -323,11 +376,8 @@ TSharedRef<SWidget> WSFTerrainEditor::TerrainDataPanel(TWeakObjectPtr<UWSFTerrai
 			{
 				if (!Ready()) { return FText::GetEmpty(); }
 				const auto& L = Mode->GetField()->Layers;
-				const FString Weights = L.MaskWidth > 0
-					? FString::Printf(TEXT("权重 %d×%d"), L.MaskWidth, L.MaskHeight) : TEXT("未绘制权重");
-				const TCHAR* Display = Mode->ShowsLogicOnly() ? TEXT("逻辑预览") : TEXT("自动 LOD");
-				return FText::FromString(FString::Printf(TEXT("地表 %d 种    %s    %s%s"),
-					Mode->GetProfiles().Num(), *Weights, Display, L.DetailCm.IsEmpty() ? TEXT("") : TEXT("    含旧版高度细节")));
+				return FText::FromString(FString::Printf(TEXT("已加载 %d 种地表%s"), Mode->GetProfiles().Num(),
+					L.DetailCm.IsEmpty() ? TEXT("") : TEXT("    ·    含旧版高度细节")));
 			})
 		];
 }

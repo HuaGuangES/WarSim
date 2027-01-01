@@ -13,7 +13,7 @@
 
 FText WSFFieldAuthoring::RebuildWarning(const UWSFBattleFieldAsset& Asset)
 {
-	return FText::FromString(FString::Printf(TEXT("重建「%s」将替换全部高度和逻辑地表，清空%s视觉权重、通道映射及植被密度图（现有 %d 层）。\n地表库、植被库和种子会保留。要保留已有绘制，请改用地形编辑模式的「调整尺寸」。\n继续重建吗？"),
+	return FText::FromString(FString::Printf(TEXT("重建「%s」将替换全部高度和底色，清空%s地表绘制和植被密度图（现有 %d 层）。\n地表库、植被库和种子会保留。要保留已有绘制，请改用地形编辑模式的「调整尺寸」。\n继续重建吗？"),
 		*Asset.GetName(), Asset.Layers.DetailCm.IsEmpty() ? TEXT("") : TEXT("旧版高度细节、"), Asset.Vegetation.Layers.Num()));
 }
 
@@ -39,18 +39,13 @@ bool WSFFieldAuthoring::FBrush::Apply(UWSFBattleFieldAsset& Asset, EEdit Edit, F
 {
 	OutError.Reset();
 	auto& Field = Asset.Field;
-	if (Edit == EEdit::Initialize || Edit == EEdit::Terrain)
-	{
-		if (PaletteIndex < 0 || PaletteIndex > MAX_uint8 || !Asset.Palette.IsValidIndex(PaletteIndex)
-			|| !IsValid(Asset.Palette[PaletteIndex]))
-		{
-			OutError = TEXT("请先在 Palette 数组中配置对应的地表资产，编号从 0 开始");
-			return false;
-		}
-	}
-
 	if (Edit == EEdit::Initialize)
 	{
+		if (Asset.Palette.IsEmpty() || !IsValid(Asset.Palette[0]))
+		{
+			OutError = TEXT("请先在地表列表的首项设置平地的初始地表");
+			return false;
+		}
 		// 初始化会整体分配，并额外保留一次编辑器撤销快照。限制交互输入，避免误粘贴超大尺寸耗尽内存。
 		const int32 Count = WSFGridDimensions::CheckedBattleCellCount(Dimensions.X, Dimensions.Y);
 		// Initialize 会把小于 1 cm 的格长提升至 1 cm。必须在推算原点前拒绝，避免实际范围偏离中心。
@@ -63,7 +58,7 @@ bool WSFFieldAuthoring::FBrush::Apply(UWSFBattleFieldAsset& Asset, EEdit Edit, F
 		const FVector2f Origin = FVector2f(-0.5f * Dimensions.X, -0.5f * Dimensions.Y) * CellSize;
 		FWSFBattleCell Default;
 		Default.BaseHeight = NearHeight;
-		Default.TerrainPaletteIndex = static_cast<uint8>(PaletteIndex);
+		Default.SetVisualBase(0);
 		Asset.Modify();
 		Field.Initialize(Dimensions.X, Dimensions.Y, CellSize, Origin, Default);
 		// 详情面板的初始化会替换整张场地，不得将旧图像拉伸覆盖新地面。
@@ -81,8 +76,8 @@ bool WSFFieldAuthoring::FBrush::Apply(UWSFBattleFieldAsset& Asset, EEdit Edit, F
 		return false;
 	}
 	const int32 Steps = (Edit == EEdit::SlopeX ? Extent.X : Extent.Y) - 1;
-	if (Edit != EEdit::Terrain && (!FMath::IsFinite(NearHeight) || !FMath::IsFinite(FarHeight)
-		|| (Steps == 0 && NearHeight != FarHeight)))
+	if (!FMath::IsFinite(NearHeight) || !FMath::IsFinite(FarHeight)
+		|| (Steps == 0 && NearHeight != FarHeight))
 	{
 		OutError = TEXT("坡面首尾必须是有限高度，高度不同时沿坡向至少需要两格");
 		return false;
@@ -93,15 +88,6 @@ bool WSFFieldAuthoring::FBrush::Apply(UWSFBattleFieldAsset& Asset, EEdit Edit, F
 		for (int32 X = 0; X < Extent.X; ++X)
 		{
 			auto& Cell = Field.Cells[Field.GetCellIndex(First.X + X, First.Y + Y)];
-			if (Edit == EEdit::Terrain)
-			{
-				// 选区编辑明确指定玩法编号，与视口的手动覆盖保持相同语义。
-				Cell.BaseSurfaceIndex = Cell.VisualBase();
-				Cell.SurfaceMode = 2;
-				Cell.TerrainPaletteIndex = static_cast<uint8>(PaletteIndex);
-				continue;
-			}
-
 			// 以首尾格心为端点，升降坡共用一次线性插值。用双精度中间量避免大高差相减溢出。
 			const int32 Offset = Edit == EEdit::SlopeX ? X : Y;
 			const double Alpha = Steps > 0 ? static_cast<double>(Offset) / Steps : 0;

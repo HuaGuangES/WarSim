@@ -22,6 +22,22 @@ namespace WSFTerrainEditor
 		/** 两个矩形分别以格、像素计，均为左闭右开。允许只触及其中一种。 */
 		void Capture(const UWSFBattleFieldAsset& Asset, const FIntRect& Cells, const FIntRect& Pixels = FIntRect());
 
+		/** 仅在拖动期间加速共享库查找。每次使用前都核对稳定标识，无需持有资产或配置指针。 */
+		int32 PaletteEntryHint = INDEX_NONE;
+
+		/** 锁层或笔尖落在像素间隙时可能连续空刷。笔画独占期间缓存一次查找结果，直到真正落色。 */
+		int32 ReservePaintChannel(TFunctionRef<int32()> FindUnused)
+		{
+			if (!PendingChannel.IsSet()) { PendingChannel = FindUnused(); }
+			return PendingChannel.GetValue();
+		}
+
+		/** 只在自动分配改变映射前调用，空数组表示此前使用默认映射。 */
+		void CaptureSlots(const TArray<uint8>& Slots)
+		{
+			if (!PreviousSlots.IsSet()) { PreviousSlots.Emplace(Slots); }
+		}
+
 		/** 每笔植被只编辑一种类型。必须在创建新层之前调用，布局失配或试图中途切层时返回 false。 */
 		bool CaptureVegetation(const UWSFBattleFieldAsset& Asset, FName TypeId, const FIntRect& Cells);
 
@@ -54,6 +70,8 @@ namespace WSFTerrainEditor
 		TBlocks<FColor> MaskBlocks[2];
 		bool bHadMask[2];
 		bool bEditedMasks = false;
+		TOptional<int32> PendingChannel;
+		TOptional<TArray<uint8>> PreviousSlots;
 		/** 首次创建的权重图在撤销时接管数组，重做时归还，不为整幅空图预分配备份。 */
 		TArray<FColor> NewMasks[2];
 

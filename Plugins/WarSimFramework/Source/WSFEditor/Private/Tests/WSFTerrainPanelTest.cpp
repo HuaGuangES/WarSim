@@ -17,6 +17,56 @@
 #include "Terrain/WSFVegetationRepair.h"
 #include "Terrain/WSFVegetationView.h"
 
+namespace WSFTerrainInspection
+{
+	TPair<int32, float> SampleSurface(const UWSFBattleFieldAsset& Asset, FVector2f Position, int32 SelectedSlot);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainCursorSurfaceTest, "WarSim.M2.Editor.TerrainPanel.CursorSurface",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFTerrainCursorSurfaceTest::RunTest(const FString& Parameters)
+{
+	auto* Asset = NewObject<UWSFBattleFieldAsset>();
+	if (!WSFTerrainEditor::InitializeFlatField(*Asset, {2, 2, 100.f})) { return false; }
+	auto& Field = Asset->Field;
+	auto& Layers = Asset->Layers;
+	auto Read = [&](float X, float Y, int32 Layer = INDEX_NONE)
+	{
+		return WSFTerrainInspection::SampleSurface(*Asset, Field.Origin2D + FVector2f(X, Y), Layer);
+	};
+
+	// 左下格内只有左下角像素涂满。格心读数保留底色，笔尖则能拾取这块小于一格的细节。
+	Layers.MaskWidth = Layers.MaskHeight = 4;
+	Layers.Weights0.SetNumZeroed(16);
+	Layers.Weights0[0].G = 255;
+	const auto Pixel = Read(25.f, 25.f);
+	TestTrue(TEXT("吸管能拾取格心以外的细小图层"), Layers.SurfaceAt(Field, 0).Slots[0] == 0
+		&& Pixel.Key == 1 && Pixel.Value == 1.f);
+	TestTrue(TEXT("悬停按连续坐标取样，不提前量化成字节"), Read(37.5f, 25.f, 1).Value == .75f
+		&& Read(50.f, 50.f, 1).Value == .25f && Read(50.f, 50.f).Key == 0);
+
+	Layers.LayerSlots = { 1, 2, 0, 0, 1, 0, 0, 0 };
+	Layers.Weights0[0] = FColor(120, 200, 0, 0);
+	Layers.Weights1.SetNumZeroed(16);
+	Layers.Weights1[0].R = 120;
+	const auto Mixed = Read(25.f, 25.f);
+	TestTrue(TEXT("跨图同槽合计超过最大单通道，超额按总量归一"), Mixed.Key == 1
+		&& FMath::IsNearlyEqual(Mixed.Value, 240.f / 440.f, 1.e-6f) && Read(25.f, 25.f, 0).Value == 0.f);
+	Layers.Weights1.Reset();
+	Layers.Weights0[0] = FColor(80, 80, 30, 0);
+	const auto Base = Read(25.f, 25.f);
+	TestTrue(TEXT("剩余底色与同槽显式权重共同参与吸管选择"), Base.Key == 0
+		&& FMath::IsNearlyEqual(Base.Value, 95.f / 255.f, 1.e-6f));
+
+	Layers = {};
+	Field.GetCellMutable(0, 0).SetVisualBase(1);
+	const auto Edge = Read(100.f, 25.f);
+	TestTrue(TEXT("无权重图时仍插值相邻底色，同权选小编号，首尾半格不越界"), Edge.Key == 0
+		&& Edge.Value == .5f && Read(0.f, 0.f).Value == 1.f && Read(199.f, 199.f).Key == 0);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainPanelBudgetTest, "WarSim.M2.Editor.TerrainPanel.ResizeBudget",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
@@ -68,8 +118,6 @@ bool FWSFTerrainLayerLockTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("跨层混色不能降低锁定通道权重"), !Stamp() && Asset->Layers.Weights0[4].G == 200);
 	Asset->Layers.Weights0[4].G = 0;
 	TestTrue(TEXT("透明底层同样受锁保护"), !Stamp() && Asset->Layers.Weights0[4].B == 0);
-	Brush.SurfacePaint = WSFTerrainBrush::ESurfacePaint::Override;
-	TestTrue(TEXT("手动覆盖不能改写已锁定编号"), !Stamp() && Field.GetCell(1, 1).TerrainPaletteIndex == 1);
 	Brush.LockedSurfaces.Reset();
 	TestTrue(TEXT("解锁后可写入"), Stamp() && Field.GetCell(1, 1).TerrainPaletteIndex == 2);
 	return true;

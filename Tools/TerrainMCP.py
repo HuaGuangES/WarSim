@@ -37,7 +37,7 @@ def schemas():
     add("validate", "校验地形尺寸、地表引用、图层映射和采样数据。")
     add("preview", "返回地形俯视 PNG，图像上方为正 Y。默认叠加植被并按类型返回筛选后实例数，vegetation=false 时关闭。",
         dict(vegetation=flag))
-    add("sample", "读取高度、坡度、视觉权重、格心主地表和混合属性、各移动类型通行代价及植被密度。", point, point)
+    add("sample", "读取高度、坡度、视觉权重、格心主地表和混合属性、已配置的移动标签代价和默认值及植被密度。", point, point)
     add("export", "导出至 Saved/WSFTerrain，单传 manifest 文件名即可导出 JSON 和地形图。默认禁止覆盖。",
         dict(**images, overwrite=flag))
     add("resize", "修改格数或格长，固定左下角，缩小时裁剪右侧和上方。", size, edit=True)
@@ -48,20 +48,17 @@ def schemas():
         dict(defaults=flag, library=string, seed=dict(integer, minimum=-(2**31), maximum=2**31-1)), edit=True)
     add("vegetation_clear", "移除指定 type 的整层植被密度，不改变其他类型。", dict(type=string), ["type"], True)
     add("import", "从 Saved/WSFTerrain 导入 manifest 或单项 height/indices/mask0/mask1/mask。"
-        "R16 用 width、heightPixels，mask 指定 channel，独立权重默认自动烘焙，旧清单保留已有编号。",
-        dict(**images, width=integer, heightPixels=integer, bake=flag,
+        "R16 用 width、heightPixels，mask 指定 channel，indices 表示底色，玩法属性随外观更新。",
+        dict(**images, width=integer, heightPixels=integer,
              replaceLegacyDetail=dict(flag, description="仅当确认用新高度替换旧版细节时设为 true。"),
              only={"enum": ["height", "indices", "weights"]},
              slots=dict(type="array", minItems=8, maxItems=8, items=integer)), edit=True)
-    add("bake_surfaces", "由当前权重和底色重新烘焙全图逻辑地表，保留手动覆盖。", edit=True)
     for op, text, extra in [
         ("sculpt", "雕刻，lower 为真时下沉", {"lower": flag}),
         ("flatten", "平整至 targetCm 高度", {"targetCm": number}),
         ("smooth", "平滑笔刷", {}),
-        ("paint", "按 slot 涂绘外观并自动混合地表属性，可选 erase 擦除或 smooth 平滑，保留手动覆盖",
+        ("paint", "按 slot 涂绘外观并自动混合地表属性，可选 erase 擦除或 smooth 平滑",
          dict(slot=integer, erase=flag, smooth=flag)),
-        ("override_surface", "锁定选区玩法地表编号，不改底色与外观权重", dict(slot=integer)),
-        ("clear_override", "解除选区手动覆盖，恢复当前权重推导的地表属性", {}),
         ("vegetation", "按植被标识 type 喷刷，density 控制密度上限，可选 erase 擦除或 smooth 平滑",
          dict(type=string, density=dict(number, minimum=0, maximum=1), erase=flag, smooth=flag)),
     ]:

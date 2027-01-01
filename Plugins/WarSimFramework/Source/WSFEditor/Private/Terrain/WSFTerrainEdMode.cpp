@@ -1,6 +1,7 @@
 // Copyright WarSim Team. All Rights Reserved.
 
 #include "Terrain/WSFTerrainEdMode.h"
+#include "UObject/ObjectSaveContext.h"
 
 #include "Battle/WSFScenarioAssets.h"
 #include "Editor.h"
@@ -148,10 +149,10 @@ bool WSFTerrainEditor::ResizeField(UWSFBattleFieldAsset& Asset, const FFieldSize
 	FWSFTerrainLayers Resized = Asset.Layers;
 	if (!ResizeLayerImages(Resized, Field.GridWidth, Field.GridHeight, Size.Width, Size.Height, Error)) { return false; }
 	// 权重图按原密度取整。像素和格心不一定仍对齐，边缘插值也会受裁剪影响。
-	// 保留手动覆盖与旧地图未激活的格子，扩展出的空白区域沿用新格默认值。
+	// 扩展出的边缘格也可能采到旧图最后一个像素，需要一起刷新。
 	if (Resized.MaskWidth && (Size.Width != Field.GridWidth || Size.Height != Field.GridHeight))
 	{
-		Resized.BakeSurfaces(Updated, FIntRect(0, 0, CopyColumns, CopyRows), false, true);
+		Resized.BakeSurfaces(Updated, FIntRect(0, 0, Size.Width, Size.Height));
 	}
 	// 与逻辑高程使用同一左下角。校验完所有层的预算才允许写入场地。
 	auto Vegetation = Asset.Vegetation;
@@ -192,6 +193,14 @@ void UWSFTerrainEdMode::Enter()
 	FEditorDelegates::BeginPIE.AddUObject(this, &UWSFTerrainEdMode::BeforePlay);
 	FEditorDelegates::EndPIE.AddUObject(this, &UWSFTerrainEdMode::AfterPlay);
 	FCoreUObjectDelegates::OnObjectPropertyChanged.AddUObject(this, &UWSFTerrainEdMode::OnPropertyChanged);
+	// 旧图差异提示保留到关卡真正落盘；自动备份和烘焙不代表用户确认了迁移。
+	UPackage::PackageSavedWithContextEvent.AddWeakLambda(this, [this](const FString&, UPackage* Package, FObjectPostSaveContext Save)
+	{
+		if (!Save.IsFromAutoSave() && !Save.IsProceduralSave() && IsValid(Target) && Target->GetPackage() == Package)
+		{
+			Target->MigratedSurfaceCount = 0;
+		}
+	});
 	UPackage::PackageDirtyStateChangedEvent.AddWeakLambda(this, [this](UPackage*) { CachedLevelDirty.Reset(); });
 	WSFTerrainEditor::OnMCPFieldEdited().AddUObject(this, &UWSFTerrainEdMode::OnMCPFieldEdited);
 	GEngine->OnLevelActorAdded().AddUObject(this, &UWSFTerrainEdMode::OnTerrainActorChanged);
@@ -225,6 +234,7 @@ void UWSFTerrainEdMode::Exit()
 	FEditorDelegates::BeginPIE.RemoveAll(this);
 	FEditorDelegates::EndPIE.RemoveAll(this);
 	FCoreUObjectDelegates::OnObjectPropertyChanged.RemoveAll(this);
+	UPackage::PackageSavedWithContextEvent.RemoveAll(this);
 	UPackage::PackageDirtyStateChangedEvent.RemoveAll(this);
 	EndStroke();
 	SetLevelTerrain(nullptr, nullptr);
@@ -371,41 +381,14 @@ void UWSFTerrainEdMode::ModeTick(float DeltaTime)
 	}
 }
 
-void UWSFTerrainEdMode::SetSurfacePreview(WSFTerrainEditor::ESurfacePreview Value)
-{
-	if (Transaction || SurfacePreview == Value) { return; }
-	const bool bWasLogic = ShowsLogicOnly();
-	SurfacePreview = Value;
-	// 代价图只需重绘叠加层，不对材质和分块执行全量刷新。
-	if (bWasLogic != ShowsLogicOnly()) { bNeedsRefresh = true; }
-	InspectLayer = 0;
-	ClearBrushNotice();
-	GEditor->RedrawLevelEditingViewports();
-}
-
-void UWSFTerrainEdMode::SetSurfacePaint(WSFTerrainBrush::ESurfacePaint Value)
-{
-	if (Transaction || Brush.SurfacePaint == Value) { return; }
-	Brush.SurfacePaint = Value;
-	bPickSurface = false;
-	// 例外操作默认显示真实生效的地表，避免权重铺满后看不见覆盖结果。
-	ShowLogicOnly(Value != WSFTerrainBrush::ESurfacePaint::Auto);
-}
-
 void UWSFTerrainEdMode::SetPanelTab(WSFTerrainEditor::EPanelTab Tab)
 {
 	using WSFTerrainEditor::EPanelTab;
 	// 一次拖动只能属于一种工具。不能通过键盘切页中断正在捕获的笔画或另开事务。
 	if (Transaction || PanelTab == Tab) { return; }
 	if (PanelTab == EPanelTab::Sculpt) { LastSculptTool = Brush.Tool; }
-	if (PanelTab == EPanelTab::Paint)
-	{
-		// 离开绘制页时收回特殊写入权限，再次进入应优先提供自动笔刷。
-		SetSurfacePaint(WSFTerrainBrush::ESurfacePaint::Auto);
-		if (SurfacePreview == WSFTerrainEditor::ESurfacePreview::Cost) { ShowLogicOnly(false); }
-	}
-	InspectLayer = 0;
-	bPickSurface = false;
+	bShowLayerWeight = false;
+	bPickSurface = bHoldPicker = false;
 	ClearBrushNotice();
 	PanelTab = Tab;
 	if (Tab == EPanelTab::Paint) { Brush.Tool = WSFTerrainBrush::ETool::Paint; }
@@ -427,18 +410,16 @@ void UWSFTerrainEdMode::SetLevelTerrain(ULevel* Level, AWSFTerrainActor* Terrain
 	Placement = Terrain;
 	Target = Asset;
 	bEditable = false;
-	bPickSurface = false;
+	bPickSurface = bHoldPicker = false;
 	bSoloVegetation = false;
 	RenderedSolo = NAME_None;
 	FailedSaves.Reset();
 	Dependencies.Reset();
 	Profiles.Reset();
 	Colors.Reset();
-	InspectLayer = 0;
+	bShowLayerWeight = false;
 	LockedPlants.Reset();
 	LockedSurfaces.Reset();
-	SurfacePreview = WSFTerrainEditor::ESurfacePreview::Appearance;
-	Brush.SurfacePaint = WSFTerrainBrush::ESurfacePaint::Auto;
 	Brush.PaletteIndex = 0;
 	Brush.VegetationId = NAME_None;
 	Brush.VegetationId = GetVegetationId();
@@ -493,7 +474,7 @@ bool UWSFTerrainEdMode::IsReady() const
 void UWSFTerrainEdMode::DropPreview()
 {
 	bOverField = false;
-	if (Preview.IsValid()) { Preview->SetLogicalSurfacePreview(false); }
+	bHoldPicker = false;
 	if (Placement.IsValid()) { Placement->SetEditorPreviewState(false, false); }
 	Preview.Reset();
 }
@@ -543,11 +524,9 @@ void UWSFTerrainEdMode::RefreshLevelTerrain()
 		Status = TEXT("当前关卡无法显示地形。");
 		return;
 	}
-	Preview->SetLogicalSurfacePreview(ShowsLogicOnly());
-	Preview->SetGroundAppearance(ShowsLogicOnly() ? nullptr : Target->ResolveGroundMaterial(), Colors);
-	Preview->SetGroundNormals(ShowsLogicOnly() ? TArray<TObjectPtr<UTexture2D>>{} : Target->ResolveGroundNormals());
-	if (ShowsLogicOnly()) { Preview->SetTerrainLayers({}); }
-	else { Preview->SetTerrainLayers(Target->Layers); }
+	Preview->SetGroundAppearance(Target->ResolveGroundMaterial(), Colors);
+	Preview->SetGroundNormals(Target->ResolveGroundNormals());
+	Preview->SetTerrainLayers(Target->Layers);
 	FVector Eye;
 	FWSFTerrainView View;
 	if (FWSFTerrainView::ReadWorld(World, Eye, View))
@@ -572,8 +551,8 @@ void UWSFTerrainEdMode::RefreshVegetation(const FIntRect* Dirty)
 		const FName Current = SoloType();
 		if (Current != RenderedSolo) { Dirty = nullptr; }
 		RenderedSolo = Current;
-		if (Current.IsNone()) { WSFVegetationView::Refresh(*Preview, *Target, Dirty, false, ShowsLogicOnly()); }
-		else { WSFVegetationView::RefreshType(*Preview, *Target, Current, Dirty, ShowsLogicOnly()); }
+		if (Current.IsNone()) { WSFVegetationView::Refresh(*Preview, *Target, Dirty); }
+		else { WSFVegetationView::RefreshType(*Preview, *Target, Current, Dirty); }
 	}
 }
 

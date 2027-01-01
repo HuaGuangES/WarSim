@@ -32,7 +32,7 @@ namespace WSFVegetationView
 
 	static int32 Render(AActor& Ground, const FWSFBattleField25D& Field, const FWSFTerrainLayers& Detail,
 		const FWSFVegetationData& Data, const FIntRect* Dirty,
-		bool bBattle, bool bLogicOnly, const TMap<uint64, FWSFObstacleId>* Handles,
+		bool bBattle, const TMap<uint64, FWSFObstacleId>* Handles,
 		const FWSFVegetationBake* Bake = nullptr, FName OnlyType = NAME_None)
 	{
 		auto* World = Ground.GetWorld();
@@ -73,9 +73,9 @@ namespace WSFVegetationView
 				FMath::DivideAndRoundUp(Bounds.Max.Y, Edge)));
 			SolidsLeft -= Renderer->CountTreesOutside(Tiles);
 		}
-		const bool bDetail = !bLogicOnly && !Detail.DetailCm.IsEmpty();
+		const bool bDetail = !Detail.DetailCm.IsEmpty();
 		const auto* Terrain = Cast<AWSFDynamicBattleTerrainActor>(&Ground);
-		const bool bDisplay = Terrain && Terrain->GetDisplayGroundRevision() && (!bLogicOnly || Detail.DetailCm.IsEmpty());
+		const bool bDisplay = Terrain && Terrain->GetDisplayGroundRevision();
 		const int32 Tiles = FMath::DivideAndRoundUp(Field.GridWidth, Edge) * FMath::DivideAndRoundUp(Field.GridHeight, Edge);
 		// 避免大图满密度或极多类型一次生成数百万个变换。按库而非已绘层数分配预算，
 		// 首次喷刷其他类型时已显示的地块无需重算。已通过战局实体预算检查的树全部保留。
@@ -105,7 +105,7 @@ namespace WSFVegetationView
 					}
 					const FIntRect Tile(X * Edge, Y * Edge, (X + 1) * Edge, (Y + 1) * Edge);
 					const bool bGenerated = Bake ? Bake->GenerateVisuals(Field, *Type, Tile, Instances)
-						: WSFVegetation::Generate(Field, Data, *Type, Tile, Instances);
+						: WSFVegetation::Generate(Field, Data, *Type, Tile, Instances, &Detail);
 					if (!bGenerated) { continue; }
 					FWSFPlantBatch Batch;
 					Batch.TypeId = Type->Id;
@@ -165,19 +165,19 @@ namespace WSFVegetationView
 	}
 
 	int32 Refresh(AActor& Ground, const UWSFBattleFieldAsset& Asset, const FIntRect* Dirty,
-		bool bBattle, bool bLogicOnly, const TMap<uint64, FWSFObstacleId>* Handles)
+		bool bBattle, const TMap<uint64, FWSFObstacleId>* Handles)
 	{
-		return Render(Ground, Asset.Field, Asset.Layers, Asset.Vegetation, Dirty, bBattle, bLogicOnly, Handles);
+		return Render(Ground, Asset.Field, Asset.Layers, Asset.Vegetation, Dirty, bBattle, Handles);
 	}
 
-	int32 RefreshType(AActor& Ground, const UWSFBattleFieldAsset& Asset, FName OnlyType, const FIntRect* Dirty, bool bLogicOnly)
+	int32 RefreshType(AActor& Ground, const UWSFBattleFieldAsset& Asset, FName OnlyType, const FIntRect* Dirty)
 	{
-		return Render(Ground, Asset.Field, Asset.Layers, Asset.Vegetation, Dirty, false, bLogicOnly, nullptr, nullptr, OnlyType);
+		return Render(Ground, Asset.Field, Asset.Layers, Asset.Vegetation, Dirty, false, nullptr, nullptr, OnlyType);
 	}
 
 	int32 RefreshBattle(AActor& Ground, const FWSFBattleField25D& Field, const FWSFTerrainLayers& Detail,
 		const FWSFVegetationBake& Bake, const TMap<uint64, FWSFObstacleId>& Handles)
 	{
-		return Render(Ground, Field, Detail, Bake.GetVisualData(), nullptr, true, false, &Handles, &Bake);
+		return Render(Ground, Field, Detail, Bake.GetVisualData(), nullptr, true, &Handles, &Bake);
 	}
 }

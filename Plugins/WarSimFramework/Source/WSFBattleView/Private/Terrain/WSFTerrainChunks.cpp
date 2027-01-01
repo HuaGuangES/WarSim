@@ -208,7 +208,7 @@ struct AWSFDynamicBattleTerrainActor::FSurfaceSource
 			FLinearColor Surface = FLinearColor::Transparent;
 			if (Weight < 1.f)
 			{
-				const int32 BaseSlot = Owner.bLogicalSurfacePreview ? Cell.TerrainPaletteIndex : Cell.VisualBase();
+				const int32 BaseSlot = Cell.VisualBase();
 				Surface = Owner.ComputeGroundBaseColor(Field, Styles[BaseSlot], X, Y, bWater, BaseSlot) * (1.f - Weight);
 			}
 			if (Weight > 0.f)

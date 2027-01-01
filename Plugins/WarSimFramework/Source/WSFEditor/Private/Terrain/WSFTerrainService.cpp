@@ -7,6 +7,7 @@
 #include "Dom/JsonObject.h"
 #include "Editor.h"
 #include "Editor/Transactor.h"
+#include "EditorModeManager.h"
 #include "Engine/Texture2D.h"
 #include "ImageUtils.h"
 #include "Materials/MaterialInterface.h"
@@ -19,7 +20,6 @@
 #include "Terrain/WSFTerrainPalette.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "Terrain/WSFSurfaceBlend.h"
-#include "Tags/WSFUnitTags.h"
 #include "Terrain/WSFTerrainStrokeChange.h"
 #include "Terrain/WSFVegetationCommands.h"
 
@@ -80,10 +80,9 @@ namespace WSFTerrainEditor::Commands
 	{
 		FWSFChecksum Hash;
 		Asset.Field.AppendChecksum(Hash);
-		// 同一主地表可能是手动覆盖，也可能由自动笔刷生成。两者的下一笔和擦除结果不同。
+		// 主编号相同的格子可能露出不同的底色，版本只跟随实际数据。
 		for (const auto& Cell : Asset.Field.Cells)
 		{
-			Hash.AddUInt8(Cell.SurfaceMode);
 			Hash.AddUInt8(Cell.VisualBase());
 		}
 		Hash.AddStringCaseInsensitive(GetPathNameSafe(Asset.PaletteLibrary.Get()));
@@ -249,7 +248,7 @@ namespace WSFTerrainEditor::Commands
 	}
 
 	bool Edit(UWSFBattleFieldAsset& Draft, const FString& Op, const FArgs& Args, FString& Error,
-		WSFTerrainEditor::FStrokeChange* Stroke = nullptr)
+		const UWSFTerrainEdMode* Mode, WSFTerrainEditor::FStrokeChange* Stroke = nullptr)
 	{
 		if (Op == TEXT("vegetation_setup"))
 		{
@@ -259,6 +258,11 @@ namespace WSFTerrainEditor::Commands
 		{
 			FName Id;
 			if (!Plants::Select(Draft.Vegetation, *Args, Id, Error)) { return false; }
+			if (Mode && Mode->LockedPlants.Contains(Id))
+			{
+				Error = TEXT("请先在植被页解锁当前层");
+				return false;
+			}
 			if (!Draft.Vegetation.Layers.RemoveAll([Id](const FWSFVegetationLayer& Layer) { return Layer.TypeId == Id; }))
 			{
 				Error = TEXT("该植被类型还没有密度层");
@@ -297,27 +301,26 @@ namespace WSFTerrainEditor::Commands
 			return false;
 		}
 
-		if (Op == TEXT("bake_surfaces"))
-		{
-			Draft.Layers.BakeSurfaces(Draft.Field, FIntRect(0, 0, F.GridWidth, F.GridHeight));
-			return true;
-		}
 		WSFTerrainBrush::FSettings Settings;
 		if (Op == TEXT("vegetation"))
 		{
 			Settings.Tool = WSFTerrainBrush::ETool::Vegetation;
 			if (!Plants::Select(Draft.Vegetation, *Args, Settings.VegetationId, Error)) { return false; }
-		}
-		else if (Op == TEXT("paint") || Op == TEXT("override_surface") || Op == TEXT("clear_override"))
-		{
-			Settings.Tool = WSFTerrainBrush::ETool::Paint;
-			if (Args->HasField(TEXT("weights")))
+			if (Mode && Mode->LockedPlants.Contains(Settings.VegetationId))
 			{
-				Error = TEXT("paint 已自动推导地表，移除 weights 参数；仅修改玩法请使用 override_surface");
+				Error = TEXT("请先在植被页解锁当前层");
 				return false;
 			}
-			if (Op == TEXT("override_surface")) { Settings.SurfacePaint = WSFTerrainBrush::ESurfacePaint::Override; }
-			if (Op == TEXT("clear_override")) { Settings.SurfacePaint = WSFTerrainBrush::ESurfacePaint::ClearOverride; }
+		}
+		else if (Op == TEXT("paint"))
+		{
+			Settings.Tool = WSFTerrainBrush::ETool::Paint;
+			if (Mode) { Settings.LockedSurfaces = Mode->LockedSurfaces; }
+			if (Args->HasField(TEXT("weights")))
+			{
+				Error = TEXT("paint 已自动推导地表，请移除 weights 参数");
+				return false;
+			}
 		}
 		else if (Op == TEXT("flatten")) { Settings.Tool = WSFTerrainBrush::ETool::Flatten; }
 		else if (Op == TEXT("smooth")) { Settings.Tool = WSFTerrainBrush::ETool::Smooth; }
@@ -332,7 +335,7 @@ namespace WSFTerrainEditor::Commands
 		if (Number(Args, TEXT("x"), Center.X, true) && Number(Args, TEXT("y"), Center.Y, true)
 			&& Number(Args, TEXT("radiusCm"), Settings.Radius, true) && Number(Args, TEXT("strength"), Settings.Strength)
 			&& Number(Args, TEXT("falloff"), Settings.Falloff) && Flag(Args, TEXT("lower"), bLower)
-			&& Number(Args, TEXT("slot"), Settings.PaletteIndex, Op == TEXT("paint") || Op == TEXT("override_surface"))
+			&& Number(Args, TEXT("slot"), Settings.PaletteIndex, Op == TEXT("paint"))
 			&& Flag(Args, TEXT("erase"), Settings.bErase) && Flag(Args, TEXT("smooth"), Settings.bSmooth)
 			&& Number(Args, TEXT("density"), Settings.VegetationDensity)
 			&& Settings.VegetationDensity >= 0.f && Settings.VegetationDensity <= 1.f
@@ -344,13 +347,24 @@ namespace WSFTerrainEditor::Commands
 				Error = TEXT("擦除和平滑互斥，且只适用于视觉权重或植被密度");
 				return false;
 			}
+			if (Settings.LockedSurfaces.Contains(Settings.PaletteIndex))
+			{
+				Error = TEXT("请先在绘制页解锁当前层");
+				return false;
+			}
 			FIntRect Dirty;
 			if (WSFTerrainBrush::Apply(Draft, Settings, Center, bLower, Height, Dirty, nullptr, Stroke))
 			{
 				return true;
 			}
 		}
-		Error = Op == TEXT("paint") ? TEXT("请检查地表通道映射、笔刷参数及覆盖范围，权重没有变化")
+		if (Op == TEXT("paint") && !Settings.bErase && !Settings.bSmooth
+			&& Draft.Palette.IsValidIndex(Settings.PaletteIndex) && !WSFTerrainBrush::CanPaintSurface(Draft, Settings.PaletteIndex))
+		{
+			Error = TEXT("没有空闲绘制层，请先擦空一个不再使用的图层");
+			return false;
+		}
+		Error = Op == TEXT("paint") ? TEXT("请检查地表、笔刷参数及覆盖范围，权重没有变化")
 			: TEXT("笔刷参数无效、未覆盖格心或没有变化");
 		return false;
 	}
@@ -390,6 +404,9 @@ bool WSFTerrainEditor::ExecuteTerrainCommand(UWSFBattleFieldAsset& Asset, const 
 		VegetationWarning = Error;
 		if (!Asset.ValidateGround(Error)) { return false; }
 	}
+	// 锁只属于当前关卡的编辑会话。批处理的草稿和原图共用这份锁，导入与替换整图仍按各自的确认流程处理。
+	const auto* Mode = Cast<UWSFTerrainEdMode>(GLevelEditorModeTools().GetActiveScriptableMode(UWSFTerrainEdMode::ModeId));
+	if (Mode && Mode->GetField() != &Asset) { Mode = nullptr; }
 	const TCHAR* Context = TEXT("WSFTerrainCommand");
 	if (Command == TEXT("undo"))
 	{
@@ -422,12 +439,9 @@ bool WSFTerrainEditor::ExecuteTerrainCommand(UWSFBattleFieldAsset& Asset, const 
 			Result->SetNumberField(TEXT("col"), Cell.X);
 			Result->SetNumberField(TEXT("row"), Cell.Y);
 			Result->SetNumberField(TEXT("heightCm"), F.SampleGroundHeight(P));
-			Result->SetNumberField(TEXT("slot"), F.GetCell(Cell.X, Cell.Y).TerrainPaletteIndex);
-			const auto& Ground = F.GetCell(Cell);
-			Result->SetNumberField(TEXT("baseSlot"), Ground.VisualBase());
-			Result->SetStringField(TEXT("surfaceMode"), Ground.SurfaceMode == 2 ? TEXT("override")
-				: Ground.SurfaceMode == 1 ? TEXT("auto") : TEXT("original"));
 			const auto Recipe = Asset.Layers.SurfaceAt(F, F.GetCellIndex(Cell));
+			Result->SetNumberField(TEXT("slot"), Recipe.Slots[0]);
+			Result->SetNumberField(TEXT("baseSlot"), F.GetCell(Cell).VisualBase());
 			auto DescribeMix = [](const FWSFSurfaceRecipe& Values)
 			{
 				TArray<TSharedPtr<FJsonValue>> Components;
@@ -441,7 +455,6 @@ bool WSFTerrainEditor::ExecuteTerrainCommand(UWSFBattleFieldAsset& Asset, const 
 				return Components;
 			};
 			Result->SetArrayField(TEXT("surfaceMix"), DescribeMix(Recipe));
-			Result->SetArrayField(TEXT("visualMix"), DescribeMix(Asset.Layers.SurfaceAt(F, F.GetCellIndex(Cell), true)));
 			TArray<TObjectPtr<UWSFTerrainProfile>> Profiles;
 			TArray<FLinearColor> Colors;
 			if (!Asset.ResolveSurfaces(Profiles, Colors, Error)) { return false; }
@@ -456,8 +469,19 @@ bool WSFTerrainEditor::ExecuteTerrainCommand(UWSFBattleFieldAsset& Asset, const 
 			for (const auto& Profile : Profiles) { Costs.Add(Profile ? Profile->MaxClimbScale : 1.f); }
 			Result->SetNumberField(TEXT("climb"), WSFSurfaceBlend::Climb(Recipe, Costs));
 			auto Travel = MakeShared<FJsonObject>();
-			for (FGameplayTag Tag : {FGameplayTag(WSFTags::MoveType::Infantry), FGameplayTag(WSFTags::MoveType::Cavalry),
-				FGameplayTag(WSFTags::MoveType::Siege), FGameplayTag(WSFTags::MoveType::Aquatic)})
+			// 只列出实际配置的移动标签，其他标签采用通行配置的默认值。
+			TArray<FGameplayTag> Tags;
+			for (const auto& Profile : Profiles)
+			{
+				if (!Profile) { continue; }
+				for (const auto& Pair : Profile->TraversalCostByMoveType)
+				{
+					if (Pair.Key.IsValid()) { Tags.AddUnique(Pair.Key); }
+				}
+			}
+			Tags.Sort([](const FGameplayTag& A, const FGameplayTag& B) { return A.GetTagName().LexicalLess(B.GetTagName()); });
+			Result->SetNumberField(TEXT("defaultTraversalCost"), 1.);
+			for (const FGameplayTag& Tag : Tags)
 			{
 				Costs.Reset();
 				for (const auto& Profile : Profiles) { Costs.Add(Profile ? Profile->GetTraversalCostForMoveType(Tag) : 1.f); }
@@ -484,8 +508,7 @@ bool WSFTerrainEditor::ExecuteTerrainCommand(UWSFBattleFieldAsset& Asset, const 
 		if (Result) { Preview(Asset, *Result, bVegetation); }
 	}
 	else if (Command == TEXT("sculpt") || Command == TEXT("flatten") || Command == TEXT("smooth")
-		|| Command == TEXT("paint") || Command == TEXT("vegetation")
-		|| Command == TEXT("override_surface") || Command == TEXT("clear_override"))
+		|| Command == TEXT("paint") || Command == TEXT("vegetation"))
 	{
 		// 单笔只可能改变高度、通行编号、权重或密度。沿用视口的按块撤销，
 		// 不为几十个格子的修改深拷贝整张底图。批处理和改尺寸仍在隔离草稿上原子执行。
@@ -497,7 +520,7 @@ bool WSFTerrainEditor::ExecuteTerrainCommand(UWSFBattleFieldAsset& Asset, const 
 			return false;
 		}
 		auto Stroke = MakeUnique<FStrokeChange>(Asset);
-		if (!Edit(Asset, Command, Options, Error, Stroke.Get()) || !Asset.ValidateField(Error))
+		if (!Edit(Asset, Command, Options, Error, Mode, Stroke.Get()) || !Asset.ValidateField(Error))
 		{
 			Stroke->Revert(&Asset);
 			Transaction.Cancel();
@@ -533,14 +556,14 @@ bool WSFTerrainEditor::ExecuteTerrainCommand(UWSFBattleFieldAsset& Asset, const 
 				const TSharedPtr<FJsonObject>* Step = nullptr;
 				FString Op;
 				if (!(*Steps)[I]->TryGetObject(Step) || !(*Step)->TryGetStringField(TEXT("op"), Op)
-					|| !Edit(*Draft, Op, Step->ToSharedRef(), Error) || !Draft->ValidateField(Error))
+					|| !Edit(*Draft, Op, Step->ToSharedRef(), Error, Mode) || !Draft->ValidateField(Error))
 				{
 					Error = FString::Printf(TEXT("第 %d 步无效，整批取消。%s"), I + 1, *Error);
 					return false;
 				}
 			}
 		}
-		else if (!Edit(*Draft, Command, Options, Error) || !Draft->ValidateField(Error))
+		else if (!Edit(*Draft, Command, Options, Error, Mode) || !Draft->ValidateField(Error))
 		{
 			return false;
 		}

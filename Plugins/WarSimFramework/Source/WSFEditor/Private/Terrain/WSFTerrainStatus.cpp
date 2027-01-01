@@ -108,6 +108,11 @@ FText UWSFTerrainEdMode::GetWarning() const
 	if (bSuspended) { return FText::GetEmpty(); }
 	if (!IsValid(Target)) { return FText::FromString(Status); }
 	FString Message;
+	// 旧关卡首次按外观恢复属性后，仅在确有差异时提醒复核。保存成功后由关卡地形数据清除提示。
+	if (Target->MigratedSurfaceCount > 0)
+	{
+		Message += FString::Printf(TEXT("旧地图有 %d 格已按外观更新玩法属性。请核对后再保存关卡。\n"), Target->MigratedSurfaceCount);
+	}
 	for (const auto& Package : FailedSaves)
 	{
 		if (Package.IsValid() && Package->IsDirty() && Dependencies.Contains(Package))
@@ -120,7 +125,7 @@ FText UWSFTerrainEdMode::GetWarning() const
 		const auto* Renderer = Preview->FindComponentByClass<UWSFVegetationRenderer>();
 		if (Renderer && Renderer->HasClippedTrees())
 		{
-			Message += TEXT("实体植被已超过战局上限，部分未显示。请降低密度。\n");
+			Message += TEXT("植被数量已超出上限，部分植被无法显示。请降低密度。\n");
 		}
 	}
 	Message += Status;

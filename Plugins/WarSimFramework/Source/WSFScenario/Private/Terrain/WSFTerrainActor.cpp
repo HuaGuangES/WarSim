@@ -175,7 +175,6 @@ void AWSFTerrainActor::RefreshTerrain()
 	if (!Ground) { return; }
 	Ground->SetGroundAppearance(FieldAsset->ResolveGroundMaterial(), Colors);
 	Ground->SetGroundNormals(FieldAsset->ResolveGroundNormals());
-	Ground->SetLogicalSurfacePreview(false);
 	Ground->SetTerrainLayers(FieldAsset->Layers);
 	Ground->OptionalTerrainPalette = MoveTemp(Profiles);
 	if (World->IsGameWorld()) { SetActorTickEnabled(true); }

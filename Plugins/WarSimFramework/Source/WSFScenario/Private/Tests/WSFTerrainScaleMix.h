@@ -13,7 +13,7 @@ namespace WSFTerrainScale
 	enum class EMixCase : uint8 { Off, Control, Mixed };
 
 	/**
-	 * 两轮使用相同的两槽配置、权重图、主地表和原千人战部署。只有混合组激活玩法配方。
+	 * 两轮使用相同的两槽配置、权重图、主地表和原千人战部署。对照组把两个通道都映射到底色，混合组用两个不同编号。
 	 * 每格次地表占 7～112 / 255，两种默认地表的移动和战斗属性相同，便于识别额外查询成本。
 	 * 采样后再检查运行实例上的完整索引、属性缓存与部队轨迹，不把全图核验计入装配或帧耗时。
 	 */
@@ -36,7 +36,7 @@ namespace WSFTerrainScale
 			}
 			FString Error;
 			if (!Asset.ValidateField(Error)) { Test.AddError(Error); return false; }
-			if (Mode == EMixCase::Mixed)
+			if (Mode == EMixCase::Control) { Layers.LayerSlots = {0, 0, 2, 3, 4, 5, 6, 7}; }
 			{
 				const double Start = FPlatformTime::Seconds();
 				Layers.BakeSurfaces(Asset.Field, FIntRect(0, 0, N, N));

@@ -60,14 +60,19 @@ bool FWSFEditorFieldBrushTest::RunTest(const FString& Parameters)
 	Brush.Select(FIntPoint(5, 3), false);
 	Brush.Select(FIntPoint(1, 1), true);
 	TestTrue(TEXT("反向扩选包含两端格心"), Brush.First == FIntPoint(1, 1) && Brush.Extent == FIntPoint(5, 3));
-	Brush.PaletteIndex = 1;
-	TestTrue(TEXT("矩形涂地表"), Brush.Apply(*Asset, EEdit::Terrain, Error));
-	TestEqual(TEXT("涂地表保留负高程"), Field.GetCell(3, 2).BaseHeight, -20.0f);
+	// 底色仍是第一种地表，格心已有其他地表绘制。坡面工具必须保留视觉和派生结果。
+	Asset->Layers.MaskWidth = 7;
+	Asset->Layers.MaskHeight = 5;
+	Asset->Layers.Weights0.Init(FColor(0, 0, 0, 0), 35);
+	Asset->Layers.Weights0[Field.GetCellIndex(5, 3)] = FColor(0, 190, 0, 0);
+	Asset->Layers.BakeSurface(Asset->Field, Field.GetCellIndex(5, 3));
 	Brush.FarHeight = 180;
 	TestTrue(TEXT("沿 X 轴烘焙坡面"), Brush.Apply(*Asset, EEdit::SlopeX, Error));
 	TestEqual(TEXT("坡面中点"), Field.GetCell(3, 2).BaseHeight, 80.0f);
 	TestEqual(TEXT("坡面末格"), Field.GetCell(5, 3).BaseHeight, 180.0f);
-	TestEqual(TEXT("坡面保留地表"), Field.GetCell(5, 3).TerrainPaletteIndex, uint8(1));
+	TestTrue(TEXT("铺坡不改固定底色、已有权重或推导结果"), Field.GetCell(5, 3).VisualBase() == 0
+		&& Field.GetCell(5, 3).TerrainPaletteIndex == 1
+		&& Asset->Layers.Weights0[Field.GetCellIndex(5, 3)] == FColor(0, 190, 0, 0));
 	TestEqual(TEXT("选区外高度不变"), Field.GetCell(6, 3).BaseHeight, -20.0f);
 	TestEqual(TEXT("选区外地表不变"), Field.GetCell(0, 2).TerrainPaletteIndex, uint8(0));
 	Brush.FarHeight = -60;
@@ -85,8 +90,11 @@ bool FWSFEditorFieldBrushTest::RunTest(const FString& Parameters)
 	Brush.CellSize = 120;
 	Brush.Dimensions.X = MAX_int32;
 	TestFalse(TEXT("拒绝溢出尺寸"), Brush.Apply(*Asset, EEdit::Initialize, Error));
-	Brush.PaletteIndex = 2;
-	TestFalse(TEXT("拒绝未配置地表"), Brush.Apply(*Asset, EEdit::Terrain, Error));
+	Brush.Dimensions = FIntPoint(7, 5);
+	const auto FirstProfile = Asset->Palette[0];
+	Asset->Palette[0] = nullptr;
+	TestFalse(TEXT("首项缺失时拒绝创建初始地表"), Brush.Apply(*Asset, EEdit::Initialize, Error));
+	Asset->Palette[0] = FirstProfile;
 	TestEqual(TEXT("失败操作保留原场地"), Field.GetCell(4, 2).BaseHeight, -40.0f);
 	TestTrue(TEXT("制作后运行时校验通过"), Asset->ValidateField(Error));
 	Asset->Vegetation.Library = WSFVegetation::CreateDefaultLibrary(Asset);
@@ -98,11 +106,9 @@ bool FWSFEditorFieldBrushTest::RunTest(const FString& Parameters)
 	Asset->Layers.RenderScale = 4;
 	Asset->Layers.DetailWidth = Asset->Layers.DetailHeight = 1;
 	Asset->Layers.DetailCm.Add(1.f);
-	Asset->Layers.MaskWidth = Asset->Layers.MaskHeight = 1;
-	Asset->Layers.Weights0.Add(FColor(255, 0, 0, 0));
 	const FString Warning = RebuildWarning(*Asset).ToString();
 	TestTrue(TEXT("重建前说明清除内容及保留绘制的入口"), Warning.Contains(TEXT("植被密度图"))
-		&& Warning.Contains(TEXT("视觉权重")) && Warning.Contains(TEXT("旧版高度细节"))
+		&& Warning.Contains(TEXT("地表绘制")) && Warning.Contains(TEXT("旧版高度细节"))
 		&& Warning.Contains(TEXT("调整尺寸")));
 	TestTrue(TEXT("重建平地清除附加数据并保留植被库与种子"),
 		FBrush().Apply(*Asset, EEdit::Initialize, Error) && !Asset->Layers.HasImages()

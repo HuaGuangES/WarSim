@@ -21,7 +21,7 @@
 
 /**
  * @file WSFFieldDetails.cpp
- * @brief 在场地数据资产详情页提供矩形地表与连续坡面编辑，直接烘焙至战场正式格心数据。
+ * @brief 模板详情仅负责创建平地和铺坡。地表绘制与自动推导统一由关卡地形模式管理。
  */
 
 namespace WSFFieldAuthoring
@@ -148,6 +148,8 @@ namespace WSFFieldAuthoring
 			Details.GetObjectsBeingCustomized(Objects);
 			// 多选时不允许整批替换不同尺寸的场地。绑定共享库后快照只由同步操作更新。
 			Details.HideProperty(GET_MEMBER_NAME_CHECKED(UWSFBattleFieldAsset, Field));
+			// 图层映射由地形绘制和图像交换维护，避免从详情面板绕过地表同步直接改写。
+			Details.HideProperty(GET_MEMBER_NAME_CHECKED(UWSFBattleFieldAsset, Layers));
 			if (Objects.ContainsByPredicate([](const auto& Item)
 				{
 					const auto* Field = Cast<UWSFBattleFieldAsset>(Item.Get());
@@ -168,7 +170,7 @@ namespace WSFFieldAuthoring
 				Brush->Dimensions = FIntPoint(Asset->Field.GridWidth, Asset->Field.GridHeight);
 				Brush->CellSize = Asset->Field.CellSize;
 			}
-			const FText Title = FText::FromString(TEXT("地形模板 · 地表与坡面"));
+			const FText Title = FText::FromString(TEXT("地形模板 · 高度与坡面"));
 			auto& Panel = Details.EditCategory(TEXT("WSFFieldAuthoring"), Title, ECategoryPriority::Important);
 			Panel.AddCustomRow(Title).WholeRowContent()
 			[
@@ -199,7 +201,10 @@ namespace WSFFieldAuthoring
 			];
 
 			AddPair(Panel, TEXT("模板宽、高（格）"), Brush->Dimensions.X, Brush->Dimensions.Y);
-			AddPair(Panel, TEXT("格长（cm）、地表编号"), Brush->CellSize, Brush->PaletteIndex);
+			const FText SizeLabel = FText::FromString(TEXT("格长（cm）"));
+			Panel.AddCustomRow(SizeLabel)
+			.NameContent()[SNew(STextBlock).Text(SizeLabel)]
+			.ValueContent()[Number(Brush->CellSize)];
 			AddPair(Panel, TEXT("起点格 X、Y"), Brush->First.X, Brush->First.Y);
 			AddPair(Panel, TEXT("选区宽、高（格）"), Brush->Extent.X, Brush->Extent.Y);
 			AddPair(Panel, TEXT("首尾高度（cm）"), Brush->NearHeight, Brush->FarHeight);
@@ -210,14 +215,13 @@ namespace WSFFieldAuthoring
 				[
 					SNew(SHorizontalBox)
 					+ SHorizontalBox::Slot().FillWidth(1)[Action(TEXT("创建平地"), EEdit::Initialize)]
-					+ SHorizontalBox::Slot().FillWidth(1)[Action(TEXT("涂地表"), EEdit::Terrain)]
 					+ SHorizontalBox::Slot().FillWidth(1)[Action(TEXT("沿 X 铺坡"), EEdit::SlopeX)]
 					+ SHorizontalBox::Slot().FillWidth(1)[Action(TEXT("沿 Y 铺坡"), EEdit::SlopeY)]
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(0, 6)
 				[
 					SNew(STextBlock).AutoWrapText(true)
-					.Text(FText::FromString(TEXT("创建平地使用首高度与地表编号。涂地表保留高程，铺坡保留地表。修改模板不会更新已导入的关卡副本。")))
+					.Text(FText::FromString(TEXT("创建平地使用首高度和地表列表的第一项。铺坡只改变选区高度。绘制地表请在关卡的地形模式中操作。")))
 				]
 			];
 		}

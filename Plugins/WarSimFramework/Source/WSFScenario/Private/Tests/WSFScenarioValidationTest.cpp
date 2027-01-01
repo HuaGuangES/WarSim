@@ -16,6 +16,7 @@
 #include "Tags/WSFUnitTags.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFTerrainActor.h"
+#include "Terrain/WSFTerrainPalette.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "Terrain/WSFVegetation.h"
 #include "WSFBattleWorldSubsystem.h"
@@ -110,7 +111,52 @@ namespace WSFScenarioValidationTests
 		return true;
 	}
 
-	/** 通过正式入口创建动态地面，从逻辑、渲染两侧检查固定底色和手动覆盖。 */
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSurfaceSource, "WarSim.M2.Scenario.SurfaceSource", Flags)
+
+	bool FSurfaceSource::RunTest(const FString&)
+	{
+		FFixture Scene;
+		auto& Asset = *Scene.Preset->FieldAsset;
+		auto& Grid = Asset.Field;
+		auto& Cell = Grid.Cells[0];
+		auto* Library = NewObject<UWSFTerrainPalette>(&Asset);
+		auto& Entry = Library->Entries.AddDefaulted_GetRef();
+		Entry.Id = TEXT("Base");
+		Entry.Profile = Asset.Palette[0];
+		FString Error;
+
+		// 没有独立底色的旧格，编号本身仍须有效。覆盖得再厚也不能丢失擦除后显露的底色。
+		Cell.TerrainPaletteIndex = 1;
+		TestTrue(TEXT("越界原始格不能通过预检或绑定库"), !Asset.ValidateGround(Error) && !Asset.ApplyPalette(Library, Error));
+		Cell.SetVisualBase(1);
+		Cell.TerrainPaletteIndex = 0;
+		Asset.Layers.MaskWidth = Asset.Layers.MaskHeight = 1;
+		Asset.Layers.Weights0 = {FColor(255, 0, 0, 0)};
+		TestTrue(TEXT("完全覆盖的无效底色仍被拒绝"), !Asset.ValidateGround(Error)
+			&& !Asset.ApplyPalette(Library, Error) && Error.Contains(TEXT("1")) && !Asset.PaletteLibrary);
+		Cell.SetVisualBase(0);
+		Asset.Layers.Weights0[0] = FColor(0, 64, 0, 0);
+		TestTrue(TEXT("次要绘制层也必须存在于库中"), !Asset.ValidateGround(Error) && !Asset.ApplyPalette(Library, Error));
+
+		// 用外部生成的内存模板复现先编译再移除整张权重图。弱笔画的主编号前后没有任何变化。
+		Asset.Palette.Add(NewObject<UWSFTerrainProfile>(&Asset));
+		if (!TestTrue(TEXT("旧副本有混合配方"), Asset.Layers.CompileSurfaces(Grid, Error)
+			&& Grid.SurfaceKey(0) >= 256 && Cell.TerrainPaletteIndex == 0)) { return false; }
+		Asset.Layers = FWSFTerrainLayers();
+		Asset.Palette.Pop();
+		FWSFScenarioPlan Plan;
+		if (!TestTrue(TEXT("无权重时从源数据装配"), Plan.BindField(*Scene.Preset, Error))) { return false; }
+		const auto& Prepared = Plan.PreparedField(Grid);
+		TestTrue(TEXT("新战局清除旧配方且不回写模板"), Prepared.SurfaceKeys.IsEmpty() && Prepared.SurfaceRecipes.IsEmpty()
+			&& Prepared.SurfaceKey(0) == 0 && Grid.SurfaceKey(0) >= 256);
+		Cell.TerrainPaletteIndex = 1;
+		TestTrue(TEXT("独立底色有效时允许库缩小并恢复失效缓存"), Asset.ValidateGround(Error)
+			&& Asset.ApplyPalette(Library, Error) && Asset.ValidateGround(Error) && Cell.TerrainPaletteIndex == 0
+			&& Grid.SurfaceKeys.IsEmpty() && Grid.SurfaceRecipes.IsEmpty());
+		return true;
+	}
+
+	/** 通过正式入口创建动态地面，从逻辑、渲染两侧检查固定底色和自动推导。 */
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSurfaceAssembly, "WarSim.M2.Scenario.SurfaceAssembly", Flags)
 
 	bool FSurfaceAssembly::RunTest(const FString&)
@@ -131,19 +177,20 @@ namespace WSFScenarioValidationTests
 		L.Weights0.Init(FColor(0, 0, 0, 0), Map.Cells.Num());
 		L.Weights0[0] = L.Weights0[1] = FColor(0, 170, 0, 0);
 		L.BakeSurfaces(Map, FIntRect(0, 0, 2, 1));
+		// 模拟旧版本的覆盖格，正式装配也必须以外观为准。
 		Map.Cells[1].SurfaceMode = 2;
 		Map.Cells[1].TerrainPaletteIndex = 0;
 		if (!TestTrue(TEXT("实际剧本自动装配"), Scene.Entry->RestartScenario({}))) { return false; }
 		const auto& Sim = Scene.Entry->GetBattle()->GetSimulation();
 		const auto& Grid = Sim.GetBattleField();
 		const auto* Mixed = Sim.MixedProperties(0);
-		TestTrue(TEXT("配方进入独立战局且手动覆盖不混合"), Map.SurfaceKeys.IsEmpty() && Grid.SurfaceRecipes.Num() == 1
-			&& Grid.Cells[0].TerrainPaletteIndex == 1 && Grid.Cells[0].VisualBase() == 0 && Grid.SurfaceKey(1) == 0
+		TestTrue(TEXT("新旧格进入同一配方，装配不改写源关卡"), Map.SurfaceKeys.IsEmpty() && Grid.SurfaceRecipes.Num() == 1
+			&& Grid.Cells[0].TerrainPaletteIndex == 1 && Grid.Cells[0].VisualBase() == 0 && Grid.SurfaceKey(1) == Grid.SurfaceKey(0) && Map.Cells[1].TerrainPaletteIndex == 0
 			&& Mixed && Mixed->bBlocksDirectProjectiles && FMath::IsNearlyEqual(Mixed->Defense, 5.f / 3.f)
-			&& !Sim.MixedProperties(1));
+			&& Sim.MixedProperties(1) == Mixed);
 		FWSFNavTerrainCostProfile Costs;
 		Sim.GetSquadMovementBody(Scene.Entry->GetPrimarySquad(), Costs);
-		TestTrue(TEXT("混合格抓地力和手动格主地表来自同一张表"), Costs.PaletteMaxClimbScales.Num() == 257
+		TestTrue(TEXT("新旧格抓地力来自同一张表"), Costs.PaletteMaxClimbScales.Num() == 257
 			&& FMath::IsNearlyEqual(Costs.PaletteMaxClimbScales[256], .5f) && Costs.PaletteMaxClimbScales[0] == 1.f);
 		TActorIterator<AWSFDynamicBattleTerrainActor> Ground(Scene.World);
 		if (!TestTrue(TEXT("地面代理存在"), !!Ground)) { return false; }
@@ -153,10 +200,12 @@ namespace WSFScenarioValidationTests
 		float Z;
 		Ground->InspectDisplayPoint(Grid, FVector2f(.5f, .5f), Z, A, Normal);
 		Ground->InspectDisplayPoint(Grid, FVector2f(1.5f, .5f), Z, B, Normal);
-		TestTrue(TEXT("主地表变化、手动覆盖均不会反向污染底色"), A.Equals(B, .003f)
+		TestTrue(TEXT("主地表变化不会反向污染底色"), A.Equals(B, .003f)
 			&& A.X > .3f && A.X < .36f && A.Y > .63f && A.Y < .70f);
 		L.Weights0[0] = FColor(0, 0, 0, 0);
-		TestFalse(TEXT("外部绕过笔刷造成主地表失配时拒绝预检"), Scene.Entry->RestartScenario({}));
+		TestTrue(TEXT("外部直接改图后重开也会自动修正主地表"), Scene.Entry->RestartScenario({})
+			&& Scene.Entry->GetBattle()->GetSimulation().GetBattleField().SurfaceKey(0) == 0
+			&& Map.Cells[0].TerrainPaletteIndex == 1);
 		return true;
 	}
 

@@ -131,7 +131,7 @@ def validate_mix(n, rows):
         if not (m["recipes"] == 16 and m["keys"] == n * n and m["keyBytes"] >= 2 * n * n
                 and m["recipeBytes"] >= 19 * m["recipes"] and m["bakeMs"] > 0):
             raise ValueError(f"T18 {n} 档缺失实际混合配方、索引或烘焙计时")
-    elif any(m[k] for k in ("recipes", "keys", "keyBytes", "recipeBytes", "bakeMs")):
+    elif any(m[k] for k in ("recipes", "keys", "keyBytes", "recipeBytes")):
         raise ValueError(f"T18 {n} 档纯地表对照意外启用了混合")
 
 

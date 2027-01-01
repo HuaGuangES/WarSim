@@ -103,12 +103,11 @@ namespace WSFSurfaceBake
 	}
 }
 
-FWSFSurfaceRecipe FWSFTerrainLayers::SurfaceAt(const FWSFBattleField25D& Field, int32 CellIndex, bool bVisual) const
+FWSFSurfaceRecipe FWSFTerrainLayers::SurfaceAt(const FWSFBattleField25D& Field, int32 CellIndex) const
 {
 	using namespace WSFSurfaceBake;
 	if (!Field.IsValidGrid() || !Field.Cells.IsValidIndex(CellIndex)) { return {}; }
 	const auto& Cell = Field.Cells[CellIndex];
-	if (!bVisual && Cell.SurfaceMode != 1) { return Pure(Cell.TerrainPaletteIndex); }
 	if (MaskWidth <= 0 || MaskHeight <= 0 || int64(MaskWidth) * MaskHeight > 16777216) { return Pure(Cell.VisualBase()); }
 	const FAxis X(CellIndex % Field.GridWidth, Field.GridWidth, MaskWidth);
 	const FAxis Y(CellIndex / Field.GridWidth, Field.GridHeight, MaskHeight);
@@ -137,18 +136,15 @@ FWSFSurfaceRecipe FWSFTerrainLayers::SurfaceAt(const FWSFBattleField25D& Field, 
 	return Mix.Finish();
 }
 
-void FWSFTerrainLayers::BakeSurface(FWSFBattleField25D& Field, int32 CellIndex, bool bClearOverrides) const
+void FWSFTerrainLayers::BakeSurface(FWSFBattleField25D& Field, int32 CellIndex) const
 {
 	if (!Field.IsValidGrid() || !Field.Cells.IsValidIndex(CellIndex)) { return; }
 	auto& Cell = Field.Cells[CellIndex];
-	if (Cell.SurfaceMode == 2 && !bClearOverrides) { return; }
-	Cell.BaseSurfaceIndex = Cell.VisualBase();
-	Cell.SurfaceMode = 1;
+	Cell.SetVisualBase(Cell.VisualBase());
 	Cell.TerrainPaletteIndex = SurfaceAt(Field, CellIndex).Slots[0];
 }
 
-void FWSFTerrainLayers::BakeSurfaces(FWSFBattleField25D& Field, FIntRect DirtyCells,
-	bool bClearOverrides, bool bActiveOnly) const
+void FWSFTerrainLayers::BakeSurfaces(FWSFBattleField25D& Field, FIntRect DirtyCells) const
 {
 	if (!Field.IsValidGrid()) { return; }
 	DirtyCells.Clip(FIntRect(0, 0, Field.GridWidth, Field.GridHeight));
@@ -157,7 +153,7 @@ void FWSFTerrainLayers::BakeSurfaces(FWSFBattleField25D& Field, FIntRect DirtyCe
 		for (int32 X = DirtyCells.Min.X; X < DirtyCells.Max.X; ++X)
 		{
 			const int32 Index = Field.GetCellIndex(X, Y);
-			if (!bActiveOnly || Field.Cells[Index].SurfaceMode == 1) { BakeSurface(Field, Index, bClearOverrides); }
+			BakeSurface(Field, Index);
 		}
 	}
 }
@@ -171,15 +167,20 @@ bool FWSFTerrainLayers::CompileSurfaces(FWSFBattleField25D& Field, FString& Erro
 	TArray<FWSFSurfaceRecipe> Recipes;
 	for (int32 I = 0; I < Field.Cells.Num(); ++I)
 	{
-		const auto& Cell = Field.Cells[I];
-		if (Cell.SurfaceMode != 1) { continue; }
+		auto& Cell = Field.Cells[I];
 		const auto Recipe = SurfaceAt(Field, I);
-		if (!Recipe.Count || Recipe.Slots[0] != Cell.TerrainPaletteIndex)
+		// 装配也从源数据推导，兼容外部工具直接修改图像而未经过编辑笔刷的场地。
+		// 固定底色后才可替换缓存编号，防止重复装配时次要层逐次增色。
+		if (Cell.TerrainPaletteIndex != Recipe.Slots[0] || Cell.SurfaceMode == 2)
 		{
-			Error = FString::Printf(TEXT("第 %d 格主地表与图层不一致，请重新烘焙地表属性"), I);
-			return false;
+			Cell.SetVisualBase(Cell.VisualBase());
+			Cell.TerrainPaletteIndex = Recipe.Slots[0];
 		}
-		if (Recipe.Count == 1) { continue; }
+		if (Recipe.Count == 1)
+		{
+			if (!Keys.IsEmpty()) { Keys[I] = Recipe.Slots[0]; }
+			continue;
+		}
 		if (Keys.IsEmpty())
 		{
 			Keys.SetNumUninitialized(Field.Cells.Num());

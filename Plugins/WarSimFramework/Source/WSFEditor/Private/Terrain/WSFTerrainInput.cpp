@@ -26,7 +26,7 @@ namespace WSFTerrainEditor
 	{
 		using WSFTerrainBrush::ETool;
 		return Brush.Tool == ETool::Sculpt || Brush.Tool == ETool::Vegetation
-			|| (Brush.Tool == ETool::Paint && Brush.SurfacePaint == WSFTerrainBrush::ESurfacePaint::Auto);
+			|| Brush.Tool == ETool::Paint;
 	}
 }
 
@@ -79,19 +79,36 @@ void UWSFTerrainEdMode::RegisterInput()
 
 bool UWSFTerrainEdMode::InputKey(FEditorViewportClient* ViewportClient, FViewport* Viewport, FKey Key, EInputEvent Event)
 {
+	// 释放时可能恰好在视口捕获、追踪或重建预览期间。先复位，避免下一次笔画变成取样。
+	if (bHoldPicker && Key == EKeys::I && Event == IE_Released)
+	{
+		bHoldPicker = false;
+		GetInteractiveToolsContext()->PostInvalidation();
+		return true;
+	}
 	if (PanelTab == WSFTerrainEditor::EPanelTab::Config || !Viewport || !ViewportClient || Transaction
 		|| ViewportClient->IsTracking() || !IsReady())
 	{
 		return false;
 	}
 	const FInputEventState Keys(Viewport, Key, Event);
-	if (bPickSurface && Key == EKeys::Escape && Event == IE_Pressed)
+	if ((bPickSurface || bHoldPicker) && Key == EKeys::Escape && Event == IE_Pressed)
 	{
-		bPickSurface = false;
+		bPickSurface = bHoldPicker = false;
 		GetInteractiveToolsContext()->PostInvalidation();
 		return true;
 	}
 	if (Keys.IsCtrlButtonPressed() || Keys.IsCommandButtonPressed()) { return false; }
+	if (PanelTab == WSFTerrainEditor::EPanelTab::Paint && Key == EKeys::I
+		&& !Keys.IsAltButtonPressed() && !Keys.IsShiftButtonPressed())
+	{
+		if (Event == IE_Pressed)
+		{
+			bHoldPicker = true;
+			GetInteractiveToolsContext()->PostInvalidation();
+		}
+		return bHoldPicker;
+	}
 	if ((Key == EKeys::LeftBracket || Key == EKeys::RightBracket)
 		&& (Event == IE_Pressed || Event == IE_Repeat) && !Keys.IsAltButtonPressed())
 	{
@@ -167,13 +184,12 @@ void UWSFTerrainEdMode::BeginStroke(const FInputDeviceRay& Ray)
 	}
 	// 起笔时核实当前关卡的唯一实例。高频悬停与拖动只检查缓存绑定及失效标志。
 	if (!CanCommitField(Target.Get())) { return; }
-	if (bPickSurface && Brush.Tool == ETool::Paint)
+	if ((bPickSurface || bHoldPicker) && Brush.Tool == ETool::Paint)
 	{
 		SelectSurfaceAtCursor();
 		return;
 	}
-	if (IsBrushLayerLocked() && !(Brush.Tool == WSFTerrainBrush::ETool::Paint
-		&& Brush.SurfacePaint == WSFTerrainBrush::ESurfacePaint::ClearOverride))
+	if (IsBrushLayerLocked())
 	{
 		Status = TEXT("当前图层已锁定。请解锁后再落笔，或选择其他图层。");
 		return;
@@ -190,7 +206,7 @@ void UWSFTerrainEdMode::BeginStroke(const FInputDeviceRay& Ray)
 	{
 		Stroke.Tool = ETool::Smooth;
 	}
-	else if (Stroke.Tool == ETool::Vegetation || (Stroke.Tool == ETool::Paint && Stroke.SurfacePaint == WSFTerrainBrush::ESurfacePaint::Auto))
+	else if (Stroke.Tool == ETool::Vegetation || Stroke.Tool == ETool::Paint)
 	{
 		Stroke.bSmooth = bShiftPressed;
 		Stroke.bErase = bAltPressed;
@@ -220,6 +236,13 @@ void UWSFTerrainEdMode::BeginStroke(const FInputDeviceRay& Ray)
 	{
 		StrokeChange = MakeUnique<WSFTerrainEditor::FStrokeChange>(*Target);
 	}
+	if (Stroke.Tool == ETool::Paint && !Stroke.bErase && !Stroke.bSmooth
+		&& !WSFTerrainBrush::CanPaintSurface(*Target, Stroke.PaletteIndex, StrokeChange.Get()))
+	{
+		EndStroke();
+		Status = TEXT("这张地图已使用全部 8 个绘制层。请先擦空一个不再使用的层。");
+		return;
+	}
 	// 首点已在本次按下时拾取，复用同一交点，避免对崎岖场地重复求交。
 	StampToCursor();
 }
@@ -239,6 +262,8 @@ void UWSFTerrainEdMode::StampToCursor()
 {
 	FIntRect Dirty;
 	FIntRect DirtyPixels;
+	const bool bNewLayer = Stroke.Tool == WSFTerrainBrush::ETool::Paint
+		&& WSFTerrainBrush::PaintChannel(*Target, Stroke.PaletteIndex) == INDEX_NONE;
 	bool bStamped = false;
 	bool bRefreshPlants = Stroke.Tool != WSFTerrainBrush::ETool::Paint;
 	auto Stamp = [&](FVector2f Center)
@@ -296,14 +321,10 @@ void UWSFTerrainEdMode::StampToCursor()
 		// 主地表变化可能让植被通过或失去筛选。仅连续属性或权重变化时无需重新撒点。
 		if (Stroke.Tool != WSFTerrainBrush::ETool::Vegetation)
 		{
-			if (!ShowsLogicOnly() && !DirtyPixels.IsEmpty())
+			if (!DirtyPixels.IsEmpty())
 			{
+				if (bNewLayer) { Preview->SetGroundNormals(Target->ResolveGroundNormals()); }
 				Preview->PreviewWeights(Target->Layers, DirtyPixels);
-			}
-			else if (Stroke.Tool == WSFTerrainBrush::ETool::Paint)
-			{
-				// 主地表预览和手动覆盖没有像素上传，仍须标明仅更新颜色，避免误触发高度、光追几何更新。
-				Preview->PreviewSurfaceColors(Dirty);
 			}
 			Preview->PreviewField(Target->Field, Profiles, &Dirty);
 		}
@@ -322,7 +343,7 @@ void UWSFTerrainEdMode::EndStroke()
 		Transaction->Cancel();
 		if (IsValid(Target) && Stroke.Tool == WSFTerrainBrush::ETool::Paint && !Stroke.LockedSurfaces.IsEmpty())
 		{
-			Status = TEXT("本笔未改变地表。写入会影响已锁定通道的格子或像素已跳过。");
+			Status = TEXT("本笔未改变地表。已跳过影响锁定图层的区域。");
 		}
 		else if (IsValid(Target) && Stroke.Tool == WSFTerrainBrush::ETool::Vegetation)
 		{
@@ -357,7 +378,7 @@ void UWSFTerrainEdMode::RenderBrush(IToolsContextRenderAPI* API)
 	}
 	const auto& Field = Target->Field;
 	const auto& Settings = Transaction ? Stroke : Brush;
-	if (bPickSurface)
+	if (bPickSurface || bHoldPicker)
 	{
 		API->GetPrimitiveDrawInterface()->DrawPoint(FVector(Cursor.X, Cursor.Y, Field.SampleGroundHeight(Cursor) + 1.f),
 			FLinearColor::White, 8.f, SDPG_Foreground);

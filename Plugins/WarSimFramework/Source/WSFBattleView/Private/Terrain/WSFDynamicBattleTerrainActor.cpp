@@ -282,7 +282,7 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeGroundBaseColor(
 
 	const FWSFBattleCell& Cell = Field.GetCell(CellX, CellY);
 	const int32 Slot = OverrideSlot == INDEX_NONE
-		? (bLogicalSurfacePreview ? Cell.TerrainPaletteIndex : Cell.VisualBase()) : OverrideSlot;
+		? Cell.VisualBase() : OverrideSlot;
 	if (GroundPaletteColors.IsValidIndex(Slot))
 	{
 		const FLinearColor& Color = GroundPaletteColors[Slot];

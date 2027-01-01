@@ -122,7 +122,6 @@ static bool MeasureTerrainInput(FAutomationTestBase& Test, int32 Width, int32 St
 		Mode->SetPanelTab(Tab);
 		if (Tab == EPanelTab::Sculpt) { Mode->Brush.Tool = ETool::Sculpt; }
 		Mode->Brush.PaletteIndex = 1;
-		Mode->Brush.SurfacePaint = WSFTerrainBrush::ESurfacePaint::Auto;
 		Mode->Brush.VegetationId = TEXT("Tree");
 		Mode->Brush.Radius = 400.f;
 		Mode->Brush.Strength = .5f;
@@ -141,7 +140,7 @@ static bool MeasureTerrainInput(FAutomationTestBase& Test, int32 Width, int32 St
 				const int32 V = (2 * Y + 1) * L.MaskHeight / (2 * Size.Height);
 				const int32 Pixel = V * L.MaskWidth + U;
 				return L.Weights0.IsValidIndex(Pixel) && L.Weights0[Pixel].G > 0
-					&& Asset->Field.Cells[Cell].SurfaceMode == 1;
+					&& Asset->Field.Cells[Cell].TerrainPaletteIndex == L.SurfaceAt(Asset->Field, Cell).Slots[0];
 			}
 			const auto* Layer = Asset->Vegetation.FindLayer(TEXT("Tree"));
 			return Layer && Layer->Density.IsValidIndex(Cell) && Layer->Density[Cell] > 0;

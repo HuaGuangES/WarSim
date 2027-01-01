@@ -31,7 +31,7 @@ bool FWSFTerrainIOTest::RunTest(const FString& Parameters)
 	for (int32 Index = 0; Index < 6; ++Index)
 	{
 		Source->Field.Cells[Index].BaseHeight = -100 + 151 * Index;
-		Source->Field.Cells[Index].TerrainPaletteIndex = uint8(Index % 3);
+		Source->Field.Cells[Index].SetVisualBase(uint8(Index % 3));
 	}
 	auto& Layers = Source->Layers;
 	Layers.MaskWidth = 3;
@@ -42,6 +42,7 @@ bool FWSFTerrainIOTest::RunTest(const FString& Parameters)
 		Layers.Weights0.Emplace(I + 40, 7, 18, I);
 		Layers.Weights1.Emplace(12, I, 0, 33 - I);
 	}
+	Layers.BakeSurfaces(Source->Field, FIntRect(0, 0, 3, 2));
 	auto Options = MakeShared<FJsonObject>();
 	Options->SetStringField(TEXT("allowedRoot"), Dir);
 	Options->SetStringField(TEXT("manifest"), Dir / TEXT("field.json"));
@@ -71,7 +72,6 @@ bool FWSFTerrainIOTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("只重导权重默认联动，底色占主要比例时保留原地表"),
 		Target->Field.Cells[0].SurfaceMode == 1 && Target->Field.Cells[0].TerrainPaletteIndex == 0);
 	Options->SetStringField(TEXT("manifest"), Dir / TEXT("field.json"));
-	Options->SetBoolField(TEXT("bake"), true);
 	Target->Field.Cells[0].BaseHeight = -500;
 	if (!Require(ImportTerrain(*Target, Options, Error))) { return false; }
 	TestEqual(TEXT("只重导 Mask 不影响已雕刻的格子"), Target->Field.Cells[0].BaseHeight, -500.f);
@@ -87,6 +87,14 @@ bool FWSFTerrainIOTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("独立导入灰度通道可翻转且不污染其他七层"), Target->Layers.Weights0[0] == FColor(40, 31, 18, 0)
 		&& Target->Layers.Weights1 == Layers.Weights1);
 
+	// 独立权重图在另一张地图上导出，其他通道的含义不同，仅同步本次导入的通道。
+	TArray<TSharedPtr<FJsonValue>> Slots;
+	for (int32 K = 0; K < 8; ++K) { Slots.Add(MakeShared<FJsonValueNumber>(K == 1 ? 2 : 0)); }
+	Single->SetArrayField(TEXT("slots"), Slots);
+	if (!Require(ImportTerrain(*Target, Single, Error))) { return false; }
+	TestTrue(TEXT("导入单一通道时保留其他层的映射"),
+		Target->Layers.Slot(0) == 2 && Target->Layers.Slot(1) == 2 && Target->Layers.Slot(7) == 1);
+
 	Options->SetStringField(TEXT("only"), TEXT("height"));
 	Options->SetBoolField(TEXT("flipY"), false);
 	if (!Require(ImportTerrain(*Target, Options, Error))) { return false; }
@@ -96,7 +104,7 @@ bool FWSFTerrainIOTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-/** 用同一张图同时验证旧格、自动格和手动覆盖格。图像方向、通道分配及目标旧权重都故意不同。 */
+/** 地表快照不重复存储派生编号。图像方向、通道分配及目标旧权重都故意不同。 */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainSurfaceIOTest, "WarSim.M2.Editor.TerrainField.SurfaceImages",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
 
@@ -116,16 +124,14 @@ bool FWSFTerrainSurfaceIOTest::RunTest(const FString&)
 	Layers.Weights0.Init(FColor(0, 0, 255, 0), 6);
 	Layers.Weights0[0] = FColor(0, 165, 0, 0);
 	Layers.Weights0[1] = FColor(255, 0, 0, 0);
-	auto& Cells = Source->Field.Cells;
-	Layers.BakeSurface(Source->Field, 0);
-	Cells[1].BaseSurfaceIndex = 1;
-	Cells[1].SurfaceMode = 2;
-	Cells[1].TerrainPaletteIndex = 2;
-	Cells[2].TerrainPaletteIndex = 1;
+	Source->Field.Cells[1].SetVisualBase(1);
+	Source->Field.Cells[2].SetVisualBase(1);
+	Layers.BakeSurfaces(Source->Field, FIntRect(0, 0, 3, 2));
 	Target->Layers.MaskWidth = 1;
 	Target->Layers.MaskHeight = 1;
 	Target->Layers.Weights1 = {FColor(255, 0, 0, 0)};
 	Target->Layers.LayerSlots = {2, 0, 1, 0, 2, 0, 1, 0};
+	Target->Layers.BakeSurfaces(Target->Field, FIntRect(0, 0, 3, 2));
 	FString Error;
 	auto Options = MakeShared<FJsonObject>();
 	Options->SetStringField(TEXT("allowedRoot"), Dir);
@@ -135,51 +141,96 @@ bool FWSFTerrainSurfaceIOTest::RunTest(const FString&)
 	Options->RemoveField(TEXT("flipX"));
 	if (!ImportTerrain(*Target, Options, Error)) { AddError(Error); return false; }
 	const auto& Out = Target->Field.Cells;
-	TestTrue(TEXT("自动格保存原来的固定底色"), Out[0].SurfaceMode == 1
-		&& Out[0].TerrainPaletteIndex == 1 && Out[0].VisualBase() == 0);
-	TestTrue(TEXT("手动覆盖和未激活旧格不会被整套重导重新计算"),
-		Out[1].SurfaceMode == 2 && Out[1].TerrainPaletteIndex == 2 && Out[1].VisualBase() == 1
-		&& Out[2].SurfaceMode == 0 && Out[2].TerrainPaletteIndex == 1);
+	FString Json;
+	TestTrue(TEXT("整套导出仅记录底色和权重，省略旧状态图"),
+		FFileHelper::LoadFileToString(Json, *(Dir / TEXT("all.json"))) && Json.Contains(TEXT("surfaceVersion"))
+		&& !Json.Contains(TEXT("surfaces")) && !IFileManager::Get().FileExists(*(Dir / TEXT("all_surfaces.png"))));
+	TestTrue(TEXT("透明余量与完全被遮住的底色均可往返"),
+		Out[0].TerrainPaletteIndex == 1 && Out[0].VisualBase() == 0
+		&& Out[1].TerrainPaletteIndex == 0 && Out[1].VisualBase() == 1
+		&& Out[2].TerrainPaletteIndex == 2 && Out[2].VisualBase() == 1);
 	TestTrue(TEXT("整套快照不会混入目标另一组权重和映射"), Target->Layers.Weights0 == Layers.Weights0
 		&& Target->Layers.Weights1.IsEmpty() && Target->Layers.LayerSlots.IsEmpty());
 
-	// 只替换编号，读取目标场地自己的底色。随后重导权重不会绕过显式锁定。
-	Target->Field.Cells[1].BaseSurfaceIndex = 0;
+	Target->Field.Cells[1].SetVisualBase(0);
+	Target->Layers.Weights0[2] = FColor(0, 0, 0, 0);
+	Target->Field.Cells[2].SetVisualBase(2);
 	Options->SetStringField(TEXT("only"), TEXT("indices"));
 	if (!ImportTerrain(*Target, Options, Error)) { AddError(Error); return false; }
-	TestTrue(TEXT("单独导入编号冻结玩法，不覆盖外观底色"),
-		Out[0].SurfaceMode == 2 && Out[1].VisualBase() == 0 && Out[2].SurfaceMode == 2);
+	TestTrue(TEXT("只重导底色沿用目标权重，透明处和非透明处均自动推导"),
+		Out[1].VisualBase() == 1 && Out[1].TerrainPaletteIndex == 0
+		&& Out[2].VisualBase() == 1 && Out[2].TerrainPaletteIndex == 1);
 	Options->SetStringField(TEXT("only"), TEXT("weights"));
-	Target->Layers.BakeSurface(Target->Field, 1, true);
+	Target->Layers.LayerSlots = {2, 0, 1, 0, 2, 0, 1, 0};
+	Target->Layers.Weights1.Init(FColor(255, 0, 0, 0), 6);
+	Target->Layers.BakeSurfaces(Target->Field, FIntRect(0, 0, 3, 2));
 	if (!ImportTerrain(*Target, Options, Error)) { AddError(Error); return false; }
-	TestTrue(TEXT("只重导权重默认联动已解除覆盖的格子"), Out[1].TerrainPaletteIndex == 0
-		&& Out[1].SurfaceMode == 1 && Out[2].TerrainPaletteIndex == 1 && Out[2].SurfaceMode == 2);
-	Options->SetBoolField(TEXT("bake"), false);
-	if (!ImportTerrain(*Target, Options, Error)) { AddError(Error); return false; }
-	TestTrue(TEXT("显式禁止烘焙时冻结旧主地表"), Out[1].SurfaceMode == 2 && Out[1].TerrainPaletteIndex == 0);
+	TestTrue(TEXT("从完整快照重导权重还原源映射，保留目标底色"), Out[2].TerrainPaletteIndex == 2 && Out[2].VisualBase() == 1
+		&& Target->Layers.Weights1.IsEmpty() && Target->Layers.LayerSlots.IsEmpty());
+	Options->SetBoolField(TEXT("bake"), true);
+	TestTrue(TEXT("命令不再接受手工重算参数"), !ImportTerrain(*Target, Options, Error) && Error.Contains(TEXT("bake")));
 	Options->RemoveField(TEXT("only"));
 	Options->RemoveField(TEXT("bake"));
 
-	// 旧版没有状态图。清单中的编号同时作为玩法和透明处的底色。
 	Options->SetStringField(TEXT("manifest"), TEXT("old.json"));
-	if (!FFileHelper::SaveStringToFile(TEXT("{\"indices\":\"all_indices.png\",\"mask0\":\"all_mask0.png\",\"flipX\":true}"),
-		*(Dir / TEXT("old.json"))) || !ImportTerrain(*Target, Options, Error)) { AddError(Error); return false; }
-	TestTrue(TEXT("旧清单保留编号与底色，即使权重偏向其他地表"),
-		Out[1].SurfaceMode == 0 && Out[1].TerrainPaletteIndex == 2 && Out[1].VisualBase() == 2);
+	auto ImportOld = [&](const TCHAR* Text)
+	{
+		return FFileHelper::SaveStringToFile(Text, *(Dir / TEXT("old.json"))) && ImportTerrain(*Target, Options, Error);
+	};
+	TestTrue(TEXT("拒绝旧清单显式冻结地表并提供迁移提示"),
+		!ImportOld(TEXT("{\"mask0\":\"all_mask0.png\",\"bake\":false}")) && Error.Contains(TEXT("bake=false")));
+	TestTrue(TEXT("拒绝未识别的地表格式"),
+		!ImportOld(TEXT("{\"surfaceVersion\":3,\"indices\":\"all_indices.png\"}")) && Error.Contains(TEXT("surfaceVersion")));
+	TestTrue(TEXT("无状态图的旧清单将编号视为底色，再按权重推导主地表"),
+		ImportOld(TEXT("{\"indices\":\"all_indices.png\",\"mask0\":\"all_mask0.png\",\"flipX\":true}"))
+		&& Out[1].TerrainPaletteIndex == 0 && Out[1].VisualBase() == 1);
 
-	Options->SetStringField(TEXT("manifest"), TEXT("all.json"));
-	WSFTerrainImage::FImageData Bad;
-	Bad.W = 3;
-	Bad.H = 2;
-	Bad.Bytes.SetNumZeroed(12);
-	Bad.Bytes[1] = 3;
-	if (!Bad.Save(Dir / TEXT("all_surfaces.png"), WSFTerrainImage::EPlane::Scalar16, Error)) { AddError(Error); return false; }
-	TestTrue(TEXT("状态图中未知覆盖模式拒绝整组导入"), !ImportTerrain(*Target, Options, Error)
-		&& Error.Contains(TEXT("覆盖模式")) && Out[1].SurfaceMode == 0 && Out[1].TerrainPaletteIndex == 2);
-	Options->SetStringField(TEXT("manifest"), TEXT("bad.json"));
-	if (!FFileHelper::SaveStringToFile(TEXT("{\"indices\":\"all_indices.png\",\"surfaces\":\"../outside.png\"}"),
-		*(Dir / TEXT("bad.json")))) { return false; }
-	TestTrue(TEXT("新状态图同样受交换目录限制"), !ImportTerrain(*Target, Options, Error) && Error.Contains(TEXT("交换目录")));
+	// 旧图中编号 1 的自动格原底色为 2，下一格有视觉与玩法相同的旧覆盖。翻转后对应文件中最后两像素。
+	using namespace WSFTerrainImage;
+	FImageData States, Indices;
+	States.W = Indices.W = 3;
+	States.H = Indices.H = 2;
+	Indices.Bytes.SetNumZeroed(6);
+	Indices.Bytes[5] = 1;
+	Indices.Bytes[3] = 2;
+	States.Bytes.SetNumZeroed(12);
+	States.Bytes[10] = 2;
+	States.Bytes[11] = 1;
+	States.Bytes[8] = 2;
+	States.Bytes[9] = 2;
+	const FString StatePath = Dir / TEXT("legacy_surfaces.png");
+	const FString IndexPath = Dir / TEXT("legacy_indices.png");
+	if (!States.Save(StatePath, EPlane::Scalar16, Error) || !Indices.Save(IndexPath, EPlane::Scalar, Error)
+		|| !ImportOld(TEXT("{\"indices\":\"legacy_indices.png\",\"surfaces\":\"legacy_surfaces.png\",\"mask0\":\"all_mask0.png\",\"flipX\":true}")))
+	{
+		AddError(Error);
+		return false;
+	}
+	TestTrue(TEXT("旧状态图只迁移底色，覆盖格转入自动推导"),
+		Out[0].VisualBase() == 2 && Out[0].TerrainPaletteIndex == 1
+		&& Out[1].VisualBase() == 2 && Out[1].TerrainPaletteIndex == 0 && Out[1].SurfaceMode == 1
+		&& Out[2].VisualBase() == 2);
+	Target->Field.Cells[0].SetVisualBase(0);
+	Target->Layers.BakeSurface(Target->Field, 0);
+	Options->SetStringField(TEXT("only"), TEXT("indices"));
+	TestTrue(TEXT("从旧清单只取底色时不错误地使用派生编号"),
+		ImportTerrain(*Target, Options, Error) && Out[0].VisualBase() == 2 && Out[0].TerrainPaletteIndex == 1);
+	Options->RemoveField(TEXT("only"));
+	Target->Field.Cells[0].SetVisualBase(0);
+	Target->Layers.BakeSurface(Target->Field, 0);
+	Indices.Bytes[4] = 2;
+	if (!Indices.Save(IndexPath, EPlane::Scalar, Error)) { AddError(Error); return false; }
+	TestTrue(TEXT("旧覆盖与外观冲突时拒绝替换并指出格子，前面已读取的格子也不改变"),
+		!ImportTerrain(*Target, Options, Error) && Error.Contains(TEXT("(1, 0)")) && Out[0].VisualBase() == 0);
+	States.Bytes[11] = 2;
+	if (!States.Save(StatePath, EPlane::Scalar16, Error)) { AddError(Error); return false; }
+	TestTrue(TEXT("旧覆盖即使与主编号相同，存在其他混合成分仍需提示"),
+		!ImportTerrain(*Target, Options, Error) && Error.Contains(TEXT("(0, 0)")) && Out[0].VisualBase() == 0);
+	States.Bytes[11] = 3;
+	if (!States.Save(StatePath, EPlane::Scalar16, Error)) { AddError(Error); return false; }
+	TestTrue(TEXT("拒绝状态图中未知覆盖模式"), !ImportTerrain(*Target, Options, Error) && Error.Contains(TEXT("覆盖模式")));
+	TestTrue(TEXT("旧状态图同样受交换目录限制"),
+		!ImportOld(TEXT("{\"indices\":\"all_indices.png\",\"surfaces\":\"../outside.png\"}")) && Error.Contains(TEXT("交换目录")));
 	return true;
 }
 
@@ -196,16 +247,14 @@ bool FWSFTerrainSurfaceResizeTest::RunTest(const FString&)
 	Layers.MaskWidth = 2;
 	Layers.MaskHeight = 1;
 	Layers.Weights0 = {FColor(0, 60, 0, 0), FColor(0, 255, 0, 0)};
-	Cells[0].SurfaceMode = 2;
-	Cells[0].TerrainPaletteIndex = 1;
-	Cells[1].TerrainPaletteIndex = 2;
-	Layers.BakeSurface(Asset->Field, 1);
+	Cells[1].SetVisualBase(2);
+	Layers.BakeSurfaces(Asset->Field, FIntRect(0, 0, 3, 2));
 	TestTrue(TEXT("原中心插值得到林地"), Cells[1].TerrainPaletteIndex == 1 && Cells[1].VisualBase() == 2);
 	if (!TestTrue(TEXT("缩小后权重图宽按密度取整为一像素"),
 		ResizeField(*Asset, {2, 2, 100}, false) && Layers.MaskWidth == 1)) { return false; }
-	TestTrue(TEXT("插值变化后重新推导自动格，保留覆盖与旧格"),
-		Cells[1].TerrainPaletteIndex == 2 && Cells[1].SurfaceMode == 1
-		&& Cells[0].SurfaceMode == 2 && Cells[0].TerrainPaletteIndex == 1 && Cells[2].SurfaceMode == 0);
+	TestTrue(TEXT("缩放后按当前格心重新推导主地表并保留底色"),
+		Cells[1].TerrainPaletteIndex == 2 && Cells[1].VisualBase() == 2
+		&& Cells[0].TerrainPaletteIndex == 0 && Cells[2].TerrainPaletteIndex == 0);
 	return true;
 }
 

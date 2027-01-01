@@ -50,11 +50,18 @@ class WSFSCENARIO_API UWSFBattleFieldAsset : public UDataAsset
 	GENERATED_BODY()
 
 public:
+	virtual void PostLoad() override;
+
+#if WITH_EDITOR
+	/** 只报告本次加载会改变玩法结果的格数。仅内存提示，不写入关卡。 */
+	int32 MigratedSurfaceCount = 0;
+#endif
+
 	/** 高度场的尺寸与存储长度必须一致。 */
 	UPROPERTY(EditAnywhere, Category = "WSF|Field")
 	FWSFBattleField25D Field;
 
-	/** 数组下标对应每格 TerrainPaletteIndex，改变顺序时须同步迁移格子索引。 */
+	/** 数组下标对应格子底色和图层映射使用的本地编号。主地表编号由二者派生。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Field")
 	TArray<TObjectPtr<UWSFTerrainProfile>> Palette;
 

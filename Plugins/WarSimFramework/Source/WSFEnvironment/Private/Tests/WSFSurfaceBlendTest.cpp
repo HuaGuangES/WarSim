@@ -33,8 +33,8 @@ namespace WSFSurfaceTests
 		L.Weights1.SetNumZeroed(8);
 		L.Weights1[4] = FColor(20, 20, 20, 20);
 		FString Error;
-		TestTrue(TEXT("旧图没有自动格，即使存在权重，也不分配运行时索引"), L.CompileSurfaces(Field, Error)
-			&& Field.SurfaceKeys.IsEmpty() && L.SurfaceAt(Field, 1).Slots[0] == 0);
+		TestTrue(TEXT("原始底色和权重直接生成自动配方，无须手动激活"), L.CompileSurfaces(Field, Error)
+			&& !Field.SurfaceKeys.IsEmpty() && L.SurfaceAt(Field, 1).Slots[0] == 1);
 		L.BakeSurfaces(Field, FIntRect(0, 0, 4, 2));
 		const auto Light = L.SurfaceAt(Field, 0);
 		TestTrue(TEXT("弱笔画保留底层与少量岩石"), Light.Count == 2 && Light.Slots[0] == 0 && Light.Weights[0] == 229);
@@ -57,7 +57,7 @@ namespace WSFSurfaceTests
 		Field.AppendChecksum(After);
 		TestTrue(TEXT("重复编译逐格稳定"), Before.Finalize() == After.Finalize());
 		L.Weights0[1] = FColor(0, 0, 0, 0);
-		TestFalse(TEXT("拒绝装配与视觉不符的过期主地表"), L.CompileSurfaces(Field, Error));
+		TestTrue(TEXT("清空像素后自动退回原底色"), L.CompileSurfaces(Field, Error) && Field.SurfaceKey(1) == 0);
 		L.BakeSurface(Field, 1);
 		TestTrue(TEXT("擦除返回初始底层"), Field.Cells[1].TerrainPaletteIndex == 0 && Field.Cells[2].TerrainPaletteIndex == 1);
 		return true;

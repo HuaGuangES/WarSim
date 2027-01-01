@@ -5,7 +5,6 @@
 #include "AssetToolsModule.h"
 #include "Battle/WSFScenarioAssets.h"
 #include "ContentBrowserModule.h"
-#include "Dom/JsonObject.h"
 #include "Editor.h"
 #include "Engine/Level.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
@@ -18,10 +17,8 @@
 #include "Styling/StyleColors.h"
 #include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainLevel.h"
-#include "Terrain/WSFTerrainProfile.h"
-#include "Terrain/WSFTerrainService.h"
+#include "Terrain/WSFTerrainSwatches.h"
 #include "Toolkits/BaseToolkit.h"
-#include "Widgets/Colors/SColorBlock.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
@@ -29,7 +26,6 @@
 #include "Widgets/Input/SSegmentedControl.h"
 #include "Widgets/Input/SSpinBox.h"
 #include "Widgets/Layout/SBox.h"
-#include "Widgets/Layout/SExpandableArea.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SSeparator.h"
 #include "Widgets/Layout/SWidgetSwitcher.h"
@@ -50,38 +46,6 @@ namespace WSFTerrainEditor
 	static FText Label(const TCHAR* Text)
 	{
 		return FText::FromString(Text);
-	}
-
-	static FText SurfaceName(FModeRef Mode, int32 Index)
-	{
-		const auto* Asset = Mode.IsValid() ? Mode->GetField() : nullptr;
-		if (Asset && Mode->GetProfiles().IsValidIndex(Index) && Mode->GetProfiles()[Index])
-		{
-			const auto* Profile = Mode->GetProfiles()[Index].Get();
-			return FText::FromString(FString::Printf(TEXT("%d    %s"), Index,
-				Profile->DisplayName.IsEmpty() ? *Profile->GetName() : *Profile->DisplayName.ToString()));
-		}
-		return Label(TEXT("请选择地表"));
-	}
-
-	static TSharedRef<SWidget> SurfaceMenu(FModeRef Mode)
-	{
-		FMenuBuilder Menu(true, nullptr);
-		if (Mode.IsValid() && Mode->IsReady())
-		{
-			for (int32 Index = 0; Index < Mode->GetField()->Palette.Num(); ++Index)
-			{
-				Menu.AddMenuEntry(SurfaceName(Mode, Index), FText::GetEmpty(), FSlateIcon(),
-					FUIAction(FExecuteAction::CreateLambda([Mode, Index]
-					{
-						if (Mode.IsValid() && Mode->IsReady() && Mode->GetField()->Palette.IsValidIndex(Index))
-						{
-							Mode->Brush.PaletteIndex = Index;
-						}
-					})));
-			}
-		}
-		return Menu.MakeWidget();
 	}
 
 	static TSharedRef<SWidget> Number(FModeRef Mode, const TCHAR* Name, float FSettings::* Member)
@@ -232,30 +196,18 @@ namespace WSFTerrainEditor
 	{
 		switch (Tool)
 		{
-		case ETool::Sculpt: return Label(TEXT("左键抬升　·　Alt + 左键下压　·　Shift + 左键平滑"));
+		case ETool::Sculpt: return Label(TEXT("左键抬升　·　Alt 下压　·　Shift 平滑"));
 		case ETool::Flatten: return Label(TEXT("在目标高度按下左键，拖过需要平整的区域。"));
 		case ETool::Smooth: return Label(TEXT("拖动左键，柔化地形起伏。强度越高，平滑越明显。"));
 		case ETool::Paint:
-			if (Mode.IsValid() && Mode->IsReady())
+			if (Mode.IsValid() && (Mode->bPickSurface || Mode->bHoldPicker))
 			{
-				if (Mode->bPickSurface) { return Label(TEXT("吸管已开启。左键选取地表，Esc 取消。")); }
-				if (Mode->Brush.SurfacePaint == WSFTerrainBrush::ESurfacePaint::Override)
-				{
-					return Label(TEXT("手动覆盖   ·   左键固定玩法地表，外观保持不变。"));
-				}
-				if (Mode->Brush.SurfacePaint == WSFTerrainBrush::ESurfacePaint::ClearOverride)
-				{
-					return Label(TEXT("解除覆盖   ·   左键恢复按权重计算地表属性。"));
-				}
-				if (WSFTerrainBrush::PaintChannel(*Mode->GetField(), Mode->Brush.PaletteIndex) == INDEX_NONE)
-				{
-					return Label(TEXT("所选地表未映射至 8 个权重通道，请换一个地表或调整图层映射。"));
-				}
+				return Label(TEXT("左键吸取地表　·　Esc 取消"));
 			}
-			return Label(TEXT("左键混入　·　Alt 擦除　·　Shift 平滑\n按权重自动计算地表属性，保留手动覆盖。"));
+			return Label(TEXT("左键绘制　·　Alt 擦除　·　Shift 平滑　·　按住 I 取样"));
 		case ETool::Vegetation:
 			return Mode.IsValid() && !Mode->GetVegetationId().IsNone()
-				? Label(TEXT("左键喷刷　·　Alt + 左键擦除　·　Shift + 左键平滑密度"))
+				? Label(TEXT("左键喷刷　·　Alt 擦除　·　Shift 平滑"))
 				: Label(TEXT("请选择共享植被库，或点击「使用默认植被」添加草丛、灌木和乔木。"));
 		}
 		return FText::GetEmpty();
@@ -422,184 +374,19 @@ namespace WSFTerrainEditor
 			{
 				if (Mode.IsValid() && Mode->GetPanelTab() == EPanelTab::Sculpt) { Mode->Brush.Tool = Tool; }
 			})
-			+ SSegmentedControl<ETool>::Slot(ETool::Sculpt).Text(Label(TEXT("法线雕刻")))
+			+ SSegmentedControl<ETool>::Slot(ETool::Sculpt).Text(Label(TEXT("雕刻")))
 			+ SSegmentedControl<ETool>::Slot(ETool::Flatten).Text(Label(TEXT("平整")))
 			+ SSegmentedControl<ETool>::Slot(ETool::Smooth).Text(Label(TEXT("平滑")));
 	}
 
-	static TSharedRef<SWidget> PaintTools(FModeRef Mode)
+	/** 没有可选植被时先展示建库入口，避免让无效笔刷占用面板。 */
+	static TSharedRef<SWidget> BrushSettings(FModeRef Mode, bool bPlants)
 	{
 		return SNew(SVerticalBox)
-			+ SVerticalBox::Slot().AutoHeight()
-			[
-				SNew(SComboButton)
-				.OnGetMenuContent_Lambda([Mode]() { return SurfaceMenu(Mode); })
-				.ButtonContent()
-				[
-					SNew(SHorizontalBox)
-					+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 8, 0)
-					[
-						SNew(SColorBlock).Size(FVector2D(20, 16))
-						.Visibility_Lambda([Mode]()
-						{
-							return Mode.IsValid() && Mode->IsReady() && Mode->GetColors().IsValidIndex(Mode->Brush.PaletteIndex)
-								&& Mode->GetColors()[Mode->Brush.PaletteIndex].A >= 0.f
-								? EVisibility::Visible : EVisibility::Collapsed;
-						})
-						.Color_Lambda([Mode]()
-						{
-							if (Mode.IsValid() && Mode->IsReady() && Mode->GetColors().IsValidIndex(Mode->Brush.PaletteIndex))
-							{
-								return Mode->GetColors()[Mode->Brush.PaletteIndex];
-							}
-							return FLinearColor::Transparent;
-						})
-					]
-					+ SHorizontalBox::Slot().VAlign(VAlign_Center)
-					[
-						SNew(STextBlock).OverflowPolicy(ETextOverflowPolicy::Ellipsis)
-						.Text_Lambda([Mode]() { return SurfaceName(Mode, Mode.IsValid() ? Mode->Brush.PaletteIndex : 0); })
-					]
-				]
-			];
-	}
-
-	/** 整图重算可让旧图一次性采用权重。与笔刷和 MCP 共用相同的烘焙与撤销入口。 */
-	static FReply BakeAllSurfaces(FModeRef Mode)
-	{
-		if (!Mode.IsValid() || !Mode->IsReady() || !Mode->CanAutoSave()) { return FReply::Handled(); }
-		const TWeakObjectPtr<UWSFBattleFieldAsset> Target = Mode->GetField();
-		if (FMessageDialog::Open(EAppMsgType::YesNo, Label(TEXT("按当前外观重新计算全图的主地表和混合属性？原有格子将启用自动计算，保留手动覆盖。此操作可撤销。"))) != EAppReturnType::Yes)
-		{
-			return FReply::Handled();
-		}
-		FString Error;
-		if (!Mode.IsValid() || !Target.IsValid() || !Mode->CanAutoSave() || !Mode->CanCommitField(Target.Get()))
-		{
-			Error = TEXT("地形编辑目标已变化，请重新操作。");
-		}
-		else if (ExecuteTerrainCommand(*Target.Get(), TEXT("bake_surfaces"), MakeShared<FJsonObject>(), Error))
-		{
-			if (Mode.IsValid()) { Mode->RefreshLevelTerrain(); }
-			return FReply::Handled();
-		}
-		FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(Error));
-		return FReply::Handled();
-	}
-
-	static TSharedRef<SWidget> SurfacePreviewTools(FModeRef Mode)
-	{
-		return SNew(SVerticalBox)
-			+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
-			[
-				SNew(STextBlock).Text(Label(TEXT("地表预览"))).Font(FAppStyle::GetFontStyle("BoldFont"))
-			]
-			+ SVerticalBox::Slot().AutoHeight()
-			[
-				SNew(SSegmentedControl<ESurfacePreview>)
-				.UniformPadding(FMargin(5, 5))
-				.Value_Lambda([Mode]() { return Mode.IsValid() ? Mode->GetSurfacePreview() : ESurfacePreview::Appearance; })
-				.OnValueChanged_Lambda([Mode](ESurfacePreview Value)
-				{
-					if (Mode.IsValid()) { Mode->SetSurfacePreview(Value); }
-				})
-				+ SSegmentedControl<ESurfacePreview>::Slot(ESurfacePreview::Appearance).Text(Label(TEXT("外观")))
-				+ SSegmentedControl<ESurfacePreview>::Slot(ESurfacePreview::Dominant).Text(Label(TEXT("主地表")))
-				+ SSegmentedControl<ESurfacePreview>::Slot(ESurfacePreview::Cost).Text(Label(TEXT("通行代价")))
-			]
-			+ SVerticalBox::Slot().AutoHeight()
-			[
-				SNew(SVerticalBox)
-				.Visibility_Lambda([Mode]()
-				{
-					return Mode.IsValid() && Mode->GetSurfacePreview() == ESurfacePreview::Cost
-						? EVisibility::Visible : EVisibility::Collapsed;
-				})
-				+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
-				[
-					SNew(SSegmentedControl<ETravelMode>)
-					.UniformPadding(FMargin(3, 4))
-					.Value_Lambda([Mode]() { return Mode.IsValid() ? Mode->TravelMode : ETravelMode::Infantry; })
-					.OnValueChanged_Lambda([Mode](ETravelMode Travel)
-					{
-						if (Mode.IsValid())
-						{
-							Mode->TravelMode = Travel;
-							GEditor->RedrawLevelEditingViewports();
-						}
-					})
-					+ SSegmentedControl<ETravelMode>::Slot(ETravelMode::Infantry).Text(Label(TEXT("步兵")))
-					+ SSegmentedControl<ETravelMode>::Slot(ETravelMode::Cavalry).Text(Label(TEXT("骑兵")))
-					+ SSegmentedControl<ETravelMode>::Slot(ETravelMode::Aquatic).Text(Label(TEXT("水军")))
-					+ SSegmentedControl<ETravelMode>::Slot(ETravelMode::Siege).Text(Label(TEXT("攻城")))
-				]
-				+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)
-				[
-					SNew(STextBlock).AutoWrapText(true)
-					.Text(Label(TEXT("光标周围 33 × 33 格   ·   蓝低  绿标准  橙高  红禁行")))
-					.ToolTipText(Label(TEXT("显示地表库配置的静态通行代价，不包含坡度、临时障碍和战时水火。未配置的代价为 1。")))
-				]
-			];
-	}
-
-	static TSharedRef<SWidget> SurfaceAdvanced(FModeRef Mode)
-	{
-		using WSFTerrainBrush::ESurfacePaint;
-		return SNew(SExpandableArea)
-			.InitiallyCollapsed(true)
-			.HeaderPadding(FMargin(6, 5))
-			.Padding(FMargin(6))
-			.AreaTitle(Label(TEXT("高级设置")))
-			.OnAreaExpansionChanged_Lambda([Mode](bool bExpanded)
+			.Visibility_Lambda([Mode, bPlants]()
 			{
-				// 收起后退出手动工具，避免在看不到选项的情况下写入玩法例外。
-				if (!bExpanded && Mode.IsValid()) { Mode->SetSurfacePaint(ESurfacePaint::Auto); }
+				return !bPlants || (Mode.IsValid() && !Mode->GetVegetationId().IsNone()) ? EVisibility::Visible : EVisibility::Collapsed;
 			})
-			.BodyContent()
-			[
-				SNew(SVerticalBox)
-				+ SVerticalBox::Slot().AutoHeight()
-				[
-					SNew(SSegmentedControl<ESurfacePaint>)
-					.UniformPadding(FMargin(4, 5))
-					.Value_Lambda([Mode]() { return Mode.IsValid() ? Mode->Brush.SurfacePaint : ESurfacePaint::Auto; })
-					.OnValueChanged_Lambda([Mode](ESurfacePaint Value)
-					{
-						if (Mode.IsValid()) { Mode->SetSurfacePaint(Value); }
-					})
-					+ SSegmentedControl<ESurfacePaint>::Slot(ESurfacePaint::Auto).Text(Label(TEXT("自动")))
-					+ SSegmentedControl<ESurfacePaint>::Slot(ESurfacePaint::Override).Text(Label(TEXT("手动覆盖")))
-					+ SSegmentedControl<ESurfacePaint>::Slot(ESurfacePaint::ClearOverride).Text(Label(TEXT("解除覆盖")))
-				]
-				+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
-				[
-					SNew(SButton).HAlign(HAlign_Center)
-					.Text(Label(TEXT("重新烘焙全图地表属性")))
-					.ToolTipText(Label(TEXT("保留已有的手动覆盖，按当前权重和底色重算其他格子的地表。")))
-					.OnClicked_Lambda([Mode]() { return BakeAllSurfaces(Mode); })
-				]
-			];
-	}
-
-	static TSharedRef<SWidget> BrushPanel(FModeRef Mode, EPanelTab Tab)
-	{
-		const bool bPaint = Tab == EPanelTab::Paint;
-		const bool bPlants = Tab == EPanelTab::Vegetation;
-		return SNew(SVerticalBox)
-			.IsEnabled_Lambda([Mode]() { return Mode.IsValid() && Mode->IsReady() && Mode->CanAutoSave(); })
-			+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
-			[
-				SNew(STextBlock).Font(FAppStyle::GetFontStyle("BoldFont"))
-				.Visibility(bPlants ? EVisibility::Collapsed : EVisibility::Visible)
-				.Text(Label(bPaint ? TEXT("绘制地表") : TEXT("雕刻工具")))
-			]
-			+ SVerticalBox::Slot().AutoHeight()[bPlants ? VegetationTools(Mode) : bPaint ? PaintTools(Mode) : SculptTools(Mode)]
-			+ SVerticalBox::Slot().AutoHeight()[BrushLayerTools(Mode, Tab)]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
-			[
-				SNew(STextBlock).AutoWrapText(true)
-				.Text_Lambda([Mode]() { return Mode.IsValid() && Mode->IsReady() ? Hint(Mode->Brush.Tool, Mode) : FText::GetEmpty(); })
-			]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 12)[SNew(SSeparator)]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
 			[
@@ -621,24 +408,37 @@ namespace WSFTerrainEditor
 			[
 				SNew(SBox).Visibility(bPlants ? EVisibility::Visible : EVisibility::Collapsed).Padding(0, 4)
 				.ToolTipText(Label(TEXT("反复喷刷时向目标密度靠近。已经画得更密的区域不会变稀，擦除请按 Alt。")))
-				[Number(Mode, TEXT("喷刷密度上限"), &FSettings::VegetationDensity)]
+				[Number(Mode, TEXT("目标密度"), &FSettings::VegetationDensity)]
 			]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)[Number(Mode, TEXT("强度"), &FSettings::Strength)]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)[Number(Mode, TEXT("衰减"), &FSettings::Falloff)]
-			+ SVerticalBox::Slot().AutoHeight()
+			+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)[Number(Mode, TEXT("衰减"), &FSettings::Falloff)];
+	}
+
+	static TSharedRef<SWidget> BrushPanel(FModeRef Mode, EPanelTab Tab)
+	{
+		const bool bPaint = Tab == EPanelTab::Paint;
+		const bool bPlants = Tab == EPanelTab::Vegetation;
+		return SNew(SVerticalBox)
+			.IsEnabled_Lambda([Mode]() { return Mode.IsValid() && Mode->IsReady() && Mode->CanAutoSave(); })
+			+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
 			[
-				bPaint ? SNew(SVerticalBox)
-					+ SVerticalBox::Slot().AutoHeight().Padding(0, 10)[SNew(SSeparator)]
-					+ SVerticalBox::Slot().AutoHeight()[SurfacePreviewTools(Mode)]
-					+ SVerticalBox::Slot().AutoHeight().Padding(0, 12, 0, 0)[SurfaceAdvanced(Mode)]
-					: SNullWidget::NullWidget
+				SNew(STextBlock).Font(FAppStyle::GetFontStyle("BoldFont"))
+				.Visibility(bPlants ? EVisibility::Collapsed : EVisibility::Visible)
+				.Text(Label(bPaint ? TEXT("绘制地表") : TEXT("雕刻工具")))
+			]
+			+ SVerticalBox::Slot().AutoHeight()[bPlants ? VegetationTools(Mode) : bPaint ? WSFTerrainPanel::SurfaceSwatches(Mode) : SculptTools(Mode)]
+			+ SVerticalBox::Slot().AutoHeight()[BrushLayerTools(Mode, Tab)]
+			+ SVerticalBox::Slot().AutoHeight()[BrushSettings(Mode, bPlants)]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
+			[
+				SNew(STextBlock).AutoWrapText(true).Font(FAppStyle::GetFontStyle("SmallFont"))
+				.Text_Lambda([Mode]() { return Mode.IsValid() && Mode->IsReady() ? Hint(Mode->Brush.Tool, Mode) : FText::GetEmpty(); })
 			];
 	}
 
-	/** 页签和场地操作常驻，各个页面独立滚动。预览开关共享模式状态，随时可核对地表编号。 */
+	/** 页签和关卡操作常驻，各个页面独立滚动，切换工具时保持原来的浏览位置。 */
 	static TSharedRef<SWidget> Page(FModeRef Mode, EPanelTab Tab)
 	{
-		auto Ready = [Mode]() { return Mode.IsValid() && Mode->IsReady(); };
 		return SNew(SScrollBox)
 			+ SScrollBox::Slot()
 			[
@@ -647,17 +447,6 @@ namespace WSFTerrainEditor
 			+ SScrollBox::Slot()
 			[
 				Tab == EPanelTab::Config ? ConfigPanel(Mode) : BrushPanel(Mode, Tab)
-			]
-			+ SScrollBox::Slot().Padding(0, 10, 0, 4)
-			[
-				SNew(SCheckBox).Visibility(Tab == EPanelTab::Paint ? EVisibility::Collapsed : EVisibility::Visible).IsEnabled_Lambda(Ready)
-				.IsChecked_Lambda([Mode]() { return Mode.IsValid() && Mode->ShowsLogicOnly() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
-				.OnCheckStateChanged_Lambda([Mode](ECheckBoxState State)
-				{
-					if (Mode.IsValid()) { Mode->ShowLogicOnly(State == ECheckBoxState::Checked); }
-				})
-				.ToolTipText(Label(TEXT("隐藏权重、材质和旧版高度细节，方便检查实际地表编号与高度。")))
-				[SNew(STextBlock).Text(Label(TEXT("仅预览逻辑地形")))]
 			];
 	}
 
@@ -686,7 +475,7 @@ namespace WSFTerrainEditor
 				+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)
 				[
 					SNew(STextBlock).AutoWrapText(true).Font(FAppStyle::GetFontStyle("SmallFont"))
-					.ToolTipText(Label(TEXT("高程采用光标位置的逻辑采样，坡度取本格与四邻格的最大高差。密度按原值显示，权重按格心合并同地表通道和底色。")))
+					.ToolTipText(Label(TEXT("将鼠标移到地形上，查看当前工具的取样结果。")))
 					.Visibility_Lambda([Mode]()
 					{
 						return Mode.IsValid() && Mode->IsReady() && Mode->GetPanelTab() != EPanelTab::Config
@@ -703,17 +492,6 @@ namespace WSFTerrainEditor
 					+ SWidgetSwitcher::Slot()[Page(Mode, EPanelTab::Sculpt)]
 					+ SWidgetSwitcher::Slot()[Page(Mode, EPanelTab::Paint)]
 					+ SWidgetSwitcher::Slot()[Page(Mode, EPanelTab::Vegetation)]
-				]
-				+ SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 2)
-				[
-					SNew(STextBlock).Font(FAppStyle::GetFontStyle("SmallFont")).AutoWrapText(true)
-					.Text_Lambda([]()
-					{
-						if (IsTerrainMCPEnabled()) { return Label(TEXT("本地 MCP 已就绪 · 当前关卡")); }
-						return GEditor && GEditor->PlayWorld ? Label(TEXT("运行期间暂停本地 MCP"))
-							: Label(TEXT("本地 MCP 未启动，请检查其他编辑器会话和 Saved 目录权限"));
-					})
-					.ToolTipText(Label(TEXT("进入地形模式时允许本机客户端编辑当前关卡，退出模式时自动停止。")))
 				]
 			];
 		}

@@ -104,6 +104,12 @@ namespace WSFTerrainImage
 				}
 			}
 		}
+		// 旧开关只在读取历史清单时识别。拒绝调用方继续使用已移除的接口，避免旧脚本看似成功却改变语义。
+		if (Options->HasField(TEXT("bake")) || Options->HasField(TEXT("surfaces")) || Options->HasField(TEXT("surfaceVersion")))
+		{
+			Error = TEXT("请移除命令中的 bake、surfaces 或 surfaceVersion 参数，地表属性已随底色和权重自动更新。");
+			return false;
+		}
 		// 显式参数优先于描述文件，避免修改共享描述才能重新导入其中一层。
 		Data->Values.Append(Options->Values);
 		auto String = [&](const TCHAR* Key, FString& Value)
@@ -131,18 +137,37 @@ namespace WSFTerrainImage
 			return true;
 		};
 		FString Only;
+		int32 SurfaceVersion = 0;
+		bool bLegacyBake = true;
 		bAutoRange = bExport && !Data->HasField(TEXT("minCm")) && !Data->HasField(TEXT("maxCm"));
 		if (!String(TEXT("height"), Height) || !String(TEXT("indices"), Indices)
-			|| !String(TEXT("surfaces"), Surfaces) || !String(TEXT("mask0"), Mask0)
+			|| !String(TEXT("surfaces"), LegacySurfaces) || !String(TEXT("mask0"), Mask0)
 			|| !String(TEXT("mask1"), Mask1) || !String(TEXT("mask"), Mask) || !String(TEXT("only"), Only)
 			|| !Integer(TEXT("width"), Width) || !Integer(TEXT("heightPixels"), HeightPixels)
 			|| !Integer(TEXT("channel"), Channel) || Channel > 7 || !Number(TEXT("minCm"), MinCm)
 			|| !Number(TEXT("maxCm"), MaxCm) || MinCm >= MaxCm || FMath::Abs(MinCm) > 1.e9 || FMath::Abs(MaxCm) > 1.e9
-			|| !Flag(TEXT("flipY"), bFlipY) || !Flag(TEXT("flipX"), bFlipX) || !Flag(TEXT("bake"), bBake))
+			|| !Flag(TEXT("flipY"), bFlipY) || !Flag(TEXT("flipX"), bFlipX) || !Flag(TEXT("bake"), bLegacyBake)
+			|| !Integer(TEXT("surfaceVersion"), SurfaceVersion))
 		{
 			Error = TEXT("地形描述参数类型、通道或高程范围无效。要求 0～7 通道，minCm 小于 maxCm。");
 			return false;
 		}
+		if (!bLegacyBake)
+		{
+			Error = TEXT("旧清单的 bake=false 会冻结玩法地表。请核对底色与权重，确认允许自动推导后删除该字段。");
+			return false;
+		}
+		if (Data->HasField(TEXT("surfaceVersion")) && (SurfaceVersion != 2 || !LegacySurfaces.IsEmpty() || Indices.IsEmpty()))
+		{
+			Error = TEXT("完整地表快照需指定 surfaceVersion=2 和底色图 indices，不能混用旧状态图 surfaces。");
+			return false;
+		}
+		if (!LegacySurfaces.IsEmpty() && Indices.IsEmpty())
+		{
+			Error = TEXT("旧版地表状态图缺少配套编号图。");
+			return false;
+		}
+		bReplaceWeights = (Only.IsEmpty() || Only == TEXT("weights")) && (SurfaceVersion == 2 || !LegacySurfaces.IsEmpty());
 		if (!Only.IsEmpty())
 		{
 			if (bExport || (Only != TEXT("height") && Only != TEXT("indices") && Only != TEXT("weights")))
@@ -151,24 +176,16 @@ namespace WSFTerrainImage
 				return false;
 			}
 			if (Only != TEXT("height")) { Height.Reset(); }
-			if (Only != TEXT("indices")) { Indices.Reset(); }
-			if (Only != TEXT("weights")) { Mask.Reset(); Mask0.Reset(); Mask1.Reset(); bBake = false; }
-			// 单项重导只替换指定数据，不能把清单中原图的底色和锁定状态覆盖到当前地形。
-			Surfaces.Reset();
+			// 旧版编号图存储的是派生编号，单独重导底色时也要配合状态图读取原底色。
+			if (Only != TEXT("indices")) { Indices.Reset(); LegacySurfaces.Reset(); }
+			if (Only != TEXT("weights")) { Mask.Reset(); Mask0.Reset(); Mask1.Reset(); }
 		}
-		if (!Surfaces.IsEmpty() && (Manifest.IsEmpty() || Indices.IsEmpty()))
-		{
-			Error = TEXT("地表状态图必须与地表编号图一起放在整套描述文件中。");
-			return false;
-		}
-		// 单独给权重时按新规则联动。旧清单若还指定了编号图，以文件中的编号和原底色为准。
-		if (!bExport && HasWeights() && Indices.IsEmpty() && !Data->HasField(TEXT("bake"))) { bBake = true; }
-		if ((HasWeights() || !Surfaces.IsEmpty()) && Data->HasField(TEXT("slots")))
+		if ((HasWeights() || bReplaceWeights) && Data->HasField(TEXT("slots")))
 		{
 			const TArray<TSharedPtr<FJsonValue>>* Array = nullptr;
 			if (!Data->TryGetArrayField(TEXT("slots"), Array) || Array->Num() != 8)
 			{
-				Error = TEXT("slots 必须包含八个逻辑地表编号。");
+				Error = TEXT("slots 必须包含八个本地地表编号。");
 				return false;
 			}
 			for (const auto& Item : *Array)
@@ -188,15 +205,14 @@ namespace WSFTerrainImage
 			Error = TEXT("缺少选定的地形文件。");
 			return false;
 		}
-		if ((!Mask.IsEmpty() && !(Channel < 4 ? Mask0 : Mask1).IsEmpty())
-			|| (bBake && (!Indices.IsEmpty() || !HasWeights())))
+		if (!Mask.IsEmpty() && !(Channel < 4 ? Mask0 : Mask1).IsEmpty())
 		{
-			Error = TEXT("请勿重复指定同一权重通道，烘焙权重时应提供 Mask 并省略编号图。");
+			Error = TEXT("请勿同时指定单层权重和包含该层的权重组。");
 			return false;
 		}
 		const FString Base = Manifest.IsEmpty() ? Root : FPaths::GetPath(Manifest);
 		return Resolve(Height, Base, Root, Height.EndsWith(TEXT(".r16")) ? TEXT(".r16") : TEXT(".png"), Error)
-			&& Resolve(Indices, Base, Root, TEXT(".png"), Error) && Resolve(Surfaces, Base, Root, TEXT(".png"), Error)
+			&& Resolve(Indices, Base, Root, TEXT(".png"), Error) && Resolve(LegacySurfaces, Base, Root, TEXT(".png"), Error)
 			&& Resolve(Mask0, Base, Root, TEXT(".png"), Error)
 			&& Resolve(Mask1, Base, Root, TEXT(".png"), Error) && Resolve(Mask, Base, Root, TEXT(".png"), Error);
 	}

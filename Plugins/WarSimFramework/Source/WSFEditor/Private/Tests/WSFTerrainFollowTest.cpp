@@ -140,6 +140,20 @@ bool FWSFTerrainFollowTest::RunTest(const FString& Parameters)
 		&& Client->GetViewLocation().Equals(DetailEye));
 
 	Request->SetStringField(TEXT("revision"), Revision);
+	// 远程单笔和草稿批处理同样受视口锁保护，失败不应改变关卡版本或留下撤销项。
+	Mode->LockedSurfaces.Add(1);
+	Request->SetNumberField(TEXT("slot"), 1.);
+	if (!Send(TEXT("paint"), false)) { return false; }
+	const auto Paint = Request;
+	Paint->RemoveField(TEXT("revision"));
+	Request = MakeShared<FJsonObject>();
+	Request->SetStringField(TEXT("revision"), Revision);
+	Request->SetArrayField(TEXT("steps"), TArray<TSharedPtr<FJsonValue>>{ MakeShared<FJsonValueObject>(Paint) });
+	if (!Send(TEXT("batch"), false)) { return false; }
+	Mode->LockedSurfaces.Remove(1);
+	Request = Paint;
+	Request->RemoveField(TEXT("slot"));
+	Request->SetStringField(TEXT("revision"), Revision);
 	if (!Send(TEXT("sculpt"))) { return false; }
 	Mode->ModeTick(0.f);
 	TestTrue(TEXT("雕刻刷新关卡预览，保留用户当前绘制页"), Mode->IsReady() && Mode->GetField() == Remote

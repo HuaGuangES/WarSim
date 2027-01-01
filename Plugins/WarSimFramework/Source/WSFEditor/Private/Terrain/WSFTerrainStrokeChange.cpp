@@ -64,6 +64,7 @@ namespace WSFTerrainEditor
 	{
 		CellBlocks.Capture(Asset.Field.Cells, GridSize, Cells);
 		if (Pixels.IsEmpty()) { return; }
+		PendingChannel.Reset();
 		bEditedMasks = true;
 		if (bHadMask[0]) { MaskBlocks[0].Capture(Asset.Layers.Weights0, MaskSize, Pixels); }
 		if (bHadMask[1]) { MaskBlocks[1].Capture(Asset.Layers.Weights1, MaskSize, Pixels); }
@@ -136,6 +137,7 @@ namespace WSFTerrainEditor
 		}
 		CellBlocks.ExchangeData(Field.Cells, GridSize);
 		if (!bEditedMasks) { return; }
+		if (PreviousSlots.IsSet()) { Swap(Layers.LayerSlots, PreviousSlots.GetValue()); }
 		for (int32 Group = 0; Group < 2; ++Group)
 		{
 			auto& Weights = Group ? Layers.Weights1 : Layers.Weights0;
@@ -155,6 +157,7 @@ namespace WSFTerrainEditor
 	SIZE_T FStrokeChange::GetSize() const
 	{
 		return sizeof(*this) + CellBlocks.GetAllocatedSize()
+			+ (PreviousSlots.IsSet() ? PreviousSlots.GetValue().GetAllocatedSize() : 0)
 			+ MaskBlocks[0].GetAllocatedSize() + MaskBlocks[1].GetAllocatedSize()
 			+ NewMasks[0].GetAllocatedSize() + NewMasks[1].GetAllocatedSize()
 			+ DensityBlocks.GetAllocatedSize() + NewDensity.GetAllocatedSize();

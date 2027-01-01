@@ -315,10 +315,8 @@ bool FWSFTerrainFieldRoundTripTest::RunTest(const FString& Parameters)
 	const FVector2f Center = Field.CellToWorldCenter(32, 16);
 	TestTrue(TEXT("创建后直接雕刻"), WSFTerrainBrush::Apply(*Asset, Brush, Center, false, 0.f, Dirty));
 	Brush.Tool = WSFTerrainBrush::ETool::Paint;
-	Brush.SurfacePaint = WSFTerrainBrush::ESurfacePaint::Override;
 	Brush.PaletteIndex = 1;
-	TestTrue(TEXT("涂绘内嵌地表"), WSFTerrainBrush::Apply(*Asset, Brush, Center, false, 0.f, Dirty));
-	Brush.SurfacePaint = WSFTerrainBrush::ESurfacePaint::Auto;
+	Asset->Layers.BakeSurfaces(Asset->Field, FIntRect(0, 0, Field.GridWidth, Field.GridHeight));
 	const FVector2f PixelCenter = Field.Origin2D + FVector2f(Field.GridWidth * .25f, Field.GridHeight * .5f) * Field.CellSize;
 	TestTrue(TEXT("在已有第二组的低分辨率图上补绘第一组"), WSFTerrainBrush::Apply(*Asset, Brush, PixelCenter, false, 0.f, Dirty)
 		&& Asset->Layers.Weights0.Num() == 2 && Asset->Layers.Weights0[0].G == 128);
@@ -327,11 +325,20 @@ bool FWSFTerrainFieldRoundTripTest::RunTest(const FString& Parameters)
 	WSFTerrainEditor::InitializeFlatField(*Asset);
 	if (!TestTrue(TEXT("重复初始化不覆盖已有场地"), Asset->ValidateField(Error)
 		&& Asset->Palette.Num() == 3 && Asset->Palette[1] == Profile && Field.IsValidCell(32, 16)
-		&& Field.GetCell(32, 16).BaseHeight > 0.f && Field.GetCell(32, 16).TerrainPaletteIndex == 1))
+		&& Field.GetCell(32, 16).BaseHeight > 0.f && Field.GetCell(32, 16).TerrainPaletteIndex == Asset->Layers.SurfaceAt(Field, Field.GetCellIndex(32, 16)).Slots[0]))
 	{
 		return false;
 	}
 
+	// 在文件中保留一格 T18 的历史覆盖和一格较早的隐式底色。
+	// 读取时二者都必须使用外观配方，重新保存无需再做特殊处理。
+	auto& Old = Asset->Field.Cells;
+	const auto First = Old[0];
+	const auto Last = Old.Last();
+	Old[0].SurfaceMode = 2;
+	Old[0].TerrainPaletteIndex = 2;
+	Old.Last().SurfaceMode = 0;
+	Old.Last().TerrainPaletteIndex = Last.VisualBase();
 	FSavePackageArgs Args;
 	Args.TopLevelFlags = RF_Public | RF_Standalone;
 	Args.SaveFlags = SAVE_NoError;
@@ -339,10 +346,13 @@ bool FWSFTerrainFieldRoundTripTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
+	Old[0] = First;
+	Old.Last() = Last;
+	AddExpectedError(TEXT("将按底色和权重更新 2 格玩法属性"), EAutomationExpectedErrorFlags::Contains, 1);
 	Loaded = LoadPackage(nullptr, *ReloadName, LOAD_ForDiff | LOAD_DisableCompileOnLoad);
 	Copy = Loaded ? FindObject<UWSFBattleFieldAsset>(Loaded, *Name) : nullptr;
 	if (!TestTrue(TEXT("重载为独立有效场地"), Loaded != Trial && Copy && Copy != Asset
-		&& Copy->ValidateField(Error) && Copy->Palette.Num() == 3))
+		&& Copy->ValidateField(Error) && Copy->Palette.Num() == 3 && Copy->MigratedSurfaceCount == 2))
 	{
 		return false;
 	}
@@ -354,13 +364,13 @@ bool FWSFTerrainFieldRoundTripTest::RunTest(const FString& Parameters)
 		if (Copy->Field.Cells[I].SurfaceMode != Field.Cells[I].SurfaceMode
 			|| Copy->Field.Cells[I].BaseSurfaceIndex != Field.Cells[I].BaseSurfaceIndex)
 		{
-			AddError(TEXT("重载后地表覆盖或固定底色丢失"));
+			AddError(TEXT("重载后地表底色丢失"));
 			return false;
 		}
 	}
 	TestTrue(TEXT("重载保留自定义尺寸与中心地表编号"), Copy->Field.GridWidth == Size.Width
 		&& Copy->Field.GridHeight == Size.Height && Copy->Field.CellSize == Size.CellSize
-		&& Copy->Field.Origin2D == Field.Origin2D && Copy->Field.GetCell(32, 16).TerrainPaletteIndex == 1);
+		&& Copy->Field.Origin2D == Field.Origin2D && Copy->Field.GetCell(32, 16).TerrainPaletteIndex == Asset->Layers.SurfaceAt(Field, Field.GetCellIndex(32, 16)).Slots[0]);
 	TestTrue(TEXT("保留自定义地表颜色"), Copy->PaletteColors == Asset->PaletteColors);
 	TestTrue(TEXT("旧版残差和倍率字段读写兼容，权重通道顺序不变"),
 		Copy->Layers.Weights0 == Asset->Layers.Weights0 && Copy->Layers.Weights1 == Asset->Layers.Weights1

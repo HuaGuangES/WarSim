@@ -34,9 +34,9 @@ bool FWSFVegetationViewTest::RunTest(const FString&)
 	auto* Asset = NewObject<UWSFBattleFieldAsset>(Ground);
 	Asset->Field.Initialize(130, 8, 100.f, FVector2f(-6500.f, -400.f));
 	Asset->Palette.Add(NewObject<UWSFTerrainProfile>(Asset));
-	auto Refresh = [&](const FIntRect* Dirty = nullptr, bool bLogicOnly = false)
+	auto Refresh = [&](const FIntRect* Dirty = nullptr)
 	{
-		return WSFVegetationView::Refresh(*Ground, *Asset, Dirty, false, bLogicOnly);
+		return WSFVegetationView::Refresh(*Ground, *Asset, Dirty);
 	};
 	TestTrue(TEXT("裸地不分配植被组件"), Refresh() == 0 && !Ground->FindComponentByClass<UWSFVegetationRenderer>());
 	auto& Data = Asset->Vegetation;
@@ -52,6 +52,16 @@ bool FWSFVegetationViewTest::RunTest(const FString&)
 	Asset->Layers.DetailCm = { 12.f };
 	Asset->Layers.DetailWidth = Asset->Layers.DetailHeight = 1;
 	Asset->Layers.DetailLimitCm = 7.f;
+	Asset->Palette.Add(NewObject<UWSFTerrainProfile>(Asset));
+	Type->AllowedSurfaces = {1};
+	Asset->Layers.MaskWidth = Asset->Layers.MaskHeight = 1;
+	Asset->Layers.Weights0 = {FColor(0, 255, 0, 0)};
+	TestEqual(TEXT("外部写入权重后直接刷新，两个格子均允许种树"), Refresh(), 2);
+	Asset->Layers.Weights0[0] = FColor(0, 0, 0, 0);
+	TestEqual(TEXT("去掉权重后两个格子均恢复底色，树木消失"), Refresh(), 0);
+	Type->AllowedSurfaces.Reset();
+	Asset->Layers.Weights0.Reset();
+	Asset->Layers.MaskWidth = Asset->Layers.MaskHeight = 0;
 	if (!TestEqual(TEXT("两个不相邻的满密度树格"), Refresh(), 2)) { return false; }
 	auto* View = Ground->FindComponentByClass<UWSFVegetationRenderer>();
 	if (!TestTrue(TEXT("每个非空分块一个实例组件"), View && View->GetBlockCount() == 2)) { return false; }
@@ -81,9 +91,9 @@ bool FWSFVegetationViewTest::RunTest(const FString&)
 	TestTrue(TEXT("目标块随雕刻抬升"), FMath::IsNearlyEqual(Updated.GetLocation().Z, 42., .01));
 	Right->GetInstanceTransform(0, Updated);
 	TestTrue(TEXT("无关块的模型和变换未动"), Original.Equals(Updated));
-	Refresh(nullptr, true);
+	Refresh();
 	Right->GetInstanceTransform(0, Updated);
-	TestTrue(TEXT("逻辑预览不叠加高频残差"), FMath::IsNearlyEqual(Updated.GetLocation().Z, 35., .01)
+	TestTrue(TEXT("完整刷新后两侧统一按显示地形贴地"), FMath::IsNearlyEqual(Updated.GetLocation().Z, 42., .01)
 		&& Updated.GetRotation().Equals(Original.GetRotation()) && Updated.GetScale3D().Equals(Original.GetScale3D()));
 	Layer.Density[Asset->Field.GetCellIndex(2, 3)] = 0;
 	TestTrue(TEXT("擦空一块只清这一块"), Refresh(&Dirty) == 1 && View->GetBlockCount() == 1 && IsValid(Right));

@@ -97,6 +97,48 @@ namespace WSFVegetationTests
 		return true;
 	}
 
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSurfaceFilter, "WarSim.M2.Scenario.Vegetation.SurfaceFilter", Flags)
+
+	bool FSurfaceFilter::RunTest(const FString&)
+	{
+		FScene Scene(2, 1);
+		auto& Tree = *Scene.Data.Library->Find(TEXT("Tree"));
+		Tree.DensityPerCell = 1.f;
+		Tree.AllowedSurfaces = {1};
+		Scene.Add(Tree.Id, 255);
+		auto& Layers = Scene.Asset->Layers;
+		Layers.MaskWidth = 2;
+		Layers.MaskHeight = 1;
+		Layers.Weights0 = { FColor(0, 255, 0, 0), FColor(0, 0, 0, 0) };
+		// 外部改图后，第一格缓存越界，第二格仍为旧主地表。预览、实体与开局快照都应只留下第一格。
+		for (auto& Cell : Scene.Field.Cells) { Cell.SetVisualBase(0); }
+		Scene.Field.Cells[0].TerrainPaletteIndex = 255;
+		Scene.Field.Cells[1].TerrainPaletteIndex = 1;
+		const FIntRect Bounds(0, 0, 2, 1);
+		TArray<FWSFVegetationInstance> Items;
+		if (!TestTrue(TEXT("资产预览只在第一格生成树"), WSFVegetation::Generate(*Scene.Asset, Tree, Bounds, Items)
+			&& Items.Num() == 1 && Items[0].Cell == FIntPoint(0, 0))) { return false; }
+		const uint64 Id = Items[0].StableId;
+		FString Error;
+		FWSFVegetationBake Direct;
+		FWSFScenarioPlan Plan;
+		Scene.Preset->bDynamicTerrain = true;
+		if (!TestTrue(TEXT("两种装配入口均可恢复过期主地表"),
+			Direct.Bake(*Scene.Asset, Error, true) && Plan.BindField(*Scene.Preset, Error))) { return false; }
+		const auto& Prepared = Plan.PreparedField(Scene.Field);
+		TestTrue(TEXT("战局主地表已更新，源缓存未改写"), Prepared.SurfaceKey(0) == 1 && Prepared.SurfaceKey(1) == 0
+			&& Scene.Field.Cells[0].TerrainPaletteIndex == 255 && Scene.Field.Cells[1].TerrainPaletteIndex == 1);
+		for (const auto* Bake : {&Direct, &Plan.VegetationBake})
+		{
+			const auto* Library = Bake->GetVisualData().Library.Get();
+			const auto* Frozen = Library ? Library->Find(Tree.Id) : nullptr;
+			TestTrue(TEXT("实体和冻结外观与预览为同一株树"), Bake->GetTrunks().Num() == 1 && Frozen
+				&& Bake->GenerateVisuals(Prepared, *Frozen, Bounds, Items) && Items.Num() == 1 && Items[0].StableId == Id
+				&& Bake->GetTrunks()[0].Center2D.X < 0.f);
+		}
+		return true;
+	}
+
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDistribution, "WarSim.M2.Scenario.Vegetation.Distribution", Flags)
 
 	bool FDistribution::RunTest(const FString&)

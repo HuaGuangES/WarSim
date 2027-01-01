@@ -2,6 +2,10 @@
 
 基线为 `0de749b`，0.3.0，11 个模块。范围限插件、独立测试、复验工具与文档。保留空白宿主，使用内存数据和临时世界。默认玩法只作为兼容基线，禁止通过新增关卡或硬编码题材来解决接入问题。
 
+## 日常开发与验收
+
+验证范围遵循 [AGENTS.md 的分级验证](../AGENTS.md#分级验证)。编辑器打磨默认 L1，同一轮调整合并构建和试用。修改笔刷输入时重点检查落笔、组合键和撤销，修改数据交换时增加导入失败和往返验证。阶段收尾统一做 L3 回归，复用覆盖相同代码与配置的结果。
+
 ## 阶段与验收
 
 | 阶段 | 交付 | 重点验证 |
@@ -15,7 +19,7 @@
 | R7 收尾 | 整理接口、变更与迁移说明，重新验收独立插件与空白宿主 | 双宿主、BuildPlugin、独立运行与三轮串并行对照，见 [S-01](S01.md) |
 | R8 合入前修复 | 依据军团占地调整战略遭遇的默认阵心，保留显式分队配置 | 大编制、随军武将、异构兵种、场地不足后重试及默认平原 |
 
-各阶段先检查差异和插件边界，串行编译 WarSimEditor，再以 D3D12 离屏执行 WarSim.M1、WarSim.M2、WarSim.Performance。检查发现数、逐项结果、错误与退出码，记录实际值。上一阶段未通过先修复。涉及公开契约、数据语义和模块边界的改动单列影响与兼容方案。行为保持型重构比对串并行指纹，缺陷修复说明允许变化的范围。阶段记录见[交接看板](Roadmap_Status.md)，本地日志留在忽略目录 Saved 下。
+上表 R1～R8 为重构阶段记录。执行 L3 回归时先检查差异和插件边界，编译 WarSimEditor，再以 D3D12 离屏执行 WarSim.M1、WarSim.M2、WarSim.Performance。检查发现数、逐项结果、错误与退出码，记录实际值。上一阶段未通过先修复。涉及公开契约、数据语义和模块边界的改动单列影响与兼容方案。行为保持型重构比对串并行指纹，缺陷修复说明允许变化的范围。阶段记录见[交接看板](Roadmap_Status.md)，本地日志留在忽略目录 Saved 下。
 
 ## 已有宿主升级检查
 
@@ -38,7 +42,7 @@
 
 **地形显示后端**　改动[规则索引](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainGrid.cpp)、[光栅代理](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainSceneProxy.cpp)或[高度与法线采样](../Plugins/WarSimFramework/Shaders/Private/WSFTerrainSurface.ush)时，保持格心、半格端点、父级三角面和共边系数的 CPU 与 GPU 约定一致。快照应当可以独立恢复，异步渲染命令不能引用可变场地或组件。宿主材质和各渲染通道共用[地形顶点工厂](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainVertexFactory.cpp)。触及这些约定时重跑 [T17 回读、实景和规模测试](TerrainVF.md)。
 
-**地表绘制与战局装配**　[笔刷](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainPaint.cpp)从变化的像素反推格心，导入、预览和装配共用[地表烘焙](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Terrain/WSFSurfaceBake.cpp)和[属性规则](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Terrain/WSFSurfaceBlend.cpp)。修改时同时核对自动格、原始格和手动覆盖格，保留首次绘制前的底色。接入导航时使用相同的扩展代价表和抓地力表。复测方法见 [T18](TerrainSurfaces.md)。
+**地表绘制与战局装配**　[笔刷](../Plugins/WarSimFramework/Source/WSFEditor/Private/Terrain/WSFTerrainPaint.cpp)从变化的像素反推格心，导入、预览和装配共用[地表烘焙](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Terrain/WSFSurfaceBake.cpp)和[属性规则](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Terrain/WSFSurfaceBlend.cpp)。旧图在加载时从底色和权重自动更新缓存。检查绘制、撤销与导入后格心配方一致，保留首次绘制前的底色。接入导航时使用相同的扩展代价表和抓地力表。复测方法见 [T19](TerrainSurfaces.md)。
 
 战斗状态由同一个仿真实例持有。下表按修改需求列出读代码的顺序。各实现仍在原模块内，跨阶段的临时结构不进入存档，也不作为宿主扩展协议。
 

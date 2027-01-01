@@ -14,7 +14,7 @@
 
 /**
  * @file WSFTerrainIO.cpp
- * @brief 格心重采样、离散编号与图层交换。新高程只保留逻辑格心采样。
+ * @brief 格心重采样、视觉底色与图层交换。新高程只保留逻辑格心采样。
  *        旧关卡仍能按原始分辨率导出高程，替换旧细节需要调用方明确确认。
  */
 namespace WSFTerrainImage
@@ -74,14 +74,15 @@ namespace WSFTerrainImage
 		return true;
 	}
 
-	static bool ReadIndices(const FRequest& R, FWSFBattleField25D& Field, int32 NumSlots, FString& Error)
+	static bool ReadIndices(const FRequest& R, FWSFBattleField25D& Field, const FWSFTerrainLayers& Layers,
+		int32 NumSlots, FString& Error)
 	{
 		FImageData Image, States;
 		if (!Image.Load(R.Indices, EPlane::Scalar, Error)) { return false; }
-		const bool bHasStates = !R.Surfaces.IsEmpty();
+		const bool bHasStates = !R.LegacySurfaces.IsEmpty();
 		if (bHasStates)
 		{
-			if (!States.Load(R.Surfaces, EPlane::Scalar16, Error)) { return false; }
+			if (!States.Load(R.LegacySurfaces, EPlane::Scalar16, Error)) { return false; }
 			if (States.W != Image.W || States.H != Image.H)
 			{
 				Error = TEXT("地表状态图的尺寸应与编号图一致。");
@@ -97,9 +98,17 @@ namespace WSFTerrainImage
 				Error = FString::Printf(TEXT("编号图引用了场地没有的地表 %d。"), int32(Slot));
 				return false;
 			}
-			if (bHasStates && (States.Bytes[2 * I] >= NumSlots || States.Bytes[2 * I + 1] > 2))
+			if (!bHasStates) { continue; }
+			const uint8 OldMode = States.Bytes[2 * I + 1];
+			if (States.Bytes[2 * I] >= NumSlots || OldMode > 2)
 			{
-				Error = TEXT("地表状态图含无效的底层编号或覆盖模式。");
+				Error = TEXT("旧地表状态图含无效的底层编号或覆盖模式。");
+				return false;
+			}
+			// 改尺寸可能跳过曾经覆盖的格子，或将原样本投影到另一组权重。先在原格数迁移验证。
+			if (OldMode == 2 && R.bReplaceWeights && (Image.W != Field.GridWidth || Image.H != Field.GridHeight))
+			{
+				Error = FString::Printf(TEXT("旧图含手动覆盖，请先按原尺寸 %d × %d 导入，核对后再调整尺寸。"), Image.W, Image.H);
 				return false;
 			}
 		}
@@ -109,24 +118,19 @@ namespace WSFTerrainImage
 			{
 				const int32 I = R.Offset(Nearest(X, Field.GridWidth, Image.W), Nearest(Y, Field.GridHeight, Image.H), Image.W, Image.H);
 				auto& Cell = Field.GetCellMutable(X, Y);
-				if (bHasStates)
+				// T18 的自动格和覆盖格另存固定底色。更早的清单和 T19 都直接用编号图作为底色。
+				const uint8 OldMode = bHasStates ? States.Bytes[2 * I + 1] : 0;
+				Cell.SetVisualBase(OldMode ? States.Bytes[2 * I] : Image.Bytes[I]);
+				if (OldMode == 2 && R.bReplaceWeights)
 				{
-					Cell.BaseSurfaceIndex = States.Bytes[2 * I];
-					Cell.SurfaceMode = States.Bytes[2 * I + 1];
+					// 旧覆盖只使用一种地表，即使混合后的主编号相同，次层属性也可能改变通行或引燃。
+					const auto Recipe = Layers.SurfaceAt(Field, Field.GetCellIndex(X, Y));
+					if (Recipe.Count != 1 || Recipe.Slots[0] != Image.Bytes[I])
+					{
+						Error = FString::Printf(TEXT("格 (%d, %d) 的旧手动覆盖与外观不一致。请先在源图核对该处的底色和权重再导入。"), X, Y);
+						return false;
+					}
 				}
-				else if (!R.HasWeights() && R.Height.IsEmpty())
-				{
-					// 单独导入编号属于手动覆盖。先记下原底层，避免被新编号反向染色。
-					Cell.BaseSurfaceIndex = Cell.VisualBase();
-					Cell.SurfaceMode = 2;
-				}
-				else
-				{
-					// 旧版整套图中编号也承担底色，覆盖目标原有的自动与锁定标记。
-					Cell.BaseSurfaceIndex = 0;
-					Cell.SurfaceMode = 0;
-				}
-				Cell.TerrainPaletteIndex = Image.Bytes[I];
 			}
 		}
 		return true;
@@ -134,14 +138,25 @@ namespace WSFTerrainImage
 
 	static bool ReadWeights(const FRequest& R, FWSFTerrainLayers& Layers, FString& Error)
 	{
-		if (!R.Surfaces.IsEmpty())
+		if (R.bReplaceWeights)
 		{
-			// 状态图标识一份完整地表快照。未导出的组原本为空，不能混入目标的旧像素。
+			// 未导出的组原本为空，不能混入目标的旧像素。
 			Layers.Weights0.Reset();
 			Layers.Weights1.Reset();
-			Layers.LayerSlots.Reset();
+			Layers.LayerSlots = R.Slots;
 		}
-		if (!R.Slots.IsEmpty()) { Layers.LayerSlots = R.Slots; }
+		else if (!R.Slots.IsEmpty())
+		{
+			// 两张图可能自动分配了不同的通道。单独更新一层时，只采用该层的映射，不能给其余层改色。
+			TArray<uint8> Slots;
+			Slots.Reserve(8);
+			for (int32 K = 0; K < 8; ++K)
+			{
+				const bool bReplace = !(K < 4 ? R.Mask0 : R.Mask1).IsEmpty() || (!R.Mask.IsEmpty() && K == R.Channel);
+				Slots.Add(bReplace ? R.Slots[K] : Layers.Slot(K));
+			}
+			Layers.LayerSlots = MoveTemp(Slots);
+		}
 		// 只有全部现有权重组都被覆盖时，才允许改变公共分辨率。单通道重导保留其余七层。
 		if ((!R.Mask0.IsEmpty() || Layers.Weights0.IsEmpty()) && (!R.Mask1.IsEmpty() || Layers.Weights1.IsEmpty()))
 		{
@@ -232,26 +247,6 @@ namespace WSFTerrainImage
 		return Image.Save(R.Height, EPlane::Scalar16, Error);
 	}
 
-	/** 与编号图共用格心和翻转方向。灰度值的低八位为固定底层编号，高八位为编辑模式。 */
-	static bool WriteSurfaces(const FRequest& R, const FWSFBattleField25D& Field, FString& Error)
-	{
-		FImageData States;
-		States.W = Field.GridWidth;
-		States.H = Field.GridHeight;
-		States.Bytes.SetNumUninitialized(int64(States.W) * States.H * 2);
-		for (int32 Y = 0; Y < States.H; ++Y)
-		{
-			for (int32 X = 0; X < States.W; ++X)
-			{
-				const auto& Cell = Field.GetCell(X, Y);
-				const int32 I = R.Offset(X, Y, States.W, States.H) * 2;
-				States.Bytes[I] = Cell.SurfaceMode ? Cell.BaseSurfaceIndex : 0;
-				States.Bytes[I + 1] = Cell.SurfaceMode;
-			}
-		}
-		return States.Save(R.Surfaces, EPlane::Scalar16, Error);
-	}
-
 	static bool WritePlane(const FRequest& R, const UWSFBattleFieldAsset& Asset, const FString& Path, int32 Channel,
 		bool bSingle, FString& Error)
 	{
@@ -275,7 +270,7 @@ namespace WSFTerrainImage
 				const int32 I = R.Offset(X, Y, Image.W, Image.H);
 				if (bIndices)
 				{
-					Image.Bytes[I] = Asset.Field.GetCell(X, Y).TerrainPaletteIndex;
+					Image.Bytes[I] = Asset.Field.GetCell(X, Y).VisualBase();
 				}
 				else if (!Source.IsEmpty())
 				{
@@ -311,7 +306,7 @@ namespace WSFTerrainImage
 		};
 		PathField(TEXT("height"), R.Height);
 		PathField(TEXT("indices"), R.Indices);
-		PathField(TEXT("surfaces"), R.Surfaces);
+		if (R.bReplaceWeights) { Data->SetNumberField(TEXT("surfaceVersion"), 2); }
 		PathField(TEXT("mask0"), R.Mask0);
 		PathField(TEXT("mask1"), R.Mask1);
 		PathField(TEXT("mask"), R.Mask);
@@ -329,7 +324,7 @@ namespace WSFTerrainImage
 		}
 		if (!R.Mask.IsEmpty()) { Data->SetNumberField(TEXT("channel"), R.Channel); }
 		// 独立权重清单需要说明通道含义。完整快照用空映射保留原场地的默认直连状态。
-		const bool bWriteSlots = R.Surfaces.IsEmpty() ? R.HasWeights() : !Asset.Layers.LayerSlots.IsEmpty();
+		const bool bWriteSlots = R.bReplaceWeights ? !Asset.Layers.LayerSlots.IsEmpty() : R.HasWeights();
 		if (bWriteSlots)
 		{
 			TArray<TSharedPtr<FJsonValue>> Slots;
@@ -374,24 +369,15 @@ namespace WSFTerrainEditor
 		auto Field = Asset.Field;
 		auto Layers = Asset.Layers;
 		if ((!R.Height.IsEmpty() && !ReadHeights(R, Field, Layers, Error))
-			|| (!R.Indices.IsEmpty() && !ReadIndices(R, Field, Asset.Palette.Num(), Error))
-			|| ((R.HasWeights() || !R.Surfaces.IsEmpty()) && !ReadWeights(R, Layers, Error))
-			|| !Layers.Validate(Asset.Palette.Num(), Error))
+			|| ((R.HasWeights() || R.bReplaceWeights) && !ReadWeights(R, Layers, Error))
+			|| !Layers.Validate(Asset.Palette.Num(), Error)
+			|| (!R.Indices.IsEmpty() && !ReadIndices(R, Field, Layers, Asset.Palette.Num(), Error)))
 		{
 			return false;
 		}
-		if (R.bBake || !R.Surfaces.IsEmpty())
+		if (!R.Indices.IsEmpty() || R.HasWeights())
 		{
-			// 目标尺寸不同或外部改过权重时，只有自动格应重新推导。整套还原不激活旧格。
-			Layers.BakeSurfaces(Field, FIntRect(0, 0, Field.GridWidth, Field.GridHeight), false, !R.Surfaces.IsEmpty());
-		}
-		else if (R.HasWeights() && R.Indices.IsEmpty())
-		{
-			// 兼容显式 bake=false。冻结旧主地表，防止战局装配按替换后的权重混合该格。
-			for (auto& Cell : Field.Cells)
-			{
-				if (Cell.SurfaceMode == 1) { Cell.SurfaceMode = 2; }
-			}
+			Layers.BakeSurfaces(Field, FIntRect(0, 0, Field.GridWidth, Field.GridHeight));
 		}
 		Asset.Field = MoveTemp(Field);
 		Asset.Layers = MoveTemp(Layers);
@@ -412,10 +398,10 @@ namespace WSFTerrainEditor
 			auto Files = MakeShared<FJsonObject>(*Options);
 			Files->SetStringField(TEXT("height"), Prefix + TEXT("_height.png"));
 			Files->SetStringField(TEXT("indices"), Prefix + TEXT("_indices.png"));
-			Files->SetStringField(TEXT("surfaces"), Prefix + TEXT("_surfaces.png"));
 			if (!Asset.Layers.Weights0.IsEmpty()) { Files->SetStringField(TEXT("mask0"), Prefix + TEXT("_mask0.png")); }
 			if (!Asset.Layers.Weights1.IsEmpty()) { Files->SetStringField(TEXT("mask1"), Prefix + TEXT("_mask1.png")); }
 			if (!R.Parse(Files, true, Error)) { return false; }
+			R.bReplaceWeights = true;
 		}
 		// 先核对全套输出，再写入同目录临时文件。最后逐个发布，描述文件排在最后。
 		// 只有调用方显式允许覆盖时才替换已有文件。发布失败时按反序恢复旧文件。
@@ -432,7 +418,7 @@ namespace WSFTerrainEditor
 		auto& Files = IFileManager::Get();
 		TArray<FOutput> Outputs;
 		auto Pending = R;
-		for (FString* Path : { &Pending.Height, &Pending.Indices, &Pending.Surfaces,
+		for (FString* Path : { &Pending.Height, &Pending.Indices,
 			&Pending.Mask0, &Pending.Mask1, &Pending.Mask, &Pending.Manifest })
 		{
 			if (Path->IsEmpty()) { continue; }
@@ -468,7 +454,6 @@ namespace WSFTerrainEditor
 		};
 		if ((!Pending.Height.IsEmpty() && !WriteHeights(Pending, Asset, Error))
 			|| !WritePlane(R, Asset, Pending.Indices, -1, true, Error)
-			|| (!Pending.Surfaces.IsEmpty() && !WriteSurfaces(Pending, Asset.Field, Error))
 			|| !WritePlane(R, Asset, Pending.Mask0, 0, false, Error)
 			|| !WritePlane(R, Asset, Pending.Mask1, 4, false, Error)
 			|| !WritePlane(R, Asset, Pending.Mask, R.Channel, true, Error))

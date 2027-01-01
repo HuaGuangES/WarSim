@@ -34,7 +34,7 @@ namespace WSFTerrainEditor::Bridge
 	static FString Session;
 
 	/** 与本地适配器的工具声明一致。在读取资产和展开文件路径之前拒绝拼错的字段，
-	 * 校验单次和批量操作的字段，避免拼错参数时触发意外的整图导入或手动覆盖。 */
+	 * 校验单次和批量操作的字段，避免拼错参数时触发意外的整图导入或涂绘。 */
 	struct FRequestFields
 	{
 		const TCHAR* Op;
@@ -58,14 +58,11 @@ namespace WSFTerrainEditor::Bridge
 			{TEXT("apply_palette"), true, TEXT("palette"), TEXT("")},
 			{TEXT("vegetation_setup"), true, TEXT(""), TEXT("seed defaults library")},
 			{TEXT("vegetation_clear"), true, TEXT("type"), TEXT("")},
-			{TEXT("import"), true, TEXT(""), TEXT("manifest height indices mask0 mask1 mask channel minCm maxCm flipX flipY width heightPixels bake only slots replaceLegacyDetail")},
+			{TEXT("import"), true, TEXT(""), TEXT("manifest height indices mask0 mask1 mask channel minCm maxCm flipX flipY width heightPixels only slots replaceLegacyDetail")},
 			{TEXT("sculpt"), true, TEXT("x y radiusCm"), TEXT("strength falloff lower")},
 			{TEXT("flatten"), true, TEXT("x y radiusCm targetCm"), TEXT("strength falloff")},
 			{TEXT("smooth"), true, TEXT("x y radiusCm"), TEXT("strength falloff")},
 			{TEXT("paint"), true, TEXT("x y radiusCm slot"), TEXT("strength falloff erase smooth")},
-			{TEXT("override_surface"), true, TEXT("x y radiusCm slot"), TEXT("strength falloff")},
-			{TEXT("clear_override"), true, TEXT("x y radiusCm"), TEXT("strength falloff")},
-			{TEXT("bake_surfaces"), true, TEXT(""), TEXT("")},
 			{TEXT("vegetation"), true, TEXT("x y radiusCm type"), TEXT("strength falloff density erase smooth")},
 			{TEXT("batch"), false, TEXT("steps"), TEXT("")},
 			{TEXT("undo"), false, TEXT(""), TEXT("")},

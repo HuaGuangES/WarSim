@@ -308,7 +308,7 @@ namespace WSFTerrainScale
 				Camera->SetActorLocationAndRotation(FVector(0., 5700., 8000.), FRotator(-54.5, -90., 0.));
 				if (Mix.Enabled()) { Ground->SetTerrainLayers(Asset->Layers); }
 				Ground->ForceRebuildTerrain();
-				const int32 Plants = WSFVegetationView::Refresh(*Ground.Get(), *Asset, nullptr, true, false, &Handles);
+				const int32 Plants = WSFVegetationView::Refresh(*Ground.Get(), *Asset, nullptr, true, &Handles);
 				Crowd = World.SpawnActor<AWSFBattleCrowdRendererActor>();
 				if (!Test.TestTrue(TEXT("真实战斗地形、兵群与植被就绪"), Crowd.IsValid() && Plants > 0
 					&& Ground->GetGroundMeshComponent()->GetCollisionEnabled() == ECollisionEnabled::QueryOnly)) { return false; }

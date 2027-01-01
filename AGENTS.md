@@ -1,10 +1,8 @@
 # WarSim & WarSimFramework — AI 协作开发规范与记忆中枢
 
-> 本文件由 Antigravity 在打开工作区时自动加载，用于在家里与公司双端无缝同步架构共识、设计铁律与工程避坑经验。
-> 开工前请先阅读：
-> - 架构总蓝图：[Docs/Architecture.md](Docs/Architecture.md)
-> - 当前进度与交接看板：[Docs/Roadmap_Status.md](Docs/Roadmap_Status.md)
-> - [人工维护规范与实现入口](Docs/Refactoring.md)
+> 新会话先看[交接看板顶部](Docs/Roadmap_Status.md#新会话入口)，确认当前分支、工作区和最新验收结果。再按任务阅读[架构总蓝图](Docs/Architecture.md)与[人工维护规范和实现入口](Docs/Refactoring.md)的相关章节。历史阶段记录供追溯，当前操作以最新交接和实现为准。
+>
+> 日常打磨默认采用 [L1 验证](#分级验证)。按实际影响调整等级，集中开发，增量验证，阶段收尾再做全量回归。
 
 ---
 
@@ -39,10 +37,10 @@
 4. **`WSFUnit`**：兵种显式物理/战术能力表（`WSFTroopTypes`）、武将属性与成长结构（`WSFHeroTypes`）、军师技/武将技统一多轨时间轴资产（`UWSFSkillDataAsset`）。
 5. **`WSFBattle`**：按职责组织实现文件，包括 `Formation`（阵型槽位）、`Organization`（军团决策、战术和纪律）、`Behavior`（行为规则）、`Kinematics`（SC2 双向质量分离推挤与主将随军纪律）、`Combat`（平射/抛射双轨 3D 弹道、朝向倍率、按编制人数归一化的士气系统）、`Skills`（技能时间轴执行器）、`AI`（`IWSFBattleAIDirector`）、`Simulation`（帧管线编排）。
 6. **`WSFCampaign`**：点线大地图战略推演、2D 城建模拟与宏观势力 AI。
-7. **`WSFBattleView`**：纯净运行时 3D 战场表现（`UDynamicMesh` 地形与水体、`IWSFSoldierRenderBackend` 可插拔群体渲染后端、宽幅横轴镜头与子弹时间控制器），**严禁混入测试作弊代码**。
+7. **`WSFBattleView`**：纯净运行时 3D 战场表现（分块共享网格与顶点工厂地形、动态水体、`IWSFSoldierRenderBackend` 可插拔群体渲染后端、宽幅横轴镜头与子弹时间控制器），**严禁混入测试作弊代码**。
 8. **`WSFCampaignView`**：纯净运行时战略大地图与 2D 城建 3D 表现层。
 9. **`WSFSandbox`**：开发调优专用沙盒 HUD、实时变天/刷兵/改规则抽屉，以及 **`F1 ~ F5` 战场可视化透视调试器**（`FWSFBattleVisualDebugger`）。快捷键随调试 HUD 挂载和卸载。Development 游戏保留该模块，Shipping 排除该模块。
-10. **`WSFEditor`**（`Editor` 模块）：3D 技能时间轴编辑器与配表资产校验工具、战术场地编辑与场景预检。
+10. **`WSFEditor`**（`Editor` 模块）：3D 技能时间轴编辑器与配表资产校验工具、战术场地编辑与场景预检。地形模式直接编辑当前关卡唯一地形 Actor，MCP 随模式启停。美术只绘制外观，底色和权重自动推导玩法地表。详见[地表工作流](Docs/TerrainSurfaces.md)。
 11. **`WSFScenario`**（Runtime 模块）：通用场景预设、摆放对象、战局装配、蓝图操作和事件。复用战略遭遇、编制转换与战报回写。正式层不依赖 Sandbox 或 Editor。新测试采用内存数据与临时世界，项目内容由使用插件的宿主自行组织。
 
 ---
@@ -50,8 +48,23 @@
 ## 3. 多 Agent 协作与沟通约定
 
 - **交互语言与代码注释规范**：始终使用简明、清晰的**中文**与用户沟通；所有引用的代码文件均提供可点击的 Markdown 文件链接。**代码注释采用详尽中文注释规范**：在逐模块打磨与新增代码过程中，统一编写详尽的中文架构/字段/算法注释，并将当前打磨模块内的既有英文注释同步翻译为中文（按打磨进度逐模块推进汉化）。
-- **单主对话 + 灵活子 Agent 调度**：用户在单一主对话中扮演制作人拍板设计；主 Agent 担任主架构师，按任务复杂度灵活委派子 Agent（复杂物理/UI/架构审计用主力模型 `inherit`，常规样板与配表结构可用轻量模型），**但 UBT 编译（`Build.bat`）与无头自动化测试统一由主 Agent 串行触发**，避免 UBT 全局互斥锁冲突。
+- **协作分工**　用户拍板设计，主 Agent 统筹实现。小改动默认由主 Agent 完成。复杂、可独立推进的工作按需拆分。UBT 编译和 UE 自动化测试统一由主 Agent 串行触发，避免全局互斥锁冲突。
 - **双端交接习惯**：当用户准备下班/切机并要求同步进度时，务必先将最新进展、已拍板结论与下一步待办更新至 [Docs/Roadmap_Status.md](Docs/Roadmap_Status.md)（架构变动同步更新 [Docs/Architecture.md](Docs/Architecture.md)），再提交并 `git push`。
+
+### 分级验证
+
+按受影响的行为和依赖选级。多项关联变更按其中最高风险集中验收。用户明确指定的验收范围优先。
+
+| 等级 | 适用范围 | 验证方式 |
+| --- | --- | --- |
+| L0 | 文档、文案、图标和纯布局微调 | 检查差异、引用和格式。纯文档无需编译。界面代码合并到下一次编辑器构建，涉及可见效果时集中看一次实际界面 |
+| L1（默认） | 编辑器交互、局部功能打磨、影响范围明确的小修复 | 增量编译受影响目标，试用改动路径或运行直接关联用例。只改编辑器时只构建 WarSimEditor |
+| L2 | 新功能、跨模块改动、数据结构或公共接口调整 | 编译受影响目标，集中跑相关用例，覆盖关键边界和失败路径。涉及持久化时核对保存与重载，影响旧数据兼容则升至 L3 |
+| L3 | 仿真内核、确定性、存档兼容、阶段交付或版本封板 | 在最终代码上完成一次全量回归，按风险追加指纹、兼容性或性能专项。既有发布和插件封板要求见 [S-01](Docs/S01.md) |
+
+- **开发中**　相邻改动合并编译，优先复用已有构建和隔离工程。可兼容的专项共用 UE 会话。失败时先复现，修复后复测失败项及受影响路径。性能基准只在改动涉及性能关键路径、存在回退迹象或有明确验收要求时运行。
+- **交付时**　普通提交、推送、切机和重开会话本身不触发全量回归。阶段收尾可集中或安排在夜间执行。已覆盖的实现、依赖、配置和输入均未改变时，复用已有验证结果。只在影响结论的条件变化时重跑相应检查。
+- **记录**　缺陷修复和优化补充对应的行为验证。交接写明已验证范围、复用的结果、遗留风险和下一步，区分已通过和待验证。不得把尚未执行的检查写成通过。
 
 ---
 
@@ -65,7 +78,7 @@
    - 纯 C++ 仿真核心（如 `FWSFBattleSimulation`）持有的运行时或配置 `UObject` 指针（`UWSFBattleRuleConfig`、`UWSFTerrainProfile`、`UWSFElementReactionMatrix`、`UWSFSkillDataAsset` 等）必须通过 `FGCObject::AddReferencedObjects` 显式上报引用，防止 60s 周期 GC 在 90s 单局中途回收导致野指针崩溃。
 4. **命令行编译与无头自动化测试**：
    - **Windows PowerShell 5.1 环境**：命令拼接用 `;`（禁用 `&&`）。引擎路径可从本机关联或环境变量定位（如 `Build.bat WarSimEditor Win64 Development -Project="<工程路径>\WarSim.uproject" -WaitMutex -NoHotReloadFromIDE`）。
-   - **自动化测试命令**：`UnrealEditor-Cmd.exe "<工程路径>\WarSim.uproject" -NullRHI -Unattended -NoSplash -NoSound -NoPause -TestExit="Automation Test Queue Empty" -ExecCmds="Automation RunTests WarSim.M1+WarSim.M2;Quit"`，跑完检查 `Saved/Logs/WarSim.log` 中所有用例均为 `Result={Success}`。依赖真实视口的用例与千人战验证使用 D3D12 离屏运行，另见 [S-01 验证](Docs/S01.md)。
+   - **专项和全量**　无视口依赖的专项可用 `-NullRHI`，指定目标用例名。L3 全量示例为 `UnrealEditor-Cmd.exe "<工程路径>\WarSim.uproject" -d3d12 -RenderOffscreen -Unattended -NoSplash -NoSound -NoPause -TestExit="Automation Test Queue Empty" -ExecCmds="Automation RunTests WarSim.M1+WarSim.M2+WarSim.Performance;Quit"`。核对发现数、实际完成项、逐项结果、异常与退出码。离屏 Slate 截图与 RHI 校验分开运行。
    - **防止 INI 脏改动污染提交**：`UnrealEditor-Cmd.exe` 退出时经常往 `Config/DefaultEngine.ini` 自动刷入大量默认渲染器与 Android 配置；若本次未主动修改 `DefaultEngine.ini`，提交 Git 前先检查并还原非预期的 INI 刷写。
 5. **仿真层跨架构浮点确定性红线（静态审计单测 `WarSim.M1.PluginPurityAndDeterminismAudit` 强制门禁）**：
    - 在 6 个纯数据/仿真模块（`WSFCore` / `WSFSpatial` / `WSFEnvironment` / `WSFUnit` / `WSFBattle` / `WSFCampaign`）中，`.cpp` 实现须包裹在 `WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT` / `WSF_PRAGMA_END_DETERMINISTIC_FLOAT` 作用域内以禁用隐式 FMA。
@@ -73,4 +86,4 @@
      - 禁用 `FMath::Sin / Cos / SinCos / Tan / Asin / Acos / Atan / Atan2 / Exp / Loge / Log2 / Pow / Fmod` $\rightarrow$ 一律改用 **`WSFFloatMath::SinCosRad / SinRad / CosRad / Atan2Rad / WrapAnglePi / ExpDecayFactor`**；
      - 禁用 `FMath::InvSqrtEst` 与 `FMath::InvSqrt` $\rightarrow$ 改用精确 `1.0f / FMath::Sqrt(...)`；
      - 禁用 `FMath::Rand / FRand / RandRange / FRandRange / VRand` 与 `FRandomStream` $\rightarrow$ 一律改用 **`FWSFDeterministicRng`**。
-   - 自动化测试 `WarSim.M1.PluginPurityAndDeterminismAudit` 已覆盖上述 6 个仿真模块的确定性检查，并扫描插件源码中的 `/Game/` 路径污染。审计覆盖与封板状态分开记录。2026-12-16，WarSimFramework 0.2.0 全部 10 个模块正式封板。0.3.0 主干保留 11 个模块，验收边界见 [Docs/S01.md](Docs/S01.md)。模块职责、公开接口和数据契约变更须单独评审，缺陷修复及必要优化须补充对应测试并通过全量回归。
+   - 自动化测试 `WarSim.M1.PluginPurityAndDeterminismAudit` 已覆盖上述 6 个仿真模块的确定性检查，并扫描插件源码中的 `/Game/` 路径污染。审计覆盖与封板状态分开记录。2026-12-16，WarSimFramework 0.2.0 全部 10 个模块正式封板。0.3.0 主干保留 11 个模块，验收边界见 [Docs/S01.md](Docs/S01.md)。模块职责、公开接口和数据契约变更须单独评审。涉及上述仿真模块的改动保留确定性审计，其他验证按[分级验证](#分级验证)执行。

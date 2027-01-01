@@ -224,14 +224,16 @@ uint16 FWSFVegetationSlotMask::Get(int32 Index) const
 
 namespace WSFVegetation
 {
-	/** 按类型预计算过滤阈值。相邻格只读逻辑地表和高程，视觉层无法增删实体。 */
+	/** 预览与装配共用格心地表规则。仅当类型限制了地表且格内有密度时才需要查询。 */
 	struct FFilter
 	{
 		const UWSFVegetationType& Type;
+		const FWSFTerrainLayers* SourceLayers;
 		bool Allowed[256] = {};
 		float MaxRise = MAX_flt;
 
-		explicit FFilter(const UWSFVegetationType& InType, float CellSize) : Type(InType)
+		FFilter(const UWSFVegetationType& InType, float CellSize, const FWSFTerrainLayers* InLayers)
+			: Type(InType), SourceLayers(InLayers)
 		{
 			for (uint8 Surface : Type.AllowedSurfaces) { Allowed[Surface] = true; }
 			if (Type.MaxSlopeDegrees < 90.f)
@@ -245,7 +247,11 @@ namespace WSFVegetation
 		bool Allows(const FWSFBattleField25D& Field, int32 X, int32 Y, int32 Index) const
 		{
 			const auto& Cell = Field.Cells[Index];
-			if (!Type.AllowedSurfaces.IsEmpty() && !Allowed[Cell.TerrainPaletteIndex]) { return false; }
+			if (!Type.AllowedSurfaces.IsEmpty())
+			{
+				const uint8 Surface = SourceLayers ? SourceLayers->SurfaceAt(Field, Index).Slots[0] : Cell.TerrainPaletteIndex;
+				if (!Allowed[Surface]) { return false; }
+			}
 			if (MaxRise == MAX_flt) { return true; }
 			const auto Steep = [&](int32 Other)
 			{
@@ -289,13 +295,14 @@ namespace WSFVegetation
 
 	/** 开战前完成所有筛选。首次阶段通知即使让陡坡变平，也不能把未部署的树重新画到地面上。 */
 	static bool FreezeDistribution(const FWSFBattleField25D& Field, float Lowest, float Highest, int32 Seed,
-		const UWSFVegetationType& Type, FWSFVegetationLayer& Layer, FWSFVegetationSlotMask& Slots)
+		const UWSFVegetationType& Type, FWSFVegetationLayer& Layer, FWSFVegetationSlotMask& Slots,
+		const FWSFTerrainLayers* SourceLayers)
 	{
 		// 高程限制覆盖整张图时，双线性采样也在范围内。常规场地只需检查非空格的地表与坡度。
 		const bool bTestSamples = Lowest < Type.MinHeightCm || Highest > Type.MaxHeightCm;
 		if (Type.DensityPerCell == 0.f || (!bTestSamples && Type.MaxSlopeDegrees == 90.f
 			&& Type.AllowedSurfaces.IsEmpty())) { return true; }
-		const FFilter Filter(Type, Field.CellSize);
+		const FFilter Filter(Type, Field.CellSize, SourceLayers);
 		const uint64 Base = TypeSeed(Type.Id, Seed);
 		for (int32 Index = 0; Index < Layer.Density.Num(); ++Index)
 		{
@@ -325,7 +332,7 @@ namespace WSFVegetation
 
 	static bool GenerateInternal(const FWSFBattleField25D& Field, const FWSFVegetationData& Data,
 		const UWSFVegetationType& Type, const FIntRect& Bounds, TArray<FWSFVegetationInstance>& Out,
-		const FWSFVegetationSlotMask* Frozen)
+		const FWSFVegetationSlotMask* Frozen, const FWSFTerrainLayers* SourceLayers)
 	{
 		Out.Reset();
 		FString Error;
@@ -343,7 +350,7 @@ namespace WSFVegetation
 		if (X0 >= X1 || Y0 >= Y1) { return true; }
 
 		const uint64 Seed = TypeSeed(Type.Id, Data.Seed);
-		const FFilter Filter(Type, Field.CellSize);
+		const FFilter Filter(Type, Field.CellSize, SourceLayers);
 		for (int32 Y = Y0; Y < Y1; ++Y)
 		{
 			for (int32 X = X0; X < X1; ++X)
@@ -382,22 +389,27 @@ namespace WSFVegetation
 	bool Generate(const UWSFBattleFieldAsset& Asset, const UWSFVegetationType& Type,
 		const FIntRect& Bounds, TArray<FWSFVegetationInstance>& Out)
 	{
-		return Generate(Asset.Field, Asset.Vegetation, Type, Bounds, Out);
+		return Generate(Asset.Field, Asset.Vegetation, Type, Bounds, Out, &Asset.Layers);
 	}
 
 	bool Generate(const FWSFBattleField25D& Field, const FWSFVegetationData& Data,
-		const UWSFVegetationType& Type, const FIntRect& Bounds, TArray<FWSFVegetationInstance>& Out)
+		const UWSFVegetationType& Type, const FIntRect& Bounds, TArray<FWSFVegetationInstance>& Out,
+		const FWSFTerrainLayers* SourceLayers)
 	{
-		return GenerateInternal(Field, Data, Type, Bounds, Out, nullptr);
+		return GenerateInternal(Field, Data, Type, Bounds, Out, nullptr, SourceLayers);
 	}
 }
 
 bool FWSFVegetationBake::Bake(const UWSFBattleFieldAsset& Asset, FString& Error, bool bCaptureVisuals)
 {
+	return Bake(Asset.Field, Asset.Vegetation, Error, bCaptureVisuals, &Asset.Layers);
+}
+
+bool FWSFVegetationBake::Bake(const FWSFBattleField25D& Field, const FWSFVegetationData& Data,
+	FString& Error, bool bCaptureVisuals, const FWSFTerrainLayers* SourceLayers)
+{
 	*this = FWSFVegetationBake();
 	bReady = false;
-	const FWSFBattleField25D& Field = Asset.Field;
-	const auto& Data = Asset.Vegetation;
 	if (!Field.IsValidGrid() || !FMath::IsFinite(Field.CellSize) || Field.Origin2D.ContainsNaN()
 		|| (Field.Origin2D + FVector2f(Field.GridWidth, Field.GridHeight) * Field.CellSize).ContainsNaN())
 	{
@@ -426,7 +438,7 @@ bool FWSFVegetationBake::Bake(const UWSFBattleFieldAsset& Asset, FString& Error,
 		{
 			// 区域影响来自逻辑格密度，不随模型密度、随机撒点和镜头变化。
 			const auto& Layer = *Data.FindLayer(Type.Id);
-			const WSFVegetation::FFilter Filter(Type, Field.CellSize);
+			const WSFVegetation::FFilter Filter(Type, Field.CellSize, SourceLayers);
 			for (int32 Index = 0; Index < Layer.Density.Num(); ++Index)
 			{
 				const uint8 Amount = Layer.Density[Index];
@@ -451,7 +463,7 @@ bool FWSFVegetationBake::Bake(const UWSFBattleFieldAsset& Asset, FString& Error,
 		{
 			for (int32 X = 0; X < Field.GridWidth; X += ChunkCells)
 			{
-				if (!WSFVegetation::Generate(Asset, Type, FIntRect(X, Y, X + ChunkCells, Y + Rows), Items))
+				if (!WSFVegetation::Generate(Field, Data, Type, FIntRect(X, Y, X + ChunkCells, Y + Rows), Items, SourceLayers))
 				{
 					Error = FString::Printf(TEXT("实体植被 %s 的高程或分布数据无效"), *Type.Id.ToString());
 					return false;
@@ -522,7 +534,7 @@ bool FWSFVegetationBake::Bake(const UWSFBattleFieldAsset& Asset, FString& Error,
 		{
 			auto& Layer = VisualData.Layers[I];
 			const auto* Type = VisualLibrary->Find(Layer.TypeId);
-			if (!Type || !WSFVegetation::FreezeDistribution(Field, Lowest, Highest, Data.Seed, *Type, Layer, VisualSlots[I]))
+			if (!Type || !WSFVegetation::FreezeDistribution(Field, Lowest, Highest, Data.Seed, *Type, Layer, VisualSlots[I], SourceLayers))
 			{
 				Error = FString::Printf(TEXT("无法冻结植被 %s 的开局分布"), *Layer.TypeId.ToString());
 				return false;
@@ -541,7 +553,7 @@ bool FWSFVegetationBake::GenerateVisuals(const FWSFBattleField25D& Field, const 
 		|| Field.CellSize != CellSize || !VisualLibrary.IsValid() || VisualLibrary->Find(Type.Id) != &Type) { return false; }
 	const int32 Layer = VisualData.Layers.IndexOfByPredicate([&](const auto& Item) { return Item.TypeId == Type.Id; });
 	if (Layer == INDEX_NONE) { return true; }
-	return WSFVegetation::GenerateInternal(Field, VisualData, Type, Bounds, Out, &VisualSlots[Layer]);
+	return WSFVegetation::GenerateInternal(Field, VisualData, Type, Bounds, Out, &VisualSlots[Layer], nullptr);
 }
 
 bool FWSFVegetationBake::Deploy(FWSFBattleSimulation& Sim, TMap<uint64, FWSFObstacleId>& Handles, FString& Error) const

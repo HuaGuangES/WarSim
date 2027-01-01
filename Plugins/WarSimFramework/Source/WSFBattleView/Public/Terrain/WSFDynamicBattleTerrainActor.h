@@ -77,9 +77,6 @@ public:
 	/** 接收一次外观快照。导入、撤销或修改设置后重送，普通笔刷只提交脏格。 */
 	void SetTerrainLayers(const FWSFTerrainLayers& InLayers);
 
-	/** 仅关卡编辑预览按主地表显示。手动覆盖和自动切换主地表均不改外观的底色来源。 */
-	void SetLogicalSurfacePreview(bool bEnabled) { bLogicalSurfacePreview = bEnabled; }
-
 	/** 采样已提交的可行走三角面，仅供表现贴地。无显示网格时回退逻辑高度，不参与仿真。 */
 	float SampleDisplayGround(const FWSFBattleField25D& Field, FVector2f XY) const;
 	const FWSFTerrainRenderStats& GetTerrainRenderStats() const { return TerrainStats; }
@@ -112,9 +109,6 @@ public:
 	 * 撤销及其他外观设置变化仍使用 SetTerrainLayers。
 	 */
 	void PreviewWeights(const FWSFTerrainLayers& InLayers, const FIntRect& DirtyPixels);
-
-	/** 标记只改表面颜色的逻辑格，紧接 PreviewField。主地表预览和手动覆盖不提交高程或光追几何。 */
-	void PreviewSurfaceColors(const FIntRect& Cells);
 
 	/** 只缓存当前视口的位置和投影，不保留场地或调色板指针。 */
 	void UpdatePreviewView(const FWSFBattleField25D& Field, const TArray<TObjectPtr<UWSFTerrainProfile>>& Palette,
@@ -227,7 +221,8 @@ private:
 	TWeakObjectPtr<UTexture2D> WeightTextures[2];
 	FIntRect PendingWeightCells = FIntRect(0, 0, 0, 0);
 	FWSFTerrainLayers TerrainLayers;
-	bool bLogicalSurfacePreview = false;
+	/** 限定权重变化引起的颜色更新范围，不提交高程和光追几何。 */
+	void PreviewSurfaceColors(const FIntRect& Cells);
 	TArray<uint8> ChunkLevels;
 	FWSFTerrainRenderStats TerrainStats;
 	/** 跨分块共享索引布局和纹理，离屏或无图形设备时贴地仍可按同一套布局采样。 */

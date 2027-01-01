@@ -16,7 +16,6 @@ namespace WSFFieldAuthoring
 	enum class EEdit : uint8
 	{
 		Initialize,
-		Terrain,
 		SlopeX,
 		SlopeY
 	};
@@ -31,7 +30,6 @@ namespace WSFFieldAuthoring
 		float CellSize = 100;
 		FIntPoint First = FIntPoint::ZeroValue;
 		FIntPoint Extent = FIntPoint(1, 1);
-		int32 PaletteIndex = 0;
 		float NearHeight = 0;
 		float FarHeight = 0;
 
@@ -40,7 +38,7 @@ namespace WSFFieldAuthoring
 
 		/**
 		 * 所有输入校验通过后才写入，失败时保留原场地。
-		 * 初始化生成以世界原点为中心的平地，调整地表和坡面时彼此独立。
+		 * 初始化使用调色板首项作为底色。选区铺坡只改变高程，地表统一在关卡中绘制。
 		 */
 		bool Apply(UWSFBattleFieldAsset& Asset, EEdit Edit, FString& OutError) const;
 	};

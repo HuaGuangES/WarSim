@@ -42,8 +42,6 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 {
 	using WSFTerrainEditor::EPanelTab;
 	using WSFTerrainBrush::ETool;
-	using WSFTerrainBrush::ESurfacePaint;
-	using WSFTerrainEditor::ESurfacePreview;
 	if (!FApp::IsUnattended() || IsRunningCommandlet())
 	{
 		AddInfo(TEXT("模式切换与全局撤销仅在无人值守关卡编辑器运行"));
@@ -349,64 +347,39 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 		&& Asset->Layers.Weights0[SmoothPixel].G == 64 && Field.Cells[SmoothPixel].TerrainPaletteIndex == 0);
 	Mode->Brush.Radius = OriginalRadius;
 	Mode->Brush.Strength = 1.f;
-	Mode->SetSurfacePaint(ESurfacePaint::Override);
-	Mode->ModeTick(0.f);
-	TestTrue(TEXT("高级工具默认显示主地表"), Mode->ShowsLogicOnly() && Mode->IsReady());
 	const auto* SurfaceRenderer = Placed.IsValid() ? Placed->GetTerrainRenderer() : nullptr;
-	const FWSFTerrainRenderStats BeforeOverride = SurfaceRenderer ? SurfaceRenderer->GetTerrainRenderStats() : FWSFTerrainRenderStats{};
-	TestFalse(TEXT("手动覆盖 Alt 留给视口导航"), Mode->InputKey(Client, &AltViewport, EKeys::LeftMouseButton, IE_Pressed));
-	Mouse(-1250, -550, true, false);
-	Mouse(150, -550, false, false);
-	Mouse(150, -550, false, true);
-	TestTrue(TEXT("拖动覆盖固定玩法地表，不改变原始底色"), Field.GetCell(25, 10).TerrainPaletteIndex == 1
-		&& Field.GetCell(25, 10).SurfaceMode == 2 && Field.GetCell(25, 10).VisualBase() == 0);
-	Mode->SetSurfacePaint(ESurfacePaint::ClearOverride);
-	Mode->Brush.Radius = 75.f;
-	// 解除覆盖时不写当前选择的图层，只应检查目标格的锁。
-	Mode->Brush.PaletteIndex = 2;
-	Mode->LockedSurfaces.Add(2);
+	const FWSFTerrainRenderStats BeforePaint = SurfaceRenderer ? SurfaceRenderer->GetTerrainRenderStats() : FWSFTerrainRenderStats{};
+	TestTrue(TEXT("按住 I 进入临时吸管"), Mode->InputKey(Client, &Shortcut, EKeys::I, IE_Pressed) && Mode->bHoldPicker);
 	Mouse(-1250, -550, true, false);
 	Mouse(-1250, -550, false, true);
-	Mode->LockedSurfaces.Remove(2);
+	TestTrue(TEXT("取样只切换画笔，按住可连续取样"), Mode->Brush.PaletteIndex == 0 && Mode->bHoldPicker
+		&& Mode->CanAutoSave() && Asset->Layers.Weights0[Painted].G == 64);
+	TestTrue(TEXT("释放 I 回到普通笔刷"), Mode->InputKey(Client, &Shortcut, EKeys::I, IE_Released) && !Mode->bHoldPicker);
+	Mode->InputKey(Client, &Shortcut, EKeys::I, IE_Pressed);
+	Mode->LostFocus(Client, &Shortcut);
+	TestFalse(TEXT("视口失焦清除临时取样"), Mode->bHoldPicker);
 	Mode->Brush.PaletteIndex = 1;
-	TestTrue(TEXT("解除中心覆盖后只在原位重新推导主地表"), Field.Cells[Painted].SurfaceMode == 1
-		&& Field.Cells[Painted].TerrainPaletteIndex == 0 && Field.GetCell(25, 10).SurfaceMode == 2);
-
-	TestTrue(TEXT("手动覆盖与解除只刷新颜色，无高度和光追几何提交"), IsValid(SurfaceRenderer)
-		&& SurfaceRenderer->GetTerrainRenderStats().HeightBytes == BeforeOverride.HeightBytes
-		&& SurfaceRenderer->GetTerrainRenderStats().RayUpdates == BeforeOverride.RayUpdates);
 
 	// 分块由渲染器自动管理。旧服务调用必须失败，状态和已有权重均不能发生变化。
 	auto Settings = MakeShared<FJsonObject>();
 	Settings->SetNumberField(TEXT("renderScale"), 4);
 	TestFalse(TEXT("拒绝旧版手动渲染设置"), WSFTerrainEditor::ExecuteTerrainCommand(*Asset, TEXT("render"), Settings, Error));
-	Mode->SetSurfacePaint(ESurfacePaint::Auto);
-	Mode->ShowLogicOnly(true);
-	Mode->ModeTick(0.f);
 	Mouse(-1250, -550, true, false);
 	Mouse(-1250, -550, false, true);
-	TestTrue(TEXT("主地表预览下自动笔画仍更新权重和主地表"), Asset->Layers.Weights0.IsValidIndex(Painted)
+	TestTrue(TEXT("松开吸管后落笔同步更新权重和主地表"), Asset->Layers.Weights0.IsValidIndex(Painted)
 		&& Asset->Layers.Weights0[Painted].G == 255 && Field.Cells[Painted].TerrainPaletteIndex == 1 && Mode->CanAutoSave());
+	TestTrue(TEXT("绘制只刷新外观，无高度和光追几何提交"), IsValid(SurfaceRenderer)
+		&& SurfaceRenderer->GetTerrainRenderStats().HeightBytes == BeforePaint.HeightBytes
+		&& SurfaceRenderer->GetTerrainRenderStats().RayUpdates == BeforePaint.RayUpdates);
 	TestTrue(TEXT("撤销一次恢复两个结果"), GEditor->UndoTransaction() && Field.Cells[Painted].TerrainPaletteIndex == 0
 		&& Asset->Layers.Weights0[Painted].G == 64);
-	Mode->SetSurfacePreview(ESurfacePreview::Cost);
 	Mode->ModeTick(0.f);
-	Mode->bPickSurface = true;
-	Mouse(-1250, -550, true, false);
-	Mouse(-1250, -550, false, true);
-	TestTrue(TEXT("通行代价可读并按实际玩法地表取样"), Mode->Brush.PaletteIndex == 0
-		&& Mode->GetHoverText().ToString().Contains(TEXT("通行代价")));
-	Mode->Brush.PaletteIndex = 1;
-	Mode->Brush.Radius = OriginalRadius;
-	Mode->SetSurfacePreview(ESurfacePreview::Appearance);
-	Mode->ModeTick(0.f);
-	TestTrue(TEXT("切换显示复用关卡地面且保留逻辑数据"), Mode->IsReady() && Count() == Original + 1
-		&& Asset->Layers.Weights0.IsValidIndex(Painted) && Asset->Layers.Weights0[Painted].G == 64
-		&& Field.GetCell(25, 10).TerrainPaletteIndex == 1);
+	TestTrue(TEXT("恢复外观保留唯一关卡地面"), Mode->IsReady() && Count() == Original + 1);
+	Mode->InputKey(Client, &Shortcut, EKeys::I, IE_Pressed);
 
 	// 默认库与手工选择共用同一场地。验证按下时确定植被类型、整笔撤销、重做和临时平滑。
 	Mode->SetPanelTab(EPanelTab::Vegetation);
-	TestTrue(TEXT("进入植被页不改变其他工具的选择"), Mode->Brush.Tool == ETool::Vegetation
+	TestTrue(TEXT("进入植被页不改变其他工具的选择"), Mode->Brush.Tool == ETool::Vegetation && !Mode->bHoldPicker
 		&& Mode->GetVegetationId().IsNone() && Mode->Brush.PaletteIndex == 1);
 	auto Plants = MakeShared<FJsonObject>();
 	Plants->SetBoolField(TEXT("defaults"), true);
@@ -482,10 +455,9 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 		Mode->ModeTick(0.f);
 		TestTrue(TEXT("审片场地已选中且仅有一个网格"), Placed.IsValid() && Placed->IsSelected()
 			&& Mode->IsReady() && Mode->GetField() == Placed->FieldAsset && Count() == Original + 1);
-		auto CaptureTab = [this, MouseState](EPanelTab Tab, const TCHAR* FileName,
-			ESurfacePreview Preview = ESurfacePreview::Appearance)
+		auto CaptureTab = [this, MouseState](EPanelTab Tab, const TCHAR* FileName)
 		{
-			ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Tab, Preview, MouseState]()
+			ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Tab, MouseState]()
 			{
 				auto* Active = Cast<UWSFTerrainEdMode>(GLevelEditorModeTools().GetActiveScriptableMode(UWSFTerrainEdMode::ModeId));
 				if (TestNotNull(TEXT("截图时地形模式仍然有效"), Active))
@@ -494,11 +466,10 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 					if (Tab == EPanelTab::Sculpt) { Active->Brush.Tool = ETool::Sculpt; }
 					if (Tab == EPanelTab::Paint)
 					{
-						Active->SetSurfacePreview(Preview);
 						Active->ModeTick(0.f);
-						if (Preview == ESurfacePreview::Cost && Active->GetField())
+						if (Active->GetField())
 						{
-							// 通过真实悬停路由在格心生成通行标记，不产生笔画，不修改美术场地。
+							// 通过真实悬停路由显示当前权重，不产生笔画，不修改美术场地。
 							const auto& Map = Active->GetField()->Field;
 							const auto P = Map.CellToWorldCenter(Map.GridWidth / 2, Map.GridHeight / 2);
 							auto Hover = MouseState(P.X, P.Y, false, false);
@@ -530,8 +501,6 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 		CaptureTab(EPanelTab::Config, TEXT("Mode.png"));
 		CaptureTab(EPanelTab::Sculpt, TEXT("Sculpt.png"));
 		CaptureTab(EPanelTab::Paint, TEXT("Paint.png"));
-		CaptureTab(EPanelTab::Paint, TEXT("MainSurface.png"), ESurfacePreview::Dominant);
-		CaptureTab(EPanelTab::Paint, TEXT("TravelCost.png"), ESurfacePreview::Cost);
 		CaptureTab(EPanelTab::Vegetation, TEXT("Vegetation.png"));
 	}
 

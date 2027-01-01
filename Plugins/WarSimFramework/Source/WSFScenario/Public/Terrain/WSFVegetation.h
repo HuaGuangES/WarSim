@@ -10,6 +10,7 @@ class UStaticMesh;
 class UMaterialInterface;
 class UWSFBattleFieldAsset;
 struct FWSFBattleField25D;
+struct FWSFTerrainLayers;
 
 /** 派生规则由植被类型决定，降低显示密度、裁剪或更换模型不会改动玩法。 */
 UENUM(BlueprintType)
@@ -56,7 +57,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="分布条件", meta=(DisplayName="最大坡度", ClampMin="0", ClampMax="90", Units="deg"))
 	float MaxSlopeDegrees = 90.f;
 
-	/** 使用场地的逻辑地表编号。空数组允许所有地表，视觉权重不会改变玩法分布。 */
+	/** 按底色和权重在格心推导出的主地表筛选。空数组允许所有地表，开战后沿用装配时的分布。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="分布条件", meta=(DisplayName="允许地表编号"))
 	TArray<uint8> AllowedSurfaces;
 
@@ -177,7 +178,8 @@ namespace WSFVegetation
 	WSFSCENARIO_API bool Generate(const UWSFBattleFieldAsset& Asset, const UWSFVegetationType& Type,
 		const FIntRect& Bounds, TArray<FWSFVegetationInstance>& Out);
 
-	/** 使用传入地面进行过滤和采高。已烘焙的战局改由 FWSFVegetationBake::GenerateVisuals 保留开局分布。 */
+	/** 预览传入原图按格心筛选，已编译战场直接读取格内编号。冻结后的战局由 GenerateVisuals 保留开局分布。 */
 	WSFSCENARIO_API bool Generate(const FWSFBattleField25D& Field, const FWSFVegetationData& Data,
-		const UWSFVegetationType& Type, const FIntRect& Bounds, TArray<FWSFVegetationInstance>& Out);
+		const UWSFVegetationType& Type, const FIntRect& Bounds, TArray<FWSFVegetationInstance>& Out,
+		const FWSFTerrainLayers* SourceLayers = nullptr);
 }

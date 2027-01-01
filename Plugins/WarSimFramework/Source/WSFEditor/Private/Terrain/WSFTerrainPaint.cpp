@@ -4,6 +4,8 @@
 
 #include "Battle/WSFScenarioAssets.h"
 #include "Terrain/WSFTerrainMaskRows.h"
+#include "Terrain/WSFTerrainPalette.h"
+#include "Terrain/WSFTerrainProfile.h"
 #include "Terrain/WSFTerrainStrokeChange.h"
 
 namespace WSFTerrainBrush
@@ -15,6 +17,62 @@ namespace WSFTerrainBrush
 			if (Asset.Layers.Slot(K) == PaletteIndex) { return K; }
 		}
 		return INDEX_NONE;
+	}
+
+	/**
+	 * 有映射但整张图都为零的通道可安全复用。必须检查包括非格心像素在内的全部字节，
+	 * 否则细小笔触会被误判为空。先复用已经分配的图，再新增图；组内优先保留低编号的默认映射。
+	 */
+	static int32 FindUnusedChannel(const FWSFTerrainLayers& Layers)
+	{
+		for (int32 Group = 0; Group < 2; ++Group)
+		{
+			const auto& Pixels = Group ? Layers.Weights1 : Layers.Weights0;
+			if (Pixels.IsEmpty()) { continue; }
+			FColor Used(0, 0, 0, 0);
+			for (const FColor& Pixel : Pixels)
+			{
+				Used.DWColor() |= Pixel.DWColor();
+				if (Used.R && Used.G && Used.B && Used.A) { break; }
+			}
+			if (!Used.A) { return Group * 4 + 3; }
+			if (!Used.B) { return Group * 4 + 2; }
+			if (!Used.G) { return Group * 4 + 1; }
+			if (!Used.R) { return Group * 4; }
+		}
+		if (Layers.Weights0.IsEmpty()) { return 3; }
+		return Layers.Weights1.IsEmpty() ? 7 : INDEX_NONE;
+	}
+
+	static int32 ReserveChannel(const FWSFTerrainLayers& Layers, WSFTerrainEditor::FStrokeChange* Change)
+	{
+		auto Find = [&Layers]() { return FindUnusedChannel(Layers); };
+		return Change ? Change->ReservePaintChannel(Find) : Find();
+	}
+
+	/** 已绑定共享库时，Palette 只是上次同步的快照。按本地编号的稳定标识检查现用配置。 */
+	static bool HasSurface(const UWSFBattleFieldAsset& Asset, int32 PaletteIndex, WSFTerrainEditor::FStrokeChange* Change)
+	{
+		if (Asset.Palette.Num() > MAX_uint8 + 1 || !Asset.Palette.IsValidIndex(PaletteIndex)) { return false; }
+		if (!Asset.PaletteLibrary) { return Asset.PaletteIds.IsEmpty() && IsValid(Asset.Palette[PaletteIndex]); }
+		if (!IsValid(Asset.PaletteLibrary) || Asset.PaletteIds.Num() != Asset.Palette.Num()) { return false; }
+		const FName Id = Asset.PaletteIds[PaletteIndex];
+		if (Id.IsNone()) { return false; }
+		const auto& Entries = Asset.PaletteLibrary->Entries;
+		int32 Index = Change ? Change->PaletteEntryHint : INDEX_NONE;
+		if (!Entries.IsValidIndex(Index) || Entries[Index].Id != Id)
+		{
+			Index = Entries.IndexOfByPredicate([Id](const FWSFTerrainEntry& Entry) { return Entry.Id == Id; });
+			if (Change) { Change->PaletteEntryHint = Index; }
+		}
+		return Index != INDEX_NONE && IsValid(Entries[Index].Profile);
+	}
+
+	bool CanPaintSurface(const UWSFBattleFieldAsset& Asset, int32 PaletteIndex, WSFTerrainEditor::FStrokeChange* Change)
+	{
+		return HasSurface(Asset, PaletteIndex, Change)
+			&& (Asset.Layers.LayerSlots.IsEmpty() || Asset.Layers.LayerSlots.Num() == 8)
+			&& (PaintChannel(Asset, PaletteIndex) != INDEX_NONE || ReserveChannel(Asset.Layers, Change) != INDEX_NONE);
 	}
 
 	/**
@@ -138,6 +196,7 @@ namespace WSFTerrainBrush
 	bool PaintWeights(UWSFBattleFieldAsset& Asset, const FSettings& Settings, FVector2f Center,
 		FIntRect& OutDirty, FIntRect* OutDirtyPixels, WSFTerrainEditor::FStrokeChange* Change, bool* bOutDominantChanged)
 	{
+		if (!HasSurface(Asset, Settings.PaletteIndex, Change)) { return false; }
 		auto& Field = Asset.Field;
 		auto& L = Asset.Layers;
 		// 导入允许多个通道指向同一个地表。新增时仍使用首通道，擦除和平滑则按地表匹配所有已存在的通道。
@@ -150,8 +209,8 @@ namespace WSFTerrainBrush
 				Channels.Add(K);
 			}
 		}
-		if (Channels.IsEmpty()) { return false; }
-		const int32 Channel = Channels[0];
+		const bool bRemap = Channels.IsEmpty();
+		if (bRemap && (Settings.bErase || Settings.bSmooth)) { return false; }
 		const bool bNew = L.Weights0.IsEmpty() && L.Weights1.IsEmpty();
 		const int32 W = bNew ? Field.GridWidth : L.MaskWidth;
 		const int32 H = bNew ? Field.GridHeight : L.MaskHeight;
@@ -176,13 +235,21 @@ namespace WSFTerrainBrush
 			FMath::CeilToInt(FMath::Clamp((CX + R) / DX, 0.0, double(W))),
 			FMath::CeilToInt(FMath::Clamp((CY + R) / DY, 0.0, double(H))));
 		if (Bounds.IsEmpty()) { return false; }
+		if (bRemap)
+		{
+			// 此时只预留编号。被锁层阻止、强度量化为零或没有覆盖像素时，不得修改场地。
+			const int32 Free = ReserveChannel(L, Change);
+			if (Free == INDEX_NONE) { return false; }
+			Channels.Add(Free);
+		}
+		const int32 Channel = Channels[0];
 		FIntRect Dirty(Bounds.Max, Bounds.Min);
 		const FColor Empty(0, 0, 0, 0);
 		// 预先收集受保护通道。平滑与混合会同时写多个通道，若任一锁定字节会改变则保留整个旧像素。
 		TArray<int32, TInlineAllocator<8>> Protected;
 		for (int32 K = 0; K < 8; ++K)
 		{
-			if (Settings.LockedSurfaces.Contains(L.Slot(K))) { Protected.Add(K); }
+			if ((!bRemap || K != Channel) && Settings.LockedSurfaces.Contains(L.Slot(K))) { Protected.Add(K); }
 		}
 		// 仅记录实际改变的像素所影响的格子。圆外、被锁定和未写入的旧图区域仍使用原来的地表。
 		// 一个格子的四个邻像素可能先后写入，所有像素提交后统一求一次主导地表。
@@ -249,6 +316,12 @@ namespace WSFTerrainBrush
 				{
 					// 确认有实际变化之后才创建新图。撤销记录必须先看到原有尺寸和缺失的通道组。
 					if (Change) { Change->Capture(Asset, Candidates, Bounds); }
+					if (bRemap)
+					{
+						if (Change) { Change->CaptureSlots(L.LayerSlots); }
+						if (L.LayerSlots.IsEmpty()) { L.LayerSlots = { 0, 1, 2, 3, 4, 5, 6, 7 }; }
+						L.LayerSlots[Channel] = uint8(Settings.PaletteIndex);
+					}
 					L.MaskWidth = W;
 					L.MaskHeight = H;
 					auto& Group = Channel < 4 ? L.Weights0 : L.Weights1;
