@@ -4,6 +4,7 @@
 
 #include "AssetSelection.h"
 #include "Battle/WSFScenarioAssets.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Editor.h"
 #include "Editor/TransBuffer.h"
 #include "Engine/Level.h"
@@ -19,9 +20,13 @@
 #include "Terrain/WSFTerrainActorFactory.h"
 #include "Terrain/WSFTerrainDefaults.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
+#include "Terrain/WSFVegetation.h"
+#include "Terrain/WSFVegetationRenderer.h"
 #include "UObject/Linker.h"
 #include "UObject/SavePackage.h"
 #include "UObject/StrongObjectPtr.h"
+#include "UObject/UObjectHash.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainPlacementTest, "WarSim.M2.Editor.TerrainPlacement",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
@@ -140,13 +145,29 @@ bool FWSFTerrainPlacementTest::RunTest(const FString& Parameters)
 	}
 	// 让关卡副本与模板产生可观测差异，重载后同时验证格值、子对象归属及模板未被回写。
 	Placed->FieldAsset->Field.GetCellMutable(3, 2).BaseHeight = 131.f;
+	// 固定生成一棵实体树，同时检查植被配置入包、实例几何仅驻留于当前世界。
+	auto& Plants = Placed->FieldAsset->Vegetation;
+	Plants.Library = WSFVegetation::CreateDefaultLibrary(Placed->FieldAsset);
+	Plants.Library->Find(TEXT("Tree"))->DensityPerCell = 1.f;
+	auto& Layer = Plants.Layers.AddDefaulted_GetRef();
+	Layer.TypeId = TEXT("Tree");
+	Layer.Density.SetNumZeroed(17 * 9);
+	Layer.Density.Last() = 255;
 	Placed->FieldAsset->MarkPackageDirty();
 	TestTrue(TEXT("修改关卡副本不触及原模板"), Field->Field.GetCell(3, 2).BaseHeight == 0.f
 		&& !FieldPackage->IsDirty() && MapPackage->IsDirty());
 	Placed->RefreshTerrain();
-	auto* Ground = Placed->GetTerrainRenderer();
-	if (!TestTrue(TEXT("网格仅用于显示，不随关卡存储"), IsValid(Ground) && Ground->HasAnyFlags(RF_Transient)
-		&& !Ground->IsListedInSceneOutliner())) { return false; }
+	auto* Ground = Placed->GetTerrainSurfaceComponent();
+	auto IsDerived = [Placed](const UActorComponent* Component)
+	{
+		return IsValid(Component) && Component->IsRegistered() && Component->GetOwner() == Placed
+			&& Component->HasAllFlags(RF_Transient | RF_DuplicateTransient | RF_TextExportTransient);
+	};
+	if (!TestTrue(TEXT("分块与植被均挂在正式地形上，禁止随图保存、复制或导出"), IsDerived(Ground)
+		&& IsDerived(Ground->GetDisplayChunk(0)) && IsDerived(Placed->FindComponentByClass<UWSFVegetationRenderer>())
+		&& IsDerived(Placed->FindComponentByClass<UInstancedStaticMeshComponent>()))) { return false; }
+	TestFalse(TEXT("保存之前不存在独立的战斗地形 Actor"), World->PersistentLevel->Actors.ContainsByPredicate(
+		[](AActor* Actor) { return Actor && Actor->IsA<AWSFDynamicBattleTerrainActor>(); }));
 
 	World->SetFlags(RF_Public | RF_Standalone);
 	if (!TestTrue(TEXT("写入独立地图包"), UPackage::SavePackage(MapPackage, World, *MapFile, Save))) { return false; }
@@ -165,20 +186,31 @@ bool FWSFTerrainPlacementTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("地图包不含临时渲染器"), Actor && Actor->IsA<AWSFDynamicBattleTerrainActor>());
 	}
 	if (!TestTrue(TEXT("只恢复单个实例及其关卡内数据"), Instances == 1 && Restored && Restored != Placed
-		&& Restored->OwnsField() && Restored->FieldAsset->GetPackage() == Reload && !Restored->GetTerrainRenderer()
+		&& Restored->OwnsField() && Restored->FieldAsset->GetPackage() == Reload && !Restored->GetTerrainSurfaceComponent()
 		&& Restored->FieldAsset != Field && Restored->FieldAsset != Placed->FieldAsset
 		&& Restored->FieldAsset->Field.IsValidGrid() && Restored->FieldAsset->Field.GridWidth == 17 && Restored->FieldAsset->Field.GridHeight == 9
 		&& Restored->FieldAsset->Field.GetCell(3, 2).BaseHeight == 131.f
 		&& Restored->FieldAsset->Palette.Num() == Field->Palette.Num()
 		&& IsValid(Restored->FieldAsset->Palette[0]) && Restored->FieldAsset->Palette[0]->IsIn(Restored)
 		&& Field->Field.GetCell(3, 2).BaseHeight == 0.f && !FieldPackage->IsDirty())) { return false; }
+	// 在注册组件前枚举整个 Outer 树。只检查弱指针不足以发现已被写入包、但尚未注册的网格。
+	TArray<UObject*> LoadedObjects;
+	GetObjectsWithOuter(Restored, LoadedObjects);
+	TestFalse(TEXT("地图包中没有地表组件、植被渲染器、分块或植被实例"), LoadedObjects.ContainsByPredicate(
+		[](const UObject* Object)
+		{
+			return Object->IsA<UWSFTerrainSurfaceComponent>() || Object->IsA<UWSFVegetationRenderer>() || Object->IsA<UMeshComponent>();
+		}));
 	Copy->WorldType = EWorldType::Editor;
 	if (!Copy->IsInitialized()) { Copy->InitWorld(Settings); }
 	Copy->UpdateWorldComponents(true, false);
 	Restored->RefreshTerrain();
-	auto* Rebuilt = Restored->GetTerrainRenderer();
-	TestTrue(TEXT("重开关卡后能依据关卡内数据重新生成地面"), IsValid(Rebuilt) && Rebuilt != Ground && Rebuilt->GetWorld() == Copy
-		&& Rebuilt->GetComponentsBoundingBox(true).GetSize().X > 0. && Restored->GetActorTransform().Equals(FTransform::Identity));
+	auto* Rebuilt = Restored->GetTerrainSurfaceComponent();
+	const auto* Trees = Restored->FindComponentByClass<UInstancedStaticMeshComponent>();
+	TestTrue(TEXT("重开关卡后按关卡内数据重新生成地面和植被"), IsValid(Rebuilt) && Rebuilt != Ground
+		&& Rebuilt->GetOwner() == Restored && Rebuilt->GetWorld() == Copy && Rebuilt->GetDisplayChunk(0)
+		&& Trees && Trees->GetInstanceCount() == 1 && Restored->GetComponentsBoundingBox(true).GetSize().X > 0.
+		&& Restored->GetActorTransform().Equals(FTransform::Identity));
 	return true;
 }
 

@@ -271,7 +271,7 @@ bool FWSFCityBattle::DeployFromRoads(const FWSFCampaignSimulation& Campaign, FWS
 	const FVector2f Middle = Field.Origin2D + Size * .5f;
 	// 水区和障碍与来路无关，即使整条边均不可通行，也不为每次平移重复创建整张场地。
 	FWSFEnvironmentSimulator Water;
-	Plan.ApplyInitialWater(Field, Water);
+	if (!Plan.ApplyInitialWater(Field, Water)) { return false; }
 	const auto Hazards = Water.GetCellHazardCosts();
 	TUniquePtr<FWSFObstacleField25D> TerrainOnly;
 	FWSFObstacleField25D Obstacles;

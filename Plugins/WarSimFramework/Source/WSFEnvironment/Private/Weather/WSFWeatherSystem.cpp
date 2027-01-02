@@ -221,6 +221,31 @@ void FWSFWeatherSystem::ApplyWeatherTagTransition(
 	}
 }
 
+namespace WSFWeatherInternal
+{
+	/** 优先恢复所有旧区域再画整批新火把。相邻和重叠火把共用原来的最大亮度规则。 */
+	static void AddTorches(const FWSFBattleField25D& Field, TConstArrayView<FVector2f> Positions,
+		float Radius, float* RESTRICT Light, TArray<FIntRect>* Bounds)
+	{
+		if (Positions.IsEmpty() || !(Radius > KINDA_SMALL_NUMBER)) { return; }
+		const int32 Cells = FMath::CeilToInt(Radius / Field.CellSize);
+		for (const FVector2f& Position : Positions)
+		{
+			SplatRadialLightDisc(Field, Position, Radius, 1.0f, Light);
+			const FIntPoint Cell = Field.WorldToCell(Position);
+			// 超大格内火把可能离格心超过半径，所在格始终可见。
+			if (Field.IsValidCell(Cell)) { Light[Field.GetCellIndex(Cell)] = 1.0f; }
+			if (Bounds)
+			{
+				Bounds->Emplace(FMath::Clamp(Cell.X - Cells, 0, Field.GridWidth - 1),
+					FMath::Clamp(Cell.Y - Cells, 0, Field.GridHeight - 1),
+					FMath::Clamp(Cell.X + Cells, 0, Field.GridWidth - 1) + 1,
+					FMath::Clamp(Cell.Y + Cells, 0, Field.GridHeight - 1) + 1);
+			}
+		}
+	}
+}
+
 void FWSFWeatherSystem::BuildIlluminationGrid(
 	const FWSFBattleField25D& Field,
 	TConstArrayView<FWSFCellElementState> ElementCells,
@@ -296,24 +321,68 @@ void FWSFWeatherSystem::BuildIlluminationGrid(
 		}
 	}
 
-	// 每个存活持炬者贡献一片光照。超大格子内火把可能离格心超过半径，所在格始终可见。
-	if (DynamicTorchRadiusCm > KINDA_SMALL_NUMBER)
+	WSFWeatherInternal::AddTorches(Field, DynamicTorchPositions, DynamicTorchRadiusCm, LightData, nullptr);
+}
+
+void FWSFWeatherSystem::ResetIllumination()
+{
+	StaticLight.Empty();
+	LastTorchBounds.Empty();
+	LightSize = FIntPoint::ZeroValue;
+	bWasNight = false;
+}
+
+void FWSFWeatherSystem::UpdateIlluminationGrid(const FWSFBattleField25D& Field,
+	TConstArrayView<FWSFCellElementState> ElementCells, const FWSFBattleEnvironmentState& EnvState,
+	TConstArrayView<FVector2f> Torches, float BrazierRadiusCells, float TorchRadiusCm,
+	bool bStaticChanged, bool bTorchesChanged, TArray<float>& Light)
+{
+	if (!Field.IsValidGrid())
 	{
-		for (const FVector2f& TorchPos : DynamicTorchPositions)
+		if (!Light.IsEmpty()) { ++IlluminationRevision; }
+		Light.Reset();
+		ResetIllumination();
+		return;
+	}
+	const bool bNight = EnvState.IsNightBattle();
+	const FIntPoint Size(Field.GridWidth, Field.GridHeight);
+	bStaticChanged |= bWasNight != bNight || LightSize != Size || LightOrigin != Field.Origin2D
+		|| LightCellSize != Field.CellSize || Light.Num() != Field.GetNumCells()
+		|| (bNight && (StaticLight.Num() != Field.GetNumCells() || CachedBrazierRadius != BrazierRadiusCells));
+	bTorchesChanged |= CachedTorchRadius != TorchRadiusCm;
+	if (!bStaticChanged && (!bNight || !bTorchesChanged)) { return; }
+	++IlluminationRevision;
+	LightSize = Size;
+	LightOrigin = Field.Origin2D;
+	LightCellSize = Field.CellSize;
+	CachedBrazierRadius = BrazierRadiusCells;
+	CachedTorchRadius = TorchRadiusCm;
+	bWasNight = bNight;
+	if (!bNight)
+	{
+		StaticLight.Empty();
+		LastTorchBounds.Reset();
+		BuildIlluminationGrid(Field, ElementCells, EnvState, {}, BrazierRadiusCells, 0.f, Light);
+		return;
+	}
+	if (bStaticChanged)
+	{
+		BuildIlluminationGrid(Field, ElementCells, EnvState, {}, BrazierRadiusCells, 0.f, StaticLight);
+		Light = StaticLight;
+	}
+	else
+	{
+		for (const FIntRect& Rect : LastTorchBounds)
 		{
-			WSFWeatherInternal::SplatRadialLightDisc(
-				Field,
-				TorchPos,
-				DynamicTorchRadiusCm,
-				1.0f,
-				LightData);
-			const FIntPoint TorchCell = Field.WorldToCell(TorchPos);
-			if (Field.IsValidCell(TorchCell))
+			for (int32 Y = Rect.Min.Y; Y < Rect.Max.Y; ++Y)
 			{
-				LightData[Field.GetCellIndex(TorchCell)] = 1.0f;
+				const int32 Index = Field.GetCellIndex(Rect.Min.X, Y);
+				FMemory::Memcpy(Light.GetData() + Index, StaticLight.GetData() + Index, SIZE_T(Rect.Width()) * sizeof(float));
 			}
 		}
 	}
+	LastTorchBounds.Reset(Torches.Num());
+	WSFWeatherInternal::AddTorches(Field, Torches, TorchRadiusCm, Light.GetData(), &LastTorchBounds);
 }
 
 bool FWSFWeatherSystem::IsWorldPosIlluminated(

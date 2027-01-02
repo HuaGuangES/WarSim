@@ -75,10 +75,12 @@ class WSFBATTLE_API FWSFBattleSimulation : public FGCObject
 {
 public:
 #if WITH_DEV_AUTOMATION_TESTS
+	friend class FWSFBattleLocalNavigationTest;
 	/** 仅供自动化对照串并行路径和观测工作量。每个实例独立，正式构建没有开关、计数或测试分支。 */
 	struct FTestProbe
 	{
 		bool bForceSerialFlow = false;
+		bool bForceFullFlow = false;
 		int64 NeighborVisits = 0;
 		int64 PathRebuilds = 0;
 		int64 ScratchGrowth = 0;
@@ -449,7 +451,8 @@ public:
 	/** 地形、障碍或可见目标变化后，旧流场在下次重建前不能作为当前路径依据。 */
 	bool AreFlowFieldsDirty() const { return bFlowFieldsDirty || bReviewFlowGoals; }
 
-	/** 调试层按所选军团读取实际通行组，未选中时展示左侧默认流场。 */
+	/** 调试层按所选军团读取实际通行组，未选中时展示左侧默认流场。
+	 * 大图首次请求某个方向会同步生成完整结果，返回的视图只在当前建场版本内有效。 */
 	const FWSFFlowField25D& GetSquadFlowField(FWSFSquadId Id) const;
 
 	/** 返回军团的移动体与通行代价视图。Costs 须比返回值存活更久，通行组刷新后应重新查询。 */
@@ -462,10 +465,10 @@ public:
 	float GetAttackRangeAgainst(int32 UnitIndex, int32 TargetIndex) const;
 
 	/** 读取默认通行组从左向右的调试流场。 */
-	const FWSFFlowField25D& GetLeftToRightFlowField() const { return NavigationGroups[0].ToRight; }
+	const FWSFFlowField25D& GetLeftToRightFlowField() const { return CompleteSideFlow(0, true); }
 
 	/** 读取默认通行组从右向左的调试流场。 */
-	const FWSFFlowField25D& GetRightToLeftFlowField() const { return NavigationGroups[0].ToLeft; }
+	const FWSFFlowField25D& GetRightToLeftFlowField() const { return CompleteSideFlow(0, false); }
 
 	/** 获取当前顿帧、镜头与公告反馈。 */
 	const FWSFBattleFeelFeedback& GetFeelFeedback() const { return FeelFeedback; }
@@ -1116,17 +1119,11 @@ private:
 	/** 上次生成光照时的在场持炬单位位置（厘米）。 */
 	TArray<FVector2f> TorchPositions;
 
-	/** 生成光照时使用的地形修订号。 */
-	uint32 LightTerrainRevision = 0;
-
 	/** 生成光照时使用的地表光源修订号。 */
 	uint32 CachedLightSourceRevision = 0;
 
 	/** 同一批次每格最多一条即时反应，沿用地表遍历顺序，按格号二分查找。 */
 	TArray<FWSFElementReactionEvent> ReactionEvents;
-
-	/** 缓存的光照网格是否按夜战规则生成。 */
-	bool bLightGridAtNight = false;
 
 	/** 固定步执行期间拒绝重入，避免同一步重复推进。 */
 	bool bInFixedTick = false;
@@ -1203,11 +1200,25 @@ private:
 		/** 按地表配置索引排列的通行代价。 */
 		TArray<float> PaletteCosts;
 
-		/** 左侧阵营面向右侧目标的流场。 */
-		FWSFFlowField25D ToRight;
+		/** 每轮双向建场共用的通行代价。行军重规划可以提前修改上面的实时表。 */
+		TArray<float> SideFlowCosts;
 
-		/** 右侧阵营面向左侧目标的流场。 */
-		FWSFFlowField25D ToLeft;
+		/** 每个方向只保留一套解。非空覆盖区表示局部解，补全时在写锁内释放它。
+		 * 默认调试组无需先建局部解，空覆盖区且待补全表示只保存了种子与代价。 */
+		struct FDirection
+		{
+			mutable FWSFLocalFlowField25D Local;
+			mutable FIntRect Coverage = FIntRect(0, 0, 0, 0);
+			mutable FWSFFlowField25D Full;
+			mutable bool bFullPending = false;
+
+			void ReleaseLocal() const
+			{
+				Local = FWSFLocalFlowField25D();
+				Coverage = FIntRect(0, 0, 0, 0);
+			}
+		};
+		FDirection ToRight, ToLeft;
 
 		/** 两个阵营可能走同一侧的不同出口，不能以世界轴方向作为缓存键。 */
 		FRetreatFlow LeftRetreat, RightRetreat;
@@ -1220,11 +1231,21 @@ private:
 		uint64 PaletteRevision = MAX_uint64;
 
 		/** 根据出发阵营选取行军方向。 */
-		const FWSFFlowField25D& Flow(bool bLeft) const { return bLeft ? ToRight : ToLeft; }
+		const FDirection& Flow(bool bLeft) const { return bLeft ? ToRight : ToLeft; }
 	};
 
 	/** 按移动类型、可跨高差和半径共享的导航数据。 */
 	TArray<FNavigationGroup> NavigationGroups;
+
+	/** 仅保护同一稳定快照上的采样和按需补全。固定步与建场仍由世界线程统一调度。 */
+	mutable FRWLock FullFlowLock;
+	/** 危险代价与抓地力也可能在两次建场之间改变。只按版本复制，全组共用一份。 */
+	TArray<float> SideFlowHazards;
+	TArray<float> SideFlowClimbScales;
+	uint64 SideFlowClimbHash = 0;
+	FWSFFlowFieldCostParams GetSideFlowParams(const FNavigationGroup& Group) const;
+	const FWSFFlowField25D& CompleteSideFlow(int32 GroupIndex, bool bToRight) const;
+	FVector2f SampleSideFlow(int32 GroupIndex, bool bToRight, FVector2f Position) const;
 
 	/** 按地表索引排列的攀爬能力倍率。 */
 	TArray<float> PaletteClimbScales;

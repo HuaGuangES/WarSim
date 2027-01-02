@@ -6,14 +6,16 @@
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Engine/AssetManager.h"
 #include "Engine/Texture2D.h"
+#include "Engine/Level.h"
+#include "Terrain/WSFWaterBoundaryActor.h"
 #include "EngineUtils.h"
 #include "Materials/MaterialInterface.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Skills/WSFSkillDataAsset.h"
 #include "SpatialHash/WSFSpatialHash2D.h"
-#include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 
 /**
  * @file WSFScenarioPlan.cpp
@@ -155,6 +157,48 @@ TArray<FName> AWSFBattleScenario::GetTroopNames() const
 	return Source ? Source->CollectTroopNames() : TArray<FName>();
 }
 
+bool FWSFScenarioPlan::BindWater(const UWSFBattleFieldAsset& Asset, ULevel* Source, FString& Error)
+{
+	WaterCycle = Asset.WaterCycle;
+	WaterMaterial = nullptr;
+	bWaterBound = true;
+	if (!WaterCycle.bEnabled) { return true; }
+	if (!Asset.WaterRegions.IsEmpty()) { WaterRegions = Asset.WaterRegions; }
+	if (Source)
+	{
+		TArray<const AWSFWaterBoundaryActor*> Markers;
+		for (AActor* Actor : Source->Actors)
+		{
+			auto* Boundary = Cast<AWSFWaterBoundaryActor>(Actor);
+			if (IsValid(Boundary) && Boundary->bEnabled && !Boundary->IsActorBeingDestroyed()
+				&& Boundary->GetLevel() == Source && !Boundary->HasAnyFlags(RF_Transient))
+			{
+				Markers.Add(Boundary);
+			}
+		}
+		Markers.Sort([](const AWSFWaterBoundaryActor& A, const AWSFWaterBoundaryActor& B)
+		{
+			return A.BoundaryId < B.BoundaryId;
+		});
+		int32 Previous = 0;
+		for (const auto* Marker : Markers)
+		{
+			if (Previous == Marker->BoundaryId)
+			{
+				Error = FString::Printf(TEXT("水文边界编号 %d 重复"), Previous);
+				return false;
+			}
+			if (!Marker->Resolve(Asset.Field, WaterCycle.Boundaries.AddDefaulted_GetRef(), Error)) { return false; }
+			Previous = Marker->BoundaryId;
+		}
+	}
+	if (!UWSFBattleFieldAsset::ValidateWaterRegions(WaterRegions, &Asset.Field, Error)
+		|| !WaterCycle.Validate(Asset.Field, Error)) { return false; }
+	WaterMaterial = Asset.WaterMaterial;
+	Retain(WaterMaterial);
+	return true;
+}
+
 bool FWSFScenarioPlan::BindField(const UWSFBattleScenarioAsset& Preset, FString& Error, bool bEncounter)
 {
 	if (!Preset.ValidateFieldInputs(Error))
@@ -164,7 +208,7 @@ bool FWSFScenarioPlan::BindField(const UWSFBattleScenarioAsset& Preset, FString&
 
 	// 战略遭遇始终生成战斗地面。仅使用宿主自有地面的剧本不受网格表现预算约束。
 	const auto& Grid = Preset.FieldAsset->Field;
-	if ((bEncounter || Preset.bDynamicTerrain) && !AWSFDynamicBattleTerrainActor::CanPreviewField(Grid))
+	if ((bEncounter || Preset.bDynamicTerrain) && !UWSFTerrainSurfaceComponent::CanPreviewField(Grid))
 	{
 		Error = FString::Printf(TEXT("场地 %d × %d 超出动态地面基础网格预算，请缩小逻辑场地或使用自定义地面"),
 			Grid.GridWidth, Grid.GridHeight);
@@ -177,20 +221,31 @@ bool FWSFScenarioPlan::BindField(const UWSFBattleScenarioAsset& Preset, FString&
 	Context.RuleConfigOverride = Preset.Rules;
 	if (!Preset.FieldAsset->ResolveSurfaces(Context.TerrainPalette, PaletteColors, Error)) { return false; }
 	for (const auto& Profile : Context.TerrainPalette) { Retain(Profile.Get()); }
-	WaterRegions = Preset.WaterRegions;
+	if (!bWaterBound)
+	{
+		WaterRegions = Preset.WaterRegions;
+		if (!BindWater(*Preset.FieldAsset, Preset.FieldAsset->GetTypedOuter<ULevel>(), Error)) { return false; }
+	}
+	else if (!WaterCycle.bEnabled || Preset.FieldAsset->WaterRegions.IsEmpty())
+	{
+		WaterRegions = Preset.WaterRegions;
+	}
+	if (WaterState && !WaterState->Validate(Grid, Error)) { return false; }
 
 	// 旧局退出和新局阶段通知都可能切换场地。表现与本次校验的地表顺序保持一致。
 	GroundMaterial = Preset.FieldAsset->ResolveGroundMaterial();
 	Retain(GroundMaterial);
-	GroundNormals = Preset.FieldAsset->ResolveGroundNormals();
-	for (const auto& Normal : GroundNormals) { Retain(Normal.Get()); }
+	GroundLayerMaterials = Preset.FieldAsset->ResolveGroundLayerMaterials();
+	for (const auto& Layer : GroundLayerMaterials)
+	{
+		Retain(Layer.BaseColorMap.Get());
+		Retain(Layer.NormalMap.Get());
+		Retain(Layer.ORMMap.Get());
+	}
 	GroundLayers = Preset.FieldAsset->Layers;
 	SurfaceField.Reset();
 	// 内存模板有可能来自已编译的战场。即使删掉权重后主编号恰好不变，也得丢弃旧的混合配方。
-	if (!Grid.SurfaceKeys.IsEmpty() || !Grid.SurfaceRecipes.IsEmpty()
-		|| !GroundLayers.Weights0.IsEmpty() || !GroundLayers.Weights1.IsEmpty()
-		|| Grid.Cells.ContainsByPredicate([](const FWSFBattleCell& Cell)
-			{ return Cell.SurfaceMode == 2 || Cell.VisualBase() != Cell.TerrainPaletteIndex; }))
+	if (Preset.FieldAsset->NeedsSurfaceCompilation())
 	{
 		SurfaceField = MakeUnique<FWSFBattleField25D>(Grid);
 		if (!GroundLayers.CompileSurfaces(*SurfaceField, Error)) { return false; }
@@ -270,7 +325,23 @@ bool AWSFBattleScenario::Assemble(const FWSFScenarioOptions& Settings, FWSFScena
 	Plan.MapPreset.Reset(NewObject<UWSFBattleScenarioAsset>(GetTransientPackage(), Preset->GetClass(),
 		NAME_None, RF_Transient, Preset.Get()));
 	auto* Resolved = Plan.MapPreset.Get();
-	if (LevelTerrain) { Resolved->FieldAsset = LevelTerrain->FieldAsset; }
+	if (LevelTerrain)
+	{
+		Resolved->FieldAsset = LevelTerrain->FieldAsset;
+		if (Resolved->FieldAsset->WaterCycle.bEnabled)
+		{
+			Plan.WaterRegions = Resolved->WaterRegions;
+			if (!Plan.BindWater(*Resolved->FieldAsset, GetLevel(), Error)) { return false; }
+			if (LevelTerrain->ReadMapEnvironment())
+			{
+				if (!LevelTerrain->CaptureMapWater(Plan.WaterState.Emplace()))
+				{
+					Error = TEXT("无法捕获当前关卡水情");
+					return false;
+				}
+			}
+		}
+	}
 	if (!Plan.BindField(*Resolved, Error) || !Resolved->ValidateRosterReferences(Error))
 	{
 		return false;
@@ -559,9 +630,10 @@ bool FWSFScenarioPlan::ResolveHeroes(const UWSFBattleScenarioAsset* Preset, FStr
 	return true;
 }
 
-void FWSFScenarioPlan::ApplyInitialWater(const FWSFBattleField25D& Grid, FWSFEnvironmentSimulator& Env) const
+bool FWSFScenarioPlan::ApplyInitialWater(const FWSFBattleField25D& Grid, FWSFEnvironmentSimulator& Env, FString* Error) const
 {
-	if (!WaterRegions.IsEmpty())
+	// 有历史快照时直接恢复水柱，坝口仍按这次场景装配。不能再向保存的水量叠加地图初值。
+	if (!WaterRegions.IsEmpty() || WaterCycle.bEnabled)
 	{
 		Env.EnsureSized(Grid.GetNumCells());
 		for (const auto& Region : WaterRegions)
@@ -573,7 +645,7 @@ void FWSFScenarioPlan::ApplyInitialWater(const FWSFBattleField25D& Grid, FWSFEnv
 					const int32 Index = Grid.GetCellIndex(X, Y);
 					if (Region.DamGate.IsNone())
 					{
-						Env.SetWaterDepth(Index, Region.Depth);
+						if (!WaterState) { Env.SetWaterDepth(Index, Region.Depth); }
 					}
 					else
 					{
@@ -582,8 +654,20 @@ void FWSFScenarioPlan::ApplyInitialWater(const FWSFBattleField25D& Grid, FWSFEnv
 				}
 			}
 		}
+		if (WaterCycle.bEnabled)
+		{
+			FString Reason;
+			const bool bValid = WaterState ? Env.RestoreWaterState(Grid, WaterState.GetValue(), Reason)
+				: Env.ConfigureWaterCycle(Grid, WaterCycle, Reason);
+			if (!bValid)
+			{
+				if (Error) { *Error = Reason; }
+				return false;
+			}
+		}
 		Env.RefreshHazardCosts(Grid);
 	}
+	return true;
 }
 
 bool FWSFScenarioPlan::Deploy(FWSFBattleSimulation& Sim, FString& Error, int32* BlockedUnit)
@@ -594,7 +678,7 @@ bool FWSFScenarioPlan::Deploy(FWSFBattleSimulation& Sim, FString& Error, int32* 
 		return false;
 	}
 	// 在校验出生净空和发布第一条路线之前装配水柱。
-	ApplyInitialWater(Sim.GetBattleField(), Sim.GetEnvironmentSimulator());
+	if (!ApplyInitialWater(Sim.GetBattleField(), Sim.GetEnvironmentSimulator(), &Error)) { return false; }
 	GateHandles.SetNum(Gates.Num());
 	const auto& Field = Sim.GetBattleField();
 	if (!CityStructures.IsEmpty())

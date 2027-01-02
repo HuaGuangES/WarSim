@@ -52,6 +52,12 @@ public:
 	bool OrderMarch(FWSFSettlementId City);
 	/** 战略命令只修改正式仿真，成功后立即同步地图，单步时不等待实时插值。 */
 	bool StepCampaign();
+	/** 可在城内或离城后下达。修改本城后续时段的气象输入，不触发即时推进或重建地面。 */
+	bool SetCityWaterWeather(FWSFSettlementId City, float RainMmPerHour, float EvaporationMmPerHour, bool bUseBattleWeather);
+	bool SetCityWaterWeather(FWSFSettlementId City, const FWSFWaterWeather& Weather);
+	/** 城内外都能安排水利操作。战局接管或遭遇挂起时拒绝修改战略快照。 */
+	bool SetCityGateOpening(FWSFSettlementId City, int32 Id, float Opening);
+	bool BreachCityDam(FWSFSettlementId City, int32 Id);
 	bool SetRoadCost(int32 EdgeId, float Cost);
 	bool SetControl(FWSFSettlementId Site, int32 Group);
 	bool PreviewBuilding(FIntPoint Cell, int32 QuarterTurns);

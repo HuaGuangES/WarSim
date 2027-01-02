@@ -4,11 +4,10 @@
 
 #include "Battle/WSFBattleScenario.h"
 #include "Terrain/WSFTerrainLayers.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 #include "Terrain/WSFVegetationBattle.h"
 #include "UObject/StrongObjectPtr.h"
 #include "WSFBattleContracts.h"
-
-class UTexture2D;
 
 /**
  * 只在装配期间保留的有序描述。编辑器预检与运行时都按同一顺序放置障碍、校验阵型和下令。
@@ -56,15 +55,21 @@ struct FWSFScenarioPlan
 	/** 各军团原本的摆放人数，独立于本次启动选项。 */
 	TMap<int32, int32> SpawnCounts;
 	TArray<FWSFScenarioWaterRegion> WaterRegions;
+	/** 来路检查、部署、预览和城建统一读取此快照。摆放物只在装配时参与一次。 */
+	FWSFWaterCycleConfig WaterCycle;
+	TOptional<FWSFWaterState> WaterState;
+	UMaterialInterface* WaterMaterial = nullptr;
+	bool BindWater(const UWSFBattleFieldAsset& Asset, ULevel* Source, FString& Error);
+	bool bWaterBound = false;
 	TArray<FBarrier> Walls;
 	/** 同城开战的施工、完工建筑。由城建网格统一解算，和场景墙体分开管理。 */
 	TArray<FWSFObstacleShape25D> CityStructures;
 	TArray<FWSFScenarioGateState> Gates;
 	TArray<FWSFObstacleId> GateHandles;
 
-	/** 场地外观只供本次生成地面使用。材质与法线由 RetainedAssets 保活，颜色与仿真调色板同步取样。 */
+	/** 场地外观只供本次生成地面使用。材质与各通道贴图由 RetainedAssets 保活，颜色与仿真调色板同步取样。 */
 	UMaterialInterface* GroundMaterial = nullptr;
-	TArray<TObjectPtr<UTexture2D>> GroundNormals;
+	TArray<FWSFTerrainLayerMaterial> GroundLayerMaterials;
 	TArray<FLinearColor> PaletteColors;
 	FWSFTerrainLayers GroundLayers;
 
@@ -98,7 +103,7 @@ struct FWSFScenarioPlan
 	bool AddBarriers(ULevel& Source, const FWSFBattleField25D& Field, FString& Error, float FirstWidth = -1.f);
 	bool AddBarrier(AWSFScenarioBarrier& Actor, const FWSFBattleField25D& Field, float FirstWidth, FString& Error);
 	/** 来路试排和正式部署使用相同的水区覆盖顺序及禁行代价。 */
-	void ApplyInitialWater(const FWSFBattleField25D& Grid, class FWSFEnvironmentSimulator& Env) const;
+	bool ApplyInitialWater(const FWSFBattleField25D& Grid, class FWSFEnvironmentSimulator& Env, FString* Error = nullptr) const;
 	bool Deploy(FWSFBattleSimulation& Sim, FString& Error, int32* BlockedUnit = nullptr);
 	bool Preview(const UWSFBattleScenarioAsset& Preset, FString& Error, bool bFitRoster = false);
 };

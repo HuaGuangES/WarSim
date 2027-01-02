@@ -7,6 +7,7 @@
 #include "Camera/CameraComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Data/WSFTroopTypes.h"
+#include "Determinism/WSFChecksum.h"
 #include "Engine/DataTable.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -52,6 +53,15 @@ bool FWSFCityEncounterSessionTest::RunTest(const FString&)
 	Source->Palette.Add(NewObject<UWSFTerrainProfile>(Source));
 	auto& Field = Source->Field;
 	Field.Initialize(48, 32, 100.f, FVector2f(3100.f, -4800.f));
+	// 全城每格正好一平方米。开局一格水深 10 cm，离城后的首个六小时时段降雨 6 mm。
+	Source->WaterCycle.bEnabled = true;
+	Source->WaterCycle.InitialSaturation = 0.f;
+	Preset->Environment.AmbientWetness = .5f;
+	Source->WaterCycle.Weather.RainMmPerHour = 0.f;
+	Source->WaterCycle.Weather.EvaporationMmPerHour = 0.f;
+	auto& Pond = Source->WaterRegions.AddDefaulted_GetRef();
+	Pond.First = Pond.Last = FIntPoint(0, 0);
+	Pond.Depth = 10.f;
 	for (auto& Cell : Field.Cells) { Cell.BaseHeight = 40.f; }
 	for (int32 Y = 10; Y < 18; ++Y)
 	{
@@ -123,6 +133,16 @@ bool FWSFCityEncounterSessionTest::RunTest(const FString&)
 	if (!TestTrue(TEXT("旋转后跨两格建造"), Entry->PreviewBuilding({1, 0}, 1) && Entry->PlaceBuilding()
 		&& Entry->CitySurface.IsValid() && Entry->CityBuildings.IsValid())) { return false; }
 	const auto& Campaign = Entry->GetSimulation();
+	auto WaterFingerprint = [&]()
+	{
+		FWSFChecksum Sum;
+		Campaign.FindCity(Home)->Ground.Water.State.AppendChecksum(Sum);
+		return Sum.Finalize();
+	};
+	const auto& OpeningWater = Campaign.FindCity(Home)->Ground.Water;
+	if (!TestTrue(TEXT("进城开工只应用一次开局池水，不因显示重复计雨"), OpeningWater.IsEnabled()
+		&& OpeningWater.ThroughPhase == 0 && OpeningWater.State.Budget.RainM3 == 0.
+		&& FMath::IsNearlyEqual(OpeningWater.State.Budget.InitialM3, .1, 1.e-6))) { return false; }
 	auto* Built = Entry->CitySurface->FieldAsset.Get();
 	auto* Model = Entry->CityBuildings->FindComponentByClass<UInstancedStaticMeshComponent>();
 	FTransform Placement;
@@ -133,6 +153,12 @@ bool FWSFCityEncounterSessionTest::RunTest(const FString&)
 		&& WSFVegetation::Generate(*Built, *Tree, Bounds, Trees) && Trees.Num() == 1 && Trees[0].StableId == TreeId);
 	const auto PreviousGround = Entry->CitySurface;
 	const auto PreviousModel = Entry->CityBuildings;
+	// 通过正式战略命令设置雨势，湿润度 0.5 下有效雨强为 1 mm/h。设置本身不推进水文。
+	if (!TestTrue(TEXT("城内可改后续气象，不修改场地资产，也不向无水文的城市写入配置"),
+		!Entry->SetCityWaterWeather(Away, 1.f, 0.f, false)
+		&& Entry->SetCityWaterWeather(Home, 2.f, .25f, true)
+		&& OpeningWater.State.Budget.RainM3 == 0. && Source->WaterCycle.Weather.RainMmPerHour == 0.f
+		&& Entry->CitySurface == PreviousGround)) { return false; }
 	Entry->LeaveCity();
 	TestTrue(TEXT("退城释放地面和建筑，保留城市进度"), !PreviousGround.IsValid() && !PreviousModel.IsValid()
 		&& !Entry->GetOpenCity().IsValid() && Campaign.FindCity(Home)->Materials == 17);
@@ -142,8 +168,15 @@ bool FWSFCityEncounterSessionTest::RunTest(const FString&)
 		return false;
 	}
 	const int64 Serial = Campaign.GetState().Encounter.Serial;
+	const uint64 AtContact = WaterFingerprint();
+	const auto& ContactWater = Campaign.FindCity(Home)->Ground.Water;
+	if (!TestTrue(TEXT("离城后仍计六小时的雨，接敌即冻结时钟和气象命令"),
+		!Entry->SetCityWaterWeather(Home, 0.f, 0.f, false) &&
+		ContactWater.ThroughPhase == 1 && FMath::IsNearlyEqual(ContactWater.State.Budget.RainM3,
+			Field.GetNumCells() * .006, 1.e-5) && !Entry->StepCampaign() && WaterFingerprint() == AtContact)) { return false; }
 	TArray<uint8> PendingBytes;
-	if (!TestTrue(TEXT("保存尚未开战的同城遭遇"), Campaign.Save(PendingBytes))) { return false; }
+	if (!TestTrue(TEXT("四版存档保存尚未开战的同城遭遇"), Campaign.Save(PendingBytes)
+		&& PendingBytes.Num() > 4 && PendingBytes[4] == 4)) { return false; }
 	// 同一遭遇重开时序号、人数、城市和版本均未变化，构造一份能通过战略校验的旧战报。
 	FWSFBattleInitContext PendingContext;
 	if (!Campaign.PrepareBattle(PendingContext)) { return false; }
@@ -181,9 +214,24 @@ bool FWSFCityEncounterSessionTest::RunTest(const FString&)
 			&& Entry->CityTrees.Num() == 1 && Entry->CityTrees.Contains(TreeId)
 			&& Sim.GetObstacleField().GetNumObstacles() == 2 && Entry->BattleActors.Num() == 4)) { return false; }
 		const auto Handle = Entry->CityTrees.FindChecked(TreeId);
+		const auto& Weather = Sim.GetEnvironmentSimulator().GetWaterCycleConfig().Weather;
+		if (!TestTrue(TEXT("首次入战和读档重试都沿用战略气象而非资产默认值"),
+			Weather.bUseBattleWeather && Weather.RainMmPerHour == 2.f && Weather.EvaporationMmPerHour == .25f
+			&& !Entry->SetCityWaterWeather(Home, 0.f, 0.f, false))) { return false; }
+		FWSFChecksum Deployed;
+		Sim.GetEnvironmentSimulator().AppendWaterCycleChecksum(Deployed);
+		if (!TestTrue(TEXT("布阵、取消后重试都恢复接敌时的全城水情，未叠加初始水区"),
+			Deployed.Finalize() == AtContact && WaterFingerprint() == AtContact)) { return false; }
 		Entry->ConfirmEncounter();
 		if (!TestTrue(TEXT("第二次确认进入正式交战"), Sim.GetPhase() == EWSFBattlePhase::CombatActive)) { return false; }
 		Battle->SetBattlePaused(true);
+		// 在局内显式改变水深，保证下方对取消和正式结算的隔离检查确实能检出错误回写。
+		auto& Environment = Sim.GetEnvironmentSimulator();
+		Environment.SetWaterDepth(0, Environment.GetWaterDepth(0) + 3.f);
+		FWSFChecksum Changed;
+		Environment.AppendWaterCycleChecksum(Changed);
+		if (!TestTrue(TEXT("战时改水仅作用于局内副本"),
+			Changed.Finalize() != AtContact && WaterFingerprint() == AtContact)) { return false; }
 		const FVector2f Center = Field.CellToWorldCenter(Outside);
 		Sim.BreachObstacleRect(Center - FVector2f(50.f, 50.f), Center + FVector2f(50.f, 50.f));
 		Sim.DeformTerrainCircle(Center, 120.f, -12.f);
@@ -220,6 +268,7 @@ bool FWSFCityEncounterSessionTest::RunTest(const FString&)
 	Entry->CancelEncounter();
 	TestTrue(TEXT("取消后销毁临时表现，保留原遭遇与未砍伐状态"), Released() && Campaign.HasEncounter()
 		&& Campaign.GetState().Encounter.Serial == Serial && Campaign.FindCity(Home)->Ground.Removed.IsEmpty()
+		&& WaterFingerprint() == AtContact
 		&& !FirstActors.ContainsByPredicate([](const auto& Actor) { return Actor.IsValid(); }));
 	if (!TestTrue(TEXT("正常取消后可读入同一份挂起存档并重试"), Entry->RestoreCampaign(PendingBytes)
 		&& Campaign.HasEncounter() && Campaign.GetState().Encounter.Serial == Serial)) { return false; }
@@ -229,6 +278,8 @@ bool FWSFCityEncounterSessionTest::RunTest(const FString&)
 
 	// 用世界子系统实际推进至时限。让正式战报广播完成编制合并、一次性回写和表现销毁。
 	int32 Reports = 0;
+	const double StrategicRain = Campaign.FindCity(Home)->Ground.Water.State.Budget.RainM3;
+	bool bBattleRain = false;
 	const auto Ticket = Battle->OnBattleFinished.AddLambda([&](const FWSFBattleResult& Result)
 	{
 		if (Result.EndReason == EWSFBattleEndReason::Timeout) { ++Reports; }
@@ -236,11 +287,17 @@ bool FWSFCityEncounterSessionTest::RunTest(const FString&)
 	for (int32 Step = 0; Step < 40 && Battle->IsBattleActive(); ++Step)
 	{
 		if (!Battle->StepPausedBattle()) { break; }
+		if (Battle->IsBattleActive())
+		{
+			bBattleRain |= Battle->GetSimulation().GetEnvironmentSimulator().GetWaterBudget().RainM3 > StrategicRain;
+		}
 	}
 	Battle->OnBattleFinished.Remove(Ticket);
 	const auto& Removed = Campaign.FindCity(Home)->Ground.Removed;
 	if (!TestTrue(TEXT("正式战报只结算一次并回写稳定标识"), Reports == 1 && Released() && !Campaign.HasEncounter()
 		&& Removed.Num() == 1 && Removed[0] == TreeId && Campaign.FindCity(Away)->Ground.Removed.IsEmpty())) { return false; }
+	TestTrue(TEXT("战术时钟确实继续降雨，战后只续行，不重复计入战略降雨"),
+		bBattleRain && WaterFingerprint() == AtContact);
 	TArray<uint8> Bytes;
 	++Settings.Settlements[0].LayoutVersion;
 	TestTrue(TEXT("底图版本不符时不能读入旧遭遇，保留当前已结算城市"),
@@ -249,6 +306,7 @@ bool FWSFCityEncounterSessionTest::RunTest(const FString&)
 	if (!TestTrue(TEXT("战略存读档后重新进入原城"), Campaign.Save(Bytes) && Entry->RestoreCampaign(Bytes)
 		&& Entry->EnterCity(Home) && Entry->CitySurface.IsValid() && Entry->CityBuildings.IsValid())) { return false; }
 	const auto* Restored = Entry->CitySurface->FieldAsset.Get();
+	TestTrue(TEXT("读档重入未重建初始池或重复累计同一段雨"), WaterFingerprint() == AtContact);
 	TestTrue(TEXT("保留地基及砍伐，丢弃战时弹坑，原始资产不变"), Restored
 		&& Restored->Field.GetCell(Foundation).BaseHeight == 40.f && Restored->Field.GetCell(Outside).BaseHeight == 40.f
 		&& WSFVegetation::Generate(*Restored, *Tree, Bounds, Trees) && Trees.IsEmpty()

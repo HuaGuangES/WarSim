@@ -4,10 +4,11 @@
 #include "/Engine/Private/Common.ush"
 #include "/Plugin/WarSimFramework/Private/WSFTerrainSurface.ush"
 
-// 仅自动化测试使用，不为游戏创建位置缓冲。每个刻度对应三个 float4，与回读结构等宽。
+// 仅自动化测试使用，不为游戏创建位置缓冲。每个刻度对应六个 float4，后三个记录颜色输入和时钟。
 StructuredBuffer<float4> TestVertices;
 RWBuffer<float> TestSurface;
 uint TestCount;
+float TestGameTime;
 
 [numthreads(64, 1, 1)]
 void ReadSurfaceCS(uint3 ThreadID : SV_DispatchThreadID)
@@ -15,8 +16,8 @@ void ReadSurfaceCS(uint3 ThreadID : SV_DispatchThreadID)
 	uint Id = ThreadID.x;
 	if (Id >= TestCount) { return; }
 
-	FWSFTerrainSurface Surface = WSFSampleTerrain(TestVertices[Id].xyz);
-	uint Offset = Id * 12u;
+	FWSFTerrainSurface Surface = WSFSampleTerrain(TestVertices[Id].xyz, TestGameTime);
+	uint Offset = Id * 24u;
 	TestSurface[Offset + 0u] = Surface.Position.x;
 	TestSurface[Offset + 1u] = Surface.Position.y;
 	TestSurface[Offset + 2u] = Surface.Position.z;
@@ -29,4 +30,17 @@ void ReadSurfaceCS(uint3 ThreadID : SV_DispatchThreadID)
 	TestSurface[Offset + 9u] = Surface.Color.g;
 	TestSurface[Offset + 10u] = Surface.Color.b;
 	TestSurface[Offset + 11u] = Surface.Color.a;
+	float2 ColorUV = WSFGridVF.ColorScale > 1.0f
+		? (Surface.UV * float2(WSFGridVF.GridSize) * 2.0f + 0.5f) / (float2(WSFGridVF.GridSize) * 2.0f + 1.0f) : Surface.UV;
+	float4 Target = WSFGridVF.CellColors.SampleLevel(WSFGridVF.LinearClamp, ColorUV, 0);
+	float4 Previous = WSFGridVF.PreviousColors.SampleLevel(WSFGridVF.LinearClamp, ColorUV, 0);
+	[unroll] for (uint Channel = 0u; Channel < 4u; ++Channel)
+	{
+		TestSurface[Offset + 12u + Channel] = Target[Channel];
+		TestSurface[Offset + 16u + Channel] = Previous[Channel];
+	}
+	TestSurface[Offset + 20u] = TestGameTime;
+	TestSurface[Offset + 21u] = WSFGridVF.SoilBlend.x;
+	TestSurface[Offset + 22u] = WSFGridVF.SoilBlend.y;
+	TestSurface[Offset + 23u] = WSFGridVF.ColorScale;
 }

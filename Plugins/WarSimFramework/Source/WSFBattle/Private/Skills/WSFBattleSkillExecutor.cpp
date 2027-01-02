@@ -12,8 +12,46 @@
 #include "Misc/ScopeExit.h"
 #include "Terrain/WSFTerrainProfile.h"
 #include "Weather/WSFWeatherSystem.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#endif
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
+
+namespace WSFEnvironmentSkill
+{
+	/** 先按格心坐标二分出保守范围，再沿原顺序做精确形状判断。大世界原点下也与逐格取整一致。 */
+	static FIntRect CandidateCells(const FWSFBattleField25D& Field, FVector2f Center, FVector2f Forward,
+		EWSFSkillShape25D Shape, FVector2f Params)
+	{
+		const FIntRect Full(0, 0, Field.GridWidth, Field.GridHeight);
+		if (Shape == EWSFSkillShape25D::GlobalField) { return Full; }
+		float Radius = Params.X;
+		if (Shape == EWSFSkillShape25D::OrientedBox)
+		{
+			// 技能方向已归一化。两个半轴之和包住任意转向矩形，留足浮点投影误差。
+			if (Forward.SizeSquared() < 0.99f) { return Full; }
+			Radius = FMath::Max(1.f, Params.X) + FMath::Max(1.f, Params.Y);
+		}
+		if (!FMath::IsFinite(Radius * Radius) || Center.ContainsNaN()) { return Full; }
+		const float Limit = Radius * 1.01f + KINDA_SMALL_NUMBER;
+		auto Boundary = [&](bool bX, bool bUpper)
+		{
+			int32 First = 0;
+			int32 End = bX ? Field.GridWidth : Field.GridHeight;
+			while (First < End)
+			{
+				const int32 Mid = First + (End - First) / 2;
+				const float Delta = bX ? Field.CellToWorldCenter(Mid, 0).X - Center.X
+					: Field.CellToWorldCenter(0, Mid).Y - Center.Y;
+				if (bUpper ? Delta <= Limit : Delta < -Limit) { First = Mid + 1; }
+				else { End = Mid; }
+			}
+			return First;
+		};
+		return FIntRect(Boundary(true, false), Boundary(false, false), Boundary(true, true), Boundary(false, true));
+	}
+}
 
 void FWSFBattleSimulation::RegisterSkillPayloadHandler(const UScriptStruct* Type, FPayloadHandler Handler)
 {
@@ -652,39 +690,36 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(
 			bool bModified = false;
 			if (Key.AreaShape == EWSFSkillShape25D::Circle)
 			{
-				bModified = EnvironmentSimulator.ElementalSolver.ApplySurfaceElementCircle(
+				bModified = EnvironmentSimulator.ApplySurfaceElementCircle(
 					BattleField,
-					EnvironmentSimulator.GetWaterDepthCells(),
-					EnvironmentSimulator.GetElementCellsMutable(),
 					Center,
 					EffectiveRadius,
 					BuiltinElem,
 					Key.DurationTicks,
 					ReactionMatrix,
 					TerrainPalette,
-					Params, &ReactionEvents, Key.TargetElementOrWeatherTag, EnvironmentSimulator.GetGroundCoverCells());
+					Params, &ReactionEvents, Key.TargetElementOrWeatherTag);
 			}
 			else
 			{
 				const FVector2f ShapeParam(EffectiveRadius, 60.0f);
-				for (int32 CellY = 0; CellY < BattleField.GridHeight; ++CellY)
+				const FIntRect Bounds = WSFEnvironmentSkill::CandidateCells(BattleField, Center, Forward, Key.AreaShape, ShapeParam);
+				for (int32 CellY = Bounds.Min.Y; CellY < Bounds.Max.Y; ++CellY)
 				{
-					for (int32 CellX = 0; CellX < BattleField.GridWidth; ++CellX)
+					for (int32 CellX = Bounds.Min.X; CellX < Bounds.Max.X; ++CellX)
 					{
 						const FVector2f CellPos = BattleField.CellToWorldCenter(CellX, CellY);
 						if (WSFBattleSimInternal::IsPointInSkillShape25D(CellPos, Center, Forward, Key.AreaShape, ShapeParam))
 						{
-							bModified |= EnvironmentSimulator.ElementalSolver.ApplySurfaceElementCircle(
+							bModified |= EnvironmentSimulator.ApplySurfaceElementCircle(
 								BattleField,
-								EnvironmentSimulator.GetWaterDepthCells(),
-								EnvironmentSimulator.GetElementCellsMutable(),
 								CellPos,
 								BattleField.CellSize * 0.6f,
 								BuiltinElem,
 								Key.DurationTicks,
 								ReactionMatrix,
 								TerrainPalette,
-								Params, &ReactionEvents, Key.TargetElementOrWeatherTag, EnvironmentSimulator.GetGroundCoverCells());
+								Params, &ReactionEvents, Key.TargetElementOrWeatherTag);
 						}
 					}
 				}
@@ -703,10 +738,10 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(
 		// 自定义标签同样优先使用矩阵，未命中时才执行默认结冰。
 		bool bModifiedAnyCell = false;
 		const FVector2f ShapeParam(EffectiveRadius, 90.0f);
-
-		for (int32 CellY = 0; CellY < BattleField.GridHeight; ++CellY)
+		const FIntRect Bounds = WSFEnvironmentSkill::CandidateCells(BattleField, Center, Forward, Key.AreaShape, ShapeParam);
+		for (int32 CellY = Bounds.Min.Y; CellY < Bounds.Max.Y; ++CellY)
 		{
-			for (int32 CellX = 0; CellX < BattleField.GridWidth; ++CellX)
+			for (int32 CellX = Bounds.Min.X; CellX < Bounds.Max.X; ++CellX)
 			{
 				const FVector2f CellPos = BattleField.CellToWorldCenter(CellX, CellY);
 				if (!WSFBattleSimInternal::IsPointInSkillShape25D(CellPos, Center, Forward, Key.AreaShape, ShapeParam))
@@ -714,9 +749,11 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(
 					continue;
 				}
 
-				FWSFBattleCell& Cell = BattleField.GetCellMutable(CellX, CellY);
-				FWSFCellElementState& Elem = GetCellElementMutable(CellX, CellY);
+				const int32 CellIndex = BattleField.GetCellIndex(CellX, CellY);
+				const FWSFBattleCell& Cell = BattleField.Cells[CellIndex];
+				FWSFCellElementState Elem = EnvironmentSimulator.GetCellElement(CellIndex);
 				bool bHandledByMatrix = false;
+				bool bCellChanged = false;
 
 				if (ReactionMatrix != nullptr && Key.TargetElementOrWeatherTag.IsValid())
 				{
@@ -727,8 +764,7 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(
 					if (MatchedRule != nullptr)
 					{
 						bHandledByMatrix = true;
-						const int32 CellIndex = BattleField.GetCellIndex(CellX, CellY);
-						bModifiedAnyCell |= FWSFElementalSurfaceSolver::ApplyReaction(
+						bCellChanged = FWSFElementalSurfaceSolver::ApplyReaction(
 							Elem, CellIndex, EnvironmentSimulator.GetWaterDepth(CellIndex),
 							Params, *MatchedRule,
 							Key.DurationTicks, &ReactionEvents);
@@ -745,6 +781,11 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(
 						Elem.ClearActiveElement();
 						Elem.bObscuredBySmoke = 0;
 					}
+					bCellChanged = true;
+				}
+				if (bCellChanged)
+				{
+					EnvironmentSimulator.SetCellElement(CellIndex, Elem);
 					bModifiedAnyCell = true;
 				}
 			}
@@ -841,5 +882,52 @@ void FWSFBattleSimulation::ExecuteSkillEnvironmentKey(
 	}
 	}
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+namespace WSFEnvironmentSkill
+{
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBoundsTest, "WarSim.M2.Environment.SkillBounds",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+	bool FBoundsTest::RunTest(const FString&)
+	{
+		// 和全图逐格判断比较，覆盖大坐标、偏斜方向、外部相切、半格和超出整图的技能。
+		FWSFBattleField25D Field;
+		Field.Initialize(137, 91, 73.f, FVector2f(123456.f, -891234.f));
+		const FVector2f Forward(.6f, -.8f);
+		for (const auto Shape : {EWSFSkillShape25D::Circle, EWSFSkillShape25D::SectorCone,
+			EWSFSkillShape25D::OrientedBox, EWSFSkillShape25D::GlobalField})
+		{
+			for (const auto Center : {Field.CellToWorldCenter(63, 20), Field.CellToWorldCenter(-1, 47),
+				Field.CellToWorldCenter(137, 92), Field.Origin2D})
+			{
+				for (const float Radius : {36.5f, 73.f, 200.f, 32000.f})
+				{
+					const FVector2f Params(Radius, 90.f);
+					const FIntRect Bounds = CandidateCells(Field, Center, Forward, Shape, Params);
+					if (Shape != EWSFSkillShape25D::GlobalField && Radius <= 200.f
+						&& !TestTrue(TEXT("小范围技能不会遍历全图"), Bounds.Area() < Field.GetNumCells() / 10))
+					{
+						return false;
+					}
+					for (int32 Y = 0; Y < Field.GridHeight; ++Y)
+					{
+						for (int32 X = 0; X < Field.GridWidth; ++X)
+						{
+							if (!Bounds.Contains(FIntPoint(X, Y)) && WSFBattleSimInternal::IsPointInSkillShape25D(
+								Field.CellToWorldCenter(X, Y), Center, Forward, Shape, Params))
+							{
+								AddError(TEXT("候选范围漏掉技能命中的格子"));
+								return false;
+							}
+						}
+					}
+				}
+			}
+		}
+		return true;
+	}
+}
+#endif
 
 WSF_PRAGMA_END_DETERMINISTIC_FLOAT

@@ -31,7 +31,7 @@ struct FWSFTerrainProbe
 		bool operator==(const FVertex&) const = default;
 	};
 
-	const FWSFTerrainRenderCache::FTile& Tile() const { return Terrain->RenderCache->Tiles[Index]; }
+	const FWSFTerrainRenderCache::FTile& Tile() const { return Terrain->GetTerrainSurfaceComponent()->RenderCache->Tiles[Index]; }
 	const FWSFTerrainGrid& Grid() const { return *Tile().Grid; }
 	int32 TriangleCount() const { return Terrain->GetDisplayChunkCounts(Index).Y; }
 

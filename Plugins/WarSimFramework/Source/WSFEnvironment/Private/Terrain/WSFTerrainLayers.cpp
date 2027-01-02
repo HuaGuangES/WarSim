@@ -117,6 +117,15 @@ void FWSFTerrainLayers::SampleWeights(float U, float V, float* Out8) const
 	{
 		if (Pixels.Num() != MaskWidth * MaskHeight) { return; }
 		const FColor& A = Pixels[P.A];
+		// 等分辨率格心和钳制后的角点只取一个像素。非二次幂图幅往返 UV 若有偏差，仍按原顺序插值。
+		if (P.Tx == 0.f && P.Ty == 0.f)
+		{
+			Out8[First] = A.R / 255.f;
+			Out8[First + 1] = A.G / 255.f;
+			Out8[First + 2] = A.B / 255.f;
+			Out8[First + 3] = A.A / 255.f;
+			return;
+		}
 		const FColor& B = Pixels[P.B];
 		const FColor& C = Pixels[P.C];
 		const FColor& D = Pixels[P.D];

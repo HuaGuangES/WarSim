@@ -4,12 +4,15 @@
 
 #include "Battle/WSFScenarioAssets.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
+#include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 #include "Terrain/WSFVegetation.h"
 #include "Terrain/WSFVegetationRenderer.h"
 #include "Terrain/WSFVegetationView.h"
@@ -136,9 +139,15 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFVegetationDisplayGroundTest, "WarSim.M2.Sce
 bool FWSFVegetationDisplayGroundTest::RunTest(const FString&)
 {
 	auto* World = UWorld::CreateWorld(EWorldType::Game, false);
-	ON_SCOPE_EXIT { World->DestroyWorld(false); };
-	auto* Ground = World->SpawnActor<AWSFDynamicBattleTerrainActor>();
-	auto* Asset = NewObject<UWSFBattleFieldAsset>(Ground);
+	if (!World) { return false; }
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	ON_SCOPE_EXIT
+	{
+		GEngine->DestroyWorldContext(World);
+		World->DestroyWorld(false);
+	};
+	auto* Placed = World->SpawnActor<AWSFTerrainActor>();
+	auto* Asset = NewObject<UWSFBattleFieldAsset>(Placed);
 	auto& Field = Asset->Field;
 	Field.Initialize(129, 9, 100.f, FVector2f(-6450.f, -450.f));
 	Asset->Palette.Add(NewObject<UWSFTerrainProfile>(Asset));
@@ -159,10 +168,14 @@ bool FWSFVegetationDisplayGroundTest::RunTest(const FString&)
 		}
 	}
 	for (const int32 X : { 62, 63, 64, 65, 127, 128 }) { Layer.Density[Field.GetCellIndex(X, 4)] = 255; }
-	Ground->SetTerrainLayers(Asset->Layers);
-	Ground->PreviewField(Field, {});
-	if (!TestEqual(TEXT("在三块地面提交六棵树"), WSFVegetationView::Refresh(*Ground, *Asset), 6)) { return false; }
-	TInlineComponentArray<UInstancedStaticMeshComponent*> Meshes(Ground);
+	World->ViewLocationsRenderedLastFrame = { FVector(0., 0., 500.) };
+	Placed->SetFieldAsset(Asset);
+	Placed->DispatchBeginPlay();
+	auto* Ground = Placed->GetTerrainSurfaceComponent();
+	auto* Plants = Placed->FindComponentByClass<UWSFVegetationRenderer>();
+	if (!TestTrue(TEXT("地表与六棵树都直接注册在关卡 Actor 上"),
+		Ground && Ground->GetOwner() == Placed && Plants && Plants->GetInstanceCount() == 6)) { return false; }
+	TInlineComponentArray<UInstancedStaticMeshComponent*> Meshes(Placed);
 	if (!TestEqual(TEXT("初始三个实例块"), Meshes.Num(), 3)) { return false; }
 	auto Verify = [&]()
 	{
@@ -192,6 +205,21 @@ bool FWSFVegetationDisplayGroundTest::RunTest(const FString&)
 	const FIntRect Dirty(61, 4, 67, 5);
 	Ground->PreviewField(Field, {}, &Dirty);
 	TestTrue(TEXT("跨接缝修改高度，邻块根部同步更新"), Verify());
+
+	// 动态战场使用独立宿主。关卡实体继续存活，但原有地形分块与所有植被必须同时退场。
+	Placed->SetBattleActive(true);
+	TestTrue(TEXT("战时释放地表、植被管理器及全部分块和实例"),
+		!Placed->GetTerrainSurfaceComponent() && !Placed->FindComponentByClass<UWSFVegetationRenderer>()
+		&& !Placed->FindComponentByClass<UMeshComponent>() && !IsValid(Plants) && !IsValid(Ground));
+	Placed->SetBattleActive(false);
+	Ground = Placed->GetTerrainSurfaceComponent();
+	Plants = Placed->FindComponentByClass<UWSFVegetationRenderer>();
+	Placed->GetComponents(Meshes);
+	TestTrue(TEXT("解除接管后只生成一批新的贴地实例"), Ground && Plants && Plants->GetInstanceCount() == 6
+		&& Meshes.Num() == 3 && Verify());
+	Placed->SetFieldAsset(nullptr);
+	TestTrue(TEXT("移除场地数据后同样清理地表及植被"), !Placed->GetTerrainSurfaceComponent()
+		&& !Placed->FindComponentByClass<UWSFVegetationRenderer>() && !Placed->FindComponentByClass<UMeshComponent>());
 	return true;
 }
 

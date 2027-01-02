@@ -333,10 +333,7 @@ void FWSFBattleSimulation::SelectHeroMovement(int32 UnitIdx, const FMovementStep
 			{
 				const int32 HeroIdx = Units.HeroRuntimeIndex[UnitIdx];
 				const int32 GroupIdx = Heroes.IsValidIndex(HeroIdx) ? Heroes[HeroIdx].NavigationGroup : 0;
-				const FWSFFlowField25D& Flow = NavigationGroups[GroupIdx].Flow(Motion.bIsLeft);
-				const FVector2f FlowVec = Flow.IsValidForField(BattleField)
-					? Flow.SampleFlowVector(BattleField, Motion.CurPos)
-					: FVector2f::ZeroVector;
+				const FVector2f FlowVec = SampleSideFlow(GroupIdx, Motion.bIsLeft, Motion.CurPos);
 				const FVector2f DirectVec = (BestTargetPos - Motion.CurPos).GetSafeNormal();
 				Motion.DesiredDir = (!FlowVec.IsNearlyZero() && BestTargetDistSq > 160000.0f)
 					? (FlowVec * 0.65f + DirectVec * 0.35f).GetSafeNormal()
@@ -444,12 +441,11 @@ void FWSFBattleSimulation::SelectSoldierMovement(int32 UnitIdx, const FMovementS
 			{
 				const float DistToSlot = FMath::Sqrt(DistToSlotSq);
 				const FVector2f SlotDir = ToSlot / DistToSlot;
-				const FWSFFlowField25D& Flow = NavigationGroups[Squad.NavigationGroup].Flow(Motion.bIsLeft);
 
 				// 直达槽位或锚点受阻时，引入所属通行组的流场方向。
-				if (DistToSlot > 260.0f && Flow.IsValidForField(BattleField) && Motion.FactionCmd != EWSFMacroCommandType::SoundRetreat)
+				if (DistToSlot > 260.0f && Motion.FactionCmd != EWSFMacroCommandType::SoundRetreat)
 				{
-					const FVector2f FlowVec = Flow.SampleFlowVector(BattleField, Motion.CurPos);
+					const FVector2f FlowVec = SampleSideFlow(Squad.NavigationGroup, Motion.bIsLeft, Motion.CurPos);
 					Motion.DesiredDir = FlowVec.IsNearlyZero() ? SlotDir : (SlotDir * 0.6f + FlowVec * 0.4f).GetSafeNormal();
 				}
 				else

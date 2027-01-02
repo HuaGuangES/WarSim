@@ -22,6 +22,49 @@ namespace
 		default: return TEXT("无法开工");
 		}
 	}
+
+	/** 直接读上一个完整时段。离城时持续结算，切换城市无需倒推收支，更不会二次推进水文。 */
+	FString DescribeCityWater(const FWSFCampaignSimulation& Simulation, FWSFSettlementId Id)
+	{
+		const auto* Water = Simulation.GetCityWaterReceipt(Id);
+		if (!Water) { return {}; }
+		FString Text;
+		if (!Water->Growth.IsEmpty())
+		{
+			Text = FString::Printf(TEXT("灌溉 %.3g m³    根系用水 %.3g / %.3g m³    农粮 %lld / %lld"),
+				Water->IrrigationM3, Water->TranspirationM3, Water->PotentialTranspirationM3,
+				Water->HarvestedGrain, Water->PotentialGrain);
+		}
+		double Outflow = 0., Arrived = 0., Delivered = 0., InTransit = 0., Waiting = 0.;
+		int64 Next = INDEX_NONE;
+		bool bUpstream = false, bDownstream = false;
+		for (const auto& River : Simulation.GetRiverReceipts())
+		{
+			if (River.Upstream == Id)
+			{
+				bUpstream = true;
+				Outflow += River.ReleasedM3;
+			}
+			if (River.Downstream != Id) { continue; }
+			bDownstream = true;
+			Arrived += River.ArrivedM3;
+			Delivered += River.DeliveredM3;
+			Waiting += River.WaitingM3;
+			InTransit += River.InTransitM3;
+			if (River.NextArrivalPhase != INDEX_NONE && (Next == INDEX_NONE || River.NextArrivalPhase < Next))
+			{
+				Next = River.NextArrivalPhase;
+			}
+		}
+		if (bUpstream) { Text += FString::Printf(TEXT("    放水 %.3g m³"), Outflow); }
+		if (bDownstream)
+		{
+			Text += FString::Printf(TEXT("    来水(m³)    到岸 %.3g    入城 %.3g    待排 %.3g    在途 %.3g"),
+				Arrived, Delivered, Waiting, InTransit);
+			if (Next != INDEX_NONE) { Text += FString::Printf(TEXT("    %lld 段后到岸"), Next - Water->Phase); }
+		}
+		return Text;
+	}
 }
 
 /** 内政视图只展示已提交项目和视图当前的预检结果。扣费、工期、邻接与产出统一在战略仿真内结算。 */
@@ -36,6 +79,8 @@ void AWSFCampaignScenario::DrawCityStatus(AHUD* HUD, UCanvas* Canvas, const FWSF
 	const FLinearColor Sky(.28f, .84f, 1.f);
 	auto* Font = GEngine->GetMediumFont();
 	const auto& Clock = GetSimulation().GetState().Clock;
+	const auto Water = DescribeCityWater(GetSimulation(), City.Id);
+	const float Footer = (Water.IsEmpty() ? 74.f : 104.f) * S;
 	const auto Label = [&](const FString& Text, float Y, FLinearColor Color)
 	{
 		HUD->DrawText(Text, Color, 22*S, Y, Font, S);
@@ -63,7 +108,7 @@ void AWSFCampaignScenario::DrawCityStatus(AHUD* HUD, UCanvas* Canvas, const FWSF
 		const FVector World = GetActorTransform().TransformPosition(CityCellCenter(City.Grid, Placement->AnchorCell,
 			Placement->GetRotatedSize(), bWorking ? 28.f : 88.f));
 		const FVector P = Canvas->Project(World, false);
-		if (P.Z <= 0 || P.X < 0 || P.X > W || P.Y < 125*S || P.Y > H - 85*S) { continue; }
+		if (P.Z <= 0 || P.X < 0 || P.X > W || P.Y < 125*S || P.Y > H - Footer - 11*S) { continue; }
 		FString Text = FString::Printf(TEXT("%s %d"), *Item.Spec.Type.ToString(), Item.Id);
 		// 狭长占地分两行显示，避免工期盖住邻栋名称。
 		const auto Tag = [&](const FString& Line, float Y)
@@ -80,7 +125,8 @@ void AWSFCampaignScenario::DrawCityStatus(AHUD* HUD, UCanvas* Canvas, const FWSF
 	else if (Pending > 1) { Queue += FString::Printf(TEXT("    等待 %d 项    全部完工还需 %lld 段"), Pending - 1, Duration); }
 
 	HUD->DrawRect(Ink, 0, 0, W, 106*S);
-	HUD->DrawRect(Ink, 0, H - 74*S, W, 74*S);
+	HUD->DrawRect(Ink, 0, H - Footer, W, Footer);
+	if (!Water.IsEmpty()) { Label(Water, H - 92*S, Sky); }
 	Label(FString::Printf(TEXT("%s    /    %s      已推进 %lld 段    %s      粮食 %d      建材 %d"),
 		*Settings.Title, *SettlementName(City.Id), Clock.TotalElapsedPhases, Clock.IsPaused() ? TEXT("暂停") : TEXT("推进中"),
 		City.Grain, City.Materials), 12*S, Gold);

@@ -10,8 +10,29 @@
 #include "WSFHydrologySolver.generated.h"
 
 /**
- * 水文与冰面相变配置，按每秒 5 次环境步推进。
+ * 最近一次水循环各阶段的工作量。按实际分派的批数统计，单批可能在调用线程执行。
+ * 仅读取已完成的逻辑步，调度参数和采样值均不进入快照、存档或校验指纹。
  */
+struct FWSFWaterWorkStats
+{
+	bool bGlobalExchange = false;
+	int32 WeatherCells = 0;
+	int32 WeatherRuns = 0;
+	int32 WeatherJobs = 0;
+	int32 FloodCells = 0;
+	int32 FloodBands = 0;
+	int32 FloodSubSteps = 0;
+	/** 本步按有效设施格边展开的临时内存。全部子步共用，漫灌结束后释放，不计入长期工作区。 */
+	SIZE_T FacilityBytes = 0;
+	int32 HazardBlocks = 0;
+	int32 HazardJobs = 0;
+	/** 空场景中元素层只有冻结位能在水文步中改变。 */
+	bool bIceChanged = false;
+	/** 休眠检查通过时既未重算明水，也未更新冰面。与零扩散子步仍允许冻融的情形分开。 */
+	bool bSurfaceResolved = false;
+};
+
+/** 水文与冰面相变配置，按每秒 5 次环境步推进。 */
 USTRUCT(BlueprintType)
 struct WSFENVIRONMENT_API FWSFHydrologyStepConfig
 {
@@ -93,6 +114,28 @@ public:
 	const TArray<float>& GetScratchWaterDeltaBuffer() const { return ScratchWaterDeltaBuffer; }
 
 private:
+	friend class FWSFEnvironmentSimulator;
+	friend struct FWSFMapWaterWork;
+	/** 由协调器保证逐行范围已经包含本刻所有可能的流入格和冰面。 */
+	void StepActiveRows(
+		const struct FWSFEnvironmentRows& Rows,
+		const FWSFBattleField25D& Field,
+		TArrayView<float> WaterDepthCells,
+		TArrayView<FWSFCellElementState> ElementCells,
+		const FWSFBattleEnvironmentState& EnvState,
+		const FWSFHydrologyStepConfig& Config,
+		bool& bOutVisualChanged,
+		bool& bOutTopologyChanged,
+		float DeepWaterThreshold,
+		bool bAllowParallel = false,
+		FWSFWaterWorkStats* Stats = nullptr,
+		const struct FWSFWaterWorks* Works = nullptr,
+		double Seconds = 0.2,
+		bool bSkipIce = false);
+
+	/** 上次实际子步写过的线性半开区间。尺寸或行宽改变时仍按旧格号清除，避免公开视图留下旧差分。 */
+	TArray<FIntPoint> LastDeltaRanges;
+
 	/** 按格号累加流入与流出的净水量，每个子步开始前清零。 */
 	TArray<float> ScratchWaterDeltaBuffer;
 };

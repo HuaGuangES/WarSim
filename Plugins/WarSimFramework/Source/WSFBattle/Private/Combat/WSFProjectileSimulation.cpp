@@ -163,11 +163,8 @@ bool FWSFBattleSimulation::ResolveIceImpact(FVector2f ImpactXY, float ShatterRad
 	if (!BattleField.IsValidGrid() || !EnvironmentSimulator.Toggles.bEnableHydrology) { return false; }
 	const float MinShatterDepth = EnvironmentSimulator.HydrologyConfig.IceShatterMinWaterDepth;
 
-	EnvironmentSimulator.EnsureSized(BattleField.GetNumCells());
-	if (EnvironmentSimulator.HydrologySolver.ShatterFrozenIceCircle(
+	if (EnvironmentSimulator.ShatterFrozenIceCircle(
 		BattleField,
-		EnvironmentSimulator.GetWaterDepthCells(),
-		EnvironmentSimulator.GetElementCellsMutable(),
 		ImpactXY,
 		ShatterRadius,
 		MinShatterDepth,

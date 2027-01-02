@@ -7,7 +7,6 @@
 #include "Engine/Texture2D.h"
 #include "FileHelpers.h"
 #include "Misc/MessageDialog.h"
-#include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainLevel.h"
 #include "Terrain/WSFTerrainPalette.h"
@@ -38,7 +37,12 @@ void UWSFTerrainEdMode::RefreshDependencies()
 			if (!Bound.Contains(Entry.Id)) { continue; }
 			Add(Entry.Profile.Get());
 			Add(Entry.Style.Get());
-			if (IsValid(Entry.Style)) { Add(Entry.Style->NormalMap.Get()); }
+			if (const auto* Style = Entry.Style.Get(); IsValid(Style))
+			{
+				Add(Style->BaseColorMap.Get());
+				Add(Style->NormalMap.Get());
+				Add(Style->ORMMap.Get());
+			}
 		}
 	}
 	else
@@ -120,9 +124,9 @@ FText UWSFTerrainEdMode::GetWarning() const
 			Message += FString::Printf(TEXT("保存未完成，请检查写入权限并重试  %s\n"), *Package->GetName());
 		}
 	}
-	if (Preview.IsValid() && !Target->Vegetation.Layers.IsEmpty())
+	if (Preview.IsValid() && Placement.IsValid() && !Target->Vegetation.Layers.IsEmpty())
 	{
-		const auto* Renderer = Preview->FindComponentByClass<UWSFVegetationRenderer>();
+		const auto* Renderer = Placement->FindComponentByClass<UWSFVegetationRenderer>();
 		if (Renderer && Renderer->HasClippedTrees())
 		{
 			Message += TEXT("植被数量已超出上限，部分植被无法显示。请降低密度。\n");

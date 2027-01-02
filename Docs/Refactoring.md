@@ -27,6 +27,8 @@
 
 | 遇到的情况 | 处理方式 |
 | --- | --- |
+| 已有地形关卡或模板 | 新插件可直接打开旧包，再次保存时自动写入[紧凑高度场](../Plugins/WarSimFramework/Source/WSFSpatial/Private/BattleField/WSFBattleFieldSerialization.cpp)。需要回退旧插件时，使用转换前保留的包。编辑器包格式的版本与游戏存档版本分开管理 |
+| 宿主调用旧的 `GetTerrainRenderer()` 或绑定兵群地面 | 改用 `GetTerrainSurfaceComponent()`，包含[地形显示组件头文件](../Plugins/WarSimFramework/Source/WSFBattleView/Public/Terrain/WSFTerrainSurfaceComponent.h)。[兵群的 FResolveDisplayGround](../Plugins/WarSimFramework/Source/WSFBattleView/Public/Rendering/WSFBattleCrowdRendererActor.h) 返回 `UWSFTerrainSurfaceComponent*`。绑定负责更新的宿主 Actor，接管时允许返回空，恢复后重新获取。大纲聚焦和植被查找直接用宿主。战时 Actor 蓝图接口不变 |
 | C++ 依赖过去由插件间接启用的功能 | 按实际使用声明 EnhancedInput、CommonUI、Niagara 或 GeometryProcessing 插件及所需模块。查看[构建描述](../Plugins/WarSimFramework/WarSimFramework.uplugin)。Shipping 目标移除沙盒依赖与沙盒 HUD、模式的配置引用 |
 | 引用场景摆放、场景预设或行军快照后出现不完整类型 | 操作战局时直接包含[仿真入口](../Plugins/WarSimFramework/Source/WSFBattle/Public/Simulation/WSFBattleSimulation.h)，实例化规则时包含[战斗契约](../Plugins/WarSimFramework/Source/WSFBattle/Public/WSFBattleContracts.h)，需要地表配置时包含[地表定义](../Plugins/WarSimFramework/Source/WSFEnvironment/Public/Terrain/WSFTerrainProfile.h)。两份旧汇总头仍可用，拆分前后的反射类型路径保持一致。按需依赖见[公共接口表](Architecture.md#公共战斗接口维护轮-r5) |
 | 自动化引用了已删除的开发探针 | `WITH_DEV_AUTOMATION_TESTS` 下移除了 `bSkipReform`、`bSkipSupport`、`bSkipCover`、`ReformSteps`、`SupportAssignments` 和 `WasStoppedByDiscipline`。改为构造实际输入，断言军令、移动、交战或伤亡结果。原有正式接口不依赖这些成员 |
@@ -39,6 +41,8 @@
 为兼容宿主，保留四个旧的 `Sandbox` 转发入口。新增调用直接使用 `SpawnSquad`、`ApplySurfaceElementCircle`、`DeformTerrainCircle`、`BreachObstacleRect`。另保留旧预设的反射字段，显式预检仍检查灯格，正式启动不依赖调试灯格。
 
 ## 维护入口
+
+**地形显示生命周期**　[关卡地形](../Plugins/WarSimFramework/Source/WSFScenario/Private/Terrain/WSFTerrainActor.cpp)按需注册显示组件，分块与植被实例均为同一宿主的临时组件。不要把宿主标为仅编辑器可见，也不要将派生组件加入实例保存列表。单独撤下管理组件时同步销毁其创建的网格。显隐检查用 D3D12 [TerrainGameView](../Plugins/WarSimFramework/Source/WSFEditor/Private/Tests/WSFTerrainGameViewTest.cpp) 查询场景代理，另用 [TerrainPlay](../Plugins/WarSimFramework/Source/WSFEditor/Private/Tests/WSFTerrainPlayTest.cpp) 检查重复 PIE。关卡保存和重建见 [TerrainPlacement](../Plugins/WarSimFramework/Source/WSFEditor/Private/Tests/WSFTerrainPlacementTest.cpp)。
 
 **地形显示后端**　改动[规则索引](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainGrid.cpp)、[光栅代理](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainSceneProxy.cpp)或[高度与法线采样](../Plugins/WarSimFramework/Shaders/Private/WSFTerrainSurface.ush)时，保持格心、半格端点、父级三角面和共边系数的 CPU 与 GPU 约定一致。快照应当可以独立恢复，异步渲染命令不能引用可变场地或组件。宿主材质和各渲染通道共用[地形顶点工厂](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainVertexFactory.cpp)。触及这些约定时重跑 [T17 回读、实景和规模测试](TerrainVF.md)。
 
@@ -64,9 +68,17 @@
 
 ## 人工维护规范
 
+**水文与动态水面**　只读查询使用 `ReadMapEnvironment()`，跨逻辑步重新获取数组视图。旧接口 `GetMapEnvironment()` 会收回在途任务，当前会话改走同步求解。更改通行代价候选块、活动位或天气存量时，对照[跨帧副本](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Hydrology/WSFMapWaterWork.cpp)检查退水、退出泥泞和取消后重算。修改[显示水源](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFWaterSource.h)的流向、干岸或透明度公式时同步检查[水面计算着色器](../Plugins/WarSimFramework/Shaders/Private/WSFWaterUpdate.usf)。[GPU 读回](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Tests/WSFWaterGPUShaderTest.cpp)和[跨块拓扑](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Tests/WSFWaterSurfaceTest.cpp)需要 D3D12 验收，NullRHI 只能核对 CPU 回退。
+
+**水循环扩展**　[分区供水、冰雪与河段](Architecture.md#同城水循环-e7e12)改动后，同时检查收支、配置校验、存档分版、指纹、分帧镜像及容量统计。基础水情仍写四版，新增反射字段时核对旧版过滤。修改地表颜色要核对后台预计算、格心和半格图、快照、光追，以及中途追步时的 RGBA 历史。地面 A 的约定见[湿土和泥泞](TerrainIO.md#湿土和泥泞)。
+
+**流域实图**　[场景设施](../Plugins/WarSimFramework/Source/WSFScenario/Private/Terrain/WSFWaterFixture.cpp)只观察已经发布的水情，控制与镜头在[流域演示](../Plugins/WarSimFramework/Source/WSFSandbox/Private/Water/WSFWaterTour.cpp)。切换冬季后复位，既要检查冰厚数组长度，也要检查发布态和工作副本的实际分配容量。修改[植被更新](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFVegetationRenderer.cpp)时用 `WaterPlants` 统计跨帧发布开销，注意当步的同步发布已计入土壤更新。农业按时段增量核算，入口限流要核对在途与待排两笔水量，参见[战略用水测试](../Plugins/WarSimFramework/Source/WSFCampaign/Private/Tests/WSFCampaignWaterTest.cpp)。
+
+**水文内存与湿色**　按 [W17～W24](Architecture.md#水文资源与湿色-w17w24) 分开查看 `WaterPipeline`、`WaterSoil`、`WaterSurface`。后台湿色时间单列。工作区、底色缓存、上传暂存、RHI 常驻和编辑器进程分别比较。修改端点布局时检查全干回收、重新注水、边角采样、扩缩容和单端点切换。只有已冻结的地床和底色可跨线程共享。
+
 **地形预算与拾取**　[网格拓扑](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFBattleGroundTopology.cpp)只负责预分配前的档位统计和全图建网。细分模板变更要同时复核面数、半格边界、拾取回退和无水重开。[战局网格刷新](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFDynamicBattleTerrainActor.cpp)允许只有地面。首次水面出现时独立初始化颜色、法线和索引，无需重烘地面碰撞。形变时即使顶点总数不变，也要按新面片位置重建水网。
 
-**城建与读档**　[战略存档](../Plugins/WarSimFramework/Source/WSFCampaign/Private/WSFCampaignSave.cpp)使用定序属性。保留旧版字段顺序，二版按成员所属结构与字段名跳过新增的 Ground 和 ArrivalFrom。修改战报、场地版本或会话接管时，同时检查 [CityEncounterSession](../Plugins/WarSimFramework/Source/WSFScenario/Private/Tests/WSFCityEncounterSessionTest.cpp) 的首次通知、取消、重开和自然结算分支。新增自动化测试类名要在各模块间保持唯一，执行完整套件后用 `CheckRegression.py --host main` 对照源码声明。
+**城建与读档**　[战略存档](../Plugins/WarSimFramework/Source/WSFCampaign/Private/WSFCampaignSave.cpp)使用定序属性。保留旧版字段顺序，二版按成员所属结构与字段名跳过新增的 Ground 和 ArrivalFrom。修改战报、场地版本或会话接管时，同时检查 [CityEncounterSession](../Plugins/WarSimFramework/Source/WSFScenario/Private/Tests/WSFCityEncounterSessionTest.cpp) 的首次通知、取消、重开和自然结算分支。新增自动化测试类名要在各模块间保持唯一。已有叶节点下新增同名前缀的子项会使原用例在 UE 发现列表中消失，例如水文预览和流域演示应保留同级名称 `WaterPreview` 与 `WaterPreviewTour`。执行完整套件后用 `CheckRegression.py --host main` 对照源码声明。
 
 **植被与游戏目标**　[内置植被网格](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFVegetationMesh.cpp)创建 `FStaticMaterial` 时只传材质和槽名。带导入槽名的三参数构造在游戏目标不可用。修改运行时网格时同时编译 WarSim 和 WarSimEditor。
 

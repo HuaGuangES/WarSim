@@ -264,10 +264,7 @@ void FWSFBattleSimulation::ApplySquadManeuver(int32 SquadIdx, const FSquadMoveme
 		ActiveCmd = EWSFMacroCommandType::AllOutCharge;
 	}
 
-	const FWSFFlowField25D& ActiveFlowField = NavigationGroups[Squad.NavigationGroup].Flow(bIsLeft);
-	FVector2f FlowSteer = ActiveFlowField.IsValidForField(BattleField)
-		? ActiveFlowField.SampleFlowVector(BattleField, Squad.AnchorPos2D)
-		: FVector2f::ZeroVector;
+	FVector2f FlowSteer = SampleSideFlow(Squad.NavigationGroup, bIsLeft, Squad.AnchorPos2D);
 	if (FlowSteer.IsNearlyZero())
 	{
 		FlowSteer = DirectToEnemy;

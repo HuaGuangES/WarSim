@@ -4,6 +4,7 @@
 
 #include "Battle/WSFScenarioPlan.h"
 #include "Campaign/WSFCityBattle.h"
+#include "Determinism/WSFChecksum.h"
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Engine/DataTable.h"
 #include "Misc/AutomationTest.h"
@@ -212,6 +213,128 @@ bool FWSFCityBattleTest::RunTest(const FString&)
 		&& Campaign.FindCity(Target)->Ground.Cleared[14] && Campaign.FindCity(Target)->Ground.Levels[20] == 1);
 	++Site.LayoutVersion;
 	TestFalse(TEXT("底图升级需要显式迁移"), Scene.Prepare(*Campaign.FindCity(Target), Site, Plan, Error));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFCityWaterTest, "WarSim.M2.Scenario.CityWater",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFCityWaterTest::RunTest(const FString&)
+{
+	// 两座城共用同一份场地和天气，只让其中一座被观察。第一格是旧预设的初始水区，
+	// 第二格的缓存主编号故意过期，离线入渗应与战术装配一样由底色重新推导。
+	TStrongObjectPtr<UWSFBattleScenarioAsset> Rules(NewObject<UWSFBattleScenarioAsset>());
+	auto* Asset = NewObject<UWSFBattleFieldAsset>(Rules.Get());
+	Rules->FieldAsset = Asset;
+	Asset->Field.Initialize(32, 24, 100.f, FVector2f(300.f, -800.f));
+	Asset->Palette.Add(NewObject<UWSFTerrainProfile>(Asset));
+	Asset->Palette.Add(NewObject<UWSFTerrainProfile>(Asset));
+	Asset->Field.Cells[1].SetVisualBase(1);
+	Asset->Field.Cells[1].TerrainPaletteIndex = 0;
+	auto& Config = Asset->WaterCycle;
+	Config.bEnabled = true;
+	Config.SoilCapacityMm = 60.f;
+	Config.InitialSaturation = .25f;
+	Config.DrainageMmPerHour = 0.f;
+	Config.Weather.RainMmPerHour = 2.f;
+	Config.Weather.TimeScale = 7.f;
+	Config.InfiltrationScales = {1.f, 0.f};
+	auto& Region = Rules->WaterRegions.AddDefaulted_GetRef();
+	Region.First = Region.Last = FIntPoint(0, 0);
+	Region.Depth = 20.f;
+	FWSFCampaignState Initial;
+	Initial.Clock.SecondsPerPhase = 1.f;
+	Initial.Clock.PhasesPerDay = 4;
+	FWSFScenarioSettlement Site;
+	Site.CityPreset = Rules.Get();
+	FString Error;
+	for (int32 I = 1; I <= 2; ++I)
+	{
+		Site.Node.NodeId = FWSFGraphNodeId(I);
+		Site.Node.OwnerGroupId = 1;
+		Site.Node.MapPos2D = FVector2f(100 * I, 0);
+		Initial.Graph.AddOrUpdateNode(Site.Node);
+		auto& City = Initial.Cities.AddDefaulted_GetRef();
+		City.Id = FWSFSettlementId::FromGraphNodeId(Site.Node.NodeId);
+		City.Grid.Initialize(Site.GridSize.X, Site.GridSize.Y);
+		if (!FWSFCityBattle::Bind(City, Site, Error)) { AddError(Error); return false; }
+	}
+	auto Hash = [](const FWSFWaterState& Water)
+	{
+		FWSFChecksum Sum;
+		Water.AppendChecksum(Sum);
+		return Sum.Finalize();
+	};
+	FWSFCampaignSimulation Whole, Split, Restored;
+	if (!TestTrue(TEXT("创建两份独立战略会话"), Whole.Initialize(Initial) && Split.Initialize(Initial))) { return false; }
+	const auto Home = Initial.Cities[0].Id;
+	const auto Away = Initial.Cities[1].Id;
+	Split.ObserveCity(Home);
+	const auto& Water = Split.FindCity(Away)->Ground.Water;
+	if (!TestTrue(TEXT("初始预算包括预设池水和土壤水，河格和硬地无土壤，未满时段不结算"),
+		Split.Advance(.75f) == 0 && Water.ThroughPhase == 0 && Water.State.Budget.RainM3 == 0.
+		&& Water.State.SoilMm[1] == 0.f && Water.State.SoilMm[2] == 15.f
+		&& FMath::IsNearlyEqual(Water.State.Budget.InitialM3, .2 + (32. * 24. - 2.) * .015, 1.e-6))) { return false; }
+	if (!TestTrue(TEXT("战略时长不乘战术天气倍率，观察与离城使用同一收支"),
+		Split.Advance(.25f) == 1 && Water.ThroughPhase == 1
+		&& FMath::IsNearlyEqual(Water.State.Budget.RainM3, 32. * 24. * .012, 1.e-5)
+		&& Water.State.SoilMm[1] == 0.f && Water.State.SoilMm[2] > 15.f
+		&& Hash(Water.State) == Hash(Split.FindCity(Home)->Ground.Water.State))) { return false; }
+	TArray<uint8> Bytes;
+	if (!TestTrue(TEXT("四版读档恢复地表及水量余数，准确续算到第三时段"),
+		Split.Save(Bytes) && Restored.Load(Bytes) && Restored.Advance(2.f) == 2 && Whole.Advance(3.f) == 3
+		&& Hash(Restored.FindCity(Away)->Ground.Water.State) == Hash(Whole.FindCity(Away)->Ground.Water.State))) { return false; }
+	// 读取失败不能覆盖活跃状态，时段游标和逐格水量都要核实。
+	auto Bad = Split.GetState();
+	Bad.Cities[0].Ground.Water.ThroughPhase = 0;
+	TestFalse(TEXT("拒绝时段落后的水情"), Restored.Initialize(Bad));
+	Bad.Cities[0].Ground.Water.ThroughPhase = 1;
+	Bad.Cities[0].Ground.Water.State.DepthCm[0] += 1.f;
+	TestFalse(TEXT("拒绝与累计收支不符的水深"), Restored.Initialize(MoveTemp(Bad)));
+	TestTrue(TEXT("旧会话未被覆盖"), Restored.GetState().Clock.TotalElapsedPhases == 3
+		&& Hash(Restored.FindCity(Away)->Ground.Water.State) == Hash(Whole.FindCity(Away)->Ground.Water.State));
+	const uint64 Before = Hash(Water.State);
+	if (!TestTrue(TEXT("错误城市、负雨量、非有限蒸散率均不能部分修改天气"),
+		!Split.SetCityWaterWeather(FWSFSettlementId(9), 0.f, 0.f, false)
+		&& !Split.SetCityWaterWeather(Away, -1.f, 0.f, true)
+		&& !Split.SetCityWaterWeather(Away, 3.f, FMath::AsFloat(0x7fc00000u), true)
+		&& Hash(Water.State) == Before)) { return false; }
+	const double Rain = Water.State.Budget.RainM3;
+	const double Evaporation = Water.State.Budget.EvaporationM3;
+	if (!TestTrue(TEXT("同一时段最后一次有效设置覆盖先前预报，存档前不扣水，保留资产的战术倍率"),
+		Split.SetCityWaterWeather(Away, 5.f, 0.f, true)
+		&& Split.SetCityWaterWeather(Away, 0.f, .25f, false) && Water.State.Budget.RainM3 == Rain
+		&& Water.State.Budget.EvaporationM3 == Evaporation && Water.State.Config.Weather.TimeScale == 7.f
+		&& Split.Save(Bytes) && Restored.Load(Bytes))) { return false; }
+	const auto& Dry = Restored.FindCity(Away)->Ground.Water.State;
+	TestTrue(TEXT("读档后指定城停雨并蒸散，另一座城继续下雨"),
+		Hash(Dry) == Hash(Water.State) && Restored.Advance(1.f) == 1
+		&& Dry.Budget.RainM3 == Rain && Dry.Budget.EvaporationM3 > Evaporation
+		&& Restored.FindCity(Home)->Ground.Water.State.Budget.RainM3 > Rain);
+
+	// 用相同场地另建带闸坝的城市。原始布局签名不随操作改写，部署和正式装配读到开度与决口快照。
+	auto& Gate = Config.Works.Items.AddDefaulted_GetRef();
+	Gate.Kind = EWSFWaterWorkKind::Gate;
+	auto& Dam = Config.Works.Items.AddDefaulted_GetRef();
+	Dam.Id = 2;
+	Dam.Kind = EWSFWaterWorkKind::Dam;
+	Dam.First = Dam.Last = FIntPoint(0, 1);
+	if (!FWSFCityBattle::Bind(Initial.Cities[1], Site, Error)) { AddError(Error); return false; }
+	if (!TestTrue(TEXT("战略闸坝变化持久化"), Split.Initialize(Initial) && Split.SetCityGateOpening(Away, 1, .5f)
+		&& Split.BreachCityDam(Away, 2) && Split.Save(Bytes) && Restored.Load(Bytes))) { return false; }
+	const auto& Current = *Restored.FindCity(Away);
+	FWSFScenarioPlan Plan;
+	FWSFCityBattle Scene;
+	if (!Scene.Prepare(Current, Site, Plan, Error)) { AddError(Error); return false; }
+	TestTrue(TEXT("战局副本恢复闸坝状态，资产保持初始状态"), Plan.WaterState && Plan.WaterCycle.Works.Items.Num() == 2
+		&& Plan.WaterCycle.Works.Items[0].Opening == .5f && Plan.WaterCycle.Works.Items[1].bBreached
+		&& Hash(*Plan.WaterState) == Hash(Current.Ground.Water.State) && Config.Works.Items[0].Opening == 0.f
+		&& !Config.Works.Items[1].bBreached);
+	auto Tampered = Current;
+	Tampered.Ground.Water.State.Config.Works.Items[0].First = FIntPoint(4, 4);
+	Tampered.Ground.Water.State.Config.Works.Items[0].Last = FIntPoint(4, 4);
+	FWSFScenarioPlan Invalid;
+	TestFalse(TEXT("读档不能借闸门开度改变既有设施位置"), Scene.Prepare(Tampered, Site, Invalid, Error));
 	return true;
 }
 

@@ -7,10 +7,12 @@
 #include "Rendering/IWSFSoldierRenderBackend.h"
 #include "Data/WSFUnitHandleTypes.h"
 #include "Templates/SharedPointer.h"
+#include "UObject/StrongObjectPtr.h"
 #include "WSFBattleCrowdRendererActor.generated.h"
 
 class ACharacter;
-class AWSFDynamicBattleTerrainActor;
+class UDynamicMeshComponent;
+class UWSFTerrainSurfaceComponent;
 class UAnimMontage;
 class UWSFTroopVisualAsset;
 class UWSFHeroVisualAsset;
@@ -20,6 +22,7 @@ class UMaterialInterface;
 class USceneComponent;
 class UStaticMesh;
 class FWSFBattleSimulation;
+struct FWSFUnitSoA;
 
 /**
  * 统一协调士兵、主将、弹道和军旗的表现。
@@ -38,9 +41,9 @@ public:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaTime) override;
 
-	/** 战局显式指定本局地面，避免同世界的其他关卡干扰。静态地图的渲染器可能晚于战局创建或被重建，
-	 * 因此允许在每帧同步开始时通过关卡地形解析一次。空指针恢复逻辑高度采样。 */
-	DECLARE_DELEGATE_RetVal(AWSFDynamicBattleTerrainActor*, FResolveDisplayGround);
+	/** 以本局的地形宿主建立帧更新顺序。关卡地形在战局切换时可能重建显示组件，
+	 * 因此每帧只解析一次并供兵、将和军旗共用。组件尚未就绪时回退到逻辑高度。 */
+	DECLARE_DELEGATE_RetVal(UWSFTerrainSurfaceComponent*, FResolveDisplayGround);
 	void BindDisplayGround(AActor* Source, FResolveDisplayGround Resolver = {});
 
 	/** 先重置旧后端和本局绑定，再初始化传入的后端。重复传入同一后端仍重新初始化，空指针恢复内置实现。 */
@@ -50,8 +53,12 @@ public:
 	/**
 	 * 宿主在开战后为当前局绑定表现资源。软引用只在显式绑定时加载，失败时保留原表现。
 	 * 顶点动画网格以足底为原点、正 X 为前方。材质按实例读取逻辑秒、动作枚举、阵营侧和单位序号。
+	 * 需要直接持有完整实例列表的宿主使用本接口，始终只返回一个组件。
 	 */
 	UInstancedStaticMeshComponent* BindTroopVisual(FName Row, const UWSFTroopVisualAsset& Visual);
+
+	/** 内置后端按兵种绑定资源，默认每支军团独立持有固定槽位，伤亡和迷雾变化不压紧实例。 */
+	bool BindTroopVisualBatches(FName Row, const UWSFTroopVisualAsset& Visual);
 
 	/** 武将使用无移动、无碰撞的表现角色。可选蒙太奇按技能动画键指定的段落播放。 */
 	ACharacter* BindHeroVisual(FWSFHeroId Id, const UWSFHeroVisualAsset& Visual, UAnimMontage* Montage = nullptr);
@@ -128,16 +135,48 @@ private:
 	TWeakObjectPtr<AActor> GroundSource;
 	FResolveDisplayGround ResolveDisplayGround;
 
-	/** 每个兵种保留一组连续实例缓冲，复用上一帧容量。组件由表现对象注册和销毁。 */
-	struct FVertexBatch
+	struct FSquadStyle;
+
+	/** 同局单位序号只增不复用。槽主是整数仿真索引，和材质里供显示用的浮点编号分别管理。 */
+	struct FSquadSlots
 	{
 		TWeakObjectPtr<UInstancedStaticMeshComponent> Component;
+		TArray<int32> Owners;
+		TArray<int32> Free;
+		TArray<FTransform> Transforms;
+		TArray<float> Data;
+		int32 FirstVisible = INDEX_NONE;
+		float EmptySince = -1.f;
+
+		/** 在新成员入槽前清退阵亡者和已换队的旧编号。隐藏的活兵仍持有槽位。 */
+		void BeginFrame(const FWSFUnitSoA& Units, TConstArrayView<FSquadStyle> Styles);
+		int32 Claim(int32 Unit, int32& PreviousSlot);
+		void Hide(int32 Slot);
+	};
+
+	/** 同一兵种只绑定一次资源。显式整行接口沿用紧凑缓冲，固定槽位按军团完整句柄隔离。 */
+	struct FVertexBatch
+	{
+		/** 逻辑秒、动作、阵营侧和单位序号。固定槽位隐藏时前三项归零，最后一项为 -1。 */
+		static constexpr int32 FloatsPerInstance = 4;
 		float Scale = 1.0f;
+		/** 全队退场到下次增援之间可能没有组件，必须让绑定的网格和材质跨过垃圾回收。 */
+		TStrongObjectPtr<UStaticMesh> FixedMesh;
+		TStrongObjectPtr<UMaterialInterface> FixedMaterial;
+		/** 同一帧可追加其他同兵种军团，独立存储保证已缓存的军团指针不随映射扩容而失效。 */
+		TMap<FWSFSquadId, TUniquePtr<FSquadSlots>> Squads;
+		void ClearSquads();
+
+		/** 各组件依次对应可见序列的一段。收缩后清空多出的组件，留给援军和视野恢复复用。 */
+		TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>, TInlineAllocator<1>> Components;
+		int32 BatchSize = MAX_int32;
 		TArray<FTransform> Transforms;
 		TArray<float> Data;
 	};
 
 	TMap<FName, FVertexBatch> VertexBatches;
+	/** 只作反查提示。每次使用前向所属军团核实槽主，允许重绑、回收和重新入场。 */
+	TArray<int32> SlotByUnit;
 	TMap<FWSFHeroId, TWeakObjectPtr<ACharacter>> Characters;
 	TSet<FWSFHeroId> VisibleCharacters;
 
@@ -145,8 +184,11 @@ private:
 	TMap<FWSFHeroId, TObjectPtr<UAnimMontage>> CharacterMontages;
 
 	void ResetMixedVisuals();
-	void BeginMixedFrame();
-	void EndMixedFrame();
+	bool BindTroopVisualInternal(FName Row, const UWSFTroopVisualAsset& Visual, int32 BatchSize, bool bFixed);
+	UInstancedStaticMeshComponent* CreateVertexComponent(UStaticMesh* Mesh, UMaterialInterface* Material);
+	void BeginMixedFrame(const FWSFUnitSoA& Units);
+	void EndMixedFrame(float BattleSeconds);
+	void SyncSquadSlots(FVertexBatch& Batch, float BattleSeconds);
 	bool PositionCharacter(FWSFHeroId Id, const FVector& Feet, float Yaw);
 
 	UInstancedStaticMeshComponent* CreateCrowdISM(const FName& ComponentName, UStaticMesh* MeshAsset, bool bCastDynamicShadow);
@@ -155,11 +197,15 @@ private:
 	void ResetRenderState();
 	void InitializeDynamicMaterials();
 	UMaterialInstanceDynamic* ApplyTintedMaterial(UInstancedStaticMeshComponent* TargetISM, const FLinearColor& ColorTint);
-	void SyncISMTransforms(UInstancedStaticMeshComponent* TargetISM, const TArray<FTransform>& DesiredTransforms);
+	/** 保留可见序列的槽位，分别提交变换和可选的顶点动画数据。 */
+	void SyncISMBatch(UInstancedStaticMeshComponent* TargetISM, TConstArrayView<FTransform> DesiredTransforms,
+		TConstArrayView<float> CustomData = {});
 
-	void RenderUnitsAndHeroes(const FWSFBattleSimulation& Simulation, float InterpAlpha, const AWSFDynamicBattleTerrainActor* Ground);
+	void RenderUnitsAndHeroes(const FWSFBattleSimulation& Simulation, float InterpAlpha,
+		const UWSFTerrainSurfaceComponent* Ground, const UDynamicMeshComponent* Water);
 	void RenderProjectiles(const FWSFBattleSimulation& Simulation, float InterpAlpha);
-	void RenderSquadBanners(const FWSFBattleSimulation& Simulation, const AWSFDynamicBattleTerrainActor* Ground);
+	void RenderSquadBanners(const FWSFBattleSimulation& Simulation,
+		const UWSFTerrainSurfaceComponent* Ground, const UDynamicMeshComponent* Water);
 
 private:
 	UPROPERTY(Transient)
@@ -192,6 +238,7 @@ private:
 	{
 		/** 每帧按军团查找一次，单位循环期间不修改批次表。 */
 		FVertexBatch* VertexBatch = nullptr;
+		FSquadSlots* Slots = nullptr;
 		FName CategoryName = NAME_None;
 		bool bRangedCategory = false;
 		bool bMounted = false;

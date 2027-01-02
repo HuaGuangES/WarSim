@@ -1,0 +1,109 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#include "/Engine/Private/Common.ush"
+#include "/Plugin/WarSimFramework/Private/WSFWaterData.ush"
+
+Texture2D<float> WaterDepth;
+Texture2D<float> WaterBed;
+StructuredBuffer<uint> WaterTiles;
+StructuredBuffer<uint> WaterPages;
+RWStructuredBuffer<uint4> WaterOutput;
+int2 WaterSize;
+uint WaterColumns;
+uint WaterEndpoints;
+float WaterCellSize;
+float WaterThreshold;
+float WaterPreviousAlpha;
+
+// 高处的干格不是入流源。干格低于当前水面时按自由出流处理，与 CPU 水面同一口径。
+float WSFWaterHead(int2 Cell, float Level)
+{
+	float Depth = WaterDepth.Load(int3(Cell, 0));
+	float Bed = WaterBed.Load(int3(Cell, 0));
+	return Depth > WaterThreshold ? Bed + Depth : min(Bed, Level);
+}
+
+FWSFWaterPoint WSFComputeWater(int2 Cell)
+{
+	float Depth = WaterDepth.Load(int3(Cell, 0));
+	float Bed = WaterBed.Load(int3(Cell, 0));
+	FWSFWaterPoint P = WSFDryWater(Bed);
+	if (Depth <= WaterThreshold)
+	{
+		// 八邻域水头外延一圈，对正交邻格加倍。边界不能重复采样最近格，否则会改变岸高。
+		float Sum = 0.0f;
+		float Weight = 0.0f;
+		[unroll] for (int Y = -1; Y <= 1; ++Y)
+		{
+			[unroll] for (int X = -1; X <= 1; ++X)
+			{
+				int2 Other = Cell + int2(X, Y);
+				if (all(Other >= 0) && all(Other < WaterSize))
+				{
+					float D = WaterDepth.Load(int3(Other, 0));
+					if (D > WaterThreshold)
+					{
+						float W = (X == 0 || Y == 0) ? 2.0f : 1.0f;
+						Sum += (WaterBed.Load(int3(Other, 0)) + D) * W;
+						Weight += W;
+					}
+				}
+			}
+		}
+		P.Z = Weight > 0.0f ? min(Bed - 6.0f, Sum / max(Weight, 1.0f)) : P.Z;
+		return P;
+	}
+
+	P.Z = Bed + Depth;
+	P.Color.b = saturate(Depth / 230.0f);
+	P.Color.a = Depth < 32.0f ? lerp(1.0f, 0.19f, smoothstep(0.0f, 32.0f, Depth))
+		: 0.19f * (1.0f - smoothstep(32.0f, 86.0f, Depth));
+	if (all(Cell > 0) && all(Cell + 1 < WaterSize))
+	{
+		float2 Slope = float2(WSFWaterHead(Cell - int2(1, 0), P.Z) - WSFWaterHead(Cell + int2(1, 0), P.Z),
+			WSFWaterHead(Cell - int2(0, 1), P.Z) - WSFWaterHead(Cell + int2(0, 1), P.Z));
+		float Span = WaterCellSize * 2.0f;
+		P.Normal = normalize(float3(Slope, Span));
+		P.Color.rg = (128.0f + 127.0f * Slope / (length(Slope) + 0.1f * Span)) / 255.0f;
+	}
+	return P;
+}
+
+// 每个格心由唯一线程更新，邻域只读本次水深和地床。重叠脏区不会对同一历史混合两次。
+[numthreads(WSF_WATER_SIDE, WSF_WATER_SIDE, 1)]
+void UpdateWaterCS(uint3 Group : SV_GroupID, uint3 Local : SV_GroupThreadID)
+{
+	uint Work = WaterTiles[Group.x];
+	uint Tile = Work & 0x7fffffffu;
+	int2 Cell = int2(uint2(Tile % WaterColumns, Tile / WaterColumns) * WSF_WATER_SIDE + Local.xy);
+	if (any(Cell >= WaterSize)) { return; }
+	uint Id = WSFWaterPointIndex(WaterPages[Tile], uint2(Cell), WaterEndpoints);
+	uint4 Target = WSFEncodeWater(WSFComputeWater(Cell));
+	if (WaterEndpoints == 1u)
+	{
+		WaterOutput[Id] = Target;
+		return;
+	}
+	uint4 Previous = Target;
+	// 负数表示首建或瞬时复位，不读取未初始化的旧缓冲。
+	[branch] if (WaterPreviousAlpha >= 0.0f)
+	{
+		// 新页之前没有任何被湿面或旧岸引用的格心。首次涨水从干岸升起，不能读取复用槽位的陈旧历史。
+		[branch] if ((Work & 0x80000000u) != 0u)
+		{
+			Previous = WSFEncodeWater(WSFDryWater(WaterBed.Load(int3(Cell, 0))));
+		}
+		else
+		{
+			Previous = WaterOutput[Id];
+			[branch] if (WaterPreviousAlpha < 1.0f)
+			{
+				FWSFWaterPoint Mid = WSFLerpWater(WSFDecodeWater(WaterOutput[Id + 1u]), WSFDecodeWater(Previous), WaterPreviousAlpha);
+				Mid.Normal = normalize(Mid.Normal);
+				Previous = WSFEncodeWater(Mid);
+			}
+		}
+	}
+	WaterOutput[Id] = Target;
+	WaterOutput[Id + 1u] = Previous;
+}

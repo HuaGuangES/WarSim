@@ -63,6 +63,7 @@ bool AWSFCampaignScenario::LoadOpening()
 	}
 	// 其余引用、通行代价、军粮和编制交给正式初始化校验。失败时旧场景不变。
 	Initial.Armies = Settings.Armies;
+	Initial.WaterRoutes = Settings.WaterRoutes;
 	Initial.BattleExperience = Settings.BattleExperience;
 	if (Settings.StartingCity.IsValid())
 	{

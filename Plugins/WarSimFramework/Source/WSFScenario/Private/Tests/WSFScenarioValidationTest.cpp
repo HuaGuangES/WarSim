@@ -13,12 +13,17 @@
 #include "EngineUtils.h"
 #include "Materials/Material.h"
 #include "Misc/AutomationTest.h"
+#include "PhysicsEngine/BodySetup.h"
 #include "Tags/WSFUnitTags.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainPalette.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 #include "Terrain/WSFVegetation.h"
+#include "Terrain/WSFVegetationRenderer.h"
+#include "Terrain/WSFWaterBoundaryActor.h"
+#include "UObject/StrongObjectPtr.h"
 #include "WSFBattleWorldSubsystem.h"
 
 /**
@@ -89,6 +94,40 @@ namespace WSFScenarioValidationTests
 			return INDEX_NONE;
 		}
 	};
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMapWaterEdges, "WarSim.M2.Scenario.MapWaterEdges", Flags)
+
+	bool FMapWaterEdges::RunTest(const FString&)
+	{
+		FFixture Scene;
+		auto& Asset = *Scene.Preset->FieldAsset;
+		Asset.WaterCycle.bEnabled = true;
+		auto* East = Scene.World->SpawnActor<AWSFWaterBoundaryActor>();
+		East->BoundaryId = 2;
+		East->bOutlet = true;
+		East->SetActorLocation(FVector(2050, 50, 0));
+		auto* West = Scene.World->SpawnActor<AWSFWaterBoundaryActor>();
+		West->BoundaryId = 1;
+		West->WidthCm = 300.f;
+		West->SetActorLocation(FVector(-2050, 0, 0));
+		FWSFScenarioPlan Plan;
+		FString Error;
+		auto Bind = [&]() { return Plan.BindWater(Asset, Scene.Entry->GetLevel(), Error); };
+		if (!TestTrue(TEXT("重复装配不会叠加边界"), Bind() && Bind() && Plan.WaterCycle.Boundaries.Num() == 2)) { return false; }
+		const auto& Ports = Plan.WaterCycle.Boundaries;
+		TestTrue(TEXT("奇偶断面覆盖实际格心，正边界落在最后一列"),
+			Ports[0].First == FIntPoint(0, 7) && Ports[0].Last == FIntPoint(0, 9)
+			&& Ports[1].First == FIntPoint(40, 8) && Ports[1].Last == FIntPoint(40, 9));
+		West->BoundaryId = 2;
+		TestFalse(TEXT("重复编号阻止开局"), Bind());
+		West->bEnabled = false;
+		TestTrue(TEXT("禁用断面不会占用编号"), Bind() && Plan.WaterCycle.Boundaries.Num() == 1);
+		East->SetActorLocation(FVector(2051, 50, 0));
+		TestFalse(TEXT("越界断面不能静默吸附到河边"), Bind());
+		Asset.WaterCycle.bEnabled = false;
+		TestTrue(TEXT("旧地图不解析新边界"), Bind() && Plan.WaterCycle.Boundaries.IsEmpty());
+		return true;
+	}
 
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDynamicGroundCapacity, "WarSim.M2.Scenario.DynamicGroundCapacity", Flags)
 
@@ -269,6 +308,85 @@ namespace WSFScenarioValidationTests
 		return true;
 	}
 
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDynamicTerrainRetirement, "WarSim.M2.Scenario.DynamicTerrainRetirement", Flags)
+
+	bool FDynamicTerrainRetirement::RunTest(const FString&)
+	{
+		FFixture Scene;
+		Scene.Preset->bDynamicTerrain = true;
+		auto& Entry = *Scene.Entry;
+		auto* Battle = Entry.GetBattle();
+		auto FindGround = [&Scene]() -> AWSFDynamicBattleTerrainActor*
+		{
+			TActorIterator<AWSFDynamicBattleTerrainActor> It(Scene.World);
+			return It ? *It : nullptr;
+		};
+		if (!TestTrue(TEXT("创建动态地面"), Entry.RestartScenario({}) && FindGround())) { return false; }
+		auto* First = FindGround();
+		First->DispatchBeginPlay();
+		auto& Sim = Battle->GetSimulation();
+		const auto& Field = Sim.GetBattleField();
+		const FVector2f Center = Field.CellToWorldCenter(7, 4);
+		auto Pick = [&Scene, Center](const UDynamicMeshComponent* Expected, double Z)
+		{
+			FHitResult Hit;
+			FCollisionQueryParams Query;
+			Query.bTraceComplex = true;
+			const bool bHit = Scene.World->LineTraceSingleByChannel(Hit, FVector(Center.X, Center.Y, 800.),
+				FVector(Center.X, Center.Y, -100.), ECC_Visibility, Query);
+			return Expected ? bHit && Hit.GetComponent() == Expected && FMath::IsNearlyEqual(Hit.ImpactPoint.Z, Z, .01) : !bHit;
+		};
+
+		// 形变触发碰撞重烘与局部细分，漫水触发第二套网格，随后直接保活源对象检查 GC 前的真实数据。
+		Sim.DeformTerrainCircle(Center, 90.f, 200.f);
+		Sim.GetEnvironmentSimulator().SetWaterDepth(Field.GetCellIndex(11, 4), 20.f);
+		First->Tick(.5f);
+		const double Raised = Field.GetCell(7, 4).BaseHeight;
+		auto* Ground = First->GetGroundMeshComponent();
+		TStrongObjectPtr<UDynamicMesh> OldGround(Ground->GetDynamicMesh());
+		TStrongObjectPtr<UDynamicMesh> OldWater(First->GetWaterMeshComponent()->GetDynamicMesh());
+		TStrongObjectPtr<UBodySetup> OldBody(Ground->GetBodySetup());
+		const int32 Faces = OldGround->GetMeshPtr()->TriangleCount();
+		if (!TestTrue(TEXT("旧局形变可拾取，水网和复杂碰撞均已建立"), Raised > 0. && Pick(Ground, Raised)
+			&& Faces > 0 && OldWater->GetMeshPtr()->TriangleCount() == Faces && !OldBody->TriMeshGeometries.IsEmpty()))
+		{
+			return false;
+		}
+
+		// 暂退子关卡也会注销全部组件。显式模拟退场与重新激活，期间仍须保留可恢复的战局网格。
+		First->EndPlay(EEndPlayReason::RemovedFromWorld);
+		First->UnregisterAllComponents();
+		TestTrue(TEXT("暂退关闭拾取但不销毁源网格"), Pick(nullptr, 0.)
+			&& OldGround->GetMeshPtr()->TriangleCount() == Faces && OldWater->GetMeshPtr()->TriangleCount() == Faces);
+		First->RegisterAllComponents();
+		First->DispatchBeginPlay(true);
+		TestTrue(TEXT("恢复后仍命中原地形"), Pick(Ground, Raised) && First->GetWaterMeshComponent()->IsVisible());
+
+		const uint64 Session = Battle->GetSessionRevision();
+		FWSFScenarioOptions Invalid;
+		Invalid.PrimarySquadSize = 0;
+		if (!TestTrue(TEXT("重开预检失败保留原局及形变碰撞"), !Entry.RestartScenario(Invalid)
+			&& Entry.IsReady() && Battle->GetSessionRevision() == Session && FindGround() == First
+			&& OldGround->GetMeshPtr()->TriangleCount() == Faces && Pick(Ground, Raised))) { return false; }
+
+		if (!TestTrue(TEXT("合法重开成功替换旧局"), Entry.RestartScenario({}) && FindGround() && FindGround() != First))
+		{
+			return false;
+		}
+		TestTrue(TEXT("无需 GC 即可释放旧局地面、水网和碰撞"), OldGround->GetMeshPtr()->VertexCount() == 0
+			&& OldWater->GetMeshPtr()->VertexCount() == 0 && OldBody->TriMeshGeometries.IsEmpty() && Pick(nullptr, 0.));
+		auto* Next = FindGround();
+		Next->DispatchBeginPlay();
+		auto* NewGround = Next->GetGroundMeshComponent();
+		TStrongObjectPtr<UDynamicMesh> NewMesh(NewGround->GetDynamicMesh());
+		TestTrue(TEXT("新局恢复平地，旧形变和水网不跨局"), Pick(NewGround, 0.)
+			&& NewMesh->GetMeshPtr()->VertexCount() > 0 && Next->GetWaterMeshComponent()->GetMesh()->VertexCount() == 0);
+		Entry.StopScenario();
+		TestTrue(TEXT("正常停止同样移除碰撞并清空地面"), !FindGround() && Pick(nullptr, 0.)
+			&& NewMesh->GetMeshPtr()->VertexCount() == 0);
+		return true;
+	}
+
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPlacedTerrain, "WarSim.M2.Scenario.PlacedTerrain", Flags)
 
 	bool FPlacedTerrain::RunTest(const FString&)
@@ -289,27 +407,42 @@ namespace WSFScenarioValidationTests
 		};
 		auto HasOneGround = [&Scene]()
 		{
+			// 直接检查世界里的组件，避免缓存已清空、旧组件却仍留在关卡上叠画。
 			int32 Count = 0;
-			for (TActorIterator<AWSFDynamicBattleTerrainActor> It(Scene.World); It; ++It) { ++Count; }
+			for (TActorIterator<AActor> It(Scene.World); It; ++It)
+			{
+				TInlineComponentArray<UWSFTerrainSurfaceComponent*> Components(*It);
+				Count += Components.Num();
+			}
 			return Count == 1;
 		};
 		auto* Placed = Place();
-		auto* Initial = Placed->GetTerrainRenderer();
-		if (!TestTrue(TEXT("单独摆放即可看到静态地形"), IsValid(Initial) && HasOneGround())) { return false; }
+		auto* Initial = Placed->GetTerrainSurfaceComponent();
+		if (!TestTrue(TEXT("静态地面直接挂在关卡 Actor 上，不生成战斗宿主或碰撞水网"),
+			IsValid(Initial) && Initial->GetOwner() == Placed && Initial->IsRegistered()
+			&& Initial->HasAllFlags(RF_Transient | RF_DuplicateTransient | RF_TextExportTransient)
+			&& !Placed->FindComponentByClass<UDynamicMeshComponent>()
+			&& !TActorIterator<AWSFDynamicBattleTerrainActor>(Scene.World) && HasOneGround())) { return false; }
+		const auto* InitialChunk = Initial->GetDisplayChunk(0);
+		TestTrue(TEXT("显示分块属于同一 Actor，关闭碰撞后大纲仍可聚焦"),
+			InitialChunk && InitialChunk->GetOwner() == Placed && !InitialChunk->IsCollisionEnabled()
+			&& Placed->GetComponentsBoundingBox().IsValid);
 		TestTrue(TEXT("关闭动态地形的剧本沿用静态显示"), Entry.RestartScenario({})
-			&& !Entry.HasDynamicTerrain() && Placed->GetTerrainRenderer() == Initial && HasOneGround());
+			&& !Entry.HasDynamicTerrain() && Placed->GetTerrainSurfaceComponent() == Initial && HasOneGround());
 		Scene.Preset->bDynamicTerrain = true;
 		if (!TestTrue(TEXT("动态战场接管后仅保留一份地面"), Entry.RestartScenario({}) && Entry.HasDynamicTerrain()
-			&& !Placed->GetTerrainRenderer() && HasOneGround()
+			&& !Placed->GetTerrainSurfaceComponent() && HasOneGround()
+			&& !Placed->FindComponentByClass<UMeshComponent>() && TActorIterator<AWSFDynamicBattleTerrainActor>(Scene.World)
 			&& Battle->GetSimulation().GetBattleField().GridWidth == Field->Field.GridWidth
 			&& Entry.GetActivePreset()->FieldAsset == Field && Scene.Preset->FieldAsset->Field.GridWidth == 41))
 		{
 			return false;
 		}
-		TestTrue(TEXT("动态重开不重复生成地面"), Entry.RestartScenario({}) && HasOneGround() && !Placed->GetTerrainRenderer());
+		TestTrue(TEXT("动态重开不重复生成地面"), Entry.RestartScenario({}) && HasOneGround() && !Placed->GetTerrainSurfaceComponent());
 		Entry.StopScenario();
 		TestTrue(TEXT("停止后恢复原场地"), !Entry.HasDynamicTerrain() && HasOneGround()
-			&& IsValid(Placed->GetTerrainRenderer()) && Placed->FieldAsset == Field && Field->Field.GridWidth == 7);
+			&& !TActorIterator<AWSFDynamicBattleTerrainActor>(Scene.World)
+			&& IsValid(Placed->GetTerrainSurfaceComponent()) && Placed->FieldAsset == Field && Field->Field.GridWidth == 7);
 
 		// 首次阶段通知中止战局，覆盖已撤下静态地面、尚未创建战场表现的失败路径。
 		const auto Ticket = Battle->OnBattlePhaseChanged.AddLambda([Battle](EWSFBattlePhase Phase)
@@ -319,16 +452,16 @@ namespace WSFScenarioValidationTests
 		const bool bStarted = Entry.RestartScenario({});
 		Battle->OnBattlePhaseChanged.Remove(Ticket);
 		TestTrue(TEXT("接管中断后恢复静态地面"), !bStarted && !Entry.HasDynamicTerrain()
-			&& IsValid(Placed->GetTerrainRenderer()) && HasOneGround());
+			&& IsValid(Placed->GetTerrainSurfaceComponent()) && HasOneGround());
 
 		// 模拟先开战、后加载关卡地形。释放时也应恢复后来加入的摆放实例。
 		Placed->Destroy();
 		if (!TestTrue(TEXT("无关卡地形也可启动"), Entry.RestartScenario({}))) { return false; }
 		auto* Late = Place();
-		TestTrue(TEXT("后加载的地形让出显示权"), !Late->GetTerrainRenderer() && HasOneGround());
+		TestTrue(TEXT("后加载的地形让出显示权"), !Late->GetTerrainSurfaceComponent() && HasOneGround());
 		Battle->EndBattleSession();
 		TestTrue(TEXT("外部结束会话也释放接管"), !Entry.HasDynamicTerrain()
-			&& IsValid(Late->GetTerrainRenderer()) && HasOneGround());
+			&& IsValid(Late->GetTerrainSurfaceComponent()) && HasOneGround());
 		return true;
 	}
 
@@ -368,6 +501,12 @@ namespace WSFScenarioValidationTests
 			!Placed->AdoptFieldTemplate(*GetDefault<UWSFBattleFieldAsset>()) && Placed->FieldAsset == Embedded);
 
 		// 走引擎实际的复制归档，验证跨关卡复制与 PIE 路径均重映射整棵内嵌对象树。
+		Placed->DispatchBeginPlay();
+		if (!TestTrue(TEXT("复制源已有地形和植被派生组件"), Placed->GetTerrainSurfaceComponent()
+			&& Placed->FindComponentByClass<UWSFVegetationRenderer>() && Placed->FindComponentByClass<UMeshComponent>()))
+		{
+			return false;
+		}
 		FFixture Destination;
 		for (const auto Mode : { EDuplicateMode::Normal, EDuplicateMode::PIE })
 		{
@@ -376,6 +515,9 @@ namespace WSFScenarioValidationTests
 			auto* Duplicate = Cast<AWSFTerrainActor>(StaticDuplicateObjectEx(Params));
 			if (!TestTrue(TEXT("复制到另一关卡不共享任何地图私有对象"), IsCopy(Duplicate, *Embedded)
 				&& Duplicate->GetLevel() == Destination.World->PersistentLevel)) { return false; }
+			TestTrue(TEXT("复制和 PIE 不携带来源关卡的地表、植被或网格组件"),
+				!Duplicate->GetTerrainSurfaceComponent() && !Duplicate->FindComponentByClass<UWSFTerrainSurfaceComponent>()
+				&& !Duplicate->FindComponentByClass<UWSFVegetationRenderer>() && !Duplicate->FindComponentByClass<UMeshComponent>());
 			Duplicate->FieldAsset->Field.Cells[0].BaseHeight = 300;
 			Duplicate->FieldAsset->Vegetation.Layers[0].Density[0] = 9;
 			Duplicate->FieldAsset->Vegetation.Library->Types[0]->Id = TEXT("Changed");
@@ -450,7 +592,7 @@ namespace WSFScenarioValidationTests
 		Placed->DispatchBeginPlay();
 		auto Triangles = [&]() -> int32
 		{
-			auto* Ground = Placed->GetTerrainRenderer();
+			auto* Ground = Placed->GetTerrainSurfaceComponent();
 			if (!Ground) { return INDEX_NONE; }
 			int32 Result = 0;
 			for (int32 I = 0; I < Ground->GetDisplayLODLevels().Num(); ++I)
@@ -474,7 +616,7 @@ namespace WSFScenarioValidationTests
 		Placed->Tick(.03f);
 		TestEqual(TEXT("继续远离后改为八格一段"), Triangles(), 2 * 6 * 3);
 		Placed->SetBattleActive(true);
-		TestTrue(TEXT("战斗接管后停止更新静态地形"), !Placed->IsActorTickEnabled() && !Placed->GetTerrainRenderer());
+		TestTrue(TEXT("战斗接管后停止更新静态地形"), !Placed->IsActorTickEnabled() && !Placed->GetTerrainSurfaceComponent());
 		Eyes[0] = FVector(50000, 47000, 500);
 		Placed->SetBattleActive(false);
 		TestTrue(TEXT("恢复时重新读取近景位置"), Placed->IsActorTickEnabled() && Triangles() == Base * 4);

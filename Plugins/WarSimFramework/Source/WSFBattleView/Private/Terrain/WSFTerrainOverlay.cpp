@@ -8,11 +8,14 @@
 #include "Terrain/WSFTerrainRenderComponent.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
-#include "EngineUtils.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
+#include "HAL/IConsoleManager.h"
 #include "SceneInterface.h"
 #include "SceneView.h"
-#include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFTerrainChunkGrid.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
+#include "UObject/UObjectIterator.h"
 
 namespace WSFTerrainOverlay
 {
@@ -26,17 +29,19 @@ namespace WSFTerrainOverlay
 		UWorld* World = Family && Family->Scene ? Family->Scene->GetWorld() : nullptr;
 		if (!World || !World->IsGameWorld() || !Canvas->Canvas) { return; }
 		float Top = 52.f;
-		for (TActorIterator<AWSFDynamicBattleTerrainActor> It(World); It; ++It)
+		// 同一进程可能同时打开编辑器和多个 PIE 世界。只统计当前视口已注册的关卡或战时显示组件。
+		for (TObjectIterator<UWSFTerrainSurfaceComponent> It; It; ++It)
 		{
+			if (!It->IsRegistered() || It->GetWorld() != World) { continue; }
 			It->DrawTerrainStats(*Canvas->Canvas, *Canvas->SceneView, Top);
 		}
 	}
 }
 
-void AWSFDynamicBattleTerrainActor::DrawTerrainStats(FCanvas& Canvas, const FSceneView& View, float& Top) const
+void UWSFTerrainSurfaceComponent::DrawTerrainStats(FCanvas& Canvas, const FSceneView& View, float& Top) const
 {
 	if (!WSFTerrainOverlay::Enable.GetValueOnGameThread() || ChunkLevels.IsEmpty() || ChunkLevels.Num() != ChunkMeshes.Num()
-		|| !GEngine || (GetWorld()->IsGameWorld() && IsHidden())) { return; }
+		|| !GEngine || !IsRegistered() || !GetOwner() || (GetWorld()->IsGameWorld() && GetOwner()->IsHidden())) { return; }
 	const int32 Columns = FMath::DivideAndRoundUp(CachedGridWidth, WSFTerrainChunkGrid::Side);
 	const int32 Rows = FMath::DivideAndRoundUp(ChunkLevels.Num(), Columns);
 	const float Cell = FMath::Clamp(240.f / FMath::Max(Columns, Rows), 1.f, 20.f);

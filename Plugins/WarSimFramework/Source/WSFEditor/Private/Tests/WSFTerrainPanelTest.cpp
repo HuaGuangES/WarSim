@@ -8,7 +8,7 @@
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
-#include "Terrain/WSFDynamicBattleTerrainActor.h"
+#include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainEdMode.h"
 #include "Terrain/WSFTerrainPalette.h"
 #include "Terrain/WSFTerrainProfile.h"
@@ -182,7 +182,7 @@ bool FWSFTerrainSoloPreviewTest::RunTest(const FString& Parameters)
 	UWorld* World = UWorld::CreateWorld(EWorldType::Editor, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Settings);
 	if (!World) { return false; }
 	ON_SCOPE_EXIT { World->DestroyWorld(false); };
-	auto* Ground = World->SpawnActor<AWSFDynamicBattleTerrainActor>();
+	auto* Ground = World->SpawnActor<AWSFTerrainActor>();
 	if (!Ground) { return false; }
 	auto* Asset = NewObject<UWSFBattleFieldAsset>(Ground);
 	if (!WSFTerrainEditor::InitializeFlatField(*Asset, {2, 2, 100.f})) { return false; }
@@ -200,6 +200,7 @@ bool FWSFTerrainSoloPreviewTest::RunTest(const FString& Parameters)
 		Layer.Density[0] = 255;
 		if (Id == TEXT("Shrub")) { Layer.Density[1] = 255; }
 	}
+	Ground->SetFieldAsset(Asset);
 	TestEqual(TEXT("两种类型共 3 株"), WSFVegetationView::Refresh(*Ground, *Asset), 3);
 	TestEqual(TEXT("独显乔木移除其他批次"), WSFVegetationView::RefreshType(*Ground, *Asset, TEXT("Tree")), 1);
 	TestEqual(TEXT("切换类型完整更新"), WSFVegetationView::RefreshType(*Ground, *Asset, TEXT("Shrub")), 2);

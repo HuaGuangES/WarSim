@@ -1,6 +1,6 @@
 // Copyright WarSim Team. All Rights Reserved.
 
-#include "Terrain/WSFDynamicBattleTerrainActor.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 
 #include "Components/DynamicMeshComponent.h"
 #include "Simulation/WSFBattleSimulation.h"
@@ -42,7 +42,7 @@ namespace WSFTerrainChunkGrid
 	}
 }
 
-void AWSFDynamicBattleTerrainActor::MeasureChunk(const FWSFBattleField25D& Field,
+void UWSFTerrainSurfaceComponent::MeasureChunk(const FWSFBattleField25D& Field,
 	const FWSFBattleSimulation* Simulation, FIntRect Tile, int32 Index)
 {
 	using namespace WSFTerrainChunkGrid;
@@ -50,7 +50,7 @@ void AWSFDynamicBattleTerrainActor::MeasureChunk(const FWSFBattleField25D& Field
 	Info.Low = MAX_flt;
 	Info.High = -MAX_flt;
 	Info.Coarsest = LastLevel;
-	const auto* Base = Simulation ? GroundMeshComponent->GetMesh() : nullptr;
+	const auto* Base = Simulation ? BattleGround->GetMesh() : nullptr;
 	const int32 W = Tile.Width(), H = Tile.Height();
 	const int32 Stride = W + 1;
 	// 首尾区间各可能多一个端点。借一块栈内缓存，各档复用相同的格心采样。
@@ -163,7 +163,7 @@ void AWSFDynamicBattleTerrainActor::MeasureChunk(const FWSFBattleField25D& Field
 	}
 }
 
-TArray<uint8> AWSFDynamicBattleTerrainActor::SelectChunkLevels(const FWSFBattleField25D& Field,
+TArray<uint8> UWSFTerrainSurfaceComponent::SelectChunkLevels(const FWSFBattleField25D& Field,
 	const FWSFBattleSimulation* Simulation, const FIntRect* Dirty, bool bAll)
 {
 	using namespace WSFTerrainChunkGrid;
@@ -189,7 +189,7 @@ TArray<uint8> AWSFDynamicBattleTerrainActor::SelectChunkLevels(const FWSFBattleF
 	}
 	const FVector Forward = ChunkView.Forward.GetSafeNormal();
 	const bool bOrtho = ChunkView.OrthoPixelsPerCm > 0.f;
-	const bool bWaterGrid = Simulation && WaterMeshComponent->IsVisible();
+	const bool bWaterGrid = Simulation && bWaterVisible;
 	TerrainStats.Outside = TerrainStats.Deferred = TerrainStats.Predicted = 0;
 	// 以最近两次镜头位移估计未来四步。瞬移直接使用新视野，旧方向的预测不应挤占新位置的数据。
 	FVector Ahead = FVector::ZeroVector;

@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Determinism/WSFChecksum.h"
 #include "Misc/Crc.h"
+#include "Serialization/StructuredArchive.h"
 #include "WSFGridDimensions.h"
 #include "WSFBattleField25D.generated.h"
 
@@ -120,6 +121,9 @@ public:
 	 */
 	TArray<uint16> SurfaceKeys;
 	TArray<FWSFSurfaceRecipe> SurfaceRecipes;
+
+	/** 未烘焙的二进制资产包使用带版本的紧凑布局。旧关卡、游戏存档和编辑器事务沿用原属性序列化。 */
+	bool Serialize(FStructuredArchive::FSlot Slot);
 
 	/** 扩展表将前 256 项留给主地表。未启用混合时按实际编号数存储，不为纯图预留空槽。 */
 	FORCEINLINE int32 SurfaceTableSize(int32 PaletteSize) const
@@ -282,4 +286,10 @@ public:
 
 	/** 将整张高度场的尺寸、原点与全部网格状态写入确定性校验指纹。 */
 	void AppendChecksum(FWSFChecksum& Checksum) const;
+};
+
+template<>
+struct TStructOpsTypeTraits<FWSFBattleField25D> : TStructOpsTypeTraitsBase2<FWSFBattleField25D>
+{
+	enum { WithStructuredSerializer = true };
 };

@@ -20,20 +20,49 @@ namespace WSFCampaignSave
 	static constexpr uint32 Magic = 0x57434631;
 	// 使用定序属性流，不逐格重复写入字段名。结构布局或字段顺序变化必须升级版本。
 	static constexpr uint32 Legacy = 2;
-	static constexpr uint32 Version = 3;
+	static constexpr uint32 GroundVersion = 3;
+	static constexpr uint32 WaterVersion = 4;
+	static constexpr uint32 RiverVersion = 5;
 
 	struct FSnapshotArchive final : FNameAsStringProxyArchive
 	{
 		explicit FSnapshotArchive(FArchive& Inner, uint32 Format)
-			: FNameAsStringProxyArchive(Inner), bLegacy(Format == Legacy)
+			: FNameAsStringProxyArchive(Inner), Version(Format)
 		{
 			SetWantBinaryPropertySerialization(true);
 		}
 
-		// 普通剧本继续读写原有二版布局。只跳过确切的新增字段，不按同名成员全局过滤。
+		// 旧档是定序属性流。只按所属结构和字段名跳过确切的新增成员，不能依赖编辑器元数据。
 		virtual bool ShouldSkipProperty(const FProperty* Property) const override
 		{
-			return (bLegacy && Property &&
+			if (Version < RiverVersion && Property)
+			{
+				const auto* Owner = Property->GetOwnerStruct();
+				const FName Name = Property->GetFName();
+				if (Owner == FWSFCampaignState::StaticStruct() && Name == GET_MEMBER_NAME_CHECKED(FWSFCampaignState, WaterRoutes))
+				{
+					return true;
+				}
+				if (Owner == FWSFWaterWeather::StaticStruct() && (Name == GET_MEMBER_NAME_CHECKED(FWSFWaterWeather, SnowMmPerHour)
+					|| Name == GET_MEMBER_NAME_CHECKED(FWSFWaterWeather, TemperatureC))) { return true; }
+				if (Owner == FWSFWaterCycleConfig::StaticStruct() && (Name == GET_MEMBER_NAME_CHECKED(FWSFWaterCycleConfig, Supply)
+					|| Name == GET_MEMBER_NAME_CHECKED(FWSFWaterCycleConfig, Works)
+					|| Name == GET_MEMBER_NAME_CHECKED(FWSFWaterCycleConfig, Season))) { return true; }
+				if (Owner == FWSFWaterState::StaticStruct() && (Name == GET_MEMBER_NAME_CHECKED(FWSFWaterState, Supply)
+					|| Name == GET_MEMBER_NAME_CHECKED(FWSFWaterState, Season))) { return true; }
+				if (Owner == FWSFWaterBudget::StaticStruct() && (Name == GET_MEMBER_NAME_CHECKED(FWSFWaterBudget, SnowfallM3)
+					|| Name == GET_MEMBER_NAME_CHECKED(FWSFWaterBudget, SnowM3)
+					|| Name == GET_MEMBER_NAME_CHECKED(FWSFWaterBudget, SnowmeltM3)
+					|| Name == GET_MEMBER_NAME_CHECKED(FWSFWaterBudget, GroundwaterM3)
+					|| Name == GET_MEMBER_NAME_CHECKED(FWSFWaterBudget, RechargeM3)
+					|| Name == GET_MEMBER_NAME_CHECKED(FWSFWaterBudget, SpringM3)
+					|| Name == GET_MEMBER_NAME_CHECKED(FWSFWaterBudget, IrrigationM3)
+					|| Name == GET_MEMBER_NAME_CHECKED(FWSFWaterBudget, TranspirationM3)
+					|| Name == GET_MEMBER_NAME_CHECKED(FWSFWaterBudget, ConsumptionM3))) { return true; }
+			}
+			return (Version < WaterVersion && Property && Property->GetOwnerStruct() == FWSFCityGround::StaticStruct()
+					&& Property->GetFName() == GET_MEMBER_NAME_CHECKED(FWSFCityGround, Water))
+				|| (Version == Legacy && Property &&
 				((Property->GetOwnerStruct() == FWSFCampaignCity::StaticStruct()
 					&& Property->GetFName() == GET_MEMBER_NAME_CHECKED(FWSFCampaignCity, Ground))
 				|| (Property->GetOwnerStruct() == FWSFCampaignArmy::StaticStruct()
@@ -41,7 +70,7 @@ namespace WSFCampaignSave
 				|| FNameAsStringProxyArchive::ShouldSkipProperty(Property);
 		}
 
-		bool bLegacy;
+		uint32 Version;
 	};
 
 	static constexpr int32 HeaderSize = 4 * sizeof(uint32);
@@ -150,12 +179,15 @@ bool FWSFCampaignSimulation::Initialize(FWSFCampaignState Initial)
 	FWSFSettlementId Previous;
 	for (const auto& City : Initial.Cities)
 	{
-		if (Previous == City.Id || !Graph.FindNode(City.Id.ToGraphNodeId()) || !WSFCampaignSave::ValidCity(City))
+		if (Previous == City.Id || !Graph.FindNode(City.Id.ToGraphNodeId()) || !WSFCampaignSave::ValidCity(City)
+			|| (City.Ground.Water.IsEnabled() && !City.Ground.IsBound())
+			|| !City.Ground.Water.IsValid(City.Grid, Initial.Clock.TotalElapsedPhases))
 		{
 			return false;
 		}
 		Previous = City.Id;
 	}
+	if (!ValidateWaterRoutes(Initial)) { return false; }
 	Initial.Armies.Sort([](const auto& A, const auto& B) { return A.Id < B.Id; });
 	FWSFArmyId Last;
 	TMap<int32, int32> Generations;
@@ -251,6 +283,8 @@ bool FWSFCampaignSimulation::Initialize(FWSFCampaignState Initial)
 	}
 	State = MoveTemp(Candidate.State);
 	RecentLegs.Reset();
+	WaterReceipts.Reset();
+	RiverReceipts.Reset();
 	Supplies.Reset();
 	ObserveCity({});
 	SupplySources.Reset();
@@ -268,8 +302,16 @@ bool FWSFCampaignSimulation::Save(TArray<uint8>& Bytes) const
 	FMemoryWriter Writer(Output, true);
 	Output.AddZeroed(WSFCampaignSave::HeaderSize);
 	Writer.Seek(WSFCampaignSave::HeaderSize);
-	uint32 Version = State.Cities.ContainsByPredicate([](const auto& City) { return City.Ground.IsBound(); })
-		? WSFCampaignSave::Version : WSFCampaignSave::Legacy;
+	uint32 Version = State.WaterRoutes.IsEmpty() ? WSFCampaignSave::Legacy : WSFCampaignSave::RiverVersion;
+	for (const auto& City : State.Cities)
+	{
+		if (Version == WSFCampaignSave::RiverVersion) { break; }
+		if (City.Ground.Water.IsEnabled())
+		{
+			Version = City.Ground.Water.State.HasExtendedState() ? WSFCampaignSave::RiverVersion : WSFCampaignSave::WaterVersion;
+		}
+		else if (City.Ground.IsBound() && Version == WSFCampaignSave::Legacy) { Version = WSFCampaignSave::GroundVersion; }
+	}
 	WSFCampaignSave::FSnapshotArchive Archive(Writer, Version);
 	// 保存完整配置，包含 Core 时钟的每时段秒数和 Spatial 的通行倍率。快照中没有对象指针。
 	FWSFCampaignState::StaticStruct()->SerializeItem(Archive, const_cast<FWSFCampaignState*>(&State), nullptr);
@@ -295,7 +337,7 @@ bool FWSFCampaignSimulation::Load(TConstArrayView<uint8> Bytes)
 	FMemoryReaderView Reader(FMemoryView(Bytes.GetData(), Bytes.Num()), true);
 	uint32 Magic, Version, Length, Checksum;
 	Reader << Magic << Version << Length << Checksum;
-	if (Magic != WSFCampaignSave::Magic || (Version != WSFCampaignSave::Version && Version != WSFCampaignSave::Legacy)
+	if (Magic != WSFCampaignSave::Magic || Version < WSFCampaignSave::Legacy || Version > WSFCampaignSave::RiverVersion
 		|| Length != static_cast<uint32>(Bytes.Num() - WSFCampaignSave::HeaderSize)
 		|| Checksum != FCrc::MemCrc32(Bytes.GetData() + WSFCampaignSave::HeaderSize, Length))
 	{

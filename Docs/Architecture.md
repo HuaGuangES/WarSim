@@ -4,6 +4,16 @@
 
 ### 地形与构筑物（T 系列设计共识）
 
+**关卡高度场存储**　[WSFSpatial 的包序列化](../Plugins/WarSimFramework/Source/WSFSpatial/Private/BattleField/WSFBattleFieldSerialization.cpp)为未烘焙二进制关卡和模板登记独立版本 `WSFBattleField`。V1 的 28 字节头保存标识、宽高、格长、原点和格数。后面按行连续写入每格 7 字节，依次为小端 32 位浮点高程原始位、主地表、底色和兼容标记。运行时每格仍为 8 字节。运行时配方表不落盘，权重、残差和植被仍由场地资产独立保存。无该版本的旧包走 UE 原有属性读取和场地加载迁移。游戏存档、撤销事务、复制和烘焙输出保持原有序列化路径。
+
+**T20 地形显示归属**　[关卡地形](../Plugins/WarSimFramework/Source/WSFScenario/Public/Terrain/WSFTerrainActor.h)直接持有临时[地形显示组件](../Plugins/WarSimFramework/Source/WSFBattleView/Public/Terrain/WSFTerrainSurfaceComponent.h)。分块网格和植被实例挂在同一个 Actor 根上，跟随大纲和游戏视图显隐。普通选择、地形编辑与城建使用静态显示路径，不创建战时碰撞和水网。组件不自行推进时间，编辑器或运行时宿主提交镜头和脏区。保存、复制与 PIE 只携带源数据，各世界自行建网。
+
+**战时显示权**　[动态地形 Actor](../Plugins/WarSimFramework/Source/WSFBattleView/Public/Terrain/WSFDynamicBattleTerrainActor.h)保留碰撞、水冰、仿真事件和更新节奏，复用同一个显示组件类型。战局接管期间，静态宿主撤下分块和植被，保留原图。取消、失败或结束时按世界重新检查各关卡，恢复仍存在的地面。无预置地形也可独立开战。兵群依赖宿主的 Tick，随后查询当前显示组件，只有战时宿主提供冰面支撑。
+
+**战局退场**　[动态地形注销回调](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFDynamicBattleTerrainActor.cpp)仅在游戏世界明确销毁 Actor、组件完成注销后提前释放独占的地形网格、同步碰撞和显示缓存。子关卡暂退、组件重注册及编辑器世界保留源数据。开启异步烘焙或物理状态仍在切换的网格沿用引擎回收流程。重开预检失败时原战局继续持有可用的拾取网格。
+
+**地表外观**　WSFScenario 按绘制通道、本地编号和稳定标识[解析共享外观](../Plugins/WarSimFramework/Source/WSFScenario/Private/Terrain/WSFTerrainPalette.cpp)。关卡、地形模式和战局共用八个通道的贴图与平铺边长快照。战局装配期间由装配计划保活纹理，随后由 WSFBattleView 的显示组件持有。首次落笔复用空通道时先更新外观，再提交权重。[动态材质](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainMaterials.cpp)只覆盖宿主已声明的[材质参数](TerrainIO.md#地表法线与材质)。基础色、法线、ORM 贴图与平铺边长均不进入仿真或战斗指纹。
+
 **T19 地表属性**　[统一地表绘制](TerrainSurfaces.md)以底色和视觉权重作为唯一编辑来源。格内的玩法主地表是可重建的缓存。WSFEnvironment 在格心合并同槽通道和底色。WSFScenario 在战局装配时为私有战场副本建立去重配方。WSFSpatial 保留 8 字节空间格和可选的 16 位索引表。主编号决定标签与植被，战斗与导航按配方查询属性，原始视觉图不进入逐帧仿真。
 
 **T17 地形渲染**　[共享网格与顶点工厂](TerrainVF.md)保持单一格心高度来源。WSFBattleView 在 PostConfigInit 注册插件着色器。关卡、地形模式、城建与战斗共用按块独立裁剪的场景代理。每个特性级共享一份规则顶点，各种块尺寸分别预生成多档索引和接缝区间。GPU 读取高度与颜色，计算法线和父面过渡。CPU 按需解码命中的三角形供贴地。旧高度残差作为附加输入沿用，未保留单独的显示后端。战局碰撞、水面与光追几何各自更新。
@@ -14,7 +24,7 @@
 
 **T14 单高度场与 T15 自动分块**　关卡持有唯一可雕刻的格心高度场。近景按每轴 2× 双线性插值建网。地表权重和材质法线独立。旧图原始残差保留在资产中，按上限参与显示。新地形不生成残差。重新导入高度时须显式同意替换旧残差。参见[高度交换与材质约定](TerrainIO.md)和[地形 LOD 验收](TerrainLOD.md)。
 
-**投影与贴地**　[视口投影](../Plugins/WarSimFramework/Source/WSFBattleView/Public/Terrain/WSFTerrainView.h)由编辑器或本地玩家提供。[分块选档](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainChunkSelection.cpp)结合块高程、误差和屏幕尺寸，远景允许每 2、4、8 格采样。运行时与静态地面共用显示路径。[地形渲染器](../Plugins/WarSimFramework/Source/WSFBattleView/Public/Terrain/WSFDynamicBattleTerrainActor.h)在提交后一并更新接缝与贴地版本。[单位与旗帜](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Rendering/WSFBattleCrowdRendererActor.cpp)读取当帧显示的可行走三角面，冻结水面覆盖时取冰面，排除墙坝与障碍的模型抬升。植被随地床变化。显示档位不参与地形指纹、碰撞、战局或存档。
+**投影与贴地**　[视口投影](../Plugins/WarSimFramework/Source/WSFBattleView/Public/Terrain/WSFTerrainView.h)由编辑器或本地玩家提供。[分块选档](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainChunkSelection.cpp)结合块高程、误差和屏幕尺寸，远景允许每 2、4、8 格采样。运行时与静态地面共用显示路径。[地形显示组件](../Plugins/WarSimFramework/Source/WSFBattleView/Public/Terrain/WSFTerrainSurfaceComponent.h)在提交后一并更新接缝与贴地版本。[单位与旗帜](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Rendering/WSFBattleCrowdRendererActor.cpp)读取当帧显示的可行走三角面，冻结水面覆盖时取冰面，排除墙坝与障碍的模型抬升。植被随地床变化。显示档位不参与地形指纹、碰撞、战局或存档。
 
 城墙和桥梁由场景独立摆放。模型、带高度区间的阻挡体、局部可行走面和有宽度的通行连接分开描述。地面上方可以存在局部可行走面，地形本身仍只有一层。后续由单位的行走面归属和 XY 共同决定站立高度。桥面不抬高河床，开门只切换门扇阻挡。全局地面高度查询保持原义。详见[构筑物设计与验收](Terrain.md#构筑物设计与验收)，本轮只确定边界，尚未实现构筑物行走。
 
@@ -228,12 +238,15 @@ flowchart TD
   - **战术战场与障碍场**。单层连续可形变高度场 `FWSFBattleField25D` 以相邻格高差、兵种坡度与地表抓地力判定通行。地表遮挡使用逐格 DDA。障碍场 `FWSFObstacleField25D` 支持带高度区间的圆柱、箱体（可带圆角）和胶囊体，独立配置移动、投射物、视线和自定义通道。局部交互前缀和保守覆盖所有通道。地形高程或调色板索引修改后须调用 `RebuildFromField` 更新屏障和净空指纹。
   - **双轨战术导航与异构空间哈希（`FWSFFlowField25D`、`FWSFTacticalPathfinder25D` & `FWSFSpatialHash2D`）**：宏观大军团走支持 `KxK` 多格净空、多地形代价与三维形状身高过滤的 2.5D 流场；单骑武将/攻城器械/动态障碍挤出走连续半径 A*（含代价感知折线平滑）与单向退出 Dijkstra 逃逸搜索（`PlanEscapeFromShape` / `PlanEscapeToTargetField`）；邻域检索采用常规兵种与巨型攻城器械不相交双层分桶、`ParallelFor` 并行只读安全的零堆分配 2D 空间哈希。
   - **网格尺寸**由 `WSFGridDimensions` 在分配前以 64 位整数校验。战场同时检查外扩一行一列后的障碍前缀和表，保证合法索引可以在热路径中使用 32 位整数。
+  - **大图战斗流场**　[战斗导航](../Plugins/WarSimFramework/Source/WSFBattle/Private/Kinematics/WSFBattleNavigation.cpp)在至少 65,536 格且部队采样区小于半图时使用[局部流场](../Plugins/WarSimFramework/Source/WSFSpatial/Private/Navigation/WSFFlowFieldBuild.cpp)。只为实际触达的 16 × 16 格区块分配积分、方向、堆槽和通行缓存，按世界行列裁决同代价格。空目标释放工作区，不分配整图。积分继续沿原网格按代价、格号排序，搜索可越过采样区。方向需要的邻格全部结算或已证明没有路径进入时才停止。默认零半径组无实体使用时仅保留建场输入。单位越界或调试读取时，在写锁内释放对应方向的局部缓存并生成完整场。目标、几何、危险代价和调色板独立检查。两条路径使用同轮建场的通行表、抓地力与危险快照，几何已过期时等待重新建场。多格净空和单独的行军、撤退寻路仍沿用完整求解。
   - **城池建设（`FWSFCityGrid2D`）**按 `BuildingInstanceId` 有序存储占地记录，支持 90° 旋转摆放检测与 Chebyshev 邻接扫描。预览搜索矩形先与地图求交。小范围扫描直接在输出数组中去重，累计 16 个不同建筑后使用局部集合判重，始终按行优先的首次命中顺序输出。
   - **点线拓扑图（`FWSFCampaignGraph`）**：采用纯空间节点句柄 `FWSFGraphNodeId` 与整型分组 `OwnerGroupId`，支持按道路地形标签定制行动代价/水陆禁行、有向边顺逆流回调与关隘阻断感知的可采纳确定性 A* 寻路。
 
     - `GetNodes` 和 `GetEdges` 提供只读视图。节点及道路经 `AddOrUpdateNode` 和 `AddOrUpdateEdge` 修改，归属变更使用 `SetNodeOwner`。反射读档后自动重建邻接索引与启发距离下界。动态道路倍率未声明可靠下界时采用 Dijkstra，已知下界时使用 A*。
 
 ### 3.2 `WSFEnvironment`（“外合内分”的天时地利物理引擎）
+
+[环境协调器](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/WSFEnvironmentSimulator.cpp)每 64 个连续格跟踪水冰、元素、计时器和危险代价活动。按水文子步数和点火邻域扩展逐行区间，保留原来先行后列的计算顺序与随机数消耗次序。暴雨可在任意低地生泥，元素求解退回全图。发放可写视图后持续检查外部写入。活动位与区间仅用于调度。
 
 > **2026-12-16 正式封板**。沿用 §3.1 的封板约定，冻结四子域边界、公开接口和数据契约。环境层维护格级状态与反应事件，单位伤亡、士气及观察方视距由 Battle 结算。缺陷修复、回归测试和必要优化可继续进行，契约变更须单独评审。
 
@@ -242,6 +255,8 @@ flowchart TD
 2. **`Hydrology/`（水体漫灌与冰封破冰）**：`FWSFHydrologySolver` 多子步质量守恒洪水演进（默认 4 子步 `0.36` 扩散系数满足 `<= 0.40` Jacobi 稳定界）、严寒浅水结冰（`bFrozenSurface`）、巨石/烈火破冰坠河区域解算。
 3. **`Weather/`（天气风场与昼夜照明）**。开战时锁定 `FixedTimeOfDayNormalized`。仿真层统一生成夜间光照网格，固定光源半径 6 格，存活持炬单位半径 520cm。模型、地形、索敌和 F5 共用光照结果，近身夜视按观察方补充。远程索敌沿视线逐格检查浓烟。
 4. **`Elements/`（地表物理化学反应）**：`FWSFElementalSurfaceSolver` 先读取本次元素步开始时的邻域，记录待点火类型，再处理本格衰减，最后统一点火。最后一刻的火油仍可被点燃，新火源从下一刻起参与传播。即时点火与周期演算共用水文灭火线和蒸汽时长。
+
+[环境协调器](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/WSFEnvironmentSimulator.cpp)为内部点火、破冰等操作登记受影响范围。公开可写视图允许长期持有，继续复核。漫灌按上一次实际差分范围清理临时缓冲。夜战[照明](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Weather/WSFWeatherSystem.cpp)按光源变化重建静态层，恢复旧火把范围后按原顺序叠加移动光源。夜间静态层占每格 4 字节，光源快照按需另占每格 2 字节。
 
 水文子步在提交水量时比较禁行状态，跨过深水线即通知导航。元素过期移除地表代价时也通知导航。微小且未改变通行状态的水位波动沿用周期刷新。单刻漫灌子步数在运行时限制为 0 至 16。部署、流场、移动和即时地表刷新统一读取环境实例的 `DefaultDeepWaterThreshold` 与 `DefaultLiquidWadingCostScale`，默认禁行线为 120 cm。
 
@@ -335,8 +350,13 @@ flowchart TD
   - [世界子系统](../Plugins/WarSimFramework/Source/WSFBattle/Private/WSFBattleWorldSubsystem.cpp)复制传入的规则模板，局内调参随重开复位。直接调用仿真初始化会持有传入对象，若要局内独立修改，调用方应传入副本。暂停、常规倍率、手动减速和技能瞄准分别记录，两种减速均解除后自动恢复常规倍率。阶段切换或施法资格失效时由控制器取消瞄准。
 
 ### 3.5 `WSFBattleView` 与 `WSFSandbox`（纯净表现 vs F1~F5 透视调试沙盒）
+
+**动态地表更新**　[分块变化检测](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFBattleTerrainChanges.cpp)按 64 × 64 格核对场地、水深、元素与夜间光照，静止干地跳过顶点和拓扑计算。高度变化扩展至相邻块，液态水和火焰继续动画。跟随地面升降且需要地表代绘的障碍才会因高程变化推进形状显示版本。显式编辑障碍、天气、拓扑换级和水网初建仍可触发全图工作。[水网更新](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFBattleWaterUpdates.cpp)按块定位受影响面片，波纹只更新颜色，水位变化同时更新相邻法线及共边缓冲。原始高度、坡度判定、近景插值和相机换档沿用既有精度。[实图性能回归](BattleTerrainPerformance.md)分开测量 30 Hz 逻辑步与固定镜头帧时间。
 - **`WSFBattleView`**：内置 `UDynamicMesh` 动态地形水体渲染、`IWSFSoldierRenderBackend` 可插拔士兵渲染后端接口（内置分批 `UInstancedStaticMeshComponent`，可与 VAT 士兵和 `ACharacter` 武将混合绘制）、锁定水平偏航角（`Yaw = -90°`）的宽幅横轴镜头与 `0.1x` 子弹时间瞄准控制器。
   - 每次新战局创建后，宿主可按兵种行名调用 `BindTroopVisual`。网格原点位于足底，正 X 向前。材质第 0 槽使用兵种的 VAT 材质，按实例读取通道 0 至 3，依次为战斗逻辑秒、动作枚举、左右侧（0 / 1）、单位序号。动画纹理、帧区间与采样逻辑由宿主材质提供。
+  - 场景、遭遇战和增援使用 [`BindTroopVisualBatches`](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Rendering/WSFBattleMixedVisuals.cpp)。同兵种共享网格和材质，默认每个军团独占一个实例组件。需要持有整行唯一组件的宿主继续调用 `BindTroopVisual`。控制台可在绑定前[切换回按兵种连续分批](BattleTerrainPerformance.md#判读)。
+  - [军团固定槽](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Rendering/WSFBattleSquadSlots.cpp)以军团完整句柄和兵种行区分归属。阵亡立即清空所属槽，增援先复用本队空槽，超过原容量才扩容。迷雾中的活兵保留槽位。两种隐藏均清除真实位置、三轴缩放归零，四通道写入 `[0, 0, 0, -1]`。可见兵的通道 3 仍是仿真单位序号。实例总数表示容量，战斗人数由仿真提供。整队不可见时隐藏组件，全灭持续 1 个战斗秒后回收，暂停不计时。重绑和重开清理旧槽。
+  - [内置批量提交](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Rendering/WSFBattleCrowdRendererActor.cpp)把各批的目标序列与组件已存的局部矩阵、实例动画数据分别比较。按需增删尾部，未变前缀和后缀无需重传，等数变换和动画更新由 UE 的实例管理器登记变化。暂停仍处理单步、布阵、可见性、地形贴合及独立计时的军旗。插件自定义后端的同步契约保持不变。
   - 按完整武将句柄调用 `BindHeroVisual`，配置骨骼网格、可选动画蓝图和技能蒙太奇。角色禁用移动与碰撞，位置、视野和动画时间缩放跟随仿真。资源仅在显式绑定时同步加载，建议宿主提前加载。未绑定单位沿用几何表现，重开或切换后端时销毁旧批次和角色。
 - **`WSFSandbox`**：承载战术测试 HUD、实时改规则/变天/刷兵抽屉，以及 **`FWSFBattleVisualDebugger` 五层快捷键透视层**（支持键盘 `F1~F5` 或右上角 Sandbox 抽屉按钮开关）：
   - **`F1`**：单位 2.5D 碰撞体积圆、朝向箭头与驻定/冲锋/受围/硬直质量态染色；
@@ -387,7 +407,65 @@ flowchart TD
 
 ### 水文与战场通行
 
-环境层提供通用水文、冰层和地形通行求解。水利设施、施工与水攻决策优先留给城市建设和攻城准备，未来按需评审战略快照和事件触发的局部演算。
+#### 同城水循环 E1～E6
+
+- **场地与归属**　[地图水文](../Plugins/WarSimFramework/Source/WSFScenario/Private/Terrain/WSFMapWater.cpp)沿用原高度场、格距和已编译主地表。空场景按 5 Hz 推进，城建由战略时钟结算，开战时冻结战略时间，布阵和交战从同一快照开始。重试、取消和战报提交均丢弃战时副本。开发演示借用地图时钟，战前装配只能读取演示前的水情。
+- **长期状态**　[战略推进](../Plugins/WarSimFramework/Source/WSFCampaign/Private/WSFCampaignWater.cpp)在结算生产前按日历秒和时段中点的昼夜状态积分，每时段统一处理一次气象收支与有限次扩散。镜头、加载、局内倍速均不改变结算次数。通过 `SetCityWaterWeather` 给指定城市设置下一时段采用的降雨和潜在蒸散率。遭遇时拒绝修改。离城仍推进，失败时整批保留原水情。战略时段内的河流传播属于近似，不能据此还原真实洪峰到时。
+- **存档**　[四版存档](../Plugins/WarSimFramework/Source/WSFCampaign/Private/WSFCampaignSave.cpp)逐城保留已结算时段、地表水、截留、单层土壤、舍入余量、冰面、泥泞、河床、边界和收支，以及离城计算需要的地基和主地表。未启用水文沿用二版或三版。载入仍核对城市布局及水文配置，已改布局的关卡不能直接套用旧版城市快照。每座 1024² 启用城市的逐格长期数组约 24 MiB，另有临时工作区。
+- **求解**　[水量收支](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Hydrology/WSFWaterStep.cpp)依次结算天气和土壤交换、来水、原精度漫灌与冻结、出水。边界在场景装配时按唯一编号编译。静水平衡时跳过重复扩散，水量、地形、阻水和冻结条件变化会唤醒。旧图沿用原有暴雨低地生泥。启用后按土壤饱和度、入渗倍率和滞回决定泥泞，覆盖明水的地面只计涉水代价，湿土抑制蔓延并加快燃料消耗。
+- **表现与调试**　[水面组件](../Plugins/WarSimFramework/Source/WSFBattleView/Public/Terrain/WSFWaterSurfaceComponent.h)负责分块水面和冰层，宿主指定水面材质。关卡设置、边界单位、试验时长和收支口径见[地图水文与空场景演示](Terrain.md#地图水文与空场景演示)。地面湿色、粗糙度与泥泞的输入约定见[地表材质](TerrainIO.md#地表法线与材质)。
+
+#### 同城水循环 E7～E12
+
+扩展均为可选。未配置的地图不分配逐格冰厚、分区库存或用水记录，不附加扩展指纹。单位统一采用场地厘米、气象毫米与收支立方米。气象倍速影响降水、蒸散及土壤过程，泉口、井泵和设施流量仍按仿真秒计算。城池按日历秒结算。
+
+- **E7 地下水**　[供水分区](../Plugins/WarSimFramework/Source/WSFEnvironment/Public/Hydrology/WSFWaterSupply.h)使用互不重叠的格号闭矩形。先按气象账本的固定次序汇总深排，再按分区剩余容量回补。超量和未分区部分流出系统。水位等于空库高程加储量除以给水度及面积，统一换算为厘米。泉口按两侧水头、可用库存和额定流量供水，水面抬高和地下水位下降同时限制本步出泉量。
+- **E8 过水设施**　[设施](../Plugins/WarSimFramework/Source/WSFEnvironment/Public/Hydrology/WSFWaterWorks.h)按相邻格之间的边配置，只有使用时才为当前步展开稀疏格边。墙、坝和关闭的闸允许漫顶。沟渠双向过流，可能倒灌。闸门开度和破坝状态跟随水情。技能按影响区命中坝边，战时改动遵循已有战局副本生命周期。设施负责过水条件，建筑网格、外观及通行障碍由相应系统提供。
+- **E9 冰雪**　[季节](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Hydrology/WSFWaterSeason.cpp)按四季时长与气温偏移驱动。积雪以全图统一的水当量记录，融雪复用入渗、截留与明水通道。降水相态由雨雪两项独立给出。冰厚按格计算，封冻后沿用原有阻流、通行和破冰处理。启用时 1024² 格每份双精度冰厚约 8 MiB，分帧时另有工作副本。未开启时保留既有寒冷度规则。
+- **E10 用水**　[井与地块](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Hydrology/WSFWaterSupply.cpp)按配置次序取水，每口井先保障本站生活需求，再按地块各格缺水比例灌溉。土壤蒸发和根系蒸腾共用一份潜在蒸散上限。供水满足率、根系用水满足率按累计需求和实际量查询。战略时段只取本段新增的实际蒸腾量和需求量。[产粮结算](../Plugins/WarSimFramework/Source/WSFCampaign/Public/WSFCampaignWater.h)按旋转后占地与灌溉地块的交集加权，未覆盖的面积按原产量计入。植被按根区分格取样，材质干湿状态不参与仿真。
+- **E11 上下游**　[城际河段](../Plugins/WarSimFramework/Source/WSFCampaign/Private/WSFCampaignWater.cpp)按上游城池所有出口的实际出流之和分支。流量按权重分配，最短水程为一个战略时段。到期后按下游入口高程、冰坝、剩余容量和限流量交付，余量在入口等待。河段与所有城市同时提交，不能在下游相同位置再配置独立常流源。
+- **E12 回放与兼容**　[五版存档](../Plugins/WarSimFramework/Source/WSFCampaign/Private/WSFCampaignSave.cpp)保存分区、耗水、雪冰、设施、河段及在途批次。普通水情沿用四版，未启用水文的存档保留原有格式。载入时核对地形与配置、雪和地下水收支、河段库存及已交付量。发现无效快照时保留原状态。参见[跨季混合回放](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Tests/WSFWaterReplayTest.cpp)。
+
+**原图接线**　[流域演示](Terrain.md#流域演示)由[沙盒](../Plugins/WarSimFramework/Source/WSFSandbox/Private/Water/WSFWaterTour.cpp)借用地图时钟，每步 0.2 秒。预演与真实城池共用河段分流、在途队列、到岸限流及产粮函数，空场景不创建战略城市。战时及空图的[水工外观](../Plugins/WarSimFramework/Source/WSFScenario/Private/Terrain/WSFWaterFixture.cpp)按 ID 读取已发布的状态。原始出生水情、季节开关、井泉库存及闸坝状态随回退点恢复，表现插值不会反写过水量。
+
+**材质契约**　地形参数 `WSFSnowMm` 取当前雪水当量。动态水面以 UV5 的第二分量识别动态标记，UV6 为冰厚厘米与封冻位，`WSFIceStrength` 显式启用。GPU 以可释放的 R8 贴图保存 7 位厚度及 1 位冻结标志，显示步长 0.1 厘米，显示上限 12.7 厘米。通行与水量仍使用 CPU 原值。普通植被以 `WSFPlantMoistureStrength` 选择响应强度，每实例自定义数据第 0 通道为 1 加饱和度，零保留作者原色。独立作物模型使用相同约定的图元自定义数据。
+
+**工作区**　跨步只同步两端活动水域内的冰厚，静水增厚也同步。只有跨越封冻阈值才改变导航，破冰单独刷新代价，无需额外的全图光源副本。无根系需水的区块保留原相邻同值段蒸散，设施只对接触设施边的源格执行过流约束。收支按既有行序累计。
+
+#### 水文更新 W0～W4
+
+- **仿真与统计**　[气象积分](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Hydrology/WSFWaterForcing.cpp)在无水、无冰、无元素的候选块内按连续主地表分段，仅复用输入存量完全相同的通量。水深、泥泞、截留和余量仍逐格保存，双精度收支按原格号累加。显示和统计通过 [VisitWaterCellRanges](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Hydrology/WSFWaterStorage.cpp) 读取当前可能有水或冰的半开区间。旧可写视图仍可修改时保守放宽范围。退水检查另保留所有上轮有网格的块。
+- **水面与地面**　[水面组件](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFWaterSurfaceComponent.cpp)固定块表后并行计算岸线和几何，游戏线程按块序更新组件。[液态水代理](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFWaterBlockComponent.cpp)通过不可变快照复用拓扑和 UV，渲染线程对比上次实际接收的各顶点流。冰面和烟幕继续走引擎多材质路径。[地表湿色](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainChunks.cpp)只登记发生色阶变化的矩形。在格心采样的静态预览上按需分配未量化底色缓存及有效标记，1024² 格约 13 MiB，半格图与战斗动态颜色保留原路径。
+- **时序与复位**　[地图水文](../Plugins/WarSimFramework/Source/WSFScenario/Private/Terrain/WSFMapWater.cpp)在空场景大图采用单个待显示请求，下一帧直接读取最新一份权威状态。战局接管、切换地图或复位时丢弃过期请求。默认手动接口、战斗与城市快照仍同步显示。复位使用本场接管时已核验的只读回退点和预计算活动块，仍检查网格几何，重新派生危险代价。回退点不会写入存档，外部水情走完整校验。
+
+#### 水文显示 W5～W8
+
+- **W5 时间与历史**　[地图水文](../Plugins/WarSimFramework/Source/WSFScenario/Private/Terrain/WSFMapWater.cpp)只给空场景的连续单步指定 0.2 游戏秒。呈现时用同一世界时钟记录两个端点。下一步提前到达时先还原当前显示值。复位、切换数据源、合并多步和直接提交使用零秒。历史只驻留在表现层，不进入地形序列化、仿真或水量统计。
+- **W6 动态水材质**　[液态水代理](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFWaterBlockComponent.cpp)保留目标位置、法线、线性顶点色和 UV0。材质以标量 `WSFWaterInterpolation > 0.5` 启用五组额外的全精度 UV。UV1 为旧高减目标高和起始游戏秒，UV2 为旧法线 XY，UV3、UV4 为旧流向 RG 和深度、岸边 BA，UV5 为时长与格式标记 −4096。材质用游戏时间驱动世界位置偏移和顶点插值。静态或旧材质无需历史数据。额外快照约 20 字节每点，额外 UV 在渲染缓冲的 CPU 和 GPU 副本各占 40 字节每点。
+- **W7 岸线**　[水面组件](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFWaterSurfaceComponent.cpp)按两步湿面并集构造过渡拓扑，重排后从旧块及相邻块恢复共边格心，包围盒同时覆盖两端。下一步自然回收已退水面片。休眠或演示暂停时由宿主在到期后收尾一次。遇到冰烟混合块，同次水面更新整体直达目标，以免共边裂开。
+- **W8 地表湿色**　[地表 GPU 资源](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainGPU.cpp)首次混合时采样整张目标色，此后只同步上轮变化的包围矩形。[历史色着色器](../Plugins/WarSimFramework/Shaders/Private/WSFTerrainColorHistory.usf)在新目标写入前覆盖或混合该区域。D3D12 专项曾复现连续 `CopyTexture` 和 `UpdateTexture2D` 把起始色读成新目标，保留 [GPU 阶段读回](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Tests/WSFTerrainGPUShaderTest.cpp)检查。格心采样 1024² 纹理增加约 4 MiB 显存，复位可释放。主视图按游戏时钟混色，独立光追命中颜色使用目标值。
+
+#### 水文更新 W9～W16
+
+- **W9 计时**　[地图水文](../Plugins/WarSimFramework/Source/WSFScenario/Private/Terrain/WSFMapWater.cpp)用 `WaterStep` 记录到期的主线程耗时、步数和收支。配对同帧 `WaterPipeline` 的各阶段耗时及下一帧 `WaterDisplay` 的土色和水面耗时。`WaterSurface` 记录拓扑重建数与逻辑提交字节。各阶段毫秒相加得到分段耗时，不代表各核 CPU 时间之和或玩家等待的单帧时长。
+- **W10 共享求解**　同步和分帧共用[气象与明水两阶段](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Hydrology/WSFWaterStep.cpp)，先结算气象，再执行入流、扩散、冻融、出流与闭合差。地表、边界和水量仍使用全图原始分辨率。只在明水提交之后派生涉水与泥泞代价。
+- **W11 确定性并行**　[天气积分](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Hydrology/WSFWaterForcing.cpp)按连续活动块分发。每批最多 128 个任务，每个任务最多 4096 格，分派时允许动态领取任务，汇合后按格号顺序累加五笔双精度收支。每批最多保留 524,288 条通量记录，同质地面每段只需一条。即使整段通量相同也不对段长做乘法归约。[明水求解](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Hydrology/WSFHydrologySolver.cpp)按目标行划带，各带多读一行相邻源，按原遍历顺序写本带差分。每子步统一汇合再写回。危险代价按 64 格对齐泥泞位图，按任务顺序发布计数和修订号。小任务直接串行。
+- **W12 跨帧调度**　[空场景调度](../Plugins/WarSimFramework/Source/WSFScenario/Private/Terrain/WSFMapWaterPipeline.cpp)只预计算下一个 0.2 游戏秒。根据已流逝时间在 0、40、80、120 毫秒附近依次提交同步副本、天气、明水及代价任务。每次最多一个在途阶段，低帧率合并到期阶段。[暂存区](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Hydrology/WSFMapWaterWork.cpp)独占写入，地床只读，权威查询始终读取上一步。到期核对地床与气候，迟到补完再交换，换指令或复位丢弃预测。战斗、战略时钟、手动多步、活动元素和旧接口外借可写环境仍同步。仅读取时使用 `ReadMapEnvironment()`，不得跨提交保存图层视图。
+- **W13 水面输入**　[水面组件](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFWaterSurfaceComponent.cpp)保留 CPU 稀疏湿面与岸线拓扑，稳定块复用索引和格心坐标。[共享 GPU 资源](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFWaterGPU.cpp)首次上传地床和深度两张 R32F 图，后续分别合并改动矩形，计算范围向外扩一格并去重。1024² 格两张图共 8 MiB，加双端点缓冲 32 MiB，另计块几何和临时上传。
+- **W14 着色与历史**　[计算着色器](../Plugins/WarSimFramework/Shaders/Private/WSFWaterUpdate.usf)从权威水深和地床求显示水位、坡差流向、法线及岸线权重。每格独占一对端点，提前改目标时接续当前值。[顶点工厂](../Plugins/WarSimFramework/Shaders/Private/WSFWaterVertexFactory.ush)按格心或细分位置采样，复用 W6 的材质通道，时间插值只做一次。无 GPU 到玩法的回读。
+- **W15 兼容与清理**　动态单层水材质显式启用历史通道后自动使用新路径。无可用 RHI、超出资源限制、旧材质或冰烟混合时保留 CPU 路径，后端切换时释放失效块。两条路径共用水源、湿面判定与岸线网格规则，GPU 路径不生成整套 CPU 水面顶点历史。后端开关及观测方法见[地图水文](Terrain.md#地图水文与空场景演示)。
+- **W16 验收**　[串并逐位对照](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Tests/WSFWaterForcingTest.cpp)、[调度与撤销](../Plugins/WarSimFramework/Source/WSFScenario/Private/Tests/WSFMapWaterPipelineTest.cpp)及[水面拓扑](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Tests/WSFWaterSurfaceTest.cpp)配合 D3D12 端点采样、主工程关卡实测及全量指纹回归。性能比较应拆开主线程、后台步骤、上传量与实际帧时间。
+
+#### 水文资源与湿色 W17～W24
+
+- **W17 计量**　沿用 W9 的逐步配对。分开记录求解工作区、独占地床、气象账本、湿色缓存与准备缓冲、GPU 共享池和分块几何。工作区按发布交换后持有的数组容量统计，包含其中的差分数组。账本可在两侧移动，单列观察，不能把各项峰值直接相加。显存另用 RHI 资源清单确认。
+- **W18 生命周期**　[空场景时钟](../Plugins/WarSimFramework/Source/WSFScenario/Private/Terrain/WSFMapWater.cpp)切换指令时取消预测，短暂停顿复用分配。停止安排预测满五个游戏秒并且没有在途步骤时回收工作区。战斗接管时收回借用。水面最后一片退水几何消失后释放 GPU 资源。再唤醒从完整发布态重建。
+- **W19 地床**　[调度器](../Plugins/WarSimFramework/Source/WSFScenario/Private/Terrain/WSFMapWaterPipeline.cpp)只与会话共享编译冻结的地床，强引用保证版本身份有效。可写场地仅复制格心数组与空间参数，到期按字节检查全部格心。任意不符均丢弃预测并按当前地床同步重算。
+- **W20 暂存**　[分帧工作区](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Hydrology/WSFMapWaterWork.cpp)复用气象临时账本、共享只读静水快照。休眠及零子步保留上次可查询差分，真实退干则发布已清零的差分。取消后从权威状态完整重建。
+- **W21 分层变化**　[气象结算](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Hydrology/WSFWaterForcing.cpp)按活动块分别记录土壤、截留、余量和泥泞变化，镜像合并相邻区间。只有影响湿色的变化推进显示修订号，保留最后一次对应的掩码。明水和冻融另查前后两份活动位。
+- **W22 湿色**　[地形组件](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFTerrainChunks.cpp)在同源连续步上按变化块量化，后台只读冻结的原始浮点底色。大范围变化按原密度规则生成一份整片或多份离散上传数组。游戏线程接收前核对来源、尺寸、修订及矩形，失配、复位或多步追赶重新检查。保持既有材质、岸线、光追颜色和地形网格。
+- **W23 端点池**　[水面 GPU 资源](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Terrain/WSFWaterGPU.cpp)保留全图两张 R32F 输入，将 W13～W14 的整图端点改成 16×16 格页，分配范围覆盖有效三角形所需采样及退水历史。每页单端点 4 KiB、双端点 8 KiB。无历史需求时只存目标值。扩缩容复制仍可见的旧端点，新增页重新生成。显存随水面覆盖率变化，全图洪水可能接近稠密布局。
+- **W24 验收**　逐步对照旧构建的收支、泥泞与面数，分别记录主线程提交、后台计算、湿色准备与显示、帧时间及显存。补充[暂存与串并对照](../Plugins/WarSimFramework/Source/WSFEnvironment/Private/Tests/WSFWaterForcingTest.cpp)、[湿色回收与失效](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Tests/WSFTerrainSoilCacheTest.cpp)和[跨页读回](../Plugins/WarSimFramework/Source/WSFBattleView/Private/Tests/WSFWaterGPUShaderTest.cpp)。
 
 #### 剧本初始水区与坝口（2026-12-21，0.3.0 增量）
 

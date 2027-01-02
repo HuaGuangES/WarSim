@@ -110,9 +110,11 @@ void FWSFBattleSimulation::RefreshVisibility(bool bForce)
 {
 	++VisibilityRevision;
 	const bool bNight = Environment.IsNightBattle();
-	bool bRebuild = bForce || bNight != bLightGridAtNight || CellLight.Num() != BattleField.GetNumCells()
-		|| (bNight && (LightTerrainRevision != TerrainRenderRevision
-			|| CachedLightSourceRevision != EnvironmentSimulator.GetLightSourceRevision()));
+	// 静态光只跟踪发光格，火把移动不重扫全图，水位变化也不再令整张光照网格失效。
+	const bool bSourcesChanged = bNight && EnvironmentSimulator.ReviewLightSources();
+	const bool bStaticChanged = bForce || bSourcesChanged
+		|| (bNight && CachedLightSourceRevision != EnvironmentSimulator.GetLightSourceRevision());
+	bool bTorchesChanged = false;
 
 	// 按单位顺序比对光源快照。未移动的军团、同一帧的多次查询均不重复铺光。
 	int32 TorchCount = 0;
@@ -127,12 +129,12 @@ void FWSFBattleSimulation::RefreshVisibility(bool bForce)
 			if (!TorchPositions.IsValidIndex(TorchCount))
 			{
 				TorchPositions.Add(Units.Pos2D[Index]);
-				bRebuild = true;
+				bTorchesChanged = true;
 			}
 			else if (TorchPositions[TorchCount] != Units.Pos2D[Index])
 			{
 				TorchPositions[TorchCount] = Units.Pos2D[Index];
-				bRebuild = true;
+				bTorchesChanged = true;
 			}
 			++TorchCount;
 		}
@@ -140,16 +142,11 @@ void FWSFBattleSimulation::RefreshVisibility(bool bForce)
 	if (TorchCount != TorchPositions.Num())
 	{
 		TorchPositions.SetNum(TorchCount, EAllowShrinking::No);
-		bRebuild = true;
+		bTorchesChanged = true;
 	}
-	if (bRebuild)
-	{
-		FWSFWeatherSystem::BuildIlluminationGrid(BattleField, EnvironmentSimulator.GetElementCells(), Environment,
-			TorchPositions, StaticLightRadiusCells, TorchRadiusCm, CellLight);
-		LightTerrainRevision = TerrainRenderRevision;
-		CachedLightSourceRevision = EnvironmentSimulator.GetLightSourceRevision();
-		bLightGridAtNight = bNight;
-	}
+	EnvironmentSimulator.WeatherSystem.UpdateIlluminationGrid(BattleField, EnvironmentSimulator.GetElementCells(),
+		Environment, TorchPositions, StaticLightRadiusCells, TorchRadiusCm, bStaticChanged, bTorchesChanged, CellLight);
+	CachedLightSourceRevision = EnvironmentSimulator.GetLightSourceRevision();
 
 	// 批量完成可见性更新后再做索敌，避免前面的方阵读到后面方阵上一帧的标志。
 	for (FWSFSquadRuntime& Squad : Squads)

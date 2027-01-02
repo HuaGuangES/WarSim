@@ -69,6 +69,7 @@ void FWSFObstacleField25D::Reset()
 	CellSize = 100.0f;
 	Origin2D = FVector2f::ZeroVector;
 	GeometryRevision = 0;
+	++ShapeRevision;
 	ClearanceTerrainHash = 0;
 	ClearanceGeometryHash = 0;
 	Obstacles.Reset();
@@ -113,6 +114,7 @@ void FWSFObstacleField25D::RebuildFromField(
 		ShapeCellHandles.Reset();
 		InteractionPrefixSum.Reset();
 		++GeometryRevision;
+		++ShapeRevision;
 		return;
 	}
 
@@ -122,10 +124,16 @@ void FWSFObstacleField25D::RebuildFromField(
 	Origin2D = Field.Origin2D;
 
 	// 逻辑形变只更新显式跟随地面的形状。固定墙、门和悬空障碍继续使用初始世界高程。
+	bool bMovedGroundShape = false;
 	Obstacles.ForEachAlive([&](FWSFObstacleId, FWSFObstacleShape25D& Shape)
 	{
+		const float Bottom = Shape.BottomZ;
+		const float Top = Shape.TopZ;
 		WSFObstacleBinding::Align(Field, Shape);
+		// 形状可能横跨多个块。仅在没有独立模型且世界高度确实变化时要求整图复查。
+		bMovedGroundShape |= !Shape.bHasOwnVisual && (Bottom != Shape.BottomZ || Top != Shape.TopZ);
 	});
+	if (bMovedGroundShape) { ++ShapeRevision; }
 
 	// 场实例独立计数，复制后分别修改或 Reset 后重建都可能产生相同版本号。
 	// 净空还取决于脚下高程与静态禁行边界，在重建屏障时一次性记录这些输入。
@@ -142,6 +150,7 @@ void FWSFObstacleField25D::RebuildFromField(
 
 void FWSFObstacleField25D::RefreshShapeIndex(const FWSFBattleField25D& Field)
 {
+	++ShapeRevision;
 	if (!Field.IsValidGrid())
 	{
 		// 仍允许脱离有效网格使用三维射线。屏蔽过期的矩形和通道缓存，退回有序遍历。

@@ -314,6 +314,9 @@ public:
 	}
 
 	FORCEINLINE uint64 GetGeometryRevision() const { return GeometryRevision; }
+
+	/** 仅供地表显示失效判断。坡度屏障单独重建时保持，显式形状编辑和借用地表显示的障碍升降时推进。 */
+	FORCEINLINE uint64 GetShapeRevision() const { return ShapeRevision; }
 	/** 净空缓存按几何内容区分同版本的不同场景。地形高程或调色板变化后须调用 RebuildFromField。 */
 	FORCEINLINE uint64 GetClearanceGeometryHash() const { return ClearanceGeometryHash; }
 	FORCEINLINE int32 GetNumObstacles() const { return Obstacles.NumAlive(); }
@@ -455,6 +458,8 @@ private:
 	float CachedMinSlopeBarrierHeightStep = 25.0f;
 	FVector2f Origin2D = FVector2f::ZeroVector;
 	uint64 GeometryRevision = 0;
+	/** 派生显示缓存标记，不参与仿真指纹。 */
+	uint64 ShapeRevision = 0;
 	/** 全量重建时记录地形指纹。仅增删障碍时复用该值，无需再次扫描高度场。 */
 	uint64 ClearanceTerrainHash = 0;
 	uint64 ClearanceGeometryHash = 0;

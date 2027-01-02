@@ -29,6 +29,7 @@ public class WSFSandbox : ModuleRules
 			"WSFSpatial",
 			"WSFEnvironment",
 			"WSFScenario",
+			"WSFCampaign",
 		});
 	}
 }

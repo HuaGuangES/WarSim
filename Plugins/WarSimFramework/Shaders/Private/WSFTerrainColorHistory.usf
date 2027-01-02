@@ -1,0 +1,11 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#include "/Engine/Private/Common.ush"
+
+Texture2D TargetColors;
+
+// 目标和历史同分辨率。用管线常量混合完整的颜色和水土响应，避免中途追步时高光跳变。
+float4 BlendHistoryPS(float4 Position : SV_Position) : SV_Target0
+{
+	return TargetColors.Load(int3(Position.xy, 0));
+}

@@ -13,6 +13,7 @@
 #include "Components/DynamicMeshComponent.h"
 #include "Components/InputComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/SceneComponent.h"
 #include "DynamicMesh/DynamicMesh3.h"
 #include "DynamicMesh/DynamicMeshAttributeSet.h"
 #include "Engine/Engine.h"
@@ -20,9 +21,11 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "GameFramework/Character.h"
+#include "Misc/ScopedCVar.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "GameFramework/PlayerInput.h"
+#include "Misc/App.h"
 #include "Misc/ScopeExit.h"
 #include "Rendering/IWSFSoldierRenderBackend.h"
 #include "Rendering/WSFBattleCrowdRendererActor.h"
@@ -31,6 +34,7 @@
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFBattleGroundPatch.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 #include "WSFBattleWorldSubsystem.h"
 
 /**
@@ -842,6 +846,33 @@ bool FWSFViewDisplayGroundContactTest::RunTest(const FString& Parameters)
 	Verify(18.f);
 	SetWater(31.f, true);
 	Verify(31.f);
+	// 让战时冰面保留在同一世界，同时模拟关卡宿主先于显示组件就绪。兵群只采样已绑定的宿主，
+	// 待组件撤下和重建后仍能取得新的显示高度，不缓存上一帧指针，也不误用战时水网。
+	auto* Host = Scene.World->SpawnActor<AActor>();
+	auto* Root = NewObject<USceneComponent>(Host);
+	Host->SetRootComponent(Root);
+	Root->RegisterComponent();
+	int32 Resolutions = 0;
+	Crowd->BindDisplayGround(Host, AWSFBattleCrowdRendererActor::FResolveDisplayGround::CreateLambda([Host, &Resolutions]()
+	{
+		++Resolutions;
+		return Host->FindComponentByClass<UWSFTerrainSurfaceComponent>();
+	}));
+	Verify(0.f);
+	for (float Offset : { 6.f, -4.f })
+	{
+		auto* Surface = NewObject<UWSFTerrainSurfaceComponent>(Host, NAME_None, RF_Transient);
+		Surface->RegisterComponent();
+		Layers.DetailCm = { Offset };
+		Surface->SetTerrainLayers(Layers);
+		Surface->PreviewField(Scene.Field, {});
+		Verify(Offset);
+		Surface->DestroyComponent();
+		Verify(0.f);
+	}
+	TestEqual(TEXT("每帧只为整支兵群解析一次显示组件"), Resolutions, 5);
+	Crowd->BindDisplayGround(Ground);
+	Verify(31.f);
 	// 水面在平地仍沿固定对角线剖分。棋盘式水深在对角线附近与双线性插值差异最明显。
 	const auto& Field = Sim.GetBattleField();
 	for (int32 Y = 0; Y < Field.GridHeight; ++Y)
@@ -988,6 +1019,172 @@ bool FWSFViewGeometryRefreshTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewTerrainDirtyBlocksTest,
+	"WarSim.M2.BattleView.TerrainDirtyBlocks", WSFBattleViewTests::Flags)
+
+bool FWSFViewTerrainDirtyBlocksTest::RunTest(const FString&)
+{
+	WSFBattleViewTests::FScene Scene;
+	Scene.Context.ParticipatingHeroes.Reset();
+	Scene.Context.Environment.FixedTimeOfDayNormalized = .5f;
+	Scene.Field.Initialize(194, 70, 100.f);
+	if (!TestTrue(TEXT("初始化含尾块的战场"), Scene.Reset())) { return false; }
+	auto& Sim = Scene.Sub->GetSimulation();
+	const auto& Field = Sim.GetBattleField();
+	auto& Eyes = Scene.World->ViewLocationsRenderedLastFrame;
+	Eyes = { FVector(3200., 3200., 90000.) };
+	auto* Terrain = Scene.Spawn<AWSFDynamicBattleTerrainActor>();
+	auto* Water = Terrain->GetWaterMeshComponent();
+	auto* Ground = Terrain->GetGroundMeshComponent();
+	auto Step = [&]()
+	{
+		const uint64 Before = Terrain->GetSyncedTerrainVertices();
+		Terrain->Tick(.25f);
+		return Terrain->GetSyncedTerrainVertices() - Before;
+	};
+	auto Tint = [&](int32 X, int32 Y)
+	{
+		float Z;
+		FVector3f Normal;
+		FVector4f Color;
+		Terrain->InspectDisplayPoint(Field, FVector2f(X + .5f, Y + .5f), Z, Color, Normal);
+		return Color;
+	};
+	auto Vertex = [&](int32 X, int32 Y) { return (Y + 1) * (Field.GridWidth + 2) + X + 1; };
+	if (!TestTrue(TEXT("静止干地跳过整图着色与碰撞同步"), Step() == 0
+		&& Terrain->GetDisplayLODLevels().Num() == 8 && Terrain->GetDisplayLODLevels()[0] == 4)) { return false; }
+	Eyes[0].Z = 500.;
+	TestTrue(TEXT("周期检查同帧移镜仍能换档"), Step() == 0 && Terrain->GetDisplayLODLevels()[0] == 0);
+
+	// 保留可写引用，后续修改没有新的战局修订号。尾块只有 2×6 格，另含右侧和上侧半格。
+	auto& Corner = Sim.GetCellElementMutable(193, 69);
+	auto& Local = Sim.GetCellElementMutable(64, 4);
+	Corner.bFrozenSurface = true;
+	Step();
+	const int32 LastVertex = (Field.GridWidth + 2) * (Field.GridHeight + 2) - 1;
+	if (!TestTrue(TEXT("纯冰首次建网，静止时无需刷新"), Water->IsVisible()
+		&& Water->GetMesh()->IsVertex(LastVertex) && Water->GetMesh()->GetVertex(LastVertex).Z == 6. && Step() == 0))
+	{
+		return false;
+	}
+	Local.bHydraulicWall = true;
+	TestTrue(TEXT("结构改动只更新所在块，远端冰面继续可见"), Step() == 64 * 65
+		&& Ground->GetMesh()->GetVertex(Vertex(64, 4)).Z == 185. && Water->IsVisible());
+	Local.bHydraulicWall = false;
+	Step();
+	auto Depth = Sim.GetEnvironmentSimulator().GetWaterDepthCellsMutable();
+	Depth.Last() = 21.f;
+	Corner.bFrozenSurface = false;
+	TestTrue(TEXT("融冰只更新尾块和半格"), Step() == 3 * 7 && Water->GetMesh()->GetVertex(LastVertex).Z == 21.);
+	auto WaterColor = [&]() { return Water->GetMesh()->Attributes()->PrimaryColors()->GetElement(LastVertex); };
+	const auto Ripple = WaterColor();
+	TestTrue(TEXT("水深不变也保留波纹节奏"), Step() == 3 * 7 && WaterColor() != Ripple);
+	Depth.Last() = 0.f;
+	TestTrue(TEXT("完全退水后水面隐藏并停止刷新"), Step() == 3 * 7 && !Water->IsVisible() && Step() == 0);
+
+	Local.ElementIndex = uint8(EWSFBuiltinElementType::Fire);
+	Local.Intensity = 255;
+	Local.RemainingTicks = 12;
+	Step();
+	const auto Flame = Tint(64, 4);
+	TestTrue(TEXT("只有火焰所在块继续闪烁"), Step() == 64 * 65 && Tint(64, 4) != Flame);
+	Local = {};
+	Step();
+	const auto Dry = Tint(0, 0);
+	Sim.SandboxSetWeatherAndWind({}, FVector2f(1.f, 0.f), 0.f, .8f, 0.f);
+	TestTrue(TEXT("湿度改变时更新完整地表"), Step() == uint64(LastVertex + 1) && Tint(0, 0) != Dry);
+	Sim.SandboxSetTimeOfDayNormalized(0.f);
+	Step();
+	const auto Dark = Tint(64, 4);
+	Sim.GetEnvironmentSimulator().SetStaticLightSource(Field, 63, 4, true);
+	Sim.SandboxSetTimeOfDayNormalized(0.f);
+	Step();
+	TestTrue(TEXT("光源邻块仅照明改变也更新，静止后结束刷新"),
+		Sim.GetCellLight(Field.GetCellIndex(64, 4)) > 0.f && Tint(64, 4) != Dark && Step() == 0);
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewTerrainWaterGroupsTest,
+	"WarSim.M2.BattleView.TerrainWaterGroups", WSFBattleViewTests::Flags)
+
+bool FWSFViewTerrainWaterGroupsTest::RunTest(const FString&)
+{
+	WSFBattleViewTests::FScene Scene;
+	Scene.Context.ParticipatingHeroes.Reset();
+	Scene.Context.Environment.FixedTimeOfDayNormalized = .5f;
+	Scene.Field.Initialize(256, 32, 100.f);
+	// 第 63 列格心正落在两组共边。两处 50 cm 高点各使周围四个面片增加一个细分点。
+	Scene.Field.GetCellMutable(63, 12).BaseHeight = 50.f;
+	Scene.Field.GetCellMutable(205, 12).BaseHeight = 50.f;
+	if (!TestTrue(TEXT("创建分组水面战局"), Scene.Reset())) { return false; }
+	auto& Sim = Scene.Sub->GetSimulation();
+	const auto& Field = Sim.GetBattleField();
+	const int32 Pool = Field.GetCellIndex(63, 12);
+	Sim.GetEnvironmentSimulator().SetWaterDepth(Pool, 20.f);
+	auto* Terrain = Scene.World->SpawnActor<AWSFDynamicBattleTerrainActor>();
+	FWSFTerrainLayers Layers;
+	Layers.DetailWidth = Field.GridWidth;
+	Layers.DetailHeight = 1;
+	Layers.DetailLimitCm = 10.f;
+	Layers.DetailCm.Init(10.f, Field.GridWidth);
+	Terrain->SetTerrainLayers(Layers);
+	Terrain->DispatchBeginPlay();
+	const auto* Mesh = Terrain->GetWaterMeshComponent()->GetMesh();
+	const int32 GridPoints = (Field.GridWidth + 2) * (Field.GridHeight + 2);
+	if (!TestTrue(TEXT("初建含四个缓冲组及两处细分面"),
+		Mesh->VertexCount() == GridPoints + 8 && Terrain->GetSubmittedWaterGroups() == 4)) { return false; }
+	const auto InitialTint = Mesh->Attributes()->PrimaryColors()->GetElement(GridPoints);
+	const auto InitialPatches = Terrain->GetSyncedPatchVertices();
+	Terrain->Tick(.25f);
+	TestTrue(TEXT("波纹跨共边，只更新相接的两组与四个细分点"),
+		Terrain->GetSubmittedWaterGroups() == 6 && Terrain->GetSyncedPatchVertices() == InitialPatches + 4
+		&& Mesh->Attributes()->PrimaryColors()->GetElement(GridPoints) != InitialTint);
+
+	// 提高一格的水位，比较全部格心、共边、细分点及其邻接法线。强制重建不推进波纹时钟。
+	Sim.GetEnvironmentSimulator().SetWaterDepth(Pool, 48.f);
+	Terrain->Tick(.25f);
+	TestEqual(TEXT("水位和法线更新仅提交共边两组"), Terrain->GetSubmittedWaterGroups(), uint64(8));
+	TArray<FVector3d> Positions;
+	TArray<FVector3f> Normals;
+	TArray<FVector4f> Colors;
+	for (int32 Id = 0; Id < Mesh->VertexCount(); ++Id)
+	{
+		Positions.Add(Mesh->GetVertex(Id));
+		Normals.Add(Mesh->Attributes()->PrimaryNormals()->GetElement(Id));
+		Colors.Add(Mesh->Attributes()->PrimaryColors()->GetElement(Id));
+	}
+	Terrain->ForceRebuildTerrain();
+	if (!TestEqual(TEXT("重建不改变水网布局"), Mesh->VertexCount(), Positions.Num())) { return false; }
+	for (int32 Id = 0; Id < Positions.Num(); ++Id)
+	{
+		if (Positions[Id] != Mesh->GetVertex(Id) || Colors[Id] != Mesh->Attributes()->PrimaryColors()->GetElement(Id)
+			|| !Normals[Id].Equals(Mesh->Attributes()->PrimaryNormals()->GetElement(Id), 1.e-4f))
+		{
+			AddError(FString::Printf(TEXT("局部水面与重建结果在顶点 %d 不一致"), Id));
+			return false;
+		}
+	}
+
+	// 正式形变会重建坡度屏障。没有实体形状变化时，远处没有水火或形变的块不应重新着色。
+	const auto Before = Terrain->GetSyncedTerrainVertices();
+	Sim.DeformTerrainCircle(Field.CellToWorldCenter(205, 12), 90.f, 10.f);
+	Terrain->Tick(.25f);
+	TestTrue(TEXT("真实形变保持细分档位时跳过远处干地"), Field.GetCell(205, 12).BaseHeight == 60.f
+		&& Terrain->GetSyncedTerrainVertices() - Before < uint64(GridPoints));
+
+	// 最后一格退水恰逢另一块的拓扑变化，原湿格也必须补传湿度，恢复原有的 10 cm 残差。
+	const FVector2f Center = Field.CellToWorldCenter(63, 12);
+	TestEqual(TEXT("退水前按水线限制正残差"), Terrain->SampleDisplayGround(Field, Center), 54.f);
+	const auto Stats = Terrain->GetTerrainRenderStats();
+	Sim.GetEnvironmentSimulator().SetWaterDepth(Pool, 0.f);
+	Sim.DeformTerrainCircle(Field.CellToWorldCenter(205, 12), 90.f, -60.f);
+	Terrain->Tick(.25f);
+	TestTrue(TEXT("同步恢复原湿格和远端变形格，水网清空"), !Mesh->VertexCount()
+		&& Terrain->SampleDisplayGround(Field, Center) == 60.f
+		&& (!Stats.bGPU || Terrain->GetTerrainRenderStats().HeightBytes == Stats.HeightBytes + 2 * sizeof(float)));
+	return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewInstanceGrowthTest,
 	"WarSim.M2.BattleView.InstanceGrowth", WSFBattleViewTests::Flags)
 
@@ -1018,6 +1215,502 @@ bool FWSFViewInstanceGrowthTest::RunTest(const FString& Parameters)
 			&& FMath::IsNearlyEqual(First.GetLocation().X, -400.0, 0.01));
 	}
 	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewCrowdIncrementalTest,
+	"WarSim.M2.BattleView.CrowdIncremental", WSFBattleViewTests::Flags)
+
+bool FWSFViewCrowdIncrementalTest::RunTest(const FString&)
+{
+	WSFBattleViewTests::FScene Scene;
+	Scene.Context.Environment.FixedTimeOfDayNormalized = .5f;
+	if (!TestTrue(TEXT("白昼部署两军"), Scene.Deploy({}, {}, 1, 1100.f))) { return false; }
+	Scene.Sub->SetBattlePaused(true);
+	auto& Sim = Scene.Sub->GetSimulation();
+	auto* Crowd = Scene.Spawn<AWSFBattleCrowdRendererActor>();
+	// 非零宿主位置可区分世界变换与组件内部保存的局部矩阵。
+	Crowd->SetActorLocation(FVector(37., -19., 5.));
+	auto* Visual = NewObject<UWSFTroopVisualAsset>();
+	Visual->VATStaticMesh = Crowd->LeftInfantryISM->GetStaticMesh();
+	Visual->VATMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	auto* Batch = Crowd->BindTroopVisual(TEXT("Left"), *Visual);
+	auto* Plain = Crowd->RightInfantryISM.Get();
+	if (!TestTrue(TEXT("顶点动画与内置步兵组件均已注册"), Batch && Batch->IsRegistered() && Plain->IsRegistered())) { return false; }
+	Crowd->Tick(.01f);
+	TestEqual(TEXT("首帧只含首队"), Batch->GetInstanceCount(), 1);
+	for (int32 I = 0; I < 2; ++I)
+	{
+		const auto Id = Sim.SpawnSquad({ FWSFSquadId(30 + I), Scene.Context.LeftSideFactionId,
+			TEXT("Left"), 1, FVector2f(-1000.f, I == 0 ? 400.f : -400.f), 0.f }, FWSFTroopTableRow());
+		if (!TestTrue(TEXT("增援军团进入同一动画批次"), Id.IsValid())) { return false; }
+	}
+	Crowd->Tick(.01f);
+	// 右军占据仿真下标 1，检查追加、局部移动和纯动画帧都没有用实例槽号冒充单位编号。
+	auto CheckBatch = [&](float Seconds)
+	{
+		if (!TestTrue(TEXT("实例数与四通道数据同步"), Batch->GetInstanceCount() == 3
+			&& Batch->PerInstanceSMCustomData.Num() == 12)) { return false; }
+		const auto& Units = Sim.GetUnits();
+		for (int32 Slot = 0; Slot < 3; ++Slot)
+		{
+			const int32 Index = Slot == 0 ? 0 : Slot + 1;
+			const FVector2f XY = Units.Pos2D[Index];
+			const float* Data = Batch->PerInstanceSMCustomData.GetData() + 4 * Slot;
+			FTransform Pose;
+			if (!TestTrue(TEXT("世界位置、动作秒、动作、阵营和编号对应同一名士兵"),
+				Batch->GetInstanceTransform(Slot, Pose, true) && Pose.GetLocation().Equals(FVector(XY.X, XY.Y, 0.), .01)
+				&& FMath::IsNearlyEqual(Data[0], Seconds) && Data[1] == float(Units.AnimState[Index])
+				&& Data[2] == 0.f && Data[3] == float(Index))) { return false; }
+		}
+		return true;
+	};
+	if (!CheckBatch(0.f)) { return false; }
+
+	// 清掉注册、首帧和增员产生的重建请求。只读引擎本身的帧末标记，避免用耗时推断提交次数。
+	const bool bRendered = FApp::CanEverRender() && Scene.World->Scene;
+	if (bRendered)
+	{
+		Scene.World->SendAllEndOfFrameUpdates();
+		if (!TestTrue(TEXT("可渲染世界已创建两个批次的渲染状态"),
+			Batch->IsRenderStateCreated() && Plain->IsRenderStateCreated())) { return false; }
+	}
+	else
+	{
+		AddInfo(TEXT("无渲染场景，仅核对实例数据，实例脏标记需在有渲染场景时验证。"));
+	}
+	auto CheckSubmission = [&](bool bBatchChanged, bool bPlainChanged)
+	{
+		if (!bRendered) { return; }
+		TestFalse(TEXT("等数更新不重建动画批次的渲染状态"), Batch->IsRenderStateDirty());
+		TestFalse(TEXT("等数更新不重建内置步兵的渲染状态"), Plain->IsRenderStateDirty());
+		TestEqual(TEXT("动画批次只在变换或动画变更时提交"), Batch->IsRenderInstancesDirty(), bBatchChanged);
+		TestEqual(TEXT("内置批次只在变换变更时提交"), Plain->IsRenderInstancesDirty(), bPlainChanged);
+		Scene.World->SendAllEndOfFrameUpdates();
+	};
+	FTransform FlagBefore, FlagAfter;
+	if (!TestTrue(TEXT("首队旗面可见"), Crowd->LeftBannerFlagISM->GetInstanceTransform(0, FlagBefore))) { return false; }
+	Crowd->Tick(.1f);
+	CheckSubmission(false, false);
+	TestTrue(TEXT("暂停冻结士兵，旗面装饰仍按渲染时间摆动"),
+		Crowd->LeftBannerFlagISM->GetInstanceTransform(0, FlagAfter) && !FlagAfter.Equals(FlagBefore, .001));
+
+	// 等数、只改中间一名士兵。首尾位置和实例数据均须保留。
+	const auto InitialData = Batch->PerInstanceSMCustomData;
+	if (!TestTrue(TEXT("暂停中单独移动第二队"), Sim.SetSquadDeploymentPosition(FWSFSquadId(30), {-1250.f, 350.f}))) { return false; }
+	Crowd->Tick(.01f);
+	CheckSubmission(true, false);
+	if (!CheckBatch(0.f)) { return false; }
+	TestTrue(TEXT("只改位置不扰动动画数据"), Batch->PerInstanceSMCustomData == InitialData);
+	if (!TestTrue(TEXT("暂停中改变内置步兵位置"), Sim.SetSquadDeploymentPosition(FWSFSquadId(22), {900.f, 100.f}))) { return false; }
+	Crowd->Tick(.01f);
+	CheckSubmission(false, true);
+	FTransform Right;
+	TestTrue(TEXT("内置步兵使用新位置"), Plain->GetInstanceTransform(0, Right, true)
+		&& FMath::IsNearlyEqual(Right.GetLocation().X, 900., .01) && FMath::IsNearlyEqual(Right.GetLocation().Y, 100., .01));
+
+	// 布阵期没有行军令，单步只推进动画时钟。紧接着的暂停帧不可再次提交。
+	if (!TestTrue(TEXT("暂停单步推进"), Scene.Sub->StepPausedBattle())) { return false; }
+	Crowd->Tick(.01f);
+	CheckSubmission(true, false);
+	const float Dt = Scene.Sub->GetStepAccumulator().FixedDeltaSeconds;
+	if (!CheckBatch(Dt)) { return false; }
+	Crowd->Tick(.3f);
+	CheckSubmission(false, false);
+	return CheckBatch(Dt) && !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewCrowdPausedRefreshTest,
+	"WarSim.M2.BattleView.CrowdPausedRefresh", WSFBattleViewTests::Flags)
+
+bool FWSFViewCrowdPausedRefreshTest::RunTest(const FString&)
+{
+	WSFBattleViewTests::FScene Scene;
+	Scene.Context.Environment.FixedTimeOfDayNormalized = .5f;
+	// 从白昼切到子夜会重算夜间视距倍率。两军阵心相距 850 厘米，观察者夜间有效视距
+	// 1800 × 0.45 = 810 厘米，足以看到前排，同时让阵心和后排留在视野之外。
+	FWSFTroopTableRow Observer;
+	Observer.NightVisionRadius = 1800.f;
+	if (!TestTrue(TEXT("部署白昼可见、夜间部分可见的敌军"), Scene.Deploy(Observer, {}, 36, 450.f))) { return false; }
+	Scene.Sub->SetBattlePaused(true);
+	auto& Sim = Scene.Sub->GetSimulation();
+	auto* Crowd = Scene.Spawn<AWSFBattleCrowdRendererActor>();
+	auto* Visual = NewObject<UWSFTroopVisualAsset>();
+	Visual->VATStaticMesh = Crowd->RightInfantryISM->GetStaticMesh();
+	Visual->VATMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	auto* Batch = Crowd->BindTroopVisual(TEXT("Right"), *Visual);
+	if (!TestNotNull(TEXT("绑定右军顶点动画"), Batch)) { return false; }
+	// 同一逻辑帧内改变可见成员，实例收缩时必须同步压紧自定义数据。恢复时检查所有空槽重填。
+	auto Refresh = [&]()
+	{
+		Crowd->Tick(.1f);
+		const auto& Units = Sim.GetUnits();
+		int32 Slot = 0;
+		for (int32 I = 0; I < Units.NumUnits; ++I)
+		{
+			const auto XY = Units.Pos2D[I];
+			if (Units.FactionId[I] != Scene.Context.RightSideFactionId
+				|| !Sim.IsPositionVisibleToFaction(XY, Scene.Context.LeftSideFactionId)) { continue; }
+			FTransform Pose;
+			const auto& Data = Batch->PerInstanceSMCustomData;
+			if (!TestTrue(TEXT("可见成员位置、缩放与动画通道按仿真顺序匹配"),
+				Batch->GetInstanceTransform(Slot, Pose, true) && Pose.GetLocation().Equals(FVector(XY.X, XY.Y, 0.), .01)
+				&& Pose.GetScale3D().Equals(FVector(Visual->MeshScale), .001) && Data.IsValidIndex(4 * Slot + 3)
+				&& Data[4 * Slot] == 0.f && Data[4 * Slot + 1] == float(Units.AnimState[I])
+				&& Data[4 * Slot + 2] == 1.f && Data[4 * Slot + 3] == float(I))) { return false; }
+			++Slot;
+		}
+		return TestTrue(TEXT("不残留隐藏单位、空数据或内置替身"),
+			Batch->GetInstanceCount() == Slot && Batch->PerInstanceSMCustomData.Num() == 4 * Slot
+			&& Crowd->RightInfantryISM->GetInstanceCount() == 0);
+	};
+	if (!Refresh() || !TestEqual(TEXT("白昼全部可见"), Batch->GetInstanceCount(), 36)) { return false; }
+	Sim.SandboxSetTimeOfDayNormalized(0.f);
+	if (!Refresh() || !TestTrue(TEXT("暂停切夜只保留可见前排"),
+		Batch->GetInstanceCount() > 0 && Batch->GetInstanceCount() < 36
+		&& !Sim.IsPositionVisibleToFaction(Sim.GetSquads()[1].AnchorPos2D, Scene.Context.LeftSideFactionId))) { return false; }
+	if (!TestTrue(TEXT("观察者远离"), Sim.SetSquadDeploymentPosition(FWSFSquadId(11), {-1300.f, 0.f}))
+		|| !Refresh() || !TestEqual(TEXT("全部离开视野后清空"), Batch->GetInstanceCount(), 0)) { return false; }
+	Sim.SandboxSetTimeOfDayNormalized(.5f);
+	if (!Refresh() || !TestEqual(TEXT("恢复白昼重填批次"), Batch->GetInstanceCount(), 36)) { return false; }
+	Visual->MeshScale = .75f;
+	Batch = Crowd->BindTroopVisual(TEXT("Right"), *Visual);
+	if (!TestNotNull(TEXT("暂停中重绑同一行"), Batch) || !Refresh()) { return false; }
+	if (!TestTrue(TEXT("同编制重开清除上局临时批次"), Scene.Deploy(Observer, {}, 36, 450.f) && !IsValid(Batch))) { return false; }
+	Scene.Sub->SetBattlePaused(true);
+	Crowd->Tick(.1f);
+	TestEqual(TEXT("新局未绑定时内置批次立即恢复"), Crowd->RightInfantryISM->GetInstanceCount(), 36);
+	Batch = Crowd->BindTroopVisual(TEXT("Right"), *Visual);
+	return TestNotNull(TEXT("新局复用行名可再次绑定"), Batch) && Refresh() && !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewCrowdBatchesTest,
+	"WarSim.M2.BattleView.CrowdBatches", WSFBattleViewTests::Flags)
+
+bool FWSFViewCrowdBatchesTest::RunTest(const FString&)
+{
+	// 第一队刚好填满一批，观察者占据逻辑编号 0。第二队留在远处，便于检验前队减员后的跨批压紧。
+	constexpr int32 Limit = 128;
+	FScopedCVar<int32> FixedSlots(TEXT("wsf.Crowd.FixedSlots"), 0);
+	FScopedCVar<int32> BatchSize(TEXT("wsf.Crowd.BatchSize"), Limit);
+	const FName Row(TEXT("Right"));
+	WSFBattleViewTests::FScene Scene;
+	Scene.Field.Initialize(160, 96, 100.f, FVector2f(-8000.f, -4800.f));
+	Scene.Context.Environment.FixedTimeOfDayNormalized = .5f;
+	FWSFTroopTableRow Observer;
+	Observer.NightVisionRadius = 5000.f;
+	if (!TestTrue(TEXT("部署观察者和首个满批"), Scene.Deploy(Observer, {}, Limit, 1800.f))) { return false; }
+	Scene.Sub->SetBattlePaused(true);
+	auto& Sim = Scene.Sub->GetSimulation();
+	auto* Crowd = Scene.Spawn<AWSFBattleCrowdRendererActor>();
+	Crowd->SetActorLocation(FVector(37., -19., 5.));
+	auto* Visual = NewObject<UWSFTroopVisualAsset>();
+	Visual->VATStaticMesh = Crowd->RightInfantryISM->GetStaticMesh();
+	Visual->VATMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	if (!TestTrue(TEXT("绑定分批兵模"), Crowd->BindTroopVisualBatches(Row, *Visual))) { return false; }
+
+	TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> Seen;
+	TArray<UInstancedStaticMeshComponent*> Active;
+	float Seconds = 0.f;
+	auto Check = [&](int32 ExpectedCount, bool bSingle = false)
+	{
+		Crowd->Tick(.01f);
+		const auto& Units = Sim.GetUnits();
+		TArray<int32> Visible;
+		for (int32 I = 0; I < Units.NumUnits; ++I)
+		{
+			if (!Units.bAlive[I] || Units.AnimState[I] == EWSFUnitAnimState::Dead
+				|| Sim.GetSquads()[Units.SquadIndex[I]].TroopRowName != Row) { continue; }
+			if (Units.FactionId[I] == Sim.GetLeftFactionId()
+				|| Sim.IsPositionVisibleToFaction(Units.Pos2D[I], Sim.GetLeftFactionId())) { Visible.Add(I); }
+		}
+		if (!TestTrue(TEXT("逻辑可见人数符合场景"), ExpectedCount == INDEX_NONE
+			? Visible.Num() > 0 && Visible.Num() < Limit * 2 - 1 : Visible.Num() == ExpectedCount)) { return false; }
+
+		// Actor 的组件集合没有遍历顺序保证。仅按每批首个逻辑编号排批，批内逐槽对照，不对实际成员重排。
+		Active.Reset();
+		TInlineComponentArray<UInstancedStaticMeshComponent*> Components(Crowd);
+		for (auto* Component : Components)
+		{
+			if (Component->NumCustomDataFloats != 4) { continue; }
+			Seen.AddUnique(Component);
+			const int32 Count = Component->GetInstanceCount();
+			if (!TestTrue(TEXT("每批实例与四通道同步收缩"), Component->PerInstanceSMCustomData.Num() == Count * 4)) { return false; }
+			if (Count == 0) { continue; }
+			if (!TestTrue(TEXT("分批沿用同一网格、材质与无碰撞设置"), Component->IsRegistered()
+				&& Component->GetStaticMesh() == Visual->VATStaticMesh.Get() && Component->GetMaterial(0) == Visual->VATMaterial.Get()
+				&& !Component->IsCollisionEnabled() && !Component->CanEverAffectNavigation())) { return false; }
+			Active.Add(Component);
+		}
+		Active.Sort([](const UInstancedStaticMeshComponent& A, const UInstancedStaticMeshComponent& B)
+		{
+			return A.PerInstanceSMCustomData[3] < B.PerInstanceSMCustomData[3];
+		});
+		const int32 Capacity = bSingle ? FMath::Max(1, Visible.Num()) : Limit;
+		if (!TestTrue(TEXT("只在越界时增加可见批次，内置步兵不重复绘制"),
+			Active.Num() == FMath::DivideAndRoundUp(Visible.Num(), Capacity)
+			&& Crowd->LeftInfantryISM->GetInstanceCount() == 1 && Crowd->RightInfantryISM->GetInstanceCount() == 0)) { return false; }
+		int32 Cursor = 0;
+		for (auto* Component : Active)
+		{
+			if (!TestEqual(TEXT("除尾批外其余批次始终满员"), Component->GetInstanceCount(),
+				FMath::Min(Capacity, Visible.Num() - Cursor))) { return false; }
+			for (int32 Slot = 0; Slot < Component->GetInstanceCount(); ++Slot)
+			{
+				const int32 I = Visible[Cursor++];
+				const FVector2f XY = Units.Pos2D[I];
+				const FQuat Facing = FRotator(0., FMath::RadiansToDegrees(Units.FacingRad[I]), 0.).Quaternion();
+				const float* Data = &Component->PerInstanceSMCustomData[Slot * 4];
+				FTransform Pose;
+				if (!TestTrue(TEXT("每名可见士兵的世界姿态与逻辑秒、动作、阵营和编号一一对应"),
+					Component->GetInstanceTransform(Slot, Pose, true) && Pose.GetLocation().Equals(FVector(XY.X, XY.Y, 0.), .01)
+					&& Pose.GetRotation().Equals(Facing, .001) && Pose.GetScale3D().Equals(FVector(Visual->MeshScale), .001)
+					&& FMath::IsNearlyEqual(Data[0], Seconds) && Data[1] == float(Units.AnimState[I])
+					&& Data[2] == (Units.FactionId[I] == Sim.GetLeftFactionId() ? 0.f : 1.f) && Data[3] == float(I))) { return false; }
+			}
+		}
+		return true;
+	};
+
+	if (!Check(Limit) || !TestEqual(TEXT("单批规模只创建一个动画组件"), Seen.Num(), 1)) { return false; }
+	// 运行中关闭分批不应改变现有绑定，只对下次成功绑定生效。
+	FScopedCVar<int32> WholeRow(TEXT("wsf.Crowd.BatchSize"), 0, TEXT("WSFWholeRow"));
+	auto* First = Active[0];
+	FString Error;
+	if (!TestTrue(TEXT("增援一人跨入第二批"), Sim.ChangeSquadStrength(FWSFSquadId(22), 1, Error))
+		|| !Check(Limit + 1) || !TestTrue(TEXT("原满批组件保持不变"), Active[0] == First)) { return false; }
+	const auto Reinforcement = Sim.SpawnSquad({ FWSFSquadId(30), Sim.GetRightFactionId(), Row, Limit,
+		FVector2f(5200.f, 0.f), 150.f }, FWSFTroopTableRow());
+	if (!TestTrue(TEXT("后队增援跨入第三批"), Reinforcement.IsValid()) || !Check(2 * Limit + 1)) { return false; }
+	auto* Second = Active[1];
+	auto* Third = Active[2];
+	const bool bRendered = FApp::CanEverRender() && Scene.World->Scene;
+	if (bRendered) { Scene.World->SendAllEndOfFrameUpdates(); }
+	if (!TestTrue(TEXT("前队减员后移除空尾批"), Sim.ChangeSquadStrength(FWSFSquadId(22), -2, Error))
+		|| !Check(2 * Limit - 1) || !TestTrue(TEXT("跨批补位仍复用原有组件"), Active[0] == First && Active[1] == Second)) { return false; }
+	if (bRendered)
+	{
+		TestTrue(TEXT("前排减员后已补满的首批只更新实例，不重建代理"),
+			First->IsRenderStateCreated() && !First->IsRenderStateDirty() && First->IsRenderInstancesDirty());
+	}
+	if (!TestTrue(TEXT("单步更新全部批次的动画时钟"), Scene.Sub->StepPausedBattle())) { return false; }
+	Seconds = Scene.Sub->GetStepAccumulator().FixedDeltaSeconds;
+	if (!Check(2 * Limit - 1)) { return false; }
+
+	Sim.SandboxSetTimeOfDayNormalized(0.f);
+	if (!Check(INDEX_NONE) || !TestTrue(TEXT("观察者后撤"), Sim.SetSquadDeploymentPosition(FWSFSquadId(11), {-5600.f, 0.f}))
+		|| !Check(0)) { return false; }
+	Sim.SandboxSetTimeOfDayNormalized(.5f);
+	if (!Check(2 * Limit - 1)) { return false; }
+	const auto Ally = Sim.SpawnSquad({ FWSFSquadId(31), Sim.GetLeftFactionId(), Row, 3,
+		FVector2f(-3000.f, 0.f), 15.f }, FWSFTroopTableRow());
+	const int32 Total = 2 * Limit + 2;
+	if (!TestTrue(TEXT("同兵种友军追加到末批"), Ally.IsValid()) || !Check(Total)) { return false; }
+	TestTrue(TEXT("退出视野再恢复和增援都复用已有批次"), Active[0] == First && Active[1] == Second && Active[2] == Third);
+
+	auto* Invalid = NewObject<UWSFTroopVisualAsset>();
+	if (!TestFalse(TEXT("无效资源重绑保留各批"), Crowd->BindTroopVisualBatches(Row, *Invalid)) || !Check(Total)) { return false; }
+	if (!TestTrue(TEXT("关闭分批后重新绑定为整行单批"), Crowd->BindTroopVisualBatches(Row, *Visual))
+		|| !Check(Total, true) || !TestTrue(TEXT("退掉旧尾批"), !IsValid(Second) && !IsValid(Third))) { return false; }
+	FScopedCVar<int32> ResumeBatches(TEXT("wsf.Crowd.BatchSize"), Limit, TEXT("WSFResumeBatches"));
+	Visual->MeshScale = .75f;
+	Visual->VATStaticMesh = Crowd->HeroBeaconISM->GetStaticMesh();
+	if (!TestTrue(TEXT("同一行全部换装"), Crowd->BindTroopVisualBatches(Row, *Visual)) || !Check(Total)) { return false; }
+	auto* Single = Crowd->BindTroopVisual(Row, *Visual);
+	if (!TestNotNull(TEXT("旧单组件入口仍可用"), Single) || !Check(Total, true)
+		|| !TestTrue(TEXT("返回组件含全员"), Active[0] == Single)) { return false; }
+	if (!TestTrue(TEXT("恢复分批绘制"), Crowd->BindTroopVisualBatches(Row, *Visual)) || !Check(Total)) { return false; }
+	if (!TestTrue(TEXT("同名兵种重开"), Scene.Deploy(Observer, {}, 3, 1800.f))) { return false; }
+	for (const auto& Old : Seen)
+	{
+		TestFalse(TEXT("上局所有动画批次均已销毁"), Old.IsValid());
+	}
+	Crowd->Tick(.01f);
+	return TestEqual(TEXT("新局未绑外观时恢复内置步兵"), Crowd->RightInfantryISM->GetInstanceCount(), 3) && !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewCrowdFixedSlotsTest,
+	"WarSim.M2.BattleView.CrowdFixedSlots", WSFBattleViewTests::Flags)
+
+bool FWSFViewCrowdFixedSlotsTest::RunTest(const FString&)
+{
+	FScopedCVar<int32> FixedSlots(TEXT("wsf.Crowd.FixedSlots"), 1);
+	FScopedCVar<int32> BatchSize(TEXT("wsf.Crowd.BatchSize"), 128);
+
+	// 同一兵种右侧两队、左侧一队。大队超过连续分批上限，另留一人队验证全灭回收。
+	WSFBattleViewTests::FScene Scene;
+	Scene.Field.Initialize(160, 96, 100.f, FVector2f(-8000.f, -4800.f));
+	Scene.Context.Environment.FixedTimeOfDayNormalized = .5f;
+	if (!TestTrue(TEXT("白昼部署大队"), Scene.Deploy({}, {}, 130, 2400.f))) { return false; }
+	Scene.Sub->SetBattlePaused(true);
+	auto& Sim = Scene.Sub->GetSimulation();
+	const FName Row(TEXT("Right"));
+	const auto Ally = Sim.SpawnSquad({ FWSFSquadId(30), Sim.GetLeftFactionId(), Row, 3, {-3200.f, 0.f}, 15.f }, {});
+	const auto Rear = Sim.SpawnSquad({ FWSFSquadId(31), Sim.GetRightFactionId(), Row, 1, {5300.f, 0.f}, 180.f }, {});
+	if (!TestTrue(TEXT("同兵种友军和后队入场"), Ally.IsValid() && Rear.IsValid())) { return false; }
+	auto* Crowd = Scene.Spawn<AWSFBattleCrowdRendererActor>();
+	Crowd->SetActorLocation(FVector(37., -19., 5.));
+	auto* Visual = NewObject<UWSFTroopVisualAsset>();
+	Visual->VATStaticMesh = Crowd->RightInfantryISM->GetStaticMesh();
+	Visual->VATMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	if (!TestTrue(TEXT("按队绑定兵模"), Crowd->BindTroopVisualBatches(Row, *Visual))) { return false; }
+	Crowd->Tick(.01f);
+
+	// 不依赖组件集合遍历顺序，按首名成员的逻辑编号找到所属组件。后续直接核对同一组件的原槽。
+	using FBatch = UInstancedStaticMeshComponent;
+	auto Find = [Crowd](int32 Unit) -> FBatch*
+	{
+		TInlineComponentArray<FBatch*> Components(Crowd);
+		for (auto* Batch : Components)
+		{
+			const auto& Data = Batch->PerInstanceSMCustomData;
+			if (Batch->NumCustomDataFloats == 4 && Data.Num() >= 4 && Data[3] == float(Unit)) { return Batch; }
+		}
+		return nullptr;
+	};
+	auto Check = [&](FBatch* Batch, TConstArrayView<int32> Slots, bool bHidden = false)
+	{
+		if (!TestTrue(TEXT("本队独占组件，实例数和四通道容量相符"), IsValid(Batch) && Batch->IsRegistered()
+			&& Batch->GetStaticMesh() == Visual->VATStaticMesh.Get() && Batch->GetMaterial(0) == Visual->VATMaterial.Get()
+			&& Batch->GetInstanceCount() == Slots.Num() && Batch->PerInstanceSMCustomData.Num() == 4 * Slots.Num())) { return false; }
+		const auto& Units = Sim.GetUnits();
+		// 暂停单步没有渲染时钟余量。切入战斗本身不会推进第一步，直到单步才增加逻辑秒。
+		const float Seconds = static_cast<float>(Scene.Sub->GetStepAccumulator().GetElapsedLogicSeconds());
+		bool bAnyVisible = false;
+		for (int32 Slot = 0; Slot < Slots.Num(); ++Slot)
+		{
+			const int32 I = Slots[Slot];
+			const float* Data = &Batch->PerInstanceSMCustomData[4 * Slot];
+			FTransform Pose;
+			if (!TestTrue(TEXT("读取固定槽世界姿态"), Batch->GetInstanceTransform(Slot, Pose, true))) { return false; }
+			if (bHidden || !Units.bAlive[I])
+			{
+				if (!TestTrue(TEXT("死亡或迷雾占位必须触发零缩放隐藏"), Data[3] == -1.f
+					&& Data[0] == 0.f && Data[1] == 0.f && Data[2] == 0.f && Pose.GetScale3D().IsZero())) { return false; }
+				continue;
+			}
+			const FVector2f XY = Units.Pos2D[I];
+			bAnyVisible = true;
+			const FTransform Expected(FRotator(0., FMath::RadiansToDegrees(Units.FacingRad[I]), 0.),
+				FVector(XY.X, XY.Y, 0.), FVector(Visual->MeshScale));
+			const float Side = Units.FactionId[I] == Sim.GetLeftFactionId() ? 0.f : 1.f;
+			if (!Pose.GetLocation().Equals(Expected.GetLocation(), .01) || !Pose.GetRotation().Equals(Expected.GetRotation(), .001)
+				|| !Pose.GetScale3D().Equals(Expected.GetScale3D(), .001) || !FMath::IsNearlyEqual(Data[0], Seconds)
+				|| Data[1] != float(Units.AnimState[I]) || Data[2] != Side || Data[3] != float(I))
+			{
+				AddError(FString::Printf(TEXT("原槽 %d 姿态或四通道错位，实测 %s [%f %f %f %f]，预期 %s [%f %d %f %d]"),
+					Slot, *Pose.ToString(), Data[0], Data[1], Data[2], Data[3], *Expected.ToString(), Seconds,
+					int32(Units.AnimState[I]), Side, I));
+				return false;
+			}
+		}
+		return TestEqual(TEXT("整队隐藏时撤下组件，恢复首名可见成员时重新显示"), Batch->IsVisible(), bAnyVisible);
+	};
+
+	TArray<int32> MainSlots = Sim.GetSquads()[1].MemberUnitIndices;
+	const auto AllySlots = Sim.GetSquads()[2].MemberUnitIndices;
+	const auto RearSlots = Sim.GetSquads()[3].MemberUnitIndices;
+	auto* Main = Find(MainSlots[0]);
+	auto* Friendly = Find(AllySlots[0]);
+	auto* Last = Find(RearSlots[0]);
+	if (!Check(Main, MainSlots) || !Check(Friendly, AllySlots) || !Check(Last, RearSlots)) { return false; }
+	const bool bRendered = FApp::CanEverRender() && Scene.World->Scene;
+	if (bRendered) { Scene.World->SendAllEndOfFrameUpdates(); }
+	FString Error;
+	if (!TestTrue(TEXT("减员保留原编号"), Sim.ChangeSquadStrength(FWSFSquadId(22), -1, Error)
+		&& !Sim.GetUnits().bAlive[MainSlots.Last()])) { return false; }
+	Crowd->Tick(.01f);
+	if (!Check(Main, MainSlots) || !Check(Friendly, AllySlots) || !Check(Last, RearSlots)) { return false; }
+	if (bRendered)
+	{
+		TestTrue(TEXT("减员只更新本队实例"), Main->IsRenderInstancesDirty() && !Main->IsRenderStateDirty()
+			&& !Friendly->IsRenderInstancesDirty() && !Last->IsRenderInstancesDirty());
+	}
+	if (!TestTrue(TEXT("增援填补本队死亡槽"), Sim.ChangeSquadStrength(FWSFSquadId(22), 1, Error))) { return false; }
+	MainSlots.Last() = Sim.GetSquads()[1].MemberUnitIndices.Last();
+	Crowd->Tick(.01f);
+	if (!Check(Main, MainSlots)) { return false; }
+	Sim.SandboxSetTimeOfDayNormalized(0.f);
+	Crowd->Tick(.01f);
+	if (!Check(Main, MainSlots, true) || !Check(Last, RearSlots, true) || !Check(Friendly, AllySlots)) { return false; }
+	if (!TestTrue(TEXT("迷雾中继续补员"), Sim.ChangeSquadStrength(FWSFSquadId(22), 1, Error))) { return false; }
+	MainSlots.Add(Sim.GetSquads()[1].MemberUnitIndices.Last());
+	Crowd->Tick(.01f);
+	Sim.SandboxSetTimeOfDayNormalized(.5f);
+	Crowd->Tick(.01f);
+	if (!Check(Main, MainSlots) || !Check(Last, RearSlots)) { return false; }
+
+	// 关闭分批仍须按旧接口返回整行。再次选择固定槽并换装时，允许为新资源重新创建组件。
+	FScopedCVar<int32> WholeRow(TEXT("wsf.Crowd.BatchSize"), 0, TEXT("WSFWholeRow"));
+	if (!TestTrue(TEXT("切回整行绘制"), Crowd->BindTroopVisualBatches(Row, *Visual))) { return false; }
+	Crowd->Tick(.01f);
+	auto* Single = Find(MainSlots[0]);
+	if (!TestTrue(TEXT("关闭分批后双方同兵种共用一批"), Single && Single->GetInstanceCount()
+		== MainSlots.Num() + AllySlots.Num() + RearSlots.Num())) { return false; }
+	FScopedCVar<int32> ResumeBatches(TEXT("wsf.Crowd.BatchSize"), 128, TEXT("WSFResumeBatches"));
+	Visual->MeshScale = .75f;
+	Visual->VATStaticMesh = Crowd->HeroBeaconISM->GetStaticMesh();
+	if (!TestTrue(TEXT("换装后恢复按队分批"), Crowd->BindTroopVisualBatches(Row, *Visual))) { return false; }
+	Crowd->Tick(.01f);
+	Main = Find(MainSlots[0]);
+	Friendly = Find(AllySlots[0]);
+	Last = Find(RearSlots[0]);
+	if (!Check(Main, MainSlots) || !Check(Friendly, AllySlots) || !Check(Last, RearSlots)) { return false; }
+
+	// 编制调整只能从队尾扣人。局部破冰同时覆盖中段空洞和整队全灭，防止错误地把存活者向前补位。
+	if (!TestTrue(TEXT("开始战斗"), Scene.Sub->BeginCombatPhase())) { return false; }
+	auto Shatter = [&Sim](int32 Unit)
+	{
+		const auto& Field = Sim.GetBattleField();
+		const FIntPoint Cell = Field.WorldToCell(Sim.GetUnits().Pos2D[Unit]);
+		Sim.GetEnvironmentSimulator().SetWaterDepth(Field.GetCellIndex(Cell), 150.f);
+		Sim.GetCellElementMutable(Cell.X, Cell.Y).bFrozenSurface = 1;
+		return Sim.ShatterIceCircle(Field.CellToWorldCenter(Cell), 45.f) && !Sim.GetUnits().bAlive[Unit];
+	};
+	if (!TestTrue(TEXT("中段减员和后队全灭"), Shatter(MainSlots[MainSlots.Num() / 2]) && Shatter(RearSlots[0])
+		&& Sim.GetSquads()[3].AliveCount == 0)) { return false; }
+	Crowd->Tick(.01f);
+	if (!Check(Main, MainSlots) || !Check(Last, RearSlots)) { return false; }
+	// 暂停期间只走渲染时间，不应提前回收。
+	Crowd->Tick(2.f);
+	if (!Check(Last, RearSlots)) { return false; }
+	for (int32 Step = 0; Step < 36; ++Step)
+	{
+		if (!TestTrue(TEXT("推进回收计时"), Scene.Sub->StepPausedBattle())) { return false; }
+		Crowd->Tick(.01f);
+		if (Step == 0 && !Check(Main, MainSlots)) { return false; }
+	}
+	TestTrue(TEXT("战斗时钟超过一秒后仅回收全灭批次"), (!IsValid(Last) || !Last->GetInstanceCount())
+		&& IsValid(Main) && IsValid(Friendly));
+	if (!TestTrue(TEXT("原兵种重开"), Scene.Deploy({}, {}, 3, 1800.f))) { return false; }
+	if (!TestTrue(TEXT("重开销毁上局各队及空批次"), !IsValid(Main) && !IsValid(Friendly) && !IsValid(Last))) { return false; }
+
+	// 外部仿真切换不会发出世界的换局通知。编号 2 在两场均存活，但从 22 队转到 30 队，原队仍有编号 1。
+	FWSFBattleSimulation A, B;
+	auto Context = Scene.Context;
+	TMap<FName, FWSFTroopTableRow> Rows;
+	Rows.Add(TEXT("Left"));
+	Rows.Add(Row);
+	Context.ParticipatingSquads[1].InitialSoldierCount = 2;
+	if (!TestTrue(TEXT("外部仿真 A 绑定原队"), A.InitializeBattle(Context, Scene.Field, Rows, {})
+		&& Crowd->BindTroopVisualBatches(Row, *Visual))) { return false; }
+	Crowd->SyncBuiltinISMFrame(A, 1.f, .01f);
+	auto* Original = Find(1);
+	FTransform Before, Hidden, Current;
+	if (!TestTrue(TEXT("原队第二槽显示编号 2"), Original && Original->GetInstanceTransform(1, Before, true)
+		&& Original->PerInstanceSMCustomData.Num() == 8 && Original->PerInstanceSMCustomData[7] == 2.f)) { return false; }
+	Context.ParticipatingSquads[1].InitialSoldierCount = 1;
+	Context.ParticipatingSquads.Add({ FWSFSquadId(30), Context.RightSideFactionId, Row, 1, {5200.f, 0.f}, 180.f });
+	if (!TestTrue(TEXT("外部仿真 B 复用存活编号"), B.InitializeBattle(Context, Scene.Field, Rows, {}))) { return false; }
+	Crowd->SyncBuiltinISMFrame(B, 1.f, .01f);
+	auto* Moved = Find(2);
+	const FVector2f XY = B.GetUnits().Pos2D[2];
+	TestTrue(TEXT("原队保留编号 1，第二槽清除旧编号和坐标"), Find(1) == Original
+		&& Original->GetInstanceTransform(1, Hidden, true) && Original->PerInstanceSMCustomData.Num() == 8
+		&& Original->PerInstanceSMCustomData[7] == -1.f
+		&& Hidden.GetScale3D().IsZero() && !Hidden.GetLocation().Equals(Before.GetLocation(), .01));
+	return TestTrue(TEXT("编号 2 仅由新队在新坐标显示"), Moved && Moved != Original
+		&& Moved->GetInstanceCount() == 1 && Moved->GetInstanceTransform(0, Current, true)
+		&& Current.GetLocation().Equals(FVector(XY.X, XY.Y, 0.), .01)) && !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFViewControllerExitTest,

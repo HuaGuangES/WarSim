@@ -1,8 +1,7 @@
 // Copyright WarSim Team. All Rights Reserved.
 
-#include "Terrain/WSFDynamicBattleTerrainActor.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 
-#include "Components/DynamicMeshComponent.h"
 #include "Engine/Texture2D.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Terrain/WSFTerrainRenderCache.h"
@@ -47,13 +46,14 @@ namespace WSFTerrainChunkGrid
 	}
 }
 
-void AWSFDynamicBattleTerrainActor::PreviewSurfaceColors(const FIntRect& Cells)
+void UWSFTerrainSurfaceComponent::PreviewSurfaceColors(const FIntRect& Cells)
 {
+	DiscardDryColors();
 	if (PendingWeightCells.IsEmpty()) { PendingWeightCells = Cells; }
 	else { PendingWeightCells.Union(Cells); }
 }
 
-void AWSFDynamicBattleTerrainActor::PreviewWeights(const FWSFTerrainLayers& InLayers, const FIntRect& DirtyPixels)
+void UWSFTerrainSurfaceComponent::PreviewWeights(const FWSFTerrainLayers& InLayers, const FIntRect& DirtyPixels)
 {
 	const int32 Width = InLayers.MaskWidth;
 	const int32 Height = InLayers.MaskHeight;
@@ -105,8 +105,9 @@ void AWSFDynamicBattleTerrainActor::PreviewWeights(const FWSFTerrainLayers& InLa
 	PreviewSurfaceColors(Cells);
 }
 
-void AWSFDynamicBattleTerrainActor::ResetChunks()
+void UWSFTerrainSurfaceComponent::ResetChunks()
 {
+	DiscardDryColors();
 	for (auto& Chunk : ChunkMeshes)
 	{
 		if (IsValid(Chunk)) { Chunk->DestroyComponent(); }
@@ -125,25 +126,67 @@ void AWSFDynamicBattleTerrainActor::ResetChunks()
 	bChunkMaterialDirty = true;
 }
 
-void AWSFDynamicBattleTerrainActor::SetGroundNormals(const TArray<TObjectPtr<UTexture2D>>& Normals)
+void UWSFTerrainSurfaceComponent::SetGroundLayerMaterials(TArray<FWSFTerrainLayerMaterial> Materials)
 {
-	if (GroundNormals == Normals) { return; }
-	GroundNormals = Normals;
+	if (Materials.Num() > 8) { Materials.SetNum(8); }
+	if (GroundLayerMaterials == Materials) { return; }
+	GroundLayerMaterials = MoveTemp(Materials);
+	DiscardDryColors();
 	bChunkMaterialDirty = true;
 	bGroundPaletteDirty = true;
 }
 
-void AWSFDynamicBattleTerrainActor::RefreshChunkMaterial()
+void UWSFTerrainSurfaceComponent::SetGroundNormals(const TArray<TObjectPtr<UTexture2D>>& Normals)
+{
+	auto Materials = GroundLayerMaterials;
+	Materials.SetNum(FMath::Max(Materials.Num(), FMath::Min(8, Normals.Num())));
+	for (int32 Index = 0; Index < Materials.Num(); ++Index)
+	{
+		Materials[Index].NormalMap = Normals.IsValidIndex(Index) ? Normals[Index].Get() : nullptr;
+	}
+	SetGroundLayerMaterials(MoveTemp(Materials));
+}
+
+void UWSFTerrainSurfaceComponent::ApplySnow(double WaterEquivalentMm)
+{
+	const float Next = float(FMath::Clamp(WaterEquivalentMm, 0.0, double(MAX_flt)));
+	if (Next == SnowMm) { return; }
+	SnowMm = Next;
+	if (bSupportsSnow)
+	{
+		if (auto* Dynamic = Cast<UMaterialInstanceDynamic>(ChunkMaterial.Get()))
+		{
+			Dynamic->SetScalarParameterValue(TEXT("WSFSnowMm"), SnowMm);
+		}
+	}
+}
+
+void UWSFTerrainSurfaceComponent::RefreshChunkMaterial()
 {
 	if (!bChunkMaterialDirty) { return; }
+	bSupportsSnow = false;
 	bChunkMaterialDirty = false;
 	WeightTextures[0].Reset();
 	WeightTextures[1].Reset();
-	UMaterialInterface* Base = GroundMeshComponent->GetMaterial(0);
+	UMaterialInterface* Base = GroundMaterial;
 	ChunkMaterial = Base;
 	if (!Base) { return; }
+	// 只给提供了对应参数的材质创建动态实例。重建从宿主默认值开始，避免旧通道的贴图残留。
 	UMaterialInstanceDynamic* Dynamic = nullptr;
-	auto Bind = [&](FName Parameter, const TArray<FColor>& Pixels, int32 Group)
+	auto GetDynamic = [&]()
+	{
+		if (!Dynamic)
+		{
+			Dynamic = UMaterialInstanceDynamic::Create(Base, this);
+			ChunkMaterial = Dynamic;
+		}
+		return Dynamic;
+	};
+	float PreviousSnow = 0.f;
+	static const FMaterialParameterInfo SnowParameter(TEXT("WSFSnowMm"));
+	bSupportsSnow = Base->GetScalarParameterValue(SnowParameter, PreviousSnow);
+	if (bSupportsSnow) { GetDynamic()->SetScalarParameterValue(TEXT("WSFSnowMm"), SnowMm); }
+	auto BindWeights = [&](FName Parameter, const TArray<FColor>& Pixels, int32 Group)
 	{
 		UTexture* Existing = nullptr;
 		if (!Base->GetTextureParameterValue(Parameter, Existing)) { return; }
@@ -161,28 +204,36 @@ void AWSFDynamicBattleTerrainActor::RefreshChunkMaterial()
 		Texture->AddressY = TA_Clamp;
 		Texture->Filter = TF_Bilinear;
 		Texture->UpdateResource();
-		if (!Dynamic)
-		{
-			Dynamic = UMaterialInstanceDynamic::Create(Base, this);
-			ChunkMaterial = Dynamic;
-		}
-		Dynamic->SetTextureParameterValue(Parameter, Texture);
+		GetDynamic()->SetTextureParameterValue(Parameter, Texture);
 		WeightTextures[Group] = Texture;
 	};
-	Bind(TEXT("WSFWeights0"), TerrainLayers.Weights0, 0);
-	Bind(TEXT("WSFWeights1"), TerrainLayers.Weights1, 1);
-	for (int32 Layer = 0; Layer < FMath::Min(8, GroundNormals.Num()); ++Layer)
+	BindWeights(TEXT("WSFWeights0"), TerrainLayers.Weights0, 0);
+	BindWeights(TEXT("WSFWeights1"), TerrainLayers.Weights1, 1);
+	auto BindTexture = [&](const TCHAR* Prefix, int32 Index, UTexture2D* Texture)
 	{
-		if (!GroundNormals[Layer]) { continue; }
-		const FName Parameter(*FString::Printf(TEXT("WSFNormal%d"), Layer));
+		if (!IsValid(Texture)) { return; }
+		const FName Parameter(*FString::Printf(TEXT("%s%d"), Prefix, Index));
 		UTexture* Existing = nullptr;
-		if (!Base->GetTextureParameterValue(Parameter, Existing)) { continue; }
-		if (!Dynamic)
+		if (Base->GetTextureParameterValue(Parameter, Existing))
 		{
-			Dynamic = UMaterialInstanceDynamic::Create(Base, this);
-			ChunkMaterial = Dynamic;
+			GetDynamic()->SetTextureParameterValue(Parameter, Texture);
 		}
-		Dynamic->SetTextureParameterValue(Parameter, GroundNormals[Layer]);
+	};
+	for (int32 Index = 0; Index < GroundLayerMaterials.Num(); ++Index)
+	{
+		const auto& Layer = GroundLayerMaterials[Index];
+		BindTexture(TEXT("WSFBaseColor"), Index, Layer.BaseColorMap.Get());
+		BindTexture(TEXT("WSFNormal"), Index, Layer.NormalMap.Get());
+		BindTexture(TEXT("WSFORM"), Index, Layer.ORMMap.Get());
+		if (FMath::IsFinite(Layer.TileSizeCm) && Layer.TileSizeCm > 0.f)
+		{
+			const FName Parameter(*FString::Printf(TEXT("WSFTileSizeCm%d"), Index));
+			float Existing = 0.f;
+			if (Base->GetScalarParameterValue(Parameter, Existing))
+			{
+				GetDynamic()->SetScalarParameterValue(Parameter, Layer.TileSizeCm);
+			}
+		}
 	}
 	// 新通道组使用新的纹理资源。未被此次笔刷触及的分块也必须同步材质，
 	// 否则远端仍引用上次的纹理，之后的局部上传不能在该处显现。

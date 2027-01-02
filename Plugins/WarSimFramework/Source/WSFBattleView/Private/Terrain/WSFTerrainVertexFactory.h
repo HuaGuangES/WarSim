@@ -22,8 +22,10 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FWSFTerrainVFParameters, )
 	SHADER_PARAMETER(float, DetailLimitCm)         // 仅兼容旧图的独立残差，为零时跳过读取
 	SHADER_PARAMETER(float, ColorScale)            // 1 为格心采样，2 为含地图两端点的半格采样
 	SHADER_PARAMETER(float, PreviewLight)          // 仅在默认预览材质下把预览光照乘入顶点色
+	SHADER_PARAMETER(FVector2f, SoilBlend)         // 湿色过渡的世界起始秒和持续秒，零时长不采样历史
 	SHADER_PARAMETER_TEXTURE(Texture2D, CellHeights)
 	SHADER_PARAMETER_TEXTURE(Texture2D, CellColors)
+	SHADER_PARAMETER_TEXTURE(Texture2D, PreviousColors)
 	SHADER_PARAMETER_TEXTURE(Texture2D, DetailTexture)
 	SHADER_PARAMETER_TEXTURE(Texture2D, WetTexture)
 	SHADER_PARAMETER_SAMPLER(SamplerState, LinearClamp)

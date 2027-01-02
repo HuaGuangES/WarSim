@@ -178,8 +178,9 @@ AWSFDynamicBattleTerrainActor* FWSFScenarioPlan::SpawnTerrain(UWorld& World) con
 	Parameters.CustomPreSpawnInitialization = [this](AActor* Actor)
 	{
 		auto* Ground = CastChecked<AWSFDynamicBattleTerrainActor>(Actor);
+		Ground->SetWaterAppearance(WaterMaterial);
 		Ground->SetGroundAppearance(GroundMaterial, PaletteColors);
-		Ground->SetGroundNormals(GroundNormals);
+		Ground->SetGroundLayerMaterials(GroundLayerMaterials);
 		Ground->SetTerrainLayers(GroundLayers);
 	};
 	auto* TerrainActor = World.SpawnActor<AWSFDynamicBattleTerrainActor>(Parameters);
@@ -232,14 +233,14 @@ bool AWSFBattleScenario::StartPresentation(const FWSFScenarioPlan& Plan)
 	}
 	else
 	{
-		// 静态关卡地形可能稍后才进入 BeginPlay。让兵群依赖负责切换精度的 Actor，
-		// 每帧取一次它当前的渲染器，既不等待一帧，也不搜索其他流送关卡。
+		// 关卡地形可能稍后才进入 BeginPlay。让兵群依赖负责切换精度的 Actor，
+		// 每帧解析它当前的地表组件，接管和恢复时不缓存失效引用，也不搜索其它流送关卡。
 		bool bAmbiguous = false;
 		auto* Placed = AWSFTerrainActor::FindInLevel(GetLevel(), bAmbiguous);
 		if (Placed && Placed->FieldAsset == ActivePreset->FieldAsset)
 		{
 			Crowd->BindDisplayGround(Placed, AWSFBattleCrowdRendererActor::FResolveDisplayGround::CreateUObject(
-				Placed, &AWSFTerrainActor::GetTerrainRenderer));
+				Placed, &AWSFTerrainActor::GetTerrainSurfaceComponent));
 		}
 	}
 	TSet<FName> Bound;
@@ -252,7 +253,7 @@ bool AWSFBattleScenario::StartPresentation(const FWSFScenarioPlan& Plan)
 		}
 		Bound.Add(Row);
 		const auto& Link = Plan.Troops.FindChecked(Row).VisualAsset;
-		if (!Link.IsNull() && (!Link.Get() || !Crowd->BindTroopVisual(Row, *Link.Get())))
+		if (!Link.IsNull() && (!Link.Get() || !Crowd->BindTroopVisualBatches(Row, *Link.Get())))
 		{
 			return false;
 		}

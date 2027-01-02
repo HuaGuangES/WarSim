@@ -46,20 +46,25 @@ namespace WSFNavigation
 	};
 
 	/**
-	 * 单次搜索借用求解器的开放堆、反向索引和分数缓冲。构造时重置堆与索引，搜索期间分数数组不可扩容。
+	 * 单次搜索借用求解器的开放堆、反向索引和分数缓冲。构造时重置堆与索引，整图路径直接引用分数指针，按块扩容的路径通过容器取分数。
 	 * 格号是网格的线性下标，槽位是该格在堆中的位置。每格最多入堆一次，降低代价只需上移原槽。
 	 */
 	template<typename TOrder>
 	class TIndexedCellHeap
 	{
 	public:
-		TIndexedCellHeap(TArray<int32>& InCells, TArray<int32>& InSlots, int32 NumCells, TOrder InOrder)
+		TIndexedCellHeap(TArray<int32>& InCells, TArray<int32>& InSlots, int32 NumCells, TOrder InOrder,
+			bool bInitializeByTile = false)
 			: CellsBySlot(InCells), SlotByCell(InSlots), ComesBefore(InOrder)
 		{
-			CellsBySlot.Reset(NumCells);
-			SlotByCell.SetNumUninitialized(NumCells, EAllowShrinking::No);
+			CellsBySlot.Reset(bInitializeByTile ? 0 : NumCells);
 			static_assert(Unvisited == -1, "0xFF requires an unvisited slot of -1");
-			FMemory::Memset(SlotByCell.GetData(), 0xFF, sizeof(int32) * static_cast<SIZE_T>(NumCells));
+			// 局部流场会在每块第一次读写之前，同时清理该块的积分和堆槽位。
+			if (!bInitializeByTile)
+			{
+				SlotByCell.SetNumUninitialized(NumCells, EAllowShrinking::No);
+				FMemory::Memset(SlotByCell.GetData(), 0xFF, sizeof(int32) * static_cast<SIZE_T>(NumCells));
+			}
 		}
 
 		bool IsEmpty() const { return CellsBySlot.IsEmpty(); }

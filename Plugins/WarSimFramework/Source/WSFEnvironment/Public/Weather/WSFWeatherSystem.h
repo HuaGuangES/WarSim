@@ -47,7 +47,7 @@ public:
 	float DefaultWindStrength = 0.2f;
 };
 
-/** 天气切换、夜战照明与烟幕遮挡。状态由调用方持有。 */
+/** 天气切换、夜战照明与烟幕遮挡。天气和最终照明由调用方持有，夜战缓存按战局独立。 */
 class WSFENVIRONMENT_API FWSFWeatherSystem
 {
 public:
@@ -77,6 +77,17 @@ public:
 		float DynamicTorchRadiusCm,
 		TArray<float>& OutCellLightValues);
 
+	/** 仅当照明网格实际重铺时递增。阵营可见性还受单位位置影响，不能拿它代替可见性版本。 */
+	uint64 GetIlluminationRevision() const { return IlluminationRevision; }
+
+	/** 外部元素视图仍然可写时，协调器也会检查对应区域的光源变化。 */
+	void UpdateIlluminationGrid(const FWSFBattleField25D& Field, TConstArrayView<FWSFCellElementState> ElementCells,
+		const FWSFBattleEnvironmentState& EnvState, TConstArrayView<FVector2f> Torches,
+		float BrazierRadiusCells, float TorchRadiusCm, bool bStaticChanged, bool bTorchesChanged, TArray<float>& Light);
+
+	/** 释放战局缓存，保留单调版本供跨局复用的表现对象比对。 */
+	void ResetIllumination();
+
 	/**
 	 * 日战直接返回可见。夜战检查指定格数半径内的固定光源与发光地表。
 	 * 移动火把只参与 BuildIlluminationGrid，不在此处单独查询。
@@ -94,4 +105,17 @@ public:
 		TConstArrayView<FWSFCellElementState> ElementCells,
 		FVector2f Start,
 		FVector2f End);
+
+private:
+	friend struct FWSFMapWaterWork;
+	uint64 IlluminationRevision = 0;
+	/** 只在夜晚保留不含火把的基底。火把移走时按上次包围盒恢复原亮度，避免重新扫描固定光源。 */
+	TArray<float> StaticLight;
+	TArray<FIntRect> LastTorchBounds;
+	FIntPoint LightSize = FIntPoint::ZeroValue;
+	FVector2f LightOrigin = FVector2f::ZeroVector;
+	float LightCellSize = 0.f;
+	float CachedBrazierRadius = 0.f;
+	float CachedTorchRadius = 0.f;
+	bool bWasNight = false;
 };

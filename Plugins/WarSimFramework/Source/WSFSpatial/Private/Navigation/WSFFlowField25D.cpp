@@ -148,13 +148,32 @@ bool FWSFFlowField25D::IsWorldPosReachable(const FWSFBattleField25D& Field, FVec
 	return IsCellReachable(AnchorX, AnchorY);
 }
 
+SIZE_T FWSFFlowField25D::GetAllocatedSize() const
+{
+	return IntegrationCost.GetAllocatedSize() + FlowVectors.GetAllocatedSize() + ActivePaletteClimbScales.GetAllocatedSize()
+		+ OpenHeapCellIndices.GetAllocatedSize() + CellHeapPositions.GetAllocatedSize() + ScratchSingleCellCosts.GetAllocatedSize()
+		+ ScratchFootprintCosts.GetAllocatedSize() + ScratchShapeNeighbors.GetAllocatedSize();
+}
+
+SIZE_T FWSFLocalFlowField25D::GetAllocatedSize() const
+{
+	return Storage.GetAllocatedSize() + TileBases.GetAllocatedSize() + Origins.GetAllocatedSize() + TileState.GetAllocatedSize()
+		+ Checked.GetAllocatedSize() + Passable.GetAllocatedSize();
+}
+
 FVector2f FWSFFlowField25D::SampleFlowVector(const FWSFBattleField25D& Field, FVector2f WorldPos2D) const
 {
 	if (!IsValidForField(Field))
 	{
 		return FVector2f::ZeroVector;
 	}
+	return SamplePrepared(Field, WorldPos2D, nullptr);
+}
 
+FVector2f FWSFFlowField25D::SamplePrepared(const FWSFBattleField25D& Field, FVector2f WorldPos2D,
+	const FWSFLocalFlowField25D* Local) const
+{
+	// 四角、坡度与最近格回退共用同一套采样计算。只有读取积分和方向时才换为块内下标。
 	const float InvCellSize = 1.0f / Field.CellSize;
 	// KxK 足迹锚点 (FX, FY) 的几何中心位于 Origin2D + (FX + 0.5*K, FY + 0.5*K) * CellSize（K=1 时恰好为 0.5，与单格中心 100% 一致）
 	const float HalfFootprint = 0.5f * static_cast<float>(ActiveClearanceCells);
@@ -217,10 +236,11 @@ FVector2f FWSFFlowField25D::SampleFlowVector(const FWSFBattleField25D& Field, FV
 		const bool bSlopeCompatible = (ActiveClearanceCells > 1)
 			|| (EffectiveCornerClimb < 0.0f)
 			|| (FMath::Abs(CornerCell.BaseHeight - RefCell.BaseHeight) <= EffectiveCornerClimb);
-		if (bSlopeCompatible && IntegrationCost[CellIdx] < ReachableThreshold)
+		const int32 Slot = Local ? Local->Slot(Corner & 1 ? X1 : X0, Corner & 2 ? Y1 : Y0) : CellIdx;
+		if (bSlopeCompatible && IntegrationCost[Slot] < ReachableThreshold)
 		{
 			bCornerReachable[Corner] = true;
-			Blended += FlowVectors[CellIdx] * Weights[Corner];
+			Blended += FlowVectors[Slot] * Weights[Corner];
 			TotalWeight += Weights[Corner];
 		}
 	}
@@ -262,7 +282,7 @@ FVector2f FWSFFlowField25D::SampleFlowVector(const FWSFBattleField25D& Field, FV
 
 	const int32 NearestAnchorX = FMath::Clamp(FMath::RoundToInt32(ContinuousX), 0, MaxAnchorX);
 	const int32 NearestAnchorY = FMath::Clamp(FMath::RoundToInt32(ContinuousY), 0, MaxAnchorY);
-	return FlowVectors[NearestAnchorY * GridWidth + NearestAnchorX];
+	return FlowVectors[Local ? Local->Slot(NearestAnchorX, NearestAnchorY) : NearestAnchorY * GridWidth + NearestAnchorX];
 }
 
 void FWSFFlowField25D::AppendChecksum(FWSFChecksum& Checksum) const

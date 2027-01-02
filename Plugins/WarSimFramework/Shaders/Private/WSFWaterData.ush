@@ -1,0 +1,59 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#ifndef WSF_WATER_DATA_USH
+#define WSF_WATER_DATA_USH
+
+// 水面法线始终朝上，存储 XY 后用单位长度恢复 Z。颜色保持线性字节，与原顶点色一致。
+struct FWSFWaterPoint
+{
+	float Z;
+	float3 Normal;
+	float4 Color;
+	// 冰厚和封冻掩码仅在顶点取样阶段解码。动态水位仍使用原来的 16 字节端点。
+	float2 Ice;
+};
+
+FWSFWaterPoint WSFDryWater(float Bed)
+{
+	FWSFWaterPoint P;
+	P.Z = Bed - 64.0f;
+	P.Normal = float3(0, 0, 1);
+	P.Color = float4(128.0f / 255.0f, 128.0f / 255.0f, 0, 1);
+	P.Ice = 0.0f;
+	return P;
+}
+
+// 一页恰好对应一个 16 × 16 计算组。稀疏页表保存物理页号，页内格心仍按原始行主序排列。
+uint WSFWaterPointIndex(uint Slot, uint2 Cell, uint Endpoints)
+{
+	return (Slot * 256u + (Cell.y & 15u) * 16u + (Cell.x & 15u)) * Endpoints;
+}
+
+uint4 WSFEncodeWater(FWSFWaterPoint P)
+{
+	uint4 C = uint4(saturate(P.Color) * 255.0f + 0.5f);
+	return uint4(asuint(P.Z), asuint(P.Normal.xy), C.x | (C.y << 8u) | (C.z << 16u) | (C.w << 24u));
+}
+
+FWSFWaterPoint WSFDecodeWater(uint4 Value)
+{
+	FWSFWaterPoint P;
+	P.Z = asfloat(Value.x);
+	float2 XY = asfloat(Value.yz);
+	P.Normal = float3(XY, sqrt(saturate(1.0f - dot(XY, XY))));
+	P.Color = float4((Value.w >> uint4(0, 8, 16, 24)) & 255u) / 255.0f;
+	P.Ice = 0.0f;
+	return P;
+}
+
+FWSFWaterPoint WSFLerpWater(FWSFWaterPoint A, FWSFWaterPoint B, float Alpha)
+{
+	FWSFWaterPoint P;
+	P.Z = lerp(A.Z, B.Z, Alpha);
+	P.Normal = lerp(A.Normal, B.Normal, Alpha);
+	P.Color = lerp(A.Color, B.Color, Alpha);
+	P.Ice = lerp(A.Ice, B.Ice, Alpha);
+	return P;
+}
+
+#endif

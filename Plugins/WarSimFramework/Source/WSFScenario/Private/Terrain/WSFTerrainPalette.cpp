@@ -6,8 +6,17 @@
 #include "Engine/Texture2D.h"
 #include "Materials/MaterialInterface.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFTerrainPalette)
+
+#if WITH_EDITOR
+bool FWSFTerrainEntry::UsesAppearance(const UObject* Object) const
+{
+	return Object && IsValid(Style) && (Style.Get() == Object || Style->BaseColorMap.Get() == Object
+		|| Style->NormalMap.Get() == Object || Style->ORMMap.Get() == Object);
+}
+#endif
 
 bool UWSFTerrainPalette::Resolve(TArray<FName>& Ids, bool bAppend, TArray<TObjectPtr<UWSFTerrainProfile>>& Profiles,
 	TArray<FLinearColor>& Colors, FString& Error) const
@@ -16,6 +25,11 @@ bool UWSFTerrainPalette::Resolve(TArray<FName>& Ids, bool bAppend, TArray<TObjec
 	TMap<FName, const FWSFTerrainEntry*> ById;
 	for (const auto& Entry : Entries)
 	{
+		if (Entry.Style && (!IsValid(Entry.Style) || !FMath::IsFinite(Entry.Style->TileSizeCm) || Entry.Style->TileSizeCm <= 0.f))
+		{
+			Error = FString::Printf(TEXT("地表「%s」外观无效或平铺边长不是正有限数（厘米）"), *Entry.Id.ToString());
+			return false;
+		}
 		const FLinearColor& Color = Entry.Style ? Entry.Style->BaseColor : Entry.Color;
 		if (Entry.Id.IsNone() || !IsValid(Entry.Profile) || ById.Contains(Entry.Id)
 			|| !FMath::IsFinite(Color.R) || !FMath::IsFinite(Color.G) || !FMath::IsFinite(Color.B) || !FMath::IsFinite(Color.A))
@@ -131,10 +145,10 @@ UMaterialInterface* UWSFBattleFieldAsset::ResolveGroundMaterial() const
 	return !GroundMaterial && PaletteLibrary ? PaletteLibrary->GroundMaterial.Get() : GroundMaterial.Get();
 }
 
-TArray<TObjectPtr<UTexture2D>> UWSFBattleFieldAsset::ResolveGroundNormals() const
+TArray<FWSFTerrainLayerMaterial> UWSFBattleFieldAsset::ResolveGroundLayerMaterials() const
 {
-	TArray<TObjectPtr<UTexture2D>> Normals;
-	if (!IsValid(PaletteLibrary)) { return Normals; }
+	TArray<FWSFTerrainLayerMaterial> Materials;
+	if (!IsValid(PaletteLibrary)) { return Materials; }
 	// 权重图的通道顺序、场地的本地编号和共享库的条目顺序各自独立。只在装配或刷新时解析。
 	for (int32 Channel = 0; Channel < 8; ++Channel)
 	{
@@ -142,11 +156,28 @@ TArray<TObjectPtr<UTexture2D>> UWSFBattleFieldAsset::ResolveGroundNormals() cons
 		if (!PaletteIds.IsValidIndex(Index)) { continue; }
 		const auto* Entry = PaletteLibrary->Entries.FindByPredicate(
 			[Id = PaletteIds[Index]](const FWSFTerrainEntry& Item) { return Item.Id == Id; });
-		if (Entry && IsValid(Entry->Style) && IsValid(Entry->Style->NormalMap))
-		{
-			if (Normals.IsEmpty()) { Normals.SetNum(8); }
-			Normals[Channel] = Entry->Style->NormalMap;
-		}
+		if (!Entry || !IsValid(Entry->Style)) { continue; }
+		if (Materials.IsEmpty()) { Materials.SetNum(8); }
+		const auto& Style = *Entry->Style;
+		auto& Layer = Materials[Channel];
+		Layer.BaseColorMap = IsValid(Style.BaseColorMap) ? Style.BaseColorMap.Get() : nullptr;
+		Layer.NormalMap = IsValid(Style.NormalMap) ? Style.NormalMap.Get() : nullptr;
+		Layer.ORMMap = IsValid(Style.ORMMap) ? Style.ORMMap.Get() : nullptr;
+		Layer.TileSizeCm = Style.TileSizeCm;
+	}
+	return Materials;
+}
+
+TArray<TObjectPtr<UTexture2D>> UWSFBattleFieldAsset::ResolveGroundNormals() const
+{
+	// 旧调用方以空数组判断是否存在法线覆盖。纯基础色和 ORM 外观保留这一行为。
+	TArray<TObjectPtr<UTexture2D>> Normals;
+	const auto Materials = ResolveGroundLayerMaterials();
+	for (int32 Channel = 0; Channel < Materials.Num(); ++Channel)
+	{
+		if (!Materials[Channel].NormalMap) { continue; }
+		if (Normals.IsEmpty()) { Normals.SetNum(Materials.Num()); }
+		Normals[Channel] = Materials[Channel].NormalMap;
 	}
 	return Normals;
 }

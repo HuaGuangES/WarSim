@@ -9,9 +9,12 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Materials/MaterialInterface.h"
-#include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 #include "Terrain/WSFTerrainTakeover.h"
+#include "Terrain/WSFTerrainView.h"
+#include "Terrain/WSFWaterSurfaceComponent.h"
+#include "Terrain/WSFVegetationRenderer.h"
 #include "Terrain/WSFVegetationView.h"
 
 #if WITH_EDITOR
@@ -126,23 +129,21 @@ UWSFBattleFieldAsset* AWSFTerrainActor::AdoptFieldTemplate(const UWSFBattleField
 
 void AWSFTerrainActor::SetFieldAsset(UWSFBattleFieldAsset* Asset)
 {
+	MapWater.Reset();
+	ReleaseWaterSurface();
 	FieldAsset = Asset;
 	RefreshTerrain();
 }
 
-AWSFDynamicBattleTerrainActor* AWSFTerrainActor::GetTerrainRenderer() const
+UWSFTerrainSurfaceComponent* AWSFTerrainActor::GetTerrainSurfaceComponent() const
 {
-	return Renderer.Get();
+	return SurfaceComponent.Get();
 }
 
 FBox AWSFTerrainActor::GetComponentsBoundingBox(bool bNonColliding, bool bIncludeFromChildActors) const
 {
-	if (const auto* Ground = Renderer.Get())
-	{
-		// 静态地面不建拾取碰撞。大纲的聚焦操作也应覆盖整个可见网格。
-		return Ground->GetComponentsBoundingBox(true);
-	}
-	return Super::GetComponentsBoundingBox(bNonColliding, bIncludeFromChildActors);
+	// 静态地面不建拾取碰撞。大纲聚焦时直接统计本 Actor 持有的分块和植被。
+	return Super::GetComponentsBoundingBox(bNonColliding || SurfaceComponent.IsValid(), bIncludeFromChildActors);
 }
 
 void AWSFTerrainActor::RefreshTerrain()
@@ -151,12 +152,13 @@ void AWSFTerrainActor::RefreshTerrain()
 	if (!World || World->bIsTearingDown || IsActorBeingDestroyed() || IsTemplate()
 		|| (World->WorldType != EWorldType::Editor && !World->IsGameWorld())
 		|| (World->IsGameWorld() && !HasActorBegunPlay() && !IsActorBeginningPlay())
-		|| bBattleActive || World->GetNetMode() == NM_DedicatedServer)
+		|| bBattleActive || bReleasingTerrain || World->GetNetMode() == NM_DedicatedServer)
 	{
 		return;
 	}
 
 #if WITH_EDITOR
+	if (bSuppressedByMode) { return; }
 	bRefreshPending = false;
 #endif
 	AlignToField();
@@ -164,65 +166,64 @@ void AWSFTerrainActor::RefreshTerrain()
 	TArray<TObjectPtr<UWSFTerrainProfile>> Profiles;
 	TArray<FLinearColor> Colors;
 	if (!IsValid(FieldAsset) || !FieldAsset->ValidateField(Error)
-		|| !AWSFDynamicBattleTerrainActor::CanPreviewField(FieldAsset->Field)
+		|| !UWSFTerrainSurfaceComponent::CanPreviewField(FieldAsset->Field)
 		|| !FieldAsset->ResolveSurfaces(Profiles, Colors, Error))
 	{
 		ReleaseTerrain();
 		return;
 	}
 
-	auto* Ground = EnsureRenderer(*World);
+	auto* Ground = EnsureTerrainSurface();
 	if (!Ground) { return; }
 	Ground->SetGroundAppearance(FieldAsset->ResolveGroundMaterial(), Colors);
-	Ground->SetGroundNormals(FieldAsset->ResolveGroundNormals());
+	Ground->SetGroundLayerMaterials(FieldAsset->ResolveGroundLayerMaterials());
 	Ground->SetTerrainLayers(FieldAsset->Layers);
 	Ground->OptionalTerrainPalette = MoveTemp(Profiles);
 	if (World->IsGameWorld()) { SetActorTickEnabled(true); }
 	// 建城、恢复存档和退出地形编辑模式时都先读取镜头，避免按原点生成首帧后立即重建。
 	UpdateGameView(*Ground);
 	Ground->PreviewField(FieldAsset->Field, Ground->OptionalTerrainPalette);
-	WSFVegetationView::Refresh(*Ground, *FieldAsset);
-	Ground->SetActorHiddenInGame(IsHidden());
-#if WITH_EDITOR
-	if (World->WorldType == EWorldType::Editor)
-	{
-		Ground->SetIsTemporarilyHiddenInEditor(IsHiddenEd() || bSuppressedByMode);
-	}
-#endif
+	WSFVegetationView::Refresh(*this, *FieldAsset);
+	if (World->IsGameWorld() && !HasAnyFlags(RF_Transient)) { StartMapWater(); }
 }
 
-AWSFDynamicBattleTerrainActor* AWSFTerrainActor::EnsureRenderer(UWorld& World)
+UWSFTerrainSurfaceComponent* AWSFTerrainActor::EnsureTerrainSurface()
 {
-	if (!Renderer.IsValid())
+	if (bReleasingTerrain) { return nullptr; }
+	if (!SurfaceComponent.IsValid())
 	{
-		// 网格、渲染材质和权重纹理都是派生数据。禁止随关卡保存、复制到 PIE 或进入外部 Actor 包。
-		FActorSpawnParameters Params;
-		Params.OverrideLevel = GetLevel();
-		Params.Owner = this;
-		Params.ObjectFlags = RF_Transient | RF_DuplicateTransient | RF_TextExportTransient;
+		// 临时组件归本 Actor 管理，分块与植被遵循大纲和游戏视图的可见性。
+		// 不加入关卡实例组件列表，保存、复制到 PIE 或剪贴板时都不携带派生数据。
+		SurfaceComponent = NewObject<UWSFTerrainSurfaceComponent>(this, NAME_None,
+			RF_Transient | RF_DuplicateTransient | RF_TextExportTransient);
+		SurfaceComponent->RegisterComponent();
 #if WITH_EDITOR
-		Params.bTemporaryEditorActor = World.WorldType == EWorldType::Editor;
-		Params.bHideFromSceneOutliner = true;
-		Params.bCreateActorPackage = false;
-#endif
-		Renderer = World.SpawnActor<AWSFDynamicBattleTerrainActor>(Params);
-		if (!Renderer.IsValid()) { return nullptr; }
-#if WITH_EDITORONLY_DATA
-		Renderer->bIsEditorOnlyActor = World.WorldType == EWorldType::Editor;
+		TerrainSurface = SurfaceComponent.Get();
+		bComponentTreeDirty = true;
 #endif
 	}
-	return Renderer.Get();
+	return SurfaceComponent.Get();
 }
 
 void AWSFTerrainActor::ReleaseTerrain()
 {
+	if (bReleasingTerrain) { return; }
+	TGuardValue<bool> Releasing(bReleasingTerrain, true);
 	SetActorTickEnabled(false);
-	auto* Ground = Renderer.Get();
-	Renderer.Reset();
-	if (Ground && !Ground->IsActorBeingDestroyed() && Ground->GetWorld() && !Ground->GetWorld()->bIsTearingDown)
+	ReleaseWaterSurface();
+	// 先使贴地查询失效，再按依赖顺序清除植被实例和地形分块。组件注销期间不能重新建图。
+	auto* Ground = SurfaceComponent.Get();
+	SurfaceComponent.Reset();
+#if WITH_EDITOR
+	bComponentTreeDirty |= TerrainSurface != nullptr || VegetationRenderer != nullptr;
+	TerrainSurface = nullptr;
+	VegetationRenderer = nullptr;
+#endif
+	if (auto* Plants = FindComponentByClass<UWSFVegetationRenderer>())
 	{
-		Ground->Destroy(false, false);
+		Plants->DestroyComponent();
 	}
+	if (IsValid(Ground)) { Ground->DestroyComponent(); }
 }
 
 void AWSFTerrainActor::SetBattleActive(bool bActive)
@@ -236,6 +237,17 @@ void AWSFTerrainActor::SetBattleActive(bool bActive)
 void AWSFTerrainActor::BeginPlay()
 {
 	Super::BeginPlay();
+	// 美术参考水面保留在编辑器（包括 G 视图），仅在游戏世界隐藏带明确标记的静态替身。
+	if (FieldAsset && FieldAsset->WaterCycle.bEnabled && FieldAsset->WaterMaterial)
+	{
+		for (AActor* Reference : GetLevel()->Actors)
+		{
+			if (IsValid(Reference) && Reference != this && Reference->ActorHasTag(TEXT("WSF.WaterReference")))
+			{
+				Reference->SetActorHiddenInGame(true);
+			}
+		}
+	}
 	// 流式关卡可以在开战后载入。此时不能再生成一层静态网格覆盖战时形变。
 	if (WSFTerrainTakeover::IsActive(*GetWorld(), this))
 	{
@@ -246,7 +258,7 @@ void AWSFTerrainActor::BeginPlay()
 	RefreshTerrain();
 }
 
-void AWSFTerrainActor::UpdateGameView(AWSFDynamicBattleTerrainActor& Ground)
+void AWSFTerrainActor::UpdateGameView(UWSFTerrainSurfaceComponent& Ground)
 {
 	FVector Eye;
 	FWSFTerrainView View;
@@ -259,12 +271,14 @@ void AWSFTerrainActor::UpdateGameView(AWSFDynamicBattleTerrainActor& Ground)
 void AWSFTerrainActor::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	if (auto* Ground = Renderer.Get()) { UpdateGameView(*Ground); }
+	TickMapWater(DeltaSeconds);
+	if (auto* Ground = SurfaceComponent.Get()) { UpdateGameView(*Ground); }
 }
 
 void AWSFTerrainActor::EndPlay(const EEndPlayReason::Type Reason)
 {
 	ReleaseTerrain();
+	MapWater.Reset();
 	Super::EndPlay(Reason);
 }
 
@@ -275,11 +289,34 @@ void AWSFTerrainActor::Destroyed()
 }
 
 #if WITH_EDITOR
+FSimpleMulticastDelegate& AWSFTerrainActor::OnDisplayComponentsChanged()
+{
+	static FSimpleMulticastDelegate Changed;
+	return Changed;
+}
+
+void AWSFTerrainActor::ShowVegetationComponent(UWSFVegetationRenderer& Renderer)
+{
+	if (Renderer.GetOwner() != this) { return; }
+	VegetationRenderer = &Renderer;
+	bComponentTreeDirty = true;
+}
+
+bool AWSFTerrainActor::CanEditChangeComponent(const UActorComponent* Component, const FProperty* InProperty) const
+{
+	// 根节点使用世界坐标，显示组件从场地派生。用户自行添加的其他组件仍按引擎规则编辑。
+	if (Component && (Component == WaterSurface || Component == GetRootComponent() || Component == TerrainSurface || Component == VegetationRenderer))
+	{
+		return false;
+	}
+	return Super::CanEditChangeComponent(Component, InProperty);
+}
+
 void AWSFTerrainActor::PostRegisterAllComponents()
 {
 	Super::PostRegisterAllComponents();
 	if (!GetWorld() || GetWorld()->WorldType != EWorldType::Editor || IsRunningCommandlet() || IsTemplate()) { return; }
-	// 注册组件可能正处于加载地图或撤销回放中，延至下一次编辑器更新再生成独立渲染对象。
+	// 注册组件可能正处于加载地图或撤销回放中，延至下一次编辑器更新再生成地形分块。
 	bRefreshPending = true;
 	if (!EditorTick.IsValid())
 	{
@@ -306,12 +343,16 @@ bool AWSFTerrainActor::TickEditor(float DeltaTime)
 {
 	UWorld* World = GetWorld();
 	if (!World || World->bIsTearingDown || !HasActorRegisteredAllComponents() || IsActorBeingDestroyed()) { return true; }
-	if (bRefreshPending && !bBeingEdited) { RefreshTerrain(); }
-	if (auto* Ground = Renderer.Get())
+	if (!bBeingEdited && !bSuppressedByMode)
 	{
-		const bool bHiddenInView = bSuppressedByMode || IsHiddenEd();
-		Ground->SetIsTemporarilyHiddenInEditor(bHiddenInView);
-		if (!bBeingEdited && !bHiddenInView) { UpdateGameView(*Ground); }
+		if (bRefreshPending) { RefreshTerrain(); }
+		if (auto* Ground = SurfaceComponent.Get(); Ground && !IsHiddenEd()) { UpdateGameView(*Ground); }
+	}
+	// 等待注册、撤销或首笔植被更新结束后再合并刷新。普通笔画与镜头切换不会重建详情面板。
+	if (bComponentTreeDirty)
+	{
+		bComponentTreeDirty = false;
+		if (IsSelected()) { OnDisplayComponentsChanged().Broadcast(); }
 	}
 	return true;
 }
@@ -319,21 +360,23 @@ bool AWSFTerrainActor::TickEditor(float DeltaTime)
 void AWSFTerrainActor::SetEditorPreviewState(bool bEditing, bool bSuppressed)
 {
 	// 编辑期间的局部更新由笔刷直接写入同一个网格。退出后恢复正常材质与视觉权重。
-	if (bBeingEdited && !bEditing) { bRefreshPending = true; }
+	if ((bBeingEdited && !bEditing) || (bSuppressedByMode && !bSuppressed)) { bRefreshPending = true; }
 	bBeingEdited = bEditing;
 	bSuppressedByMode = bSuppressed;
-	// 模式已校验数据，随后会按视觉或逻辑预览设置绘制。这里仅准备渲染对象。
-	if (bEditing && !Renderer.IsValid())
+	// 编辑模式暂时隐藏其他地面时只撤下派生组件，保留大纲里用户设置的可见性。
+	if (bSuppressed)
+	{
+		ReleaseTerrain();
+		return;
+	}
+	// 模式已校验数据，随后会提交外观、权重与植被。这里只准备供画笔复用的组件。
+	if (bEditing && !SurfaceComponent.IsValid())
 	{
 		UWorld* World = GetWorld();
 		if (World && World->WorldType == EWorldType::Editor && !World->bIsTearingDown && !IsActorBeingDestroyed())
 		{
-			EnsureRenderer(*World);
+			EnsureTerrainSurface();
 		}
-	}
-	if (auto* Ground = Renderer.Get())
-	{
-		Ground->SetIsTemporarilyHiddenInEditor(bSuppressed || IsHiddenEd());
 	}
 }
 
@@ -343,10 +386,10 @@ bool AWSFTerrainActor::UsesSource(UObject* Object) const
 	const auto* Library = FieldAsset->PaletteLibrary.Get();
 	const auto* Plants = FieldAsset->Vegetation.Library.Get();
 	if (Plants && (Object == Plants || Plants->Types.Contains(Object))) { return true; }
-	return Object == FieldAsset || Object == Library || FieldAsset->Palette.Contains(Object)
+	return Object == FieldAsset || Object == Library || Object == FieldAsset->ResolveGroundMaterial() || FieldAsset->Palette.Contains(Object)
 		|| (Library && Library->Entries.ContainsByPredicate([Object](const FWSFTerrainEntry& Entry)
 		{
-			return Entry.Style.Get() == Object || Entry.Profile.Get() == Object;
+			return Entry.UsesAppearance(Object) || Entry.Profile.Get() == Object;
 		}));
 }
 

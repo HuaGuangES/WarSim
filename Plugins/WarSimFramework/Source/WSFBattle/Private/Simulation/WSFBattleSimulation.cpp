@@ -81,6 +81,9 @@ void FWSFBattleSimulation::ReleaseSession()
 	SkillCountdowns.Reset();
 	NavigationGroups.Reset();
 	NavigationGroups.AddDefaulted();
+	SideFlowHazards.Empty();
+	SideFlowClimbScales.Empty();
+	SideFlowClimbHash = 0;
 	PaletteClimbScales.Reset();
 	CellLight.Reset();
 	TorchPositions.Reset();

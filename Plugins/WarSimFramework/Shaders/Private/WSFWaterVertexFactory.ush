@@ -1,0 +1,48 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+// 覆盖本地工厂的属性准备入口。位置是目标端点，时间混合仍只由材质的世界位置偏移应用一次。
+#if VERTEXSHADER
+	#define GetVertexFactoryIntermediates WSFLocalWaterIntermediates
+#endif
+#include "/Engine/Private/LocalVertexFactory.ush"
+#if VERTEXSHADER
+	#undef GetVertexFactoryIntermediates
+	#include "/Plugin/WarSimFramework/Private/WSFWaterSurface.ush"
+
+FVertexFactoryIntermediates GetVertexFactoryIntermediates(inout FVertexFactoryInput Input)
+{
+	FWSFWaterSurface Water = WSFSampleWater(Input.Position.xy);
+	Input.Position = float4(Water.Position, 1.0f);
+	// 水面朝上，保持原动态网格 MakePerpVectors 的正交基，不改变水纹方向。
+	float3 N = Water.Target.Normal;
+	Input.TangentX = float3(float2(1.0f, 0.0f) - N.xy * (N.x / (1.0f + N.z)), -N.x);
+	Input.TangentZ = float4(N, 1.0f);
+	Input.Color = Water.Target.Color FCOLOR_COMPONENT_SWIZZLE;
+
+	// 原始世界 UV、旧高偏差和游戏秒、旧法线 XY、旧 RGBA、时长与格式标志。
+	#if NUM_MATERIAL_TEXCOORDS_VERTEX > 1
+		Input.TexCoords0 = float4(Water.UV, Water.Previous.Z - Water.Target.Z, WSFWaterVF.Blend.x);
+	#elif NUM_MATERIAL_TEXCOORDS_VERTEX == 1 || USE_PARTICLE_SUBUVS
+		Input.TexCoords0 = Water.UV;
+	#endif
+	#if NUM_MATERIAL_TEXCOORDS_VERTEX > 3
+		Input.TexCoords1 = float4(Water.Previous.Normal.xy, Water.Previous.Color.rg);
+	#elif NUM_MATERIAL_TEXCOORDS_VERTEX == 3
+		Input.TexCoords1 = Water.Previous.Normal.xy;
+	#endif
+	#if NUM_MATERIAL_TEXCOORDS_VERTEX > 5
+		Input.TexCoords2 = float4(Water.Previous.Color.ba, WSFWaterVF.Blend.y, -4096.0f);
+	#elif NUM_MATERIAL_TEXCOORDS_VERTEX == 5
+		Input.TexCoords2 = Water.Previous.Color.ba;
+	#endif
+	#if NUM_MATERIAL_TEXCOORDS_VERTEX > 7
+		Input.TexCoords3 = float4(Water.Target.Ice, Water.UV);
+	#elif NUM_MATERIAL_TEXCOORDS_VERTEX == 7
+		Input.TexCoords3 = Water.Target.Ice;
+	#endif
+	#if NEEDS_LIGHTMAP_COORDINATE
+		Input.LightMapCoordinate = Water.UV;
+	#endif
+	return WSFLocalWaterIntermediates(Input);
+}
+#endif

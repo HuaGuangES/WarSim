@@ -36,7 +36,7 @@ struct FWSFScenarioSettlement
 	UPROPERTY(EditAnywhere, Category = "WSF|Campaign")
 	FIntPoint GridSize = FIntPoint(6, 4);
 
-	/** 城建和同城战共用此关卡的唯一地形及预摆构筑物，开局只提取建设区地基。 */
+	/** 城建和同城战共用此关卡的唯一地形及预摆构筑物，开局提取建设区地基与可选的城市水情。 */
 	UPROPERTY(EditAnywhere, Category = "WSF|City", meta = (DisplayName = "城市关卡"))
 	TSoftObjectPtr<UWorld> CityMap;
 
@@ -84,6 +84,10 @@ struct FWSFCampaignScenarioSettings
 
 	UPROPERTY(EditAnywhere, Category = "WSF|Campaign", meta = (TitleProperty = "EdgeId"))
 	TArray<FWSFGraphEdge> Roads;
+
+	/** 按实际外流连接已启用水文的城市。下游接收区域填战术格坐标，不与常流进口重叠。 */
+	UPROPERTY(EditAnywhere, Category = "WSF|Campaign", meta = (DisplayName = "城际河段"))
+	TArray<FWSFCampaignWaterRoute> WaterRoutes;
 
 	UPROPERTY(EditAnywhere, Category = "WSF|Campaign")
 	TArray<FWSFCampaignArmy> Armies;
@@ -192,6 +196,10 @@ private:
 	void CloseEncounter();
 	void RetreatOrder();
 	TWeakObjectPtr<class AWSFTerrainActor> CitySurface;
+	/** 已上传到当前临时城建地面的时段，地面重建时失效。 */
+	int64 VisibleWaterPhase = INDEX_NONE;
+	bool bCityWaterPending = false;
+	bool RefreshCityWater();
 	TWeakObjectPtr<AActor> CityBuildings;
 	/** 城建和战局各自归还自己载入的关卡，提交战报触发的战略刷新不会提前拆掉战场。 */
 	FWSFCityLevel CityLevel;

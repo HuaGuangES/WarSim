@@ -13,6 +13,7 @@
 #include "Terrain/WSFTerrainPalette.h"
 #include "Terrain/WSFVegetation.h"
 #include "WSFBattleEnvironmentState.h"
+#include "Hydrology/WSFWaterCycle.h"
 #include "WSFScenarioAssets.generated.h"
 
 class UAnimMontage;
@@ -22,6 +23,7 @@ class UWSFElementReactionMatrix;
 class UWSFSkillDataAsset;
 class UWSFTerrainProfile;
 struct FWSFScenarioOptions;
+struct FWSFTerrainLayerMaterial;
 
 /**
  * @file WSFScenarioAssets.h
@@ -39,6 +41,28 @@ namespace WSFScenarioValidation
 	WSFSCENARIO_API void CheckVisual(const UWSFTroopVisualAsset& Visual, FReportIssue Report);
 	WSFSCENARIO_API void CheckVisual(const UWSFHeroVisualAsset& Visual, FReportIssue Report);
 }
+
+/** 初始水柱或受门控制的坝格。边界为场地格号，包含两端，水深以厘米计。
+ *  普通水区只在装配时写入一次。绑定门的区域由关闭的门拦水，开口后由水文求解器接管。
+ */
+USTRUCT(BlueprintType)
+struct WSFSCENARIO_API FWSFScenarioWaterRegion
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Water")
+	FIntPoint First = FIntPoint::ZeroValue;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Water")
+	FIntPoint Last = FIntPoint::ZeroValue;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Water", meta = (ClampMin = "0", Units = "cm"))
+	float Depth = 0;
+
+	/** 可选的一次性坝口。与场景门共用标识，放水后只能通过重开恢复，避免在单位脚下复建坝体。 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Water")
+	FName DamGate;
+};
 
 /**
  * 战术地形模板。拖入关卡时复制到地形 Actor，之后随该关卡独立编辑和保存。
@@ -88,37 +112,34 @@ public:
 	UPROPERTY(EditAnywhere, Category="WSF|Field", meta=(DisplayName="植被"))
 	FWSFVegetationData Vegetation;
 
+	/** 关卡水文是城建、开战和空场景共用的输入。未开启时仍按旧剧本的初始水区装配。 */
+	UPROPERTY(EditAnywhere, Category="WSF|Water", meta=(DisplayName="水循环"))
+	FWSFWaterCycleConfig WaterCycle;
+
+	/** 按格心闭区间记录初始水深。只在创建城市时填入，已经运行的水情由会话接管。 */
+	UPROPERTY(EditAnywhere, Category="WSF|Water", meta=(DisplayName="地图初始水区"))
+	TArray<FWSFScenarioWaterRegion> WaterRegions;
+
+	/** 使用世界坐标和线性顶点色的水面材质。新水系沿用同一套材质和网格，留空时由宿主决定显示。 */
+	UPROPERTY(EditAnywhere, Category="WSF|Water", meta=(DisplayName="水面材质"))
+	TObjectPtr<UMaterialInterface> WaterMaterial;
+
+	/** 无格号的剧本只核对闭区间。绑定到地图后统一验证越界、重叠、深度与坝口。 */
+	static bool ValidateWaterRegions(TConstArrayView<FWSFScenarioWaterRegion> InRegions,
+		const FWSFBattleField25D* Grid, FString& Error);
 	bool ApplyPalette(UWSFTerrainPalette* Library, FString& Error);
 	bool ResolveSurfaces(TArray<TObjectPtr<UWSFTerrainProfile>>& Profiles,
 		TArray<FLinearColor>& Colors, FString& Error) const;
 	UMaterialInterface* ResolveGroundMaterial() const;
+	/** 按权重通道解析八层材质快照。无共享外观时返回空数组，空通道由宿主材质提供默认值。 */
+	TArray<FWSFTerrainLayerMaterial> ResolveGroundLayerMaterials() const;
 	/** 无贴图时返回空数组，有贴图时按八个绘制通道返回，未配置的通道保留空指针。 */
 	TArray<TObjectPtr<UTexture2D>> ResolveGroundNormals() const;
 	/** 仅校验高度和地表。用于迁移旧关卡后修复缺失的植被标识，常规装配必须使用完整校验。 */
 	bool ValidateGround(FString& OutError) const;
 	bool ValidateField(FString& OutError) const;
-};
-
-/** 初始水柱或受门控制的坝格。边界为场地格号，包含两端，水深以厘米计。
- *  普通水区只在装配时写入一次。绑定门的区域由关闭的门拦水，开口后由水文求解器接管。
- */
-USTRUCT(BlueprintType)
-struct WSFSCENARIO_API FWSFScenarioWaterRegion
-{
-	GENERATED_BODY()
-
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Water")
-	FIntPoint First = FIntPoint::ZeroValue;
-
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Water")
-	FIntPoint Last = FIntPoint::ZeroValue;
-
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Water", meta = (ClampMin = "0", Units = "cm"))
-	float Depth = 0;
-
-	/** 可选的一次性坝口。与场景门共用标识，放水后只能通过重开恢复，避免在单位脚下复建坝体。 */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WSF|Water")
-	FName DamGate;
+	/** 新旧地图统一确认是否需要在装配时重新编译主地表。 */
+	bool NeedsSurfaceCompilation() const;
 };
 
 /** 场景只保存可复用的开局条件，运行时修改均作用于本局副本。 */

@@ -75,6 +75,9 @@ public:
 public:
 	FWSFFlowField25D() = default;
 
+	/** 容器实际占用的堆空间，含预留容量，不含对象自身和外部地形。 */
+	SIZE_T GetAllocatedSize() const;
+
 	void ReserveForGrid(int32 InGridWidth, int32 InGridHeight);
 	void Reset();
 
@@ -136,8 +139,11 @@ public:
 	void AppendChecksum(FWSFChecksum& Checksum) const;
 
 private:
+	friend class FWSFLocalFlowField25D;
+
 	/** 单次建场工作区，定义留在私有编译单元，不改变流场对象的持久布局。 */
-	struct FGeneration;
+	template<bool bLocal> struct FGeneration;
+	FVector2f SamplePrepared(const FWSFBattleField25D& Field, FVector2f Position, const class FWSFLocalFlowField25D* Local) const;
 
 	int32 GridWidth = 0;
 	int32 GridHeight = 0;
@@ -158,4 +164,53 @@ private:
 		int32 CellY,
 		const FWSFFlowFieldCostParams& CostParams,
 		bool& bOutPassable);
+};
+
+/**
+ * 单格单位的精确局部流场。按实际触达的区块分配方向、代价和有向通行掩码，保持全图的格号、
+ * 浮点运算次序和反向搜索顺序。只限制方向的采样范围，路径可以从任意远处绕行。
+ * 未求解的格子没有可达性语义，因此不暴露内部数组，越界采样由调用方改查完整流场。
+ */
+class WSFSPATIAL_API FWSFLocalFlowField25D
+{
+public:
+	/** 区域采用左闭右开格坐标。只有同一地图且地形、障碍、通行参数与动态代价都未变时才允许复用。 */
+	void Build(const FWSFBattleField25D& Field, TConstArrayView<FIntPoint> Goals,
+		const FWSFFlowFieldCostParams& Params, FIntRect Region, bool bReuseTraversal = false);
+
+	/** 成功时四个插值角和最近格回退的结果都已确定，零向量也算成功。 */
+	bool TrySample(const FWSFBattleField25D& Field, FVector2f Position, FVector2f& Out) const;
+
+	/** 包含活动区、已复用的块和寻路工作区。 */
+	SIZE_T GetAllocatedSize() const;
+
+private:
+	friend class FWSFFlowField25D;
+	struct FOrder;
+	static constexpr int32 Side = 16;
+	static constexpr int32 Area = Side * Side;
+
+	// 世界格号决定堆的稳定顺序。紧凑槽只决定存放位置，不能作为相同代价时的裁决依据。
+	FORCEINLINE int32 Slot(int32 X, int32 Y) const
+	{
+		const int32 Base = TileBases[(Y / Side) * Columns + X / Side];
+		checkSlow(Base >= 0);
+		return Base + (Y % Side) * Side + X % Side;
+	}
+	FORCEINLINE FIntPoint Coordinates(int32 Index) const
+	{
+		return Origins[Index / Area] + FIntPoint(Index % Side, (Index / Side) % Side);
+	}
+	int32 Columns = 0;
+	int32 LastUsed = 0;
+	/** 世界块到紧凑数组首槽的映射。反向表只为访问过的块记录世界原点。 */
+	TArray<int32> TileBases;
+	TArray<FIntPoint> Origins;
+	TArray<uint8> Checked;
+	TArray<uint8> Passable;
+	FWSFFlowField25D Storage;
+	FIntRect Coverage = FIntRect(0, 0, 0, 0);
+	/** 每块两位，分别表示通行缓存有效、本次搜索已初始化。 */
+	TArray<uint8> TileState;
+	bool bNoGoals = false;
 };

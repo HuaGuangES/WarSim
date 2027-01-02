@@ -14,7 +14,7 @@
 // 使用 inout 使后续 VertexFactoryGetWorldPosition 和材质 UV 也能读取已展开的值。
 FVertexFactoryIntermediates GetVertexFactoryIntermediates(inout FVertexFactoryInput Input)
 {
-	FWSFTerrainSurface Surface = WSFSampleTerrain(Input.Position.xyz);
+	FWSFTerrainSurface Surface = WSFSampleTerrain(Input.Position.xyz, View.GameTime);
 	Input.Position = float4(Surface.Position, 1.0f);
 	Input.TangentX = normalize(float3(Surface.Normal.z, 0.0f, -Surface.Normal.x));
 	Input.TangentZ = float4(Surface.Normal, 1.0f);

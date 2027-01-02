@@ -22,6 +22,7 @@
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 #include "WSFBattleWorldSubsystem.h"
 #include "WSFCampaignSimulation.h"
 
@@ -337,11 +338,16 @@ namespace WSFEncounterAssemblyTests
 		auto GroundCount = [&Fixture]()
 		{
 			int32 Count = 0;
-			for (TActorIterator<AWSFDynamicBattleTerrainActor> It(Fixture.World); It; ++It) { ++Count; }
+			// 静态显示可以随流送恢复多份，战时则只有本局宿主保留地表组件。
+			for (TActorIterator<AActor> It(Fixture.World); It; ++It)
+			{
+				TInlineComponentArray<UWSFTerrainSurfaceComponent*> Components(*It);
+				Count += Components.Num();
+			}
 			return Count;
 		};
 		auto* Placed = Place();
-		if (!TestTrue(TEXT("遭遇前只显示关卡地面"), Placed->GetTerrainRenderer() && GroundCount() == 1)) { return false; }
+		if (!TestTrue(TEXT("遭遇前只显示关卡地面"), Placed->GetTerrainSurfaceComponent() && GroundCount() == 1)) { return false; }
 
 		// 首次通知发生在动态网格生成之前。此时流入的地形也应等待本次接管完成或撤销。
 		AWSFTerrainActor* Late = nullptr;
@@ -350,22 +356,22 @@ namespace WSFEncounterAssemblyTests
 		{
 			if (Phase != EWSFBattlePhase::PreBattleDeployment) { return; }
 			Late = Place();
-			bSuppressed = !Placed->GetTerrainRenderer() && !Late->GetTerrainRenderer() && GroundCount() == 0;
+			bSuppressed = !Placed->GetTerrainSurfaceComponent() && !Late->GetTerrainSurfaceComponent() && GroundCount() == 0;
 			Battle->EndBattleSession();
 		});
 		Fixture.Press(EKeys::Enter);
 		Battle->OnBattlePhaseChanged.Remove(Abort);
 		if (!TestTrue(TEXT("首次通知中止后归还全部静态地面"), bSuppressed && !Battle->IsBattleActive()
-			&& Placed->GetTerrainRenderer() && Late && Late->GetTerrainRenderer() && GroundCount() == 2)) { return false; }
+			&& Placed->GetTerrainSurfaceComponent() && Late && Late->GetTerrainSurfaceComponent() && GroundCount() == 2)) { return false; }
 		Late->Destroy();
 
 		if (!TestTrue(TEXT("重试后只保留遭遇预设地面"), Fixture.Press(EKeys::Enter) && Battle->IsBattleActive()
-			&& !Placed->GetTerrainRenderer() && GroundCount() == 1
+			&& !Placed->GetTerrainSurfaceComponent() && GroundCount() == 1
 			&& Battle->GetSimulation().GetBattleField().GridWidth == 40)) { return false; }
 		Late = Place();
-		TestTrue(TEXT("战中载入的地形不遮挡战局"), !Late->GetTerrainRenderer() && GroundCount() == 1);
+		TestTrue(TEXT("战中载入的地形不遮挡战局"), !Late->GetTerrainSurfaceComponent() && GroundCount() == 1);
 		TestTrue(TEXT("主动取消恢复原场地及战中载入的地面"), Fixture.Press(EKeys::End) && !Battle->IsBattleActive()
-			&& Placed->FieldAsset == Field && Placed->GetTerrainRenderer() && Late->GetTerrainRenderer() && GroundCount() == 2);
+			&& Placed->FieldAsset == Field && Placed->GetTerrainSurfaceComponent() && Late->GetTerrainSurfaceComponent() && GroundCount() == 2);
 
 		// 旧调用栈返回时新局已经完成接管，旧局的失败清理不能提前恢复静态显示。
 		TestTrue(TEXT("同关卡多个正式地形时拒绝重开"), Fixture.Press(EKeys::Enter)
@@ -384,12 +390,12 @@ namespace WSFEncounterAssemblyTests
 		Battle->OnBattlePhaseChanged.Remove(Replace);
 		TestTrue(TEXT("回调重开默认平原后仍由新局独占地面"), bRetried && Battle->IsBattleActive()
 			&& Battle->GetSimulation().GetBattleField().GridWidth == 48 && GroundCount() == 1
-			&& !Placed->GetTerrainRenderer());
+			&& !Placed->GetTerrainSurfaceComponent());
 		Late = Place();
 		Battle->EndBattleSession();
 		TestTrue(TEXT("外部结束战局也恢复显示并保留遭遇"), Fixture.Entry->GetSimulation().HasEncounter()
 			&& !Fixture.Entry->HasDynamicTerrain() && !Fixture.Entry->IsHidden() && Field->Field.GridWidth == 7
-			&& Placed->GetTerrainRenderer() && Late->GetTerrainRenderer() && GroundCount() == 2);
+			&& Placed->GetTerrainSurfaceComponent() && Late->GetTerrainSurfaceComponent() && GroundCount() == 2);
 		return true;
 	}
 
@@ -412,14 +418,14 @@ namespace WSFEncounterAssemblyTests
 			const auto Ticket = Battle->OnBattlePhaseChanged.AddLambda([&](EWSFBattlePhase Phase)
 			{
 				if (Phase != EWSFBattlePhase::PreBattleDeployment) { return; }
-				bNotified = Entry->HasDynamicTerrain() && !Placed->GetTerrainRenderer();
+				bNotified = Entry->HasDynamicTerrain() && !Placed->GetTerrainSurfaceComponent();
 				if (bDestroy) { Entry->Destroy(); }
 				else { Controller->UnPossess(); }
 			});
 			Fixture.Press(EKeys::Enter);
 			Battle->OnBattlePhaseChanged.Remove(Ticket);
 			if (!TestTrue(TEXT("销毁入口或失去控制器时释放本局并恢复关卡地面"),
-				bNotified && !Battle->IsBattleActive() && Placed->GetTerrainRenderer()
+				bNotified && !Battle->IsBattleActive() && Placed->GetTerrainSurfaceComponent()
 				&& !TActorIterator<AWSFBattleCrowdRendererActor>(Fixture.World))) { return false; }
 			if (!bDestroy)
 			{

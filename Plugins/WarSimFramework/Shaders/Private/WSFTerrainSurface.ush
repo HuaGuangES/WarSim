@@ -64,7 +64,7 @@ float4 WSFTerrainNormalHeight(float2 XY)
 	return float4(normalize(N), WSFTerrainHeight(XY));
 }
 
-FWSFTerrainSurface WSFSampleTerrain(float3 GridVertex)
+FWSFTerrainSurface WSFSampleTerrain(float3 GridVertex, float GameTime)
 {
 	uint2 Tick = uint2(GridVertex.xy);
 	uint2 End = uint2(WSFGridVF.TileSize) * 2u;
@@ -136,10 +136,17 @@ FWSFTerrainSurface WSFSampleTerrain(float3 GridVertex)
 	float2 ColorUV = WSFGridVF.ColorScale > 1.0f
 		? (XY * 2.0f + 0.5f) / (float2(WSFGridVF.GridSize) * 2.0f + 1.0f) : Out.UV;
 	Out.Color = WSFGridVF.CellColors.SampleLevel(WSFGridVF.LinearClamp, ColorUV, 0);
+	// 仅湿色过渡中的顶点读取前帧。两张颜色图使用完全相同的格心或半格坐标，预览光照只乘一次。
+	float Elapsed = GameTime - WSFGridVF.SoilBlend.x;
+	[branch] if (WSFGridVF.SoilBlend.y > 0.0f && Elapsed < WSFGridVF.SoilBlend.y)
+	{
+		float4 Previous = WSFGridVF.PreviousColors.SampleLevel(WSFGridVF.LinearClamp, ColorUV, 0);
+		Out.Color = lerp(Previous, Out.Color, saturate(Elapsed / WSFGridVF.SoilBlend.y));
+	}
 	if (WSFGridVF.PreviewLight > 0.0f)
 	{
 		float Light = clamp(dot(Out.Normal, float3(-0.85f, -0.55f, 1.0f)), 0.36f, 1.45f);
-		Out.Color = float4(saturate(Out.Color.rgb * Light), 1.0f);
+		Out.Color.rgb = saturate(Out.Color.rgb * Light);
 	}
 	return Out;
 }

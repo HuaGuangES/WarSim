@@ -825,6 +825,7 @@ namespace WSFCombatScaleTests
 			FWSFChecksum Sum;
 			Sum.AddUInt64(Snapshot(Sim, Alive, Attacks, Shots));
 			for (float D : Env.GetWaterDepthCells()) { Sum.AddFloat(D); }
+			Env.AppendWaterCycleChecksum(Sum);
 			if (bEngineering)
 			{
 				for (const auto& C : Field.Cells) { Sum.AddFloat(C.BaseHeight); }

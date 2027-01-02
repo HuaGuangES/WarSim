@@ -68,5 +68,6 @@ struct FWSFTerrainRenderPacket
 	float CellSize = 0.f;
 	float Morph = 0.f;
 	FVector4f EdgeMorph = FVector4f(0, 0, 0, 0);
+	FVector2f SoilBlend = FVector2f::ZeroVector;
 	bool bPreviewLight = false;
 };

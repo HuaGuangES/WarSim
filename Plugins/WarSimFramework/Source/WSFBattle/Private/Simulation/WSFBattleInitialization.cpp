@@ -244,6 +244,9 @@ void FWSFBattleSimulation::BeginBattleSession(
 
 	// 第零组保留给默认调试图。重开时必须清除旧场景的流场与代价。
 	NavigationGroups.Reset();
+	SideFlowHazards.Empty();
+	SideFlowClimbScales.Empty();
+	SideFlowClimbHash = 0;
 	PaletteClimbScales.Reset();
 	PaletteClimbHash = 0;
 	SurfaceSources.Reset();

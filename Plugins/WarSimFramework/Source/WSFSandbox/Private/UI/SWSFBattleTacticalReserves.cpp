@@ -106,7 +106,7 @@ bool SWSFBattleTacticalOverlay::DeployReserve(const FWSFSquadSpawnSnapshot& Snap
 		if (!Row->VisualAsset.IsNull())
 		{
 			const auto* Visual = Row->VisualAsset.LoadSynchronous();
-			if (!Crowd || !Visual || !Crowd->BindTroopVisual(Name, *Visual))
+			if (!Crowd || !Visual || !Crowd->BindTroopVisualBatches(Name, *Visual))
 			{
 				Sim.AnnounceBanner(FText::FromString(TEXT("增援兵种表现资源加载失败")), 2.2f);
 				return false;

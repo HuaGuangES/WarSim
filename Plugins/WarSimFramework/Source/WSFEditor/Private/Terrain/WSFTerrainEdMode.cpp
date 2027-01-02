@@ -7,13 +7,13 @@
 #include "Editor.h"
 #include "EditorModeManager.h"
 #include "Engine/Level.h"
-#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "InputRouter.h"
 #include "LevelEditorViewport.h"
 #include "LevelUtils.h"
+#include "Materials/MaterialInterface.h"
 #include "Styling/AppStyle.h"
-#include "Terrain/WSFDynamicBattleTerrainActor.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 #include "Terrain/WSFTerrainActor.h"
 #include "Terrain/WSFTerrainLevel.h"
 #include "Terrain/WSFTerrainProfile.h"
@@ -256,16 +256,6 @@ void UWSFTerrainEdMode::BeforePlay(bool)
 	DropPreview();
 }
 
-bool UWSFTerrainEdMode::IsSelectionDisallowed(AActor* Actor, bool bSelect) const
-{
-	return bSelect && IsEditingDisallowed(Actor);
-}
-
-bool UWSFTerrainEdMode::IsEditingDisallowed(AActor* Actor) const
-{
-	return Actor && Actor == Preview.Get();
-}
-
 void UWSFTerrainEdMode::AfterPlay(bool)
 {
 	bSuspended = false;
@@ -313,11 +303,12 @@ void UWSFTerrainEdMode::OnPropertyChanged(UObject* Object, FPropertyChangedEvent
 	}
 	const auto* Plants = Target ? Target->Vegetation.Library.Get() : nullptr;
 	if (Plants && (Object == Plants || Plants->Types.Contains(Object))) { bNeedsRefresh = true; }
-	if (Target && (Object == Target || Object == Target->PaletteLibrary || Profiles.Contains(Object)
+	if (Target && (Object == Target || Object == Target->PaletteLibrary || Object == Target->ResolveGroundMaterial()
+		|| Profiles.Contains(Object)
 		|| (Target->PaletteLibrary && Target->PaletteLibrary->Entries.ContainsByPredicate(
 			[Object](const FWSFTerrainEntry& Entry)
 			{
-				return Entry.Style.Get() == Object || (IsValid(Entry.Style) && Entry.Style->NormalMap.Get() == Object);
+				return Entry.UsesAppearance(Object);
 			}))))
 	{
 		bNeedsRefresh = true;
@@ -507,7 +498,7 @@ void UWSFTerrainEdMode::RefreshLevelTerrain()
 
 	const auto& Field = Target->Field;
 	// 动态网格还会增加半格边和自适应细分。先检查容量，避免把误填的超大场地直接提交给渲染线程。
-	if (!AWSFDynamicBattleTerrainActor::CanPreviewField(Field))
+	if (!UWSFTerrainSurfaceComponent::CanPreviewField(Field))
 	{
 		Status = TEXT("基础网格已超过 300 万个三角形的预览上限，请使用较小的场地");
 		DropPreview();
@@ -517,7 +508,7 @@ void UWSFTerrainEdMode::RefreshLevelTerrain()
 	Brush.Radius = FMath::Clamp(Brush.Radius, Field.CellSize, Field.CellSize * WSFTerrainBrush::MaxRadiusCells);
 	// 网格始终由当前关卡 Actor 管理。切图、退出和撤销均不创建独立预览。
 	Terrain->SetEditorPreviewState(true, false);
-	Preview = Terrain->GetTerrainRenderer();
+	Preview = Terrain->GetTerrainSurfaceComponent();
 	if (!Preview.IsValid())
 	{
 		DropPreview();
@@ -525,7 +516,7 @@ void UWSFTerrainEdMode::RefreshLevelTerrain()
 		return;
 	}
 	Preview->SetGroundAppearance(Target->ResolveGroundMaterial(), Colors);
-	Preview->SetGroundNormals(Target->ResolveGroundNormals());
+	Preview->SetGroundLayerMaterials(Target->ResolveGroundLayerMaterials());
 	Preview->SetTerrainLayers(Target->Layers);
 	FVector Eye;
 	FWSFTerrainView View;
@@ -546,13 +537,14 @@ FName UWSFTerrainEdMode::SoloType() const
 
 void UWSFTerrainEdMode::RefreshVegetation(const FIntRect* Dirty)
 {
-	if (IsValid(Target) && Preview.IsValid())
+	if (IsValid(Target) && Preview.IsValid() && Placement.IsValid())
 	{
 		const FName Current = SoloType();
 		if (Current != RenderedSolo) { Dirty = nullptr; }
 		RenderedSolo = Current;
-		if (Current.IsNone()) { WSFVegetationView::Refresh(*Preview, *Target, Dirty); }
-		else { WSFVegetationView::RefreshType(*Preview, *Target, Current, Dirty); }
+		// 植被批次与分块同属关卡地形，共用所属 Actor 的显隐和生命周期。
+		if (Current.IsNone()) { WSFVegetationView::Refresh(*Placement, *Target, Dirty); }
+		else { WSFVegetationView::RefreshType(*Placement, *Target, Current, Dirty); }
 	}
 }
 
@@ -565,6 +557,6 @@ void UWSFTerrainEdMode::FocusField()
 		{
 			Client->SetViewRotation(FRotator(-52, -90, 0));
 		}
-		Client->FocusViewportOnBox(Preview->GetComponentsBoundingBox(true), true);
+		Client->FocusViewportOnBox(Placement->GetComponentsBoundingBox(true), true);
 	}
 }

@@ -26,6 +26,7 @@ public class WSFEditor : ModuleRules
 			"DataValidation",
 			"ContentBrowser",
 			"UnrealEd",
+			"LevelEditor",
 			"PropertyEditor",
 			"Slate",
 			"SlateCore",

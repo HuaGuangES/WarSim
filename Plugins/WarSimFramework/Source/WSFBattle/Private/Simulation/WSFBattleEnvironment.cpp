@@ -190,19 +190,16 @@ void FWSFBattleSimulation::ApplySurfaceElementCircle(
 		return;
 	}
 
-	EnvironmentSimulator.EnsureSized(BattleField.GetNumCells());
 	ReactionEvents.Reset();
-	if (EnvironmentSimulator.ElementalSolver.ApplySurfaceElementCircle(
+	if (EnvironmentSimulator.ApplySurfaceElementCircle(
 		BattleField,
-		EnvironmentSimulator.GetWaterDepthCells(),
-		EnvironmentSimulator.GetElementCellsMutable(),
 		Center2D,
 		Radius,
 		Element,
 		DurationTicks,
 		ReactionMatrix,
 		TerrainPalette,
-		EnvironmentSimulator.GetElementalStepParams(), &ReactionEvents, SourceTag, EnvironmentSimulator.GetGroundCoverCells()))
+		EnvironmentSimulator.GetElementalStepParams(), &ReactionEvents, SourceTag))
 	{
 		// 先结算本次地表反应再刷新通行代价，逻辑步外的操作还需立即更新视野。
 		ResolveReactionEvents();
@@ -264,6 +261,7 @@ bool FWSFBattleSimulation::DeformTerrainCircles(TConstArrayView<FVector2f> Cente
 	if (bChanged)
 	{
 		// 高度改变会影响相邻格的坡度屏障，导航与表现必须使用同一份新地形。
+		EnvironmentSimulator.WakeWaterCycle();
 		bTerrainGeometryDirty = true;
 		SynchronizeTerrainGeometry();
 		++TerrainRenderRevision;
@@ -288,6 +286,8 @@ void FWSFBattleSimulation::BreachObstacleRect(FVector2f WorldMin, FVector2f Worl
 	const FVector2f ActualMax(FMath::Max(WorldMin.X, WorldMax.X), FMath::Max(WorldMin.Y, WorldMax.Y));
 
 	bool bAnyChanged = EnvironmentSimulator.SetWaterDamRect(BattleField, ActualMin, ActualMax, false);
+	// 旧坝占据整格，新增坝位于两格之间。两种都允许命中，蓄水只在后续水文步中按真实水头释放。
+	bAnyChanged |= EnvironmentSimulator.BreachDams(BattleField, ActualMin, ActualMax);
 
 	// 清除与决堤/破障矩形重叠且带有战局可破坏通道位（Custom0）的三维形状障碍
 	TArray<FWSFObstacleId, TInlineAllocator<16>> ShapesToRemove;

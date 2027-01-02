@@ -184,6 +184,23 @@ public:
 		TConstArrayView<FWSFCellGroundCover> GroundCover = {});
 
 private:
+	friend struct FWSFMapWaterWork;
+	friend class FWSFEnvironmentSimulator;
+	/** 协调器已检查暴雨，并为所有潜在火源预留八邻域。 */
+	void StepActiveRows(
+		const struct FWSFEnvironmentRows& Rows,
+		const FWSFBattleField25D& Field,
+		TConstArrayView<float> WaterDepthCells,
+		TArrayView<FWSFCellElementState> ElementCells,
+		const FWSFBattleEnvironmentState& EnvState,
+		TConstArrayView<TObjectPtr<UWSFTerrainProfile>> TerrainPalette,
+		FWSFDeterministicRng& RandomStream,
+		const FWSFElementalStepParams& Params,
+		bool& bOutVisualChanged,
+		bool& bOutTopologyChanged,
+		TConstArrayView<FWSFCellGroundCover> GroundCover,
+		TConstArrayView<float> SoilMm = {}, TConstArrayView<float> RetainedMm = {}, float SoilCapacityMm = 0.f);
+
 	uint32 ScorchRevision = 0;
 
 	/** 待点火类型（0 无、1 地表、2 火油）。同一目标有多个来源时优先保留火油。 */

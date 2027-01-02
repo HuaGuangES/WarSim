@@ -3,21 +3,24 @@
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
 
 #include "Terrain/WSFBattleGroundPatch.h"
+#include "Terrain/WSFBattleTerrainChanges.h"
+#include "Terrain/WSFBattleWaterMeshComponent.h"
+#include "Terrain/WSFBattleWaterTint.h"
+#include "Terrain/WSFWaterSurfaceComponent.h"
+#include "Terrain/WSFTerrainChunkGrid.h"
 
 #include "BattleField/WSFBattleField25D.h"
 #include "Components/DynamicMeshComponent.h"
 #include "Components/SceneComponent.h"
 #include "DynamicMesh/DynamicMesh3.h"
 #include "DynamicMesh/DynamicMeshAttributeSet.h"
-#include "DynamicMesh/MeshNormals.h"
 #include "Elements/WSFElementReactionMatrix.h"
 #include "Engine/World.h"
 #include "Materials/MaterialInterface.h"
-#include "UObject/ConstructorHelpers.h"
+#include "PhysicsEngine/BodySetup.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Tags/WSFEnvironmentTags.h"
 #include "Terrain/WSFTerrainProfile.h"
-#include "Terrain/WSFVegetationRenderer.h"
 #include "WSFBattleEnvironmentState.h"
 #include "WSFBattleWorldSubsystem.h"
 #include "WSFEnvironmentTypes.h"
@@ -31,32 +34,24 @@
 
 namespace
 {
-	/** 水深超过此值才显示液态水面，刷新判定与顶点生成共用同一分界。 */
-	constexpr float WetDepthThresholdCm = 1.0f;
-
-	/**
-	 * 水网与显示地面在格间的细分不同。以左下至右上的对角线为基准，双线性面与两三角形
-	 * 的最大高差为四角混合差的四分之一。两种细分都在同一侧逼近，可用这个界保护干坡。
-	 * 每行只算一次每个面片的超额高差，同时分给左右端点，调用方再取上下两行的最大值。
-	 */
-	void ComputeDryPatchRow(const FWSFBattleField25D& Field, int32 Y, TConstArrayView<uint8> Levels,
-		int32 FirstRisk, float Clearance, float* Out)
+	/** 两种细分对鞍点的最大误差为四角混合差的四分之一。只查看当前干格邻接的四个面片。 */
+	float DryPatchOffset(const FWSFBattleField25D& Field, int32 X, int32 Y, TConstArrayView<uint8> Levels,
+		int32 FirstRisk, float Clearance)
 	{
-		float Left = 0.f;
 		const int32 Width = Field.GridWidth;
-		for (int32 X = 0; X < Width; ++X)
+		float Extra = 0.f;
+		for (int32 Row = FMath::Max(0, Y - 1); Row <= Y && Row + 1 < Field.GridHeight; ++Row)
 		{
-			float Right = 0.f;
-			if (Y + 1 < Field.GridHeight && X + 1 < Width && Levels[Y * (Width - 1) + X] >= FirstRisk)
+			for (int32 Col = FMath::Max(0, X - 1); Col <= X && Col + 1 < Width; ++Col)
 			{
-				const int32 A = Field.GetCellIndex(X, Y), B = A + Width;
+				if (Levels[Row * (Width - 1) + Col] < FirstRisk) { continue; }
+				const int32 A = Field.GetCellIndex(Col, Row), B = A + Width;
 				const double Cross = double(Field.Cells[A].BaseHeight) + Field.Cells[B + 1].BaseHeight
 					- Field.Cells[A + 1].BaseHeight - Field.Cells[B].BaseHeight;
-				Right = FMath::Max(0.f, float(.25 * FMath::Abs(Cross)) - Clearance);
+				Extra = FMath::Max(Extra, float(.25 * FMath::Abs(Cross)) - Clearance);
 			}
-			Out[X] = FMath::Max(Left, Right);
-			Left = Right;
 		}
+		return Extra;
 	}
 }
 
@@ -81,10 +76,6 @@ namespace WSFTerrainPaletteColors
 	static constexpr FLinearColor ScorchedEarthAsh(0.058f, 0.054f, 0.052f, 1.0f);
 	static constexpr FLinearColor MudBogBrown(0.092f, 0.062f, 0.035f, 1.0f);
 	static constexpr FLinearColor SmokeVeilGrey(0.320f, 0.340f, 0.365f, 1.0f);
-
-	static constexpr FLinearColor ShallowRiverBlue(0.075f, 0.265f, 0.385f, 0.78f);
-	static constexpr FLinearColor DeepRiverBlue(0.032f, 0.135f, 0.255f, 0.88f);
-	static constexpr FLinearColor FrozenIceCyan(0.540f, 0.820f, 0.920f, 0.95f);
 }
 
 AWSFDynamicBattleTerrainActor::AWSFDynamicBattleTerrainActor()
@@ -95,15 +86,13 @@ AWSFDynamicBattleTerrainActor::AWSFDynamicBattleTerrainActor()
 	SceneRoot = CreateDefaultSubobject<USceneComponent>(TEXT("SceneRoot"));
 	SetRootComponent(SceneRoot);
 
-	// 运行时动态生成战场可能晚于首次垃圾回收。组件直接持有顶点色材质，
-	// 避免场景代理依赖建模插件替换的全局调试材质裸指针。
-	static ConstructorHelpers::FObjectFinder<UMaterialInterface> VertexColor(
-		TEXT("/Engine/EngineDebugMaterials/VertexColorMaterial.VertexColorMaterial"));
+	// 共享显示组件只读战场数据，水面、碰撞和更新次序仍由本 Actor 负责。
+	Surface = CreateDefaultSubobject<UWSFTerrainSurfaceComponent>(TEXT("TerrainSurface"));
 
 	GroundMeshComponent = CreateDefaultSubobject<UDynamicMeshComponent>(TEXT("GroundMeshComponent"));
 	GroundMeshComponent->SetupAttachment(SceneRoot);
 	GroundMeshComponent->SetMobility(EComponentMobility::Movable);
-	GroundMeshComponent->SetMaterial(0, VertexColor.Object);
+	GroundMeshComponent->SetMaterial(0, Surface->GroundMaterial);
 	// 该组件只提供地面碰撞和材质引用。可见部分由独立的分块组件绘制。
 	GroundMeshComponent->SetVisibility(false, false);
 	GroundMeshComponent->SetCastShadow(false);
@@ -114,15 +103,26 @@ AWSFDynamicBattleTerrainActor::AWSFDynamicBattleTerrainActor()
 	GroundMeshComponent->SetCollisionResponseToAllChannels(ECR_Ignore);
 	GroundMeshComponent->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
 
-	WaterMeshComponent = CreateDefaultSubobject<UDynamicMeshComponent>(TEXT("WaterMeshComponent"));
+	WaterSurface = CreateDefaultSubobject<UWSFWaterSurfaceComponent>(TEXT("WaterSurface"));
+	WaterMeshComponent = CreateDefaultSubobject<UWSFBattleWaterMeshComponent>(TEXT("WaterMeshComponent"));
 	WaterMeshComponent->SetupAttachment(SceneRoot);
 	WaterMeshComponent->SetMobility(EComponentMobility::Movable);
-	WaterMeshComponent->SetMaterial(0, VertexColor.Object);
+	WaterMeshComponent->SetMaterial(0, Surface->GroundMaterial);
 	WaterMeshComponent->SetVertexColorSpaceTransformMode(EDynamicMeshVertexColorTransformMode::NoTransform);
 	WaterMeshComponent->SetTangentsType(EDynamicMeshComponentTangentsMode::AutoCalculated);
 	WaterMeshComponent->SetTwoSided(true);
 	WaterMeshComponent->SetCastShadow(false);
 	WaterMeshComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+}
+
+void AWSFDynamicBattleTerrainActor::SetWaterAppearance(UMaterialInterface* Material)
+{
+	if (WaterMaterial == Material) { return; }
+	WaterMaterial = Material;
+	WaterSurface->ResetSurface();
+	// 即使正在预览也不立即接入仿真，下一次战局同步会按新契约重判各块的动画和干湿状态。
+	Changes.Reset();
+	Surface->bGroundPaletteDirty = true;
 }
 
 void AWSFDynamicBattleTerrainActor::BeginPlay()
@@ -136,9 +136,9 @@ void AWSFDynamicBattleTerrainActor::BeginPlay()
 		{
 			// 修订号只在单局内递增。同尺寸新战场也可能更换原点、格长和高程。
 			// 立刻撤下旧碰撞，让首帧拾取回退到新高度场。宿主主动刷新或下一帧更新时恢复。
-			if (!bGroundPreview && Phase == EWSFBattlePhase::PreBattleDeployment)
+			if (!Surface->bGroundPreview && Phase == EWSFBattlePhase::PreBattleDeployment)
 			{
-				bHasBuiltTopology = false;
+				Surface->bHasBuiltTopology = false;
 				GroundMeshComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			}
 		});
@@ -155,9 +155,56 @@ void AWSFDynamicBattleTerrainActor::EndPlay(const EEndPlayReason::Type EndPlayRe
 	Super::EndPlay(EndPlayReason);
 }
 
+void AWSFDynamicBattleTerrainActor::PostUnregisterAllComponents()
+{
+	Super::PostUnregisterAllComponents();
+
+	// 重开时旧 Actor 在下一次 GC 前仍可持有整张拾取网格。等所有组件退出场景后再释放，
+	// 跳过子关卡暂退、普通重注册和编辑世界的撤销路径。未进入 BeginPlay 的装配失败也能走到这里。
+	if (!IsActorBeingDestroyed() || IsGarbageCollecting() || !GetWorld() || !GetWorld()->IsGameWorld()) { return; }
+
+	auto ReleaseMesh = [this](UDynamicMeshComponent* Component)
+	{
+		// 宿主若改为异步烘焙或仍有异步物理操作，网格和碰撞数据交回引擎按原生命周期回收。
+		if (!IsValid(Component) || Component->GetOwner() != this || Component->IsRegistered()
+			|| Component->IsRenderStateCreated() || Component->IsPhysicsStateCreated() || Component->bUseAsyncCooking
+			|| Component->IsAsyncCreatePhysicsStateRunning() || Component->IsAsyncDestroyPhysicsStateRunning()) { return; }
+		auto* Object = Component->GetDynamicMesh();
+		if (!IsValid(Object) || Object->GetOuter() != Component) { return; }
+
+		// const 查询不会为从未参与碰撞的水网新建 BodySetup。只解除本组件对已烘焙几何的持有。
+		const UDynamicMeshComponent& ReadOnly = *Component;
+		if (const UBodySetup* Body = ReadOnly.GetBodySetup(); IsValid(Body) && Body->GetOuter() == Component)
+		{
+			Component->GetBodySetup()->ClearPhysicsMeshes();
+		}
+		if (auto* Water = Cast<UWSFBattleWaterMeshComponent>(Component)) { Water->ReleaseWaterBuffers(); }
+		// 场景代理上传使用独立缓冲。直接清空已注销的源网格，避免再次通知代理或重烘空碰撞。
+		if (auto* Mesh = Object->GetMeshPtr()) { Mesh->Clear(); }
+	};
+	ReleaseMesh(GroundMeshComponent);
+	ReleaseMesh(WaterMeshComponent);
+
+	Changes.Reset();
+	PatchLevels.Empty();
+	PatchVertices.Empty();
+	PatchLevelCounts.Empty();
+	if (IsValid(Surface) && Surface->GetOwner() == this)
+	{
+		// 分块渲染包由游戏线程和渲染线程分别持有。撤掉游戏线程快照，已排队的命令照常完成。
+		Surface->ResetChunks();
+		Surface->BattleCellColors.Empty();
+		Surface->DryWaterOffsets.Empty();
+		Surface->WetDetailCells.Empty();
+		Surface->TerrainLayers = FWSFTerrainLayers();
+		Surface->bHasBuiltTopology = false;
+	}
+}
+
 void AWSFDynamicBattleTerrainActor::ForceRebuildTerrain()
 {
-	bHasBuiltTopology = false;
+	Surface->bHasBuiltTopology = false;
+	Changes.Reset();
 	LastSyncedTerrainRevision = 0;
 
 	UWorld* CurrentWorld = GetWorld();
@@ -175,19 +222,19 @@ void AWSFDynamicBattleTerrainActor::ForceRebuildTerrain()
 		GroundMeshComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		GroundMeshComponent->SetVisibility(false, false);
 		WaterMeshComponent->SetVisibility(false, false);
-		ResetChunks();
+		WaterSurface->ResetSurface();
+		Surface->ResetChunks();
 		return;
 	}
 
-	if (bGroundPreview)
+	if (Surface->bGroundPreview)
 	{
-		bGroundPreview = false;
+		Surface->bGroundPreview = false;
 		GroundMeshComponent->bSelectable = bSavedGroundSelectable;
 		WaterMeshComponent->bSelectable = bSavedWaterSelectable;
 	}
 	GroundMeshComponent->SetVisibility(false, false);
-	UpdatePatchLevels(Field);
-	UpdateTerrainMeshes(Sim, /*bForceGeometry=*/true);
+	UpdateTerrainMeshes(Sim, /*bRebuild=*/true);
 
 	LastSyncedTerrainRevision = Sim.GetTerrainRenderRevision();
 	LastSyncedTimeOfDayNormalized = Sim.GetEnvironment().GetWrappedTimeOfDay();
@@ -200,12 +247,12 @@ void AWSFDynamicBattleTerrainActor::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
-	if (bGroundPreview)
+	if (Surface->bGroundPreview)
 	{
 		return;
 	}
 
-	VisualPulseTimeSeconds += DeltaTime;
+	Surface->VisualPulseTimeSeconds += DeltaTime;
 
 	UWorld* CurrentWorld = GetWorld();
 	UWSFBattleWorldSubsystem* BattleSubsystem = CurrentWorld ? CurrentWorld->GetSubsystem<UWSFBattleWorldSubsystem>() : nullptr;
@@ -216,7 +263,7 @@ void AWSFDynamicBattleTerrainActor::Tick(float DeltaTime)
 
 	const FWSFBattleSimulation& Sim = BattleSubsystem->GetSimulation();
 	const FWSFBattleField25D& Field = Sim.GetBattleField();
-	if (!MatchesTopology(Field))
+	if (!Surface->MatchesTopology(Field))
 	{
 		ForceRebuildTerrain();
 		return;
@@ -232,19 +279,18 @@ void AWSFDynamicBattleTerrainActor::Tick(float DeltaTime)
 	ShadingRefreshAccumulator += DeltaTime;
 	const bool bPeriodicShadingTick = (ShadingRefreshAccumulator >= EnvironmentShadingRefreshInterval);
 
-	if (!bGroundPaletteDirty && !bTerrainRevisionChanged && !bEnvInstantChanged && !bPeriodicShadingTick)
+	if (!Surface->bGroundPaletteDirty && !bTerrainRevisionChanged && !bEnvInstantChanged && !bPeriodicShadingTick)
 	{
-		if (UpdateBattleViewPosition())
+		if (Surface->UpdateBattleViewPosition())
 		{
-			UpdateChunks(Field, OptionalTerrainPalette.IsEmpty() ? Sim.GetTerrainPalette() : OptionalTerrainPalette,
+			Surface->UpdateChunks(Field, OptionalTerrainPalette.IsEmpty() ? Sim.GetTerrainPalette() : OptionalTerrainPalette,
 				&Sim, nullptr, false);
 		}
 		return;
 	}
 
-	// 仿真修订号也涵盖元素和水文变化，由网格实际高度决定是否需要更新碰撞。
-	const bool bTopologyChanged = UpdatePatchLevels(Field);
-	UpdateTerrainMeshes(Sim, bTopologyChanged, /*bSameBattle=*/true);
+	// 修订号覆盖部分水火事件，直接写入环境数组仍由周期比对兜底。
+	UpdateTerrainMeshes(Sim, /*bRebuild=*/false);
 
 	LastSyncedTerrainRevision = CurrentRevision;
 	LastSyncedTimeOfDayNormalized = Env.GetWrappedTimeOfDay();
@@ -253,7 +299,7 @@ void AWSFDynamicBattleTerrainActor::Tick(float DeltaTime)
 	ShadingRefreshAccumulator = 0.0f;
 }
 
-AWSFDynamicBattleTerrainActor::EGroundStyle AWSFDynamicBattleTerrainActor::ResolveGroundStyle(const UWSFTerrainProfile* Profile)
+UWSFTerrainSurfaceComponent::EGroundStyle UWSFTerrainSurfaceComponent::ResolveGroundStyle(const UWSFTerrainProfile* Profile)
 {
 	// 允许宿主在独立的标签根节点下扩展地貌。逐级匹配完整名称，不做子串猜测。
 	for (FGameplayTag Tag = Profile ? Profile->TerrainTag : FGameplayTag(); Tag.IsValid(); Tag = Tag.RequestDirectParent())
@@ -275,7 +321,7 @@ AWSFDynamicBattleTerrainActor::EGroundStyle AWSFDynamicBattleTerrainActor::Resol
 	return EGroundStyle::Plain;
 }
 
-FLinearColor AWSFDynamicBattleTerrainActor::ComputeGroundBaseColor(
+FLinearColor UWSFTerrainSurfaceComponent::ComputeGroundBaseColor(
 	const FWSFBattleField25D& Field, EGroundStyle Style, int32 CellX, int32 CellY, bool bHasWater, int32 OverrideSlot) const
 {
 	using namespace WSFTerrainPaletteColors;
@@ -336,7 +382,7 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeGroundBaseColor(
 	return BaseColor;
 }
 
-FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
+FLinearColor UWSFTerrainSurfaceComponent::ComputeCellGroundColor(
 	const FWSFBattleSimulation& Simulation,
 	const FWSFBattleField25D& Field,
 	const FWSFBattleEnvironmentState& Environment,
@@ -462,12 +508,9 @@ FLinearColor AWSFDynamicBattleTerrainActor::ComputeCellGroundColor(
 	return BaseColor;
 }
 
-void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
-	const FWSFBattleSimulation& Simulation,
-	bool bForceGeometry, bool bSameBattle)
+void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(const FWSFBattleSimulation& Simulation, bool bRebuild)
 {
 	using namespace UE::Geometry;
-	using namespace WSFTerrainPaletteColors;
 
 	const FWSFBattleField25D& Field = Simulation.GetBattleField();
 	const FWSFBattleEnvironmentState& Environment = Simulation.GetEnvironment();
@@ -481,24 +524,42 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 		: TConstArrayView<TObjectPtr<UWSFTerrainProfile>>(Simulation.GetTerrainPalette());
 
 	// 调色板索引为 uint8，按配置项预解析，避免逐顶点查询标签层级。
-	EGroundStyle Styles[256] = {};
+	UWSFTerrainSurfaceComponent::EGroundStyle Styles[256] = {};
 	for (int32 Index = 0; Index < FMath::Min(ActivePalette.Num(), 256); ++Index)
 	{
-		Styles[Index] = ResolveGroundStyle(ActivePalette[Index]);
+		Styles[Index] = UWSFTerrainSurfaceComponent::ResolveGroundStyle(ActivePalette[Index]);
 	}
 
+	if (!Changes) { Changes = MakeShared<FWSFBattleTerrainChanges>(); }
+	const bool bExplicitView = bPendingBattleView;
+	bPendingBattleView = false;
+	const TConstArrayView<uint8> StyleBytes(reinterpret_cast<const uint8*>(Styles), sizeof(Styles));
+	const bool bSparseWater = IsValid(WaterMaterial);
+	const bool bSoilChanged = Surface->SyncBattleSoil(Field, Simulation.GetEnvironmentSimulator());
+	if (!Changes->Collect(Simulation, StyleBytes, Surface->bGroundPaletteDirty, bSparseWater))
+	{
+		// 纯移镜、预测视锥收敛和单位移动仍需选档，不访问碰撞、水网或全图颜色。
+		if (Surface->UpdateBattleViewPosition() || bSoilChanged || bExplicitView || Changes->bReviewView || Surface->TerrainStats.Predicted > 0)
+		{
+			Surface->UpdateChunks(Field, OptionalTerrainPalette.IsEmpty() ? Simulation.GetTerrainPalette() : OptionalTerrainPalette,
+				&Simulation, nullptr, false);
+		}
+		return;
+	}
+	const bool bTopologyChanged = Changes->bFieldChanged && UpdatePatchLevels(Field);
+	const bool bForceGeometry = bRebuild || bTopologyChanged;
 	FDynamicMesh3* GroundMesh = GroundMeshComponent->GetMesh();
 	FDynamicMesh3* WaterMesh = WaterMeshComponent->GetMesh();
 	const int32 NumVertsX = Field.GridWidth + 2;
 	const int32 NumVertsY = Field.GridHeight + 2;
 	// 基础碰撞网格在鞍点误差越过阈值时要重建，显示分块仍可原地更新。
-	// 同局同尺寸才短暂保留旧格心，不保留边缘重复点或细分点，避免常驻第二份高度场。
+	// 同局同尺寸才短暂保留旧碰撞格心。它包含障碍抬升，不能从逻辑格快照直接还原。
 	TArray<double> Previous;
 	if (bForceGeometry)
 	{
-		if (bSameBattle && RenderCache && !bGroundPaletteDirty && MatchesTopology(Field)
+		if (!bRebuild && Surface->RenderCache && !Surface->bGroundPaletteDirty && Surface->MatchesTopology(Field)
 			&& GroundMesh && GroundMesh->VertexCount() >= NumVertsX * NumVertsY
-			&& BattleCellColors.Num() == Field.GetNumCells())
+			&& Surface->BattleCellColors.Num() == Field.GetNumCells())
 		{
 			Previous.Reserve(Field.GetNumCells());
 			for (int32 Y = 1; Y <= Field.GridHeight; ++Y)
@@ -510,7 +571,7 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 				}
 			}
 		}
-		RebuildMeshTopology(Field);
+		BuildGridTopology(Field, false);
 	}
 	const bool bFullDisplay = bForceGeometry && Previous.IsEmpty();
 	const int32 ExpectedVertices = NumVertsX * NumVertsY + PatchVertices.Num();
@@ -520,21 +581,11 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 	}
 
 	// 拓扑重建后不能按顶点数推断水面仍匹配，细分位置可能已经改变。
-	// 水网一旦建立就在退水后隐藏复用，直到下次换图或拓扑改变。首场干地无需分配第二份整图网格。
-	const bool bForceWater = bForceGeometry || WaterMesh->VertexCount() == 0;
-	if (bForceWater)
+	// 仅旧图在首次积水时建立整图水网并在退水时隐藏复用。使用水材质时只维护下方的稀疏分块。
+	const bool bForceWater = !bSparseWater && (bForceGeometry || WaterMesh->VertexCount() == 0);
+	if (bSparseWater || bForceWater)
 	{
-		const auto& Env = Simulation.GetEnvironmentSimulator();
-		bool bNeedsWater = false;
-		for (int32 Index = 0; Index < Field.Cells.Num(); ++Index)
-		{
-			if (Env.GetCellElement(Index).bFrozenSurface || Env.GetWaterDepth(Index) > WetDepthThresholdCm)
-			{
-				bNeedsWater = true;
-				break;
-			}
-		}
-		if (bNeedsWater)
+		if (!bSparseWater && Changes->bHasWater)
 		{
 			BuildGridTopology(Field, true);
 		}
@@ -543,6 +594,7 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 			if (WaterMesh->VertexCount() != 0)
 			{
 				WaterMesh->Clear();
+				CastChecked<UWSFBattleWaterMeshComponent>(WaterMeshComponent.Get())->SetWaterGroups(nullptr);
 				WaterMeshComponent->NotifyMeshUpdated();
 			}
 			WaterMesh = nullptr;
@@ -550,44 +602,42 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 	}
 
 	// 格心色独立于碰撞拓扑，重建或改档都能复用。边界重复顶点与细分点无需分配颜色。
-	BattleCellColors.SetNumUninitialized(Field.GetNumCells(), EAllowShrinking::No);
+	Surface->BattleCellColors.SetNumUninitialized(Field.GetNumCells(), EAllowShrinking::No);
 	FDynamicMeshColorOverlay* WaterColors = WaterMesh ? WaterMesh->Attributes()->PrimaryColors() : nullptr;
 	bool bGroundChanged = bForceGeometry;
-	bool bWaterChanged = WaterMesh && bForceWater;
-	bool bAnyWetCell = false;
 	// 分块地面用湿格保护岸线，同时限制旧图的正残差。更新边界依赖干湿转换，与波纹和水深变化解耦。
-	if (WaterMesh) { PrepareDryWaterOffsets(Field); }
-	const bool bLimitDetail = WaterMesh && !TerrainLayers.DetailCm.IsEmpty()
-		&& TerrainLayers.DetailLimitCm > WetLiftCm - SurfaceGapCm;
-	const bool bTrackWater = WaterMesh != nullptr;
-	if (bTrackWater && WetDetailCells.Num() != Field.GetNumCells())
+	if (WaterMesh) { Surface->PrepareDryWaterOffsets(Field); }
+	const bool bTrackWater = bSparseWater ? Changes->bHasWater || !Surface->WetDetailCells.IsEmpty() : WaterMesh != nullptr;
+	if (bTrackWater && Surface->WetDetailCells.Num() != Field.GetNumCells())
 	{
-		WetDetailCells.Init(false, Field.GetNumCells());
+		Surface->WetDetailCells.Init(false, Field.GetNumCells());
 	}
 	// 完全退水时即使拓扑重建清掉了水网，仍需恢复残差和植被根部。
-	auto* Plants = bLimitDetail || (!bTrackWater && !WetDetailCells.IsEmpty()) ? FindComponentByClass<UWSFVegetationRenderer>() : nullptr;
-	if (!bTrackWater && !WetDetailCells.IsEmpty())
+	if (!bTrackWater && !Surface->WetDetailCells.IsEmpty())
 	{
 		// 碰撞重建恰逢最后一格退水时，新水网可能根本不生成，必须主动撤回旧岸线的保护档。
 		if (!Previous.IsEmpty())
 		{
-			for (int32 I = 0; I < WetDetailCells.Num(); ++I)
+			for (int32 I = 0; I < Surface->WetDetailCells.Num(); ++I)
 			{
-				if (WetDetailCells[I]) { MarkChunkCells(I % Field.GridWidth, I / Field.GridWidth, false, true); }
+				// 和普通退水一致，旧图必须补传湿度并通知显示地面重新贴合植被。
+				if (Surface->WetDetailCells[I])
+				{
+					Surface->MarkChunkCells(I % Field.GridWidth, I / Field.GridWidth, !Surface->TerrainLayers.DetailCm.IsEmpty(), true);
+				}
 			}
 		}
-		else { bGroundPaletteDirty = true; }
-		WetDetailCells.Reset();
-		if (Plants) { Plants->RefreshWetDetail(); }
+		else { Surface->bGroundPaletteDirty = true; }
+		Surface->WetDetailCells.Reset();
 	}
-	// 默认干格下沉已留有安全距离。旧图先扣除负残差占用的部分，更深的凹坑另由 DryWaterOffsets 保护。
-	// 直接复用基础网格的面片分级直方图。没有超限鞍点时，平地和缓坡不分配临时行。
-	const float Allowance = -DryOffsetCm - SurfaceGapCm;
-	const float Clearance = TerrainLayers.DetailCm.IsEmpty() ? Allowance
-		: Allowance - FMath::Clamp(TerrainLayers.DetailLimitCm, 0.f, Allowance);
+	// 默认干格下沉已留有安全距离。旧图先扣除负残差占用的部分，更深的凹坑另由逐顶点下沉量保护。
+	// 直接复用基础网格的面片分级直方图。没有超限鞍点时省去邻格查询。
+	const float Allowance = -UWSFTerrainSurfaceComponent::DryOffsetCm - UWSFTerrainSurfaceComponent::SurfaceGapCm;
+	const float Clearance = Surface->TerrainLayers.DetailCm.IsEmpty() ? Allowance
+		: Allowance - FMath::Clamp(Surface->TerrainLayers.DetailLimitCm, 0.f, Allowance);
 	int32 FirstRisk = 0;
-	TArray<float> DryRows;
-	if (bTrackWater)
+	bool bRisk = false;
+	if (WaterMesh)
 	{
 		double Limit = WSFBattleGroundPatch::MidpointToleranceCm;
 		while (FirstRisk < WSFBattleGroundPatch::MaxLevel && Limit <= Clearance)
@@ -599,182 +649,127 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 		{
 			if (PatchLevelCounts[Level] > 0)
 			{
-				DryRows.SetNumZeroed(2 * Field.GridWidth);
+				bRisk = true;
 				break;
 			}
 		}
 	}
-	int32 PreviousRow = INDEX_NONE;
+	// 新建水网必须同时初始化远处干坡，普通刷新只访问变化块及仍在闪烁或起波的块。
+	constexpr int32 Side = WSFTerrainChunkGrid::Side;
+	const bool bAllVertices = bForceGeometry || (WaterMesh && bForceWater);
 	for (int32 Vy = 0; Vy < NumVertsY; ++Vy)
 	{
 		const int32 Cy = FMath::Clamp(Vy - 1, 0, Field.GridHeight - 1);
-		if (!DryRows.IsEmpty() && Cy != PreviousRow)
-		{
-			// 首尾半格会重复使用同一行。覆写隔行以前的缓存，另一行仍供当前格心取最大值。
-			ComputeDryPatchRow(Field, Cy, PatchLevels, FirstRisk, Clearance, DryRows.GetData() + (Cy & 1) * Field.GridWidth);
-			PreviousRow = Cy;
-		}
+		const int32 RowStart = (Cy / Side) * Changes->Size.X;
 		for (int32 Vx = 0; Vx < NumVertsX; ++Vx)
 		{
 			const int32 Cx = FMath::Clamp(Vx - 1, 0, Field.GridWidth - 1);
+			auto& Block = Changes->Blocks[RowStart + Cx / Side];
+			if (!bAllVertices && !Block.bDirty)
+			{
+				// 顶点 0 与 1 共用格子 0，末块同样包含最右侧重复点。
+				Vx = (Cx / Side + 1) * Side;
+				if (Vx >= Field.GridWidth) { break; }
+				continue;
+			}
+#if WITH_DEV_AUTOMATION_TESTS
+			++SyncedTerrainVertices;
+#endif
 			const int32 Index = Field.GetCellIndex(Cx, Cy);
 			const FWSFBattleCell& Cell = Field.GetCell(Cx, Cy);
 			const int32 VertId = Vy * NumVertsX + Vx;
 
-			// 只有缺少独立表现的路障才借地面抬高和着色。树干等已有模型的障碍不能改变拾取高度。
-			FVector3d GroundPosition = GroundMesh->GetVertex(VertId);
 			const FWSFCellElementState& Element = Simulation.GetCellElement(Cx, Cy);
-			const bool bBlocked = !Element.HasHydraulicStructure()
-				&& Simulation.GetObstacleField().IsCellCenterBlockedByShapes(Field, Cx, Cy, 0.0f, 0.0f, 180.0f,
-					WSFToObstacleMask(EWSFObstacleCollisionLayer::Movement), /*bSkipOwnVisual=*/true);
-			double Height = Cell.BaseHeight;
-			if (Element.bHydraulicWall)
+			const bool bRippleOnly = !bAllVertices && Block.bRippleOnly;
+			if (bRippleOnly)
 			{
-				Height += 185.0;
+				// 纯波纹不重查障碍、格心颜色、干坡和静态冰面。
+				if (!Surface->WetDetailCells[Index] || Element.bFrozenSurface) { continue; }
 			}
-			else if (Element.bWaterDamBarrier)
+			else
 			{
-				Height += 170.0;
-			}
-			else if (bBlocked)
-			{
-				Height += 115.0;
-			}
-			const bool bPositionDirty = (Previous.IsEmpty() ? GroundPosition.Z : Previous[Index]) != Height;
-			if (bForceGeometry || bPositionDirty)
-			{
-				GroundPosition.Z = Height;
-				GroundMesh->SetVertex(VertId, GroundPosition);
-				bGroundChanged = true;
-			}
-			if (Vx == Cx + 1 && Vy == Cy + 1)
-			{
-				const FLinearColor Color = ComputeCellGroundColor(Simulation, Field, Environment,
-					Styles[Cell.VisualBase()], bBlocked, Cx, Cy, VisualPulseTimeSeconds);
-				const FVector4f NewColor(Color.R, Color.G, Color.B, 1.0f);
-				if (!bFullDisplay && (bPositionDirty || BattleCellColors[Index] != NewColor))
+				// 只有缺少独立表现的路障才借地面抬高和着色。树干等已有模型的障碍不能改变拾取高度。
+				FVector3d GroundPosition = GroundMesh->GetVertex(VertId);
+				const bool bBlocked = !Element.HasHydraulicStructure()
+					&& Simulation.GetObstacleField().IsCellCenterBlockedByShapes(Field, Cx, Cy, 0.0f, 0.0f, 180.0f,
+						WSFToObstacleMask(EWSFObstacleCollisionLayer::Movement), /*bSkipOwnVisual=*/true);
+				double Height = Cell.BaseHeight;
+				if (Element.bHydraulicWall)
 				{
-					MarkChunkCells(Cx, Cy, bPositionDirty);
+					Height += 185.0;
 				}
-				BattleCellColors[Index] = NewColor;
+				else if (Element.bWaterDamBarrier)
+				{
+					Height += 170.0;
+				}
+				else if (bBlocked)
+				{
+					Height += 115.0;
+				}
+				const bool bPositionDirty = (Previous.IsEmpty() ? GroundPosition.Z : Previous[Index]) != Height;
+				if (bForceGeometry || bPositionDirty)
+				{
+					GroundPosition.Z = Height;
+					GroundMesh->SetVertex(VertId, GroundPosition);
+					bGroundChanged = true;
+					if (!bForceGeometry) { Block.Include(Block.GroundMoves, Vx, Vy); }
+				}
+				if (Vx == Cx + 1 && Vy == Cy + 1)
+				{
+					const FLinearColor Color = Surface->ComputeCellGroundColor(Simulation, Field, Environment,
+						Styles[Cell.VisualBase()], bBlocked, Cx, Cy, Surface->VisualPulseTimeSeconds);
+					const FVector4f NewColor(Color.R, Color.G, Color.B, 1.0f);
+					if (!bFullDisplay && (bPositionDirty || Surface->BattleCellColors[Index] != NewColor))
+					{
+						Surface->MarkChunkCells(Cx, Cy, bPositionDirty);
+					}
+					Surface->BattleCellColors[Index] = NewColor;
+				}
 			}
 
-			if (!WaterMesh) { continue; }
-			// 直接与上次提交的顶点比较。相邻格发生大幅涨落时，本格仍能累计微小水位变化。
+			if (!bTrackWater) { continue; }
 			const float Depth = Simulation.GetEnvironmentSimulator().GetWaterDepth(Index);
 			const bool bFrozen = Element.bFrozenSurface != 0;
-			const bool bWet = bFrozen || Depth > WetDepthThresholdCm;
-			bAnyWetCell |= bWet;
-			if (bTrackWater && bool(WetDetailCells[Index]) != bWet)
+			const bool bWet = bFrozen || Depth > FWSFBattleTerrainChanges::WetDepthThresholdCm;
+			if (bool(Surface->WetDetailCells[Index]) != bWet)
 			{
-				WetDetailCells[Index] = bWet;
+				Surface->WetDetailCells[Index] = bWet;
 				// 新高度场的水陆切换只改变着色与保护档。旧图还要按水深限制残差。
-				if (!bFullDisplay) { MarkChunkCells(Cx, Cy, !TerrainLayers.DetailCm.IsEmpty(), true); }
-				if (Plants) { Plants->MarkShoreCell(Cx, Cy); }
+				if (!bFullDisplay) { Surface->MarkChunkCells(Cx, Cy, !Surface->TerrainLayers.DetailCm.IsEmpty(), true); }
 			}
+			if (!WaterMesh) { continue; }
+			// 旧图直接与上次提交的顶点比较，允许本格累计微小水位变化。
 			FVector3d WaterPosition = WaterMesh->GetVertex(VertId);
-			float DryOffset = DryWaterOffsets.IsValidIndex(Index) ? DryWaterOffsets[Index] : DryOffsetCm;
-			if (!bWet && !DryRows.IsEmpty())
+			float DryOffset = Surface->DryWaterOffsets.IsValidIndex(Index) ? Surface->DryWaterOffsets[Index] : UWSFTerrainSurfaceComponent::DryOffsetCm;
+			if (!bWet && bRisk)
 			{
-				DryOffset -= FMath::Max(DryRows[Cx], DryRows[Field.GridWidth + Cx]);
+				DryOffset -= DryPatchOffset(Field, Cx, Cy, PatchLevels, FirstRisk, Clearance);
 			}
-			const double WaterZ = double(Cell.BaseHeight) + (bWet ? FMath::Max(Depth, WetLiftCm) : DryOffset);
+			const double WaterZ = double(Cell.BaseHeight) + (bWet ? FMath::Max(Depth, UWSFTerrainSurfaceComponent::WetLiftCm) : DryOffset);
 			if (bForceWater || !FMath::IsNearlyEqual(WaterPosition.Z, WaterZ, 0.5))
 			{
 				WaterPosition.Z = WaterZ;
 				WaterMesh->SetVertex(VertId, WaterPosition);
-				bWaterChanged = true;
+				if (!bForceWater) { Block.Include(Block.WaterMoves, Vx, Vy); }
 			}
 			if (!WaterColors || !bWet)
 			{
 				continue;
 			}
 
-			FLinearColor SurfaceColor;
-			if (bFrozen)
+			const float Phase = Surface->VisualPulseTimeSeconds * 3.2f
+				+ static_cast<float>(WaterPosition.X) * 0.008f + static_cast<float>(WaterPosition.Y) * 0.011f;
+			const float Ripple = bFrozen ? 0.f : .5f + .5f * FMath::Sin(Phase);
+			const FVector4f NewTint = WSFBattleWaterTint::Resolve(Simulation, Index, Depth, Ripple);
+			if (bForceWater || WaterColors->GetElement(VertId) != NewTint)
 			{
-				SurfaceColor = FrozenIceCyan;
+				WaterColors->SetElement(VertId, NewTint);
+				if (!bForceWater) { Block.Include(Block.WaterTints, Vx, Vy); }
 			}
-			else
-			{
-				const float DepthAlpha = FMath::Clamp(Depth / 180.0f, 0.0f, 1.0f);
-				const float Phase = VisualPulseTimeSeconds * 3.2f
-					+ static_cast<float>(WaterPosition.X) * 0.008f + static_cast<float>(WaterPosition.Y) * 0.011f;
-				const float Ripple = 0.5f + 0.5f * FMath::Sin(Phase);
-				SurfaceColor = FMath::Lerp(ShallowRiverBlue, DeepRiverBlue, DepthAlpha);
-				SurfaceColor.R += Ripple * 0.018f;
-				SurfaceColor.G += Ripple * 0.025f;
-				SurfaceColor.B += Ripple * 0.032f;
-			}
-
-			// 水面遮住河床时，仍须显示水火反应的蒸汽及叠加烟幕。只改顶点色，沿用水深、
-			// 波纹和局部照明，烟雾散去后由本格实时状态恢复。火自身的烟标记不计入遮蔽。
-			if (Element.SmokeOverlayTicks > 0 || (Element.bObscuredBySmoke
-				&& Element.ElementIndex != uint8(EWSFBuiltinElementType::Fire)))
-			{
-				const float Alpha = SurfaceColor.A;
-				SurfaceColor = FMath::Lerp(SurfaceColor, SmokeVeilGrey, .85f);
-				SurfaceColor.A = Alpha;
-			}
-			if (Environment.IsNightBattle())
-			{
-				const float LitAlpha = FMath::Clamp(Simulation.GetCellLight(Index), 0.0f, 1.0f);
-				const FLinearColor NightWater(SurfaceColor.R * 0.24f, SurfaceColor.G * 0.28f, SurfaceColor.B * 0.42f, SurfaceColor.A);
-				SurfaceColor = FMath::Lerp(NightWater, SurfaceColor, LitAlpha);
-			}
-			else if (Environment.IsDuskWindow())
-			{
-				SurfaceColor.R = FMath::Min(1.0f, SurfaceColor.R * 1.22f + 0.04f);
-				SurfaceColor.G *= 0.92f;
-				SurfaceColor.B *= 0.80f;
-			}
-			WaterColors->SetElement(VertId, FVector4f(SurfaceColor.R, SurfaceColor.G, SurfaceColor.B, SurfaceColor.A));
 		}
 	}
 
-	// 细分点的基础高程服从 Spatial。实体抬升与水面相对河床的偏移单独插值，避免形变时丢失。
-	for (int32 Index = 0; (bGroundChanged || bWaterChanged || bAnyWetCell) && Index < PatchVertices.Num(); ++Index)
-	{
-		const FPatchVertex& Point = PatchVertices[Index];
-		const int32 Id = NumVertsX * NumVertsY + Index;
-		const int32 A = Point.Corner;
-		const int32 B = A + 1;
-		const int32 C = A + NumVertsX;
-		const int32 D = C + 1;
-		const float U = Point.UV.X;
-		const float V = Point.UV.Y;
-
-		if (bGroundChanged || bWaterChanged)
-		{
-			const int32 X = A % NumVertsX - 1;
-			const int32 Y = A / NumVertsX - 1;
-			FVector3d Position = GroundMesh->GetVertex(Id);
-			const double BaseZ = Field.SampleGroundHeight(FVector2f(Position.X, Position.Y));
-			auto UpdatePosition = [&](FDynamicMesh3& Mesh)
-			{
-				Position.Z = BaseZ + FMath::BiLerp(
-					Mesh.GetVertex(A).Z - Field.GetCell(X, Y).BaseHeight,
-					Mesh.GetVertex(B).Z - Field.GetCell(X + 1, Y).BaseHeight,
-					Mesh.GetVertex(C).Z - Field.GetCell(X, Y + 1).BaseHeight,
-					Mesh.GetVertex(D).Z - Field.GetCell(X + 1, Y + 1).BaseHeight, U, V);
-				Mesh.SetVertex(Id, Position);
-			};
-			if (bGroundChanged)
-			{
-				UpdatePosition(*GroundMesh);
-			}
-			if (bWaterChanged)
-			{
-				UpdatePosition(*WaterMesh);
-			}
-		}
-
-		if (bAnyWetCell && WaterColors)
-		{
-			WaterColors->SetElement(Id, FMath::BiLerp(WaterColors->GetElement(A), WaterColors->GetElement(B),
-				WaterColors->GetElement(C), WaterColors->GetElement(D), U, V));
-		}
-	}
+	UpdateMeshPatches(Field, bForceGeometry, WaterMesh && bForceWater);
 
 	if (bGroundChanged)
 	{
@@ -789,25 +784,20 @@ void AWSFDynamicBattleTerrainActor::UpdateTerrainMeshes(
 	}
 
 	// 退水后仍缓存水网拓扑。选档只保护本帧可见的水网，避免隐藏水面长期锁住远景精度。
-	WaterMeshComponent->SetVisibility(bAnyWetCell, false);
-	UpdateBattleViewPosition();
-	UpdateChunks(Field, OptionalTerrainPalette.IsEmpty() ? Simulation.GetTerrainPalette() : OptionalTerrainPalette,
-		&Simulation, nullptr, bFullDisplay || bGroundPaletteDirty);
-	bGroundPaletteDirty = false;
-	if (bWaterChanged)
+	WaterMeshComponent->SetVisibility(!bSparseWater && Changes->bHasWater, false);
+	if (bSparseWater)
 	{
-		FMeshNormals::QuickRecomputeOverlayNormals(*WaterMesh);
-		if (bForceWater)
-		{
-			WaterMeshComponent->NotifyMeshUpdated();
-		}
-		else
-		{
-			WaterMeshComponent->FastNotifyPositionsUpdated(/*bNormals=*/true, /*bColors=*/true, /*bUVs=*/false);
-		}
+		if (Changes->bHasWater) { WaterSurface->UpdateBattle(Simulation, WaterMaterial, *Changes); }
+		else { WaterSurface->ResetSurface(); }
 	}
-	else if (bAnyWetCell)
-	{
-		WaterMeshComponent->FastNotifyVertexAttributesUpdated(/*bNormals=*/false, /*bColors=*/true, /*bUVs=*/false);
-	}
+	Surface->BattleGround = GroundMeshComponent;
+	Surface->bWaterVisible = bSparseWater ? WaterSurface->GetBlockCount() > 0 : WaterMeshComponent->IsVisible();
+#if WITH_DEV_AUTOMATION_TESTS
+	// 顶点探针可在提交后再次解码材质，不借用仿真对象。
+	Surface->OptionalTerrainPalette = OptionalTerrainPalette;
+#endif
+	Surface->UpdateBattleViewPosition();
+	Surface->UpdateChunks(Field, OptionalTerrainPalette.IsEmpty() ? Simulation.GetTerrainPalette() : OptionalTerrainPalette,
+		&Simulation, nullptr, bFullDisplay || Surface->bGroundPaletteDirty);
+	Surface->bGroundPaletteDirty = false;
 }

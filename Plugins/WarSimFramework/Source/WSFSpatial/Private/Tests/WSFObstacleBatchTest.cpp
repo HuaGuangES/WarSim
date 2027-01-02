@@ -17,6 +17,31 @@ bool FWSFObstacleBatchTest::RunTest(const FString&)
 {
 	FWSFBattleField25D Field;
 	Field.Initialize(25, 17);
+	// 形状显示修订号与导航几何修订号分开，纯地形起伏不会误报为整图障碍变化。
+	{
+		FWSFObstacleField25D Probe;
+		Probe.RebuildFromField(Field);
+		const uint64 Initial = Probe.GetShapeRevision();
+		auto Shape = FWSFObstacleShape25D::MakeGroundRelativeCircle(Field, Field.CellToWorldCenter(5, 5), 24.f);
+		Shape.GroundHeightCm = 140.f;
+		const auto Id = Probe.AddObstacle(Field, Shape);
+		const uint64 Added = Probe.GetShapeRevision();
+		Field.GetCellMutable(18, 9).BaseHeight = 64.f;
+		Probe.RebuildFromField(Field);
+		TestTrue(TEXT("远端坡度变化保留形状显示缓存"), Added != Initial && Probe.GetShapeRevision() == Added);
+		Field.GetCellMutable(5, 5).BaseHeight = 30.f;
+		Probe.RebuildFromField(Field);
+		TestTrue(TEXT("贴地障碍实际升降使显示缓存失效"), Probe.GetShapeRevision() != Added);
+		Shape.bHasOwnVisual = true;
+		Probe.UpdateObstacle(Field, Id, Shape);
+		const uint64 OwnVisual = Probe.GetShapeRevision();
+		Field.GetCellMutable(5, 5).BaseHeight = 0.f;
+		Field.GetCellMutable(18, 9).BaseHeight = 0.f;
+		Probe.RebuildFromField(Field);
+		TestTrue(TEXT("自带模型的升降不影响地面路障着色"), Probe.GetShapeRevision() == OwnVisual);
+		Probe.Reset();
+		TestTrue(TEXT("重置使旧障碍缓存失效"), Probe.GetShapeRevision() != OwnVisual);
+	}
 	FWSFObstacleField25D Batch, Single;
 	Batch.RebuildFromField(Field);
 	Single.RebuildFromField(Field);

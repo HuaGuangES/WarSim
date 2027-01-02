@@ -13,10 +13,13 @@
 #include "Engine/World.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "Math/Interval.h"
 #include "Simulation/WSFBattleSimulation.h"
 #include "Tags/WSFUnitTags.h"
 #include "Terrain/WSFBattleGroundPatch.h"
 #include "Terrain/WSFDynamicBattleTerrainActor.h"
+#include "Terrain/WSFWaterSurfaceComponent.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 #include "UObject/ConstructorHelpers.h"
 #include "WSFBattleWorldSubsystem.h"
 
@@ -56,20 +59,42 @@ namespace WSFCrowdColors
 
 namespace
 {
+	/** 从两端剔除未变槽位，中间合并为一次批量提交。全员移动时只需检查首尾。 */
+	template<typename TMatches>
+	FInt32Interval ChangedInstanceRange(int32 Count, TMatches Matches)
+	{
+		int32 First = 0;
+		int32 Last = Count - 1;
+		while (First <= Last && Matches(First)) { ++First; }
+		while (Last > First && Matches(Last)) { --Last; }
+		return FInt32Interval(First, Last);
+	}
+
+	/** 静态战场和动态战场都可以拥有分块水面。每批只查一次本局的宿主。 */
+	const UWSFWaterSurfaceComponent* FindWaterSurface(const UWSFTerrainSurfaceComponent* Ground)
+	{
+		const auto* Owner = Ground ? Ground->GetOwner() : nullptr;
+		return Owner ? Owner->FindComponentByClass<UWSFWaterSurfaceComponent>() : nullptr;
+	}
+
 	/** 仅兵、将和军旗可由冰面支撑。浅水仍涉水前进，植被根部始终留在地床。 */
-	float SampleCrowdSupport(const FWSFBattleSimulation& Sim, const AWSFDynamicBattleTerrainActor* Ground, FVector2f XY)
+	float SampleCrowdSupport(const FWSFBattleSimulation& Sim, const UWSFTerrainSurfaceComponent* Ground,
+		const UDynamicMeshComponent* Water, const UWSFWaterSurfaceComponent* Surface, FVector2f XY)
 	{
 		const auto& Field = Sim.GetBattleField();
 		if (!Ground) { return Field.SampleGroundHeight(XY); }
 		const float Floor = Ground->SampleDisplayGround(Field, XY);
-		const auto* Water = Ground->GetWaterMeshComponent();
-		if (!Ground->GetDisplayGroundRevision() || !Water || !Water->IsVisible() || XY.ContainsNaN()
+		if (!Ground->GetDisplayGroundRevision() || (!Water && !Surface) || XY.ContainsNaN()
 			|| !Sim.GetCellElement(Field.WorldToCell(XY)).bFrozenSurface)
 		{
 			return Floor;
 		}
 
-		// 水面使用独立的格心网，内部自适应细分，外圈半格保持完整。先定位脚下格间面片的底边，
+		if (!Water || !Water->IsVisible())
+		{
+			return Surface ? Surface->SampleIceHeight(XY, Floor) : Floor;
+		}
+		// 旧水面使用独立的格心网，内部自适应细分，外圈半格保持完整。先定位脚下格间面片的底边，
 		// 再根据负重心坐标跨越对边，直接读本帧已提交的冰面，避免另算一次水深带来穿插。
 		const auto* WaterMesh = Water->GetMesh();
 		if (!WaterMesh) { return Floor; }
@@ -374,13 +399,23 @@ void AWSFBattleCrowdRendererActor::SyncBuiltinISMFrame(
 			LastDayRadius = Radius;
 		}
 	}
-	const auto* Source = GroundSource.Get();
-	const auto* Ground = Source && ResolveDisplayGround.IsBound() ? ResolveDisplayGround.Execute()
-		: Cast<AWSFDynamicBattleTerrainActor>(Source);
-	if (!IsValid(Ground) || Ground->GetWorld() != GetWorld()) { Ground = nullptr; }
-	RenderUnitsAndHeroes(Simulation, InterpAlpha, Ground);
+	// 只读取本局宿主的显示组件，即使逻辑地表结冰也不借用其他战场的冰面。
+	const UWSFTerrainSurfaceComponent* Ground = nullptr;
+	const UDynamicMeshComponent* Water = nullptr;
+	if (const auto* Source = GroundSource.Get())
+	{
+		const auto* Dynamic = Cast<AWSFDynamicBattleTerrainActor>(Source);
+		Ground = ResolveDisplayGround.IsBound() ? ResolveDisplayGround.Execute()
+			: (Dynamic ? Dynamic->GetTerrainSurfaceComponent() : nullptr);
+		if (!IsValid(Ground) || Ground->GetOwner() != Source || !Ground->IsRegistered() || Ground->GetWorld() != GetWorld())
+		{
+			Ground = nullptr;
+		}
+		else if (Dynamic) { Water = Dynamic->GetWaterMeshComponent(); }
+	}
+	RenderUnitsAndHeroes(Simulation, InterpAlpha, Ground, Water);
 	RenderProjectiles(Simulation, InterpAlpha);
-	RenderSquadBanners(Simulation, Ground);
+	RenderSquadBanners(Simulation, Ground, Water);
 }
 
 void AWSFBattleCrowdRendererActor::InitializeDynamicMaterials()
@@ -431,79 +466,62 @@ UMaterialInstanceDynamic* AWSFBattleCrowdRendererActor::ApplyTintedMaterial(
 	return MID;
 }
 
-void AWSFBattleCrowdRendererActor::SyncISMTransforms(
-	UInstancedStaticMeshComponent* TargetISM,
-	const TArray<FTransform>& DesiredTransforms)
+void AWSFBattleCrowdRendererActor::SyncISMBatch(UInstancedStaticMeshComponent* TargetISM,
+	TConstArrayView<FTransform> DesiredTransforms, TConstArrayView<float> CustomData)
 {
-	if (!TargetISM)
-	{
-		return;
-	}
-
+	if (!TargetISM) { return; }
 	const int32 DesiredCount = DesiredTransforms.Num();
 	const int32 ExistingCount = TargetISM->GetInstanceCount();
 
-	if (DesiredCount == 0)
+	// 只按可见序列收缩尾部。阵亡、隐入迷雾或交换敌我可见性后，保留槽位中的内容仍要重新比对。
+	// UE 5.9 的 ClearInstances 会使整个渲染代理失效，战局中即使整批暂时不可见也走实例增删。
+	for (int32 Index = ExistingCount - 1; Index >= DesiredCount; --Index)
 	{
-		if (ExistingCount > 0)
-		{
-			TargetISM->ClearInstances();
-		}
-		return;
+		TargetISM->RemoveInstance(Index);
+	}
+	if (DesiredCount == 0) { return; }
+
+	// 按引擎实际存储的局部矩阵精确比较，避免矩阵反解产生旋转误差，也能跟随父组件移动。
+	// 暂停不等于画面不变，仍允许贴地、军旗、单步和外部更新各自触发提交。
+	const FTransform& ComponentToWorld = TargetISM->GetComponentTransform();
+	const FInt32Interval Moved = ChangedInstanceRange(FMath::Min(ExistingCount, DesiredCount), [&](int32 Index)
+	{
+		const FTransform Local = DesiredTransforms[Index].GetRelativeTransform(ComponentToWorld);
+		return TargetISM->PerInstanceSMData[Index].Transform == Local.ToMatrixWithScale();
+	});
+	if (Moved.IsValid())
+	{
+		// 变换和自定义数据均由 UE 5.9 的实例管理器自动标脏。额外标记整个组件会让
+		// Lumen 反复移除、重新采集同一批士兵，等数更新应复用原渲染代理。
+		TargetISM->BatchUpdateInstancesTransforms(Moved.Min,
+			TConstArrayView<FTransform>(DesiredTransforms.GetData() + Moved.Min, Moved.Max - Moved.Min + 1),
+			/*bWorldSpace=*/true, /*bMarkRenderStateDirty=*/false, /*bTeleport=*/true);
+	}
+	if (ExistingCount < DesiredCount)
+	{
+		// 追加接口要求完整数组，各批次串行复用尾部缓冲。
+		ScratchAppended.Reset(DesiredCount - ExistingCount);
+		ScratchAppended.Append(DesiredTransforms.GetData() + ExistingCount, DesiredCount - ExistingCount);
+		TargetISM->AddInstances(ScratchAppended, /*bShouldReturnIndices=*/false, /*bWorldSpace=*/true);
 	}
 
-	if (ExistingCount == 0)
+	if (CustomData.IsEmpty()) { return; }
+	constexpr int32 Stride = FVertexBatch::FloatsPerInstance;
+	const auto& Previous = TargetISM->PerInstanceSMCustomData;
+	if (!ensure(CustomData.Num() == DesiredCount * Stride && Previous.Num() == CustomData.Num())) { return; }
+
+	// 即使所有人都站定，动画时钟和动作也可能改变。增删后再按同一槽位核对四个通道，
+	// 防止相同位置的不同单位沿用旧阵营或编号。引擎批量接口包含结束下标。
+	const FInt32Interval Changed = ChangedInstanceRange(DesiredCount, [&](int32 Index)
 	{
-		TargetISM->AddInstances(DesiredTransforms, /*bShouldReturnIndices=*/false, /*bWorldSpace=*/true);
-		return;
-	}
-
-	if (ExistingCount == DesiredCount)
+		return FMemory::Memcmp(&Previous[Index * Stride], &CustomData[Index * Stride], Stride * sizeof(float)) == 0;
+	});
+	if (Changed.IsValid())
 	{
-		TargetISM->BatchUpdateInstancesTransforms(
-			0,
-			DesiredTransforms,
-			/*bWorldSpace=*/true,
-			/*bMarkRenderStateDirty=*/true,
-			/*bTeleport=*/true);
-		return;
+		TargetISM->SetCustomData(Changed.Min, Changed.Max,
+			CustomData.Slice(Changed.Min * Stride, (Changed.Max - Changed.Min + 1) * Stride),
+			/*bMarkRenderStateDirty=*/false);
 	}
-
-	if (DesiredCount < ExistingCount)
-	{
-		// 大批实例消失时直接重建，小幅减员只移除尾部。
-		if (ExistingCount - DesiredCount > 64)
-		{
-			TargetISM->ClearInstances();
-			TargetISM->AddInstances(DesiredTransforms, /*bShouldReturnIndices=*/false, /*bWorldSpace=*/true);
-			return;
-		}
-
-		for (int32 RemoveIdx = ExistingCount - 1; RemoveIdx >= DesiredCount; --RemoveIdx)
-		{
-			TargetISM->RemoveInstance(RemoveIdx);
-		}
-		TargetISM->BatchUpdateInstancesTransforms(
-			0,
-			DesiredTransforms,
-			/*bWorldSpace=*/true,
-			/*bMarkRenderStateDirty=*/true,
-			/*bTeleport=*/true);
-		return;
-	}
-
-	// 复用已有实例并追加新增单位，避免整批重建。
-	TargetISM->BatchUpdateInstancesTransforms(
-		0,
-		TConstArrayView<FTransform>(DesiredTransforms.GetData(), ExistingCount),
-		/*bWorldSpace=*/true,
-		/*bMarkRenderStateDirty=*/false,
-		/*bTeleport=*/true);
-
-	// 引擎的追加接口要求连续数组。各批次串行提交，共享同一个保留容量的尾部缓冲。
-	ScratchAppended.Reset(DesiredCount - ExistingCount);
-	ScratchAppended.Append(DesiredTransforms.GetData() + ExistingCount, DesiredCount - ExistingCount);
-	TargetISM->AddInstances(ScratchAppended, /*bShouldReturnIndices=*/false, /*bWorldSpace=*/true);
 }
 
 void AWSFBattleCrowdRendererActor::ClearAllISMs()
@@ -513,24 +531,14 @@ void AWSFBattleCrowdRendererActor::ClearAllISMs()
 	SkillPoses.Reset();
 	SquadStyles.Reset();
 	LastVisibilityRevision = 0;
-	const TArray<FTransform> Empty;
-	SyncISMTransforms(LeftInfantryISM, Empty);
-	SyncISMTransforms(RightInfantryISM, Empty);
-	SyncISMTransforms(LeftCavalryMountISM, Empty);
-	SyncISMTransforms(RightCavalryMountISM, Empty);
-	SyncISMTransforms(LeftRangedISM, Empty);
-	SyncISMTransforms(RightRangedISM, Empty);
-	SyncISMTransforms(WeaponShaftISM, Empty);
-	SyncISMTransforms(LeftHeroISM, Empty);
-	SyncISMTransforms(RightHeroISM, Empty);
-	SyncISMTransforms(HeroBeaconISM, Empty);
-	SyncISMTransforms(HitFlashISM, Empty);
-	SyncISMTransforms(TorchFlameISM, Empty);
-	SyncISMTransforms(ProjectileISM, Empty);
-	SyncISMTransforms(FireProjectileISM, Empty);
-	SyncISMTransforms(BannerPoleISM, Empty);
-	SyncISMTransforms(LeftBannerFlagISM, Empty);
-	SyncISMTransforms(RightBannerFlagISM, Empty);
+	// 仅在换局、退场和切换后端时一次性释放内置批次，不清除宿主额外挂载的组件。
+	for (UInstancedStaticMeshComponent* Batch : { LeftInfantryISM, RightInfantryISM, LeftCavalryMountISM,
+		RightCavalryMountISM, LeftRangedISM, RightRangedISM, WeaponShaftISM, LeftHeroISM, RightHeroISM,
+		HeroBeaconISM, HitFlashISM, TorchFlameISM, ProjectileISM, FireProjectileISM, BannerPoleISM,
+		LeftBannerFlagISM, RightBannerFlagISM })
+	{
+		if (Batch && Batch->GetInstanceCount()) { Batch->ClearInstances(); }
+	}
 }
 
 void AWSFBattleCrowdRendererActor::Tick(float DeltaTime)
@@ -569,9 +577,10 @@ void AWSFBattleCrowdRendererActor::Tick(float DeltaTime)
 }
 
 void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulation& Simulation, float InterpAlpha,
-	const AWSFDynamicBattleTerrainActor* Ground)
+	const UWSFTerrainSurfaceComponent* Ground, const UDynamicMeshComponent* Water)
 {
-	BeginMixedFrame();
+	const FWSFUnitSoA& Units = Simulation.GetUnits();
+	const auto* WaterSurface = FindWaterSurface(Ground);
 	ScratchLeftInfantry.Reset();
 	ScratchRightInfantry.Reset();
 	ScratchLeftCavalryMount.Reset();
@@ -586,7 +595,6 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 	ScratchTorches.Reset();
 
 	const FWSFBattleEnvironmentState& Env = Simulation.GetEnvironment();
-	const FWSFUnitSoA& Units = Simulation.GetUnits();
 	const TArray<FWSFSquadRuntime>& Squads = Simulation.GetSquads();
 	const FWSFFactionId LeftFaction = Simulation.GetLeftFactionId();
 	const bool bIsNight = Env.IsNightBattle();
@@ -600,6 +608,13 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 		const FWSFSquadRuntime& Squad = Squads[Index];
 		FSquadStyle& Style = SquadStyles[Index];
 		Style.VertexBatch = VertexBatches.Find(Squad.TroopRowName);
+		Style.Slots = nullptr;
+		if (Style.VertexBatch && Style.VertexBatch->FixedMesh.IsValid() && Squad.AliveCount > 0)
+		{
+			auto& Slots = Style.VertexBatch->Squads.FindOrAdd(Squad.SquadId);
+			if (!Slots) { Slots = MakeUnique<FSquadSlots>(); }
+			Style.Slots = Slots.Get();
+		}
 		const FGameplayTag& Category = Squad.TroopCategoryTag;
 		if (Style.CategoryName != Category.GetTagName())
 		{
@@ -614,6 +629,8 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 		Style.bRanged = Style.bRangedCategory || Squad.TrajectoryType != EWSFProjectileTrajectory::None;
 	}
 
+	// 先解析本帧各队对应的槽池，再核对上一帧的槽主，最后为本帧存活成员分配。
+	BeginMixedFrame(Units);
 	const FSquadStyle DefaultStyle;
 	for (int32 UnitIdx = 0; UnitIdx < Units.NumUnits; ++UnitIdx)
 	{
@@ -625,22 +642,22 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 		const FVector2f InterpPos2D = Units.GetInterpolatedPos2D(UnitIdx, InterpAlpha);
 		const bool bIsLeftSide = (Units.FactionId[UnitIdx] == LeftFaction);
 		const int32 SquadIdx = Units.SquadIndex[UnitIdx];
+		// 先占槽再判定迷雾。不可见的活兵继续持有原槽，但不提交其真实坐标和动画。
+		FSquadSlots* Slots = !Units.bIsHero[UnitIdx] && SquadStyles.IsValidIndex(SquadIdx)
+			? SquadStyles[SquadIdx].Slots : nullptr;
+		const int32 Slot = Slots ? Slots->Claim(UnitIdx, SlotByUnit[UnitIdx]) : INDEX_NONE;
 
 		// 以当前逻辑位置查询夜间视野，插值只用于渲染，防止目标经过光照边缘时闪烁。
 		if ((bIsNight || Simulation.IsDayVisionLimited()) && !bIsLeftSide && !VisibleInFrame(Simulation, UnitVisibility, UnitIdx, Units.Pos2D[UnitIdx]))
 		{
+			if (Slots) { Slots->Hide(Slot); }
 			continue;
 		}
 
-		const float GroundZ = SampleCrowdSupport(Simulation, Ground, InterpPos2D);
+		const float GroundZ = SampleCrowdSupport(Simulation, Ground, Water, WaterSurface, InterpPos2D);
 		const float Facing = Units.GetInterpolatedFacingRad(UnitIdx, InterpAlpha);
 		const float FacingYawDeg = FMath::RadiansToDegrees(Facing);
-		const FVector Forward2D(FMath::Cos(Facing), FMath::Sin(Facing), 0.0f);
-		const FVector Right2D(-Forward2D.Y, Forward2D.X, 0.0f);
-
 		const EWSFUnitAnimState State = Units.AnimState[UnitIdx];
-		const float HitFlash = Units.HitFlashTimer[UnitIdx];
-		const float FlashScaleBoost = (HitFlash > 0.0f) ? (1.0f + 0.20f * FMath::Clamp(HitFlash * 6.0f, 0.0f, 1.0f)) : 1.0f;
 
 		// 复用上方的存活与视野裁剪。资源缺失时继续绘制原有几何外形。
 		if (Units.bIsHero[UnitIdx] && !Characters.IsEmpty())
@@ -654,14 +671,32 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 		else if (!Units.bIsHero[UnitIdx] && !VertexBatches.IsEmpty() && Squads.IsValidIndex(SquadIdx))
 		{
 			auto* Batch = SquadStyles[SquadIdx].VertexBatch;
-			if (Batch && Batch->Component.IsValid())
+			if (Batch && (Slots || (!Batch->Components.IsEmpty() && Batch->Components[0].IsValid())))
 			{
-				Batch->Transforms.Emplace(FRotator(0, FacingYawDeg, 0),
+				const FTransform Pose(FRotator(0, FacingYawDeg, 0),
 					FVector(InterpPos2D.X, InterpPos2D.Y, GroundZ), FVector(Batch->Scale));
-				Batch->Data.Append({ BattleSeconds, static_cast<float>(State), bIsLeftSide ? 0.0f : 1.0f, static_cast<float>(UnitIdx) });
+				const float Animation[] = { BattleSeconds, static_cast<float>(State), bIsLeftSide ? 0.f : 1.f, static_cast<float>(UnitIdx) };
+				static_assert(UE_ARRAY_COUNT(Animation) == FVertexBatch::FloatsPerInstance);
+				if (Slots)
+				{
+					if (Slots->FirstVisible == INDEX_NONE) { Slots->FirstVisible = Slot; }
+					Slots->Transforms[Slot] = Pose;
+					FMemory::Memcpy(Slots->Data.GetData() + Slot * FVertexBatch::FloatsPerInstance, Animation, sizeof(Animation));
+				}
+				else
+				{
+					Batch->Transforms.Add(Pose);
+					Batch->Data.Append(Animation, UE_ARRAY_COUNT(Animation));
+				}
 				continue;
 			}
 		}
+
+		// 只有基础几何外形需要单独摆放武器和命中闪光。
+		const FVector Forward2D(FMath::Cos(Facing), FMath::Sin(Facing), 0.0f);
+		const FVector Right2D(-Forward2D.Y, Forward2D.X, 0.0f);
+		const float HitFlash = Units.HitFlashTimer[UnitIdx];
+		const float FlashScaleBoost = (HitFlash > 0.0f) ? (1.0f + 0.20f * FMath::Clamp(HitFlash * 6.0f, 0.0f, 1.0f)) : 1.0f;
 
 		// 主将单独计算动作与轮廓，硬直优先于技能姿态。
 		if (Units.bIsHero[UnitIdx] != 0)
@@ -892,19 +927,19 @@ void AWSFBattleCrowdRendererActor::RenderUnitsAndHeroes(const FWSFBattleSimulati
 		}
 	}
 
-	EndMixedFrame();
-	SyncISMTransforms(LeftInfantryISM, ScratchLeftInfantry);
-	SyncISMTransforms(RightInfantryISM, ScratchRightInfantry);
-	SyncISMTransforms(LeftCavalryMountISM, ScratchLeftCavalryMount);
-	SyncISMTransforms(RightCavalryMountISM, ScratchRightCavalryMount);
-	SyncISMTransforms(LeftRangedISM, ScratchLeftRanged);
-	SyncISMTransforms(RightRangedISM, ScratchRightRanged);
-	SyncISMTransforms(WeaponShaftISM, ScratchWeapons);
-	SyncISMTransforms(LeftHeroISM, ScratchLeftHeroes);
-	SyncISMTransforms(RightHeroISM, ScratchRightHeroes);
-	SyncISMTransforms(HeroBeaconISM, ScratchHeroBeacons);
-	SyncISMTransforms(HitFlashISM, ScratchHitFlashes);
-	SyncISMTransforms(TorchFlameISM, ScratchTorches);
+	EndMixedFrame(BattleSeconds);
+	SyncISMBatch(LeftInfantryISM, ScratchLeftInfantry);
+	SyncISMBatch(RightInfantryISM, ScratchRightInfantry);
+	SyncISMBatch(LeftCavalryMountISM, ScratchLeftCavalryMount);
+	SyncISMBatch(RightCavalryMountISM, ScratchRightCavalryMount);
+	SyncISMBatch(LeftRangedISM, ScratchLeftRanged);
+	SyncISMBatch(RightRangedISM, ScratchRightRanged);
+	SyncISMBatch(WeaponShaftISM, ScratchWeapons);
+	SyncISMBatch(LeftHeroISM, ScratchLeftHeroes);
+	SyncISMBatch(RightHeroISM, ScratchRightHeroes);
+	SyncISMBatch(HeroBeaconISM, ScratchHeroBeacons);
+	SyncISMBatch(HitFlashISM, ScratchHitFlashes);
+	SyncISMBatch(TorchFlameISM, ScratchTorches);
 }
 
 void AWSFBattleCrowdRendererActor::RenderProjectiles(const FWSFBattleSimulation& Simulation, float InterpAlpha)
@@ -949,13 +984,14 @@ void AWSFBattleCrowdRendererActor::RenderProjectiles(const FWSFBattleSimulation&
 		}
 	}
 
-	SyncISMTransforms(ProjectileISM, ScratchProjectiles);
-	SyncISMTransforms(FireProjectileISM, ScratchFireProjectiles);
+	SyncISMBatch(ProjectileISM, ScratchProjectiles);
+	SyncISMBatch(FireProjectileISM, ScratchFireProjectiles);
 }
 
 void AWSFBattleCrowdRendererActor::RenderSquadBanners(const FWSFBattleSimulation& Simulation,
-	const AWSFDynamicBattleTerrainActor* Ground)
+	const UWSFTerrainSurfaceComponent* Ground, const UDynamicMeshComponent* Water)
 {
+	const auto* WaterSurface = FindWaterSurface(Ground);
 	ScratchBannerPoles.Reset();
 	ScratchLeftFlags.Reset();
 	ScratchRightFlags.Reset();
@@ -987,7 +1023,7 @@ void AWSFBattleCrowdRendererActor::RenderSquadBanners(const FWSFBattleSimulation
 			continue;
 		}
 
-		const float GroundZ = SampleCrowdSupport(Simulation, Ground, Squad.AnchorPos2D);
+		const float GroundZ = SampleCrowdSupport(Simulation, Ground, Water, WaterSurface, Squad.AnchorPos2D);
 		constexpr float PoleHeight = 410.0f;
 		const FVector PoleScale(0.13f, 0.13f, PoleHeight / 100.0f);
 		const FVector PoleCenter(Squad.AnchorPos2D.X, Squad.AnchorPos2D.Y, GroundZ + PoleHeight * 0.5f);
@@ -1019,7 +1055,7 @@ void AWSFBattleCrowdRendererActor::RenderSquadBanners(const FWSFBattleSimulation
 		}
 	}
 
-	SyncISMTransforms(BannerPoleISM, ScratchBannerPoles);
-	SyncISMTransforms(LeftBannerFlagISM, ScratchLeftFlags);
-	SyncISMTransforms(RightBannerFlagISM, ScratchRightFlags);
+	SyncISMBatch(BannerPoleISM, ScratchBannerPoles);
+	SyncISMBatch(LeftBannerFlagISM, ScratchLeftFlags);
+	SyncISMBatch(RightBannerFlagISM, ScratchRightFlags);
 }

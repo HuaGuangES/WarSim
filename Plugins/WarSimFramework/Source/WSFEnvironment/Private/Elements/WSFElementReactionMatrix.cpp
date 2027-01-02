@@ -5,9 +5,8 @@
 #include "Hydrology/WSFHydrologySolver.h"
 #include "Determinism/WSFFloatDeterminism.h"
 
-#include "HAL/UnrealMemory.h"
-#include "Misc/ScopeExit.h"
 #include "Tags/WSFEnvironmentTags.h"
+#include "WSFEnvironmentRows.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WSFElementReactionMatrix)
 
@@ -405,20 +404,44 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 	bool& bOutTopologyChanged,
 	TConstArrayView<FWSFCellGroundCover> GroundCover)
 {
+	StepActiveRows(FWSFEnvironmentRows(Field), Field, WaterDepthCells, ElementCells, EnvState, TerrainPalette,
+		RandomStream, Params, bOutVisualChanged, bOutTopologyChanged, GroundCover);
+}
+
+void FWSFElementalSurfaceSolver::StepActiveRows(
+	const FWSFEnvironmentRows& Rows,
+	const FWSFBattleField25D& Field,
+	TConstArrayView<float> WaterDepthCells,
+	TArrayView<FWSFCellElementState> ElementCells,
+	const FWSFBattleEnvironmentState& EnvState,
+	TConstArrayView<TObjectPtr<UWSFTerrainProfile>> TerrainPalette,
+	FWSFDeterministicRng& RandomStream,
+	const FWSFElementalStepParams& Params,
+	bool& bOutVisualChanged,
+	bool& bOutTopologyChanged,
+	TConstArrayView<FWSFCellGroundCover> GroundCover,
+	TConstArrayView<float> SoilMm, TConstArrayView<float> RetainedMm, float SoilCapacityMm)
+{
 	bOutVisualChanged = false;
 	bOutTopologyChanged = false;
 
-	if (!Field.IsValidGrid() || ElementCells.Num() < Field.GetNumCells())
+	if (Rows.IsEmpty() || !Field.IsValidGrid() || ElementCells.Num() < Field.GetNumCells())
 	{
 		return;
 	}
 
-	const int32 NumCells = Field.GetNumCells();
-	// 长度变化时也要清空已复用的前缀，防止跨场地重放上一次的点火请求。
-	ScratchNextElementBuffer.Reset(NumCells);
-	ScratchNextElementBuffer.AddZeroed(NumCells);
+	// 本刻只提交步初火源的一圈邻格。每次先清空同一范围，换图或收缩后再扩展都不会重放旧请求。
+	ScratchNextElementBuffer.SetNumUninitialized(Field.GetNumCells(), EAllowShrinking::No);
+	Rows.Clear(ScratchNextElementBuffer);
 
 	const bool bHeavyRainWetness = (EnvState.AmbientWetness >= 0.5f);
+	const bool bWaterCycle = !SoilMm.IsEmpty();
+	// 雨停后湿土仍难以引燃。截留达到一毫米按表面湿透处理，未启用水循环时沿用旧公式。
+	auto LocalWetness = [&](int32 I)
+	{
+		const float Soil = SoilCapacityMm > 0.f ? SoilMm[I] / SoilCapacityMm : 0.f;
+		return FMath::Min(1.f, FMath::Max(Soil, RetainedMm[I]));
+	};
 	const float WindStrength = FMath::Clamp(EnvState.WindStrength, 0.0f, 1.0f);
 	const FVector2f WindDir = (WindStrength > KINDA_SMALL_NUMBER && !EnvState.WindDirection.IsNearlyZero())
 		? EnvState.WindDirection.GetSafeNormal()
@@ -431,9 +454,10 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 
 	// 第一阶段只读步初状态。即将被水淹灭的火源不传播，最后一刻的火油仍可被邻格点燃。
 	// 只保存点火请求，无需复制整张元素图，也不允许新火源在本步继续传播。
-	for (int32 CellY = 0; CellY < Field.GridHeight; ++CellY)
+	for (int32 CellY = Rows.First; CellY < Rows.End; ++CellY)
 	{
-		for (int32 CellX = 0; CellX < Field.GridWidth; ++CellX)
+		const FIntPoint Span = Rows.Range(CellY);
+		for (int32 CellX = Span.X; CellX < Span.Y; ++CellX)
 		{
 			const int32 Source = CellY * Field.GridWidth + CellX;
 			if (ElementCells[Source].ElementIndex != static_cast<uint8>(EWSFBuiltinElementType::Fire)
@@ -506,7 +530,8 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 
 				const float BaseIgniteChance = bHasOil ? 0.58f : 0.17f;
 				const float DiagonalMult = (NeighborDX[DirIdx] != 0 && NeighborDY[DirIdx] != 0) ? 0.7071f : 1.0f;
-				const float IgniteProb = BaseIgniteChance * DiagonalMult * WindSpreadMult * WetnessFireMult;
+				float IgniteProb = BaseIgniteChance * DiagonalMult * WindSpreadMult * WetnessFireMult;
+				if (bWaterCycle) { IgniteProb *= 1.f - LocalWetness(NeighborIdx); }
 
 				if (IgniteProb > 0.0f && RandomStream.NextFloat01() < IgniteProb)
 				{
@@ -518,10 +543,11 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 	}
 
 	// 第二阶段仅更新本格。独立烟幕不占用燃料计时器，也不参与地表危险代价。
-	for (int32 CellY = 0; CellY < Field.GridHeight; ++CellY)
+	for (int32 CellY = Rows.First; CellY < Rows.End; ++CellY)
 	{
 		const int32 RowOffset = CellY * Field.GridWidth;
-		for (int32 CellX = 0; CellX < Field.GridWidth; ++CellX)
+		const FIntPoint Span = Rows.Range(CellY);
+		for (int32 CellX = Span.X; CellX < Span.Y; ++CellX)
 		{
 			const int32 CellIdx = RowOffset + CellX;
 			const FWSFBattleCell& Cell = Field.Cells[CellIdx];
@@ -549,7 +575,7 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 			}
 
 			// 暴雨使无积水的低地软化，保留水工结构和焦土。
-			if (bHeavyRainWetness
+			if (!bWaterCycle && bHeavyRainWetness
 				&& Cell.BaseHeight <= 80.0f
 				&& CellWaterDepth <= KINDA_SMALL_NUMBER
 				&& !Elem.HasHydraulicStructure()
@@ -579,7 +605,7 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 				}
 
 				// 暴雨下每刻消耗三份燃料。清除元素前读取本次点火保留的焦土策略。
-				const uint16 FuelDecay = bHeavyRainWetness ? 3 : 1;
+				const uint16 FuelDecay = (bHeavyRainWetness || (bWaterCycle && LocalWetness(CellIdx) >= 0.75f)) ? 3 : 1;
 				if (Elem.RemainingTicks <= FuelDecay)
 				{
 					if (!Elem.bScorchedInert && !Elem.bSuppressScorch)
@@ -617,7 +643,7 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 			{
 				Elem.bEmitsLight = 0;
 				Elem.bObscuredBySmoke = 0;
-				if (!bHeavyRainWetness)
+				if (bWaterCycle || !bHeavyRainWetness)
 				{
 					if (Elem.RemainingTicks <= 1)
 					{
@@ -649,36 +675,41 @@ void FWSFElementalSurfaceSolver::StepElementalAutomata(
 	}
 
 	// 第三阶段统一提交点火请求，火油与地表分别计算燃料。
-	for (int32 CellIdx = 0; CellIdx < NumCells; ++CellIdx)
+	for (int32 CellY = Rows.First; CellY < Rows.End; ++CellY)
 	{
-		const uint8 QueuedIgnition = ScratchNextElementBuffer[CellIdx];
-		if (QueuedIgnition == 0)
+		const FIntPoint Span = Rows.Range(CellY);
+		const int32 RowOffset = CellY * Field.GridWidth;
+		for (int32 CellIdx = RowOffset + Span.X; CellIdx < RowOffset + Span.Y; ++CellIdx)
 		{
-			continue;
-		}
+			const uint8 QueuedIgnition = ScratchNextElementBuffer[CellIdx];
+			if (QueuedIgnition == 0)
+			{
+				continue;
+			}
 
-		const auto Surface = WSFSurfaceBlend::At(Field, CellIdx, TerrainPalette);
-		int32 FuelTicks = (QueuedIgnition == 2) ? 65 : 75;
-		if (Surface.bFlammable || Surface.FuelTicks > 0)
-		{
-			FuelTicks = FMath::Max(QueuedIgnition == 2 ? 65 : 15, Surface.FuelTicks);
-		}
+			const auto Surface = WSFSurfaceBlend::At(Field, CellIdx, TerrainPalette);
+			int32 FuelTicks = (QueuedIgnition == 2) ? 65 : 75;
+			if (Surface.bFlammable || Surface.FuelTicks > 0)
+			{
+				FuelTicks = FMath::Max(QueuedIgnition == 2 ? 65 : 15, Surface.FuelTicks);
+			}
 
-		if (GroundCover.IsValidIndex(CellIdx))
-		{
-			FuelTicks = FMath::Min(65535, FuelTicks) + GroundCover[CellIdx].FuelTicks;
-		}
-		FWSFCellElementState& TargetElem = ElementCells[CellIdx];
-		TargetElem.bSuppressScorch = 0;
-		TargetElem.ElementIndex = static_cast<uint8>(EWSFBuiltinElementType::Fire);
-		TargetElem.Intensity = (QueuedIgnition == 2) ? 240 : 195;
-		TargetElem.RemainingTicks = static_cast<uint16>(FMath::Clamp(FuelTicks, 1, 65535));
-		TargetElem.bEmitsLight = 1;
-		TargetElem.bObscuredBySmoke = 1;
-		TargetElem.bFrozenSurface = 0;
+			if (GroundCover.IsValidIndex(CellIdx))
+			{
+				FuelTicks = FMath::Min(65535, FuelTicks) + GroundCover[CellIdx].FuelTicks;
+			}
+			FWSFCellElementState& TargetElem = ElementCells[CellIdx];
+			TargetElem.bSuppressScorch = 0;
+			TargetElem.ElementIndex = static_cast<uint8>(EWSFBuiltinElementType::Fire);
+			TargetElem.Intensity = (QueuedIgnition == 2) ? 240 : 195;
+			TargetElem.RemainingTicks = static_cast<uint16>(FMath::Clamp(FuelTicks, 1, 65535));
+			TargetElem.bEmitsLight = 1;
+			TargetElem.bObscuredBySmoke = 1;
+			TargetElem.bFrozenSurface = 0;
 
-		bOutVisualChanged = true;
-		bOutTopologyChanged = true;
+			bOutVisualChanged = true;
+			bOutTopologyChanged = true;
+		}
 	}
 }
 

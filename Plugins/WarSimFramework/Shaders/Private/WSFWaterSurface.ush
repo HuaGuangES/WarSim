@@ -1,0 +1,68 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#ifndef WSF_WATER_SURFACE_USH
+#define WSF_WATER_SURFACE_USH
+
+#include "/Plugin/WarSimFramework/Private/WSFWaterData.ush"
+
+struct FWSFWaterSurface
+{
+	float3 Position;
+	float2 UV;
+	FWSFWaterPoint Target;
+	FWSFWaterPoint Previous;
+};
+
+FWSFWaterPoint WSFReadWater(int2 Cell, uint Endpoint)
+{
+	uint2 Page = uint2(Cell) >> 4u;
+	uint Slot = WSFWaterVF.Pages[Page.y * WSFWaterVF.PageColumns + Page.x];
+	// 极端情况下上一套代理仍在渲染队列中、对应页已回收。退回干岸，不能越界或读取新租户。
+	[branch] if (Slot == 0xffffffffu) { return WSFDryWater(WSFWaterVF.Bed.Load(int3(Cell, 0))); }
+	uint Index = WSFWaterPointIndex(Slot, uint2(Cell), WSFWaterVF.Endpoints);
+	FWSFWaterPoint Value = WSFDecodeWater(WSFWaterVF.Points[Index + Endpoint]);
+	[branch] if (WSFWaterVF.HasIce != 0u)
+	{
+		uint Packed = uint(WSFWaterVF.IceLayer.Load(int3(Cell, 0)) * 255.0f + 0.5f);
+		Value.Ice = float2(float(Packed & 127u) * 0.1f, float(Packed >> 7u));
+		if (Packed >= 128u)
+		{
+			Value.Z = max(Value.Z, WSFWaterVF.Bed.Load(int3(Cell, 0)) + 6.0f);
+			Value.Normal = float3(0, 0, 1);
+			Value.Color.rg = 128.0f / 255.0f;
+		}
+	}
+	return Value;
+}
+
+// 稀疏索引已按 CPU 鞍点模板细分。内部点双线性读四角，格心和地图边缘半格只读一个点。
+FWSFWaterPoint WSFSampleWaterPoint(float2 XY, uint Endpoint)
+{
+	int2 A = int2(XY);
+	float2 T = frac(XY);
+	FWSFWaterPoint First = WSFReadWater(A, Endpoint);
+	[branch] if (any(T > 0.0f))
+	{
+		// 恰好落在横边或竖边时只采样该边，不能读取另一个未驻留页再乘零。
+		int2 B = min(int2(ceil(XY)), WSFWaterVF.GridSize - 1);
+		FWSFWaterPoint Row0 = WSFLerpWater(First, WSFReadWater(int2(B.x, A.y), Endpoint), T.x);
+		FWSFWaterPoint Row1 = WSFLerpWater(WSFReadWater(int2(A.x, B.y), Endpoint), WSFReadWater(B, Endpoint), T.x);
+		First = WSFLerpWater(Row0, Row1, T.y);
+		First.Normal = normalize(First.Normal);
+	}
+	return First;
+}
+
+FWSFWaterSurface WSFSampleWater(float2 Grid)
+{
+	FWSFWaterSurface Surface;
+	float2 XY = clamp(Grid, 0.0f, float2(WSFWaterVF.GridSize - 1));
+	Surface.Target = WSFSampleWaterPoint(XY, 0u);
+	Surface.Previous = Surface.Target;
+	[branch] if (WSFWaterVF.Blend.y > 0.0f) { Surface.Previous = WSFSampleWaterPoint(XY, 1u); }
+	Surface.Position = float3(WSFWaterVF.MapOrigin + (Grid + 0.5f) * WSFWaterVF.CellSize, Surface.Target.Z);
+	Surface.UV = (Surface.Position.xy + 102400.0f) / 4800.0f;
+	return Surface;
+}
+
+#endif

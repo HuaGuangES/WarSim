@@ -1,0 +1,29 @@
+// Copyright WarSim Team. All Rights Reserved.
+
+#include "/Engine/Private/Common.ush"
+#include "/Plugin/WarSimFramework/Private/WSFWaterSurface.ush"
+
+StructuredBuffer<float2> TestVertices;
+RWBuffer<float> TestSurface;
+uint TestCount;
+
+// 与顶点阶段调用同一个采样入口。仅测试用计算着色器读取，正式水面从不等待 GPU。
+[numthreads(64, 1, 1)]
+void ReadWaterCS(uint3 Thread : SV_DispatchThreadID)
+{
+	uint I = Thread.x;
+	if (I >= TestCount) { return; }
+	FWSFWaterSurface W = WSFSampleWater(TestVertices[I]);
+	uint Base = 24u * I;
+	float4 Rows[6] = {
+		float4(W.Position, W.Previous.Z), float4(W.Target.Normal, W.Target.Ice.x), float4(W.Previous.Normal, W.Target.Ice.y),
+		W.Target.Color, W.Previous.Color, float4(W.UV, WSFWaterVF.Blend)
+	};
+	[unroll] for (int Row = 0; Row < 6; ++Row)
+	{
+		[unroll] for (int Channel = 0; Channel < 4; ++Channel)
+		{
+			TestSurface[Base + 4 * Row + Channel] = Rows[Row][Channel];
+		}
+	}
+}

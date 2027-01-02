@@ -19,6 +19,7 @@
 #include "Terrain/WSFTerrainIO.h"
 #include "Terrain/WSFTerrainPalette.h"
 #include "Terrain/WSFTerrainProfile.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 #include "Terrain/WSFSurfaceBlend.h"
 #include "Terrain/WSFTerrainStrokeChange.h"
 #include "Terrain/WSFVegetationCommands.h"
@@ -87,9 +88,14 @@ namespace WSFTerrainEditor::Commands
 		}
 		Hash.AddStringCaseInsensitive(GetPathNameSafe(Asset.PaletteLibrary.Get()));
 		Hash.AddStringCaseInsensitive(GetPathNameSafe(Asset.ResolveGroundMaterial()));
-		for (const auto& Normal : Asset.ResolveGroundNormals())
+		// 使用与视口相同的绘制通道顺序，库重排不影响版本。地表外观资产即使路径不变，
+		// 换贴图或调整平铺尺寸也会改变下一笔的显示，必须让旧版本的写请求失效。
+		for (const auto& Layer : Asset.ResolveGroundLayerMaterials())
 		{
-			Hash.AddStringCaseInsensitive(GetPathNameSafe(Normal.Get()));
+			Hash.AddStringCaseInsensitive(GetPathNameSafe(Layer.BaseColorMap.Get()));
+			Hash.AddStringCaseInsensitive(GetPathNameSafe(Layer.NormalMap.Get()));
+			Hash.AddStringCaseInsensitive(GetPathNameSafe(Layer.ORMMap.Get()));
+			Hash.AddFloat(Layer.TileSizeCm);
 		}
 		TArray<TObjectPtr<UWSFTerrainProfile>> Profiles;
 		TArray<FLinearColor> Colors;

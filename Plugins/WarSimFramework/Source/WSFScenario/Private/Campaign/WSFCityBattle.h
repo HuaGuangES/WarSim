@@ -24,9 +24,9 @@ struct FWSFCityBattle
 	float Pitch = 0;
 	UWSFBattleScenarioAsset* Preset = nullptr;
 
-	/** 准备整张城市，不裁剪相机外的通行空间。 */
+	/** 准备整张城市，不裁剪相机外的通行空间。仅开战需要复制水情，城建直接读取战略快照。 */
 	bool Prepare(const FWSFCampaignCity& City, const FWSFScenarioSettlement& Site, FWSFScenarioPlan& Plan,
-		FString& Error, ULevel* LoadedLevel = nullptr);
+		FString& Error, ULevel* LoadedLevel = nullptr, bool bForBattle = true);
 	AActor* SpawnBuildings(UWorld& World) const;
 
 private:

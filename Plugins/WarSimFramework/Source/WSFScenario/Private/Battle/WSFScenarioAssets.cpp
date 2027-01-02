@@ -156,9 +156,69 @@ void UWSFBattleFieldAsset::PostLoad()
 	Layers.BakeSurfaces(Field, FIntRect(0, 0, Field.GridWidth, Field.GridHeight));
 }
 
+bool UWSFBattleFieldAsset::ValidateWaterRegions(TConstArrayView<FWSFScenarioWaterRegion> InRegions,
+	const FWSFBattleField25D* Grid, FString& OutError)
+{
+	// 同一格只允许一个初始来源，避免资产顺序影响水量。没有水区的旧剧本不分配标记。
+	if (!InRegions.IsEmpty())
+	{
+		TBitArray<> Used(false, Grid ? Grid->GetNumCells() : 0);
+		for (int32 I = 0; I < InRegions.Num(); ++I)
+		{
+			const auto& Region = InRegions[I];
+			if (Region.First.X < 0 || Region.First.Y < 0 || (Grid && !Grid->IsValidCell(Region.Last))
+				|| Region.First.X > Region.Last.X || Region.First.Y > Region.Last.Y
+				|| !FMath::IsFinite(Region.Depth) || Region.Depth < 0
+				|| (Region.DamGate.IsNone() ? Region.Depth == 0 : Region.Depth != 0))
+			{
+				OutError = TEXT("水区格号或水深无效，蓄水区需要正水深，坝口须为干格");
+				return false;
+			}
+			if (!Grid)
+			{
+				// 独立剧本没有网格尺寸，直接比较闭区间，避免按未经约束的格号分配或遍历。
+				for (int32 J = 0; J < I; ++J)
+				{
+					const auto& Other = InRegions[J];
+					if (Region.First.X <= Other.Last.X && Region.Last.X >= Other.First.X
+						&& Region.First.Y <= Other.Last.Y && Region.Last.Y >= Other.First.Y)
+					{
+						OutError = FString::Printf(TEXT("水区 %d 与 %d 重叠"), I, J);
+						return false;
+					}
+				}
+				continue;
+			}
+			for (int32 Y = Region.First.Y; Y <= Region.Last.Y; ++Y)
+			{
+				for (int32 X = Region.First.X; X <= Region.Last.X; ++X)
+				{
+					const int32 Index = Grid->GetCellIndex(X, Y);
+					if (Used[Index])
+					{
+						OutError = FString::Printf(TEXT("水区在格 (%d, %d) 重叠"), X, Y);
+						return false;
+					}
+					Used[Index] = true;
+				}
+			}
+		}
+	}
+	return true;
+}
+
+bool UWSFBattleFieldAsset::NeedsSurfaceCompilation() const
+{
+	return !Field.SurfaceKeys.IsEmpty() || !Field.SurfaceRecipes.IsEmpty()
+		|| !Layers.Weights0.IsEmpty() || !Layers.Weights1.IsEmpty()
+		|| Field.Cells.ContainsByPredicate([](const FWSFBattleCell& Cell)
+			{ return Cell.SurfaceMode == 2 || Cell.VisualBase() != Cell.TerrainPaletteIndex; });
+}
+
 bool UWSFBattleFieldAsset::ValidateField(FString& OutError) const
 {
-	return ValidateGround(OutError) && Vegetation.Validate(Field.GridWidth, Field.GridHeight, OutError);
+	return ValidateGround(OutError) && Vegetation.Validate(Field.GridWidth, Field.GridHeight, OutError)
+		&& (!WaterCycle.bEnabled || (WaterCycle.Validate(Field, OutError) && ValidateWaterRegions(WaterRegions, &Field, OutError)));
 }
 
 bool UWSFBattleFieldAsset::ValidateGround(FString& OutError) const
@@ -201,53 +261,8 @@ bool UWSFBattleScenarioAsset::ValidateFieldInputs(FString& OutError, bool bRequi
 	{
 		return false;
 	}
-	// 同一格只允许一个初始来源，避免资产顺序影响水量。没有水区的旧剧本不分配标记。
-	if (!WaterRegions.IsEmpty())
-	{
-		const auto* Field = FieldAsset ? &FieldAsset->Field : nullptr;
-		TBitArray<> Used(false, Field ? Field->GetNumCells() : 0);
-		for (int32 I = 0; I < WaterRegions.Num(); ++I)
-		{
-			const auto& Region = WaterRegions[I];
-			if (Region.First.X < 0 || Region.First.Y < 0 || (Field && !Field->IsValidCell(Region.Last))
-				|| Region.First.X > Region.Last.X || Region.First.Y > Region.Last.Y
-				|| !FMath::IsFinite(Region.Depth) || Region.Depth < 0
-				|| (Region.DamGate.IsNone() ? Region.Depth == 0 : Region.Depth != 0))
-			{
-				OutError = TEXT("水区格号或水深无效，蓄水区需要正水深，坝口须为干格");
-				return false;
-			}
-			if (!Field)
-			{
-				// 独立剧本没有网格尺寸，直接比较闭区间，避免按未经约束的格号分配或遍历。
-				for (int32 J = 0; J < I; ++J)
-				{
-					const auto& Other = WaterRegions[J];
-					if (Region.First.X <= Other.Last.X && Region.Last.X >= Other.First.X
-						&& Region.First.Y <= Other.Last.Y && Region.Last.Y >= Other.First.Y)
-					{
-						OutError = FString::Printf(TEXT("水区 %d 与 %d 重叠"), I, J);
-						return false;
-					}
-				}
-				continue;
-			}
-			for (int32 Y = Region.First.Y; Y <= Region.Last.Y; ++Y)
-			{
-				for (int32 X = Region.First.X; X <= Region.Last.X; ++X)
-				{
-					const int32 Index = Field->GetCellIndex(X, Y);
-					if (Used[Index])
-					{
-						OutError = FString::Printf(TEXT("水区在格 (%d, %d) 重叠"), X, Y);
-						return false;
-					}
-					Used[Index] = true;
-				}
-			}
-		}
-	}
-	return true;
+	if (FieldAsset && FieldAsset->WaterCycle.bEnabled && !FieldAsset->WaterRegions.IsEmpty()) { return true; }
+	return UWSFBattleFieldAsset::ValidateWaterRegions(WaterRegions, FieldAsset ? &FieldAsset->Field : nullptr, OutError);
 }
 
 // 完整预检在场地校验之后调用。对照格没有参与正式装配，不应阻止宿主运行或重开。

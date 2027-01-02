@@ -26,6 +26,9 @@ public:
 	const float DetailLimit;
 
 	FTextureRHIRef Heights, Colors, Detail, Wet;
+	/** 仅平滑湿色时存在。记录前后两张图可能不同的范围，下一步只在此范围内同步 GPU。 */
+	FTextureRHIRef PreviousColors;
+	FIntRect PendingColors = FIntRect(0, 0, 0, 0);
 	WSFTerrainMetrics::FAllocation Memory;
 };
 
@@ -37,6 +40,9 @@ namespace WSFTerrainGPU
 	FResource Create(FIntPoint Size, bool bFineColors, FIntPoint Detail, float Limit);
 	void Upload(const FResource& Resource, FIntRect Rect, TArray<float>&& HeightCm, TArray<uint8>&& Wet);
 	void UploadColors(const FResource& Resource, FIntRect Rect, TArray<FColor>&& Colors);
+	/** 在本步所有稀疏颜色上传之前调用一次。跨步时按上一步已显示的比例接续。 */
+	void BeginColorBlend(const FResource& Resource, float PreviousAlpha);
+	void EndColorBlend(const FResource& Resource);
 	void UploadDetail(const FResource& Resource, const TArray<float>& Detail);
 	void Bind(const FWSFTerrainRenderPacket& Packet, FWSFTerrainVFParameters& Params);
 }

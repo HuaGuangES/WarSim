@@ -8,7 +8,10 @@
 #include "GameFramework/Actor.h"
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInterface.h"
-#include "Terrain/WSFDynamicBattleTerrainActor.h"
+#if WITH_EDITOR
+#include "Terrain/WSFTerrainActor.h"
+#endif
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 #include "Terrain/WSFVegetation.h"
 #include "Terrain/WSFVegetationBattle.h"
 #include "Terrain/WSFVegetationRenderer.h"
@@ -54,6 +57,9 @@ namespace WSFVegetationView
 			Renderer = NewObject<UWSFVegetationRenderer>(&Ground, NAME_None,
 				RF_Transient | RF_DuplicateTransient | RF_TextExportTransient);
 			Renderer->RegisterComponent();
+#if WITH_EDITOR
+			if (auto* Placement = Cast<AWSFTerrainActor>(&Ground)) { Placement->ShowVegetationComponent(*Renderer); }
+#endif
 			Dirty = nullptr;
 		}
 
@@ -74,7 +80,8 @@ namespace WSFVegetationView
 			SolidsLeft -= Renderer->CountTreesOutside(Tiles);
 		}
 		const bool bDetail = !Detail.DetailCm.IsEmpty();
-		const auto* Terrain = Cast<AWSFDynamicBattleTerrainActor>(&Ground);
+		// 关卡、城建和战局的宿主类型不同，实际贴地面均由同宿主下的地表组件提供。
+		const auto* Terrain = Ground.FindComponentByClass<UWSFTerrainSurfaceComponent>();
 		const bool bDisplay = Terrain && Terrain->GetDisplayGroundRevision();
 		const int32 Tiles = FMath::DivideAndRoundUp(Field.GridWidth, Edge) * FMath::DivideAndRoundUp(Field.GridHeight, Edge);
 		// 避免大图满密度或极多类型一次生成数百万个变换。按库而非已绘层数分配预算，

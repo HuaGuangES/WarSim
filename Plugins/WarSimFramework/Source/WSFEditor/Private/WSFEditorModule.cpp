@@ -12,6 +12,7 @@
 #include "Scenario/WSFFieldAuthoring.h"
 #include "Scenario/WSFFormationAuthoring.h"
 #include "Terrain/WSFTerrainActorFactory.h"
+#include "Terrain/WSFTerrainComponentDetails.h"
 #include "Terrain/WSFTerrainService.h"
 #include "Terrain/WSFTerrainView.h"
 #include "UI/SWSFValidationPanel.h"
@@ -90,6 +91,7 @@ void FWSFEditorModule::StartupModule()
 	}
 	WSFFieldAuthoring::Register();
 	WSFTerrainEditor::RegisterTerrainActorFactory();
+	WSFTerrainEditor::RegisterComponentDetails();
 	FWSFTerrainView::EditorViewProvider().BindStatic(&WSFEditor::ReadLevelView);
 	WSFFormationAuthoring::Register();
 	FGlobalTabmanager::Get()->RegisterNomadTabSpawner(WSFEditor::ValidationTab,
@@ -121,6 +123,7 @@ void FWSFEditorModule::ShutdownModule()
 		return;
 	}
 	WSFFormationAuthoring::Unregister();
+	WSFTerrainEditor::UnregisterComponentDetails();
 	WSFTerrainEditor::UnregisterTerrainActorFactory();
 	WSFFieldAuthoring::Unregister();
 	UToolMenus::UnRegisterStartupCallback(this);

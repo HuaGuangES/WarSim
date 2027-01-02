@@ -12,13 +12,13 @@
 #include "Terrain/WSFTerrainStrokeChange.h"
 #include "WSFTerrainEdMode.generated.h"
 
-class AWSFDynamicBattleTerrainActor;
 class AWSFTerrainActor;
 class IToolsContextRenderAPI;
 class ULevel;
 class UWSFBattleFieldAsset;
 class UWSFTerrainEdMode;
 class UWSFTerrainProfile;
+class UWSFTerrainSurfaceComponent;
 struct FWSFTerrainLayers;
 struct FWSFBattleField25D;
 
@@ -65,7 +65,7 @@ namespace WSFTerrainEditor
 /**
  * 关卡编辑模式持有唯一编辑目标。各笔刷共享同一套 ITF 输入捕获，
  * 按下时固定笔刷和目标高度，释放或失去捕获时结束该笔事务。
- * 仅借用当前关卡唯一地形 Actor 的渲染器。旧版外部引用需先复制到关卡。
+ * 仅借用当前关卡唯一地形 Actor 的地表组件。旧版外部引用需先复制到关卡。
  */
 UCLASS(Transient)
 class UWSFTerrainEdMode final : public UEdMode, public IInputBehaviorSource, public ILegacyEdModeViewportInterface
@@ -80,8 +80,6 @@ public:
 	virtual void PostUndo() override;
 	virtual void ModeTick(float DeltaTime) override;
 	virtual bool CanAutoSave() const override { return !Transaction; }
-	virtual bool IsSelectionDisallowed(AActor* Actor, bool bSelect) const override;
-	virtual bool IsEditingDisallowed(AActor* Actor) const override;
 	virtual const UInputBehaviorSet* GetInputBehaviors() const override { return Behaviors; }
 	/** 传统视口额外补接 Alt 笔画首键、半径与强度快捷键，保留正常的相机导航。 */
 	virtual bool RequiresLegacyViewportInteractions() const override { return false; }
@@ -167,8 +165,8 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UInputBehaviorSet> Behaviors;
 
-	TWeakObjectPtr<AWSFDynamicBattleTerrainActor> Preview;
-	/** 借用网格时不拥有它。退出、切图或进入 PIE 时仅解除编辑状态。 */
+	/** 地表组件由关卡实例持有。退出、切图或进入 PIE 时只解除编辑状态，不销毁组件。 */
+	TWeakObjectPtr<UWSFTerrainSurfaceComponent> Preview;
 	TWeakObjectPtr<AWSFTerrainActor> Placement;
 	TWeakObjectPtr<ULevel> BoundLevel;
 	TArray<TWeakObjectPtr<UPackage>> Dependencies;

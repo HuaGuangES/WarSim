@@ -9,7 +9,7 @@
 #include "InputRouter.h"
 #include "Misc/ITransaction.h"
 #include "SceneManagement.h"
-#include "Terrain/WSFDynamicBattleTerrainActor.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 #include "ToolContextInterfaces.h"
 #include "Tools/EdModeInteractiveToolsContext.h"
 
@@ -323,7 +323,8 @@ void UWSFTerrainEdMode::StampToCursor()
 		{
 			if (!DirtyPixels.IsEmpty())
 			{
-				if (bNewLayer) { Preview->SetGroundNormals(Target->ResolveGroundNormals()); }
+				// 首笔可能复用原来闲置的通道。先换齐该通道的贴图和平铺尺寸，再发布新权重。
+				if (bNewLayer) { Preview->SetGroundLayerMaterials(Target->ResolveGroundLayerMaterials()); }
 				Preview->PreviewWeights(Target->Layers, DirtyPixels);
 			}
 			Preview->PreviewField(Target->Field, Profiles, &Dirty);

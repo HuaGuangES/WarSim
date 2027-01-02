@@ -263,7 +263,7 @@ void AWSFCampaignScenario::ConfirmEncounter()
 	{
 		if (!bVisualsReady || Pair.Value.VisualAsset.IsNull()) { continue; }
 		const auto* Visual = Pair.Value.VisualAsset.LoadSynchronous();
-		bVisualsReady = Visual && Crowd->BindTroopVisual(Pair.Key, *Visual);
+		bVisualsReady = Visual && Crowd->BindTroopVisualBatches(Pair.Key, *Visual);
 	}
 	for (const auto& Hero : Context.ParticipatingHeroes)
 	{
@@ -334,6 +334,7 @@ void AWSFCampaignScenario::ConfirmEncounter()
 void AWSFCampaignScenario::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (bCityWaterPending && !bLeaving && !RefreshCityWater()) { LeaveCity(); }
 	if (!BattleRevision || bLeaving) { return; }
 	auto* PC = Cast<APlayerController>(GetController());
 	auto* BattleCamera = PC ? Cast<AWSFBattlePawn>(PC->GetViewTarget()) : nullptr;

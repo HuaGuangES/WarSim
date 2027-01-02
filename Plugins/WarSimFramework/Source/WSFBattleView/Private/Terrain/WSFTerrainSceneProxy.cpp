@@ -264,6 +264,7 @@ namespace WSFTerrainRendering
 			RayGrid.Reset();
 #endif
 			Parameters.SafeRelease();
+			BoundHistory = nullptr;
 			Grid.Reset();
 			Cache.Reset();
 		}
@@ -277,8 +278,10 @@ namespace WSFTerrainRendering
 			{
 				Grid = Cache->Get(Cmd, *Packet.Grid);
 			}
-			// 同一纹理只更新内容时保留绑定。编辑、天气、战局改色不重建统一缓冲。
-			if (!Snapshot || Snapshot->Grid != Packet.Grid || Snapshot->Height != Packet.Height
+			// 同帧内复位再启动可能合并成一次提交，时间窗完全相同也须改绑新的历史纹理。
+			const FRHITexture* History = Packet.SoilBlend.Y > 0.f ? Packet.Height->PreviousColors.GetReference() : nullptr;
+			if (!Snapshot || Snapshot->Grid != Packet.Grid || Snapshot->Height != Packet.Height || Snapshot->SoilBlend != Packet.SoilBlend
+				|| BoundHistory != History
 				|| Snapshot->Morph != Packet.Morph || Snapshot->EdgeMorph != Packet.EdgeMorph
 				|| Snapshot->bPreviewLight != Packet.bPreviewLight || Snapshot->Start != Packet.Start
 				|| Snapshot->CellSize != Packet.CellSize || Snapshot->Origin != Packet.Origin)
@@ -286,6 +289,7 @@ namespace WSFTerrainRendering
 				FWSFTerrainVFParameters Params{};
 				WSFTerrainGPU::Bind(Packet, Params);
 				Parameters = TUniformBufferRef<FWSFTerrainVFParameters>::CreateUniformBufferImmediate(Params, UniformBuffer_MultiFrame);
+				BoundHistory = History;
 			}
 #if RHI_RAYTRACING
 			if (bRayEnabled && IsRayTracingEnabled() && Packet.RayGrid)
@@ -410,6 +414,7 @@ namespace WSFTerrainRendering
 		TSharedPtr<FGridCache> Cache;
 		TSharedPtr<FSharedGrid> Grid;
 		TUniformBufferRef<FWSFTerrainVFParameters> Parameters;
+		const FRHITexture* BoundHistory = nullptr; // 只比较资源身份，引用由统一缓冲持有。
 
 #if RHI_RAYTRACING
 		/** 仅真实高程变化会换掉光追快照。光追和光栅几何分别持有顶点、索引和材质输入。 */

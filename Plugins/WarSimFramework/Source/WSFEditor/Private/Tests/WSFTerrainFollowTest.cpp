@@ -19,6 +19,7 @@
 #include "Terrain/WSFTerrainLevel.h"
 #include "Terrain/WSFTerrainEdMode.h"
 #include "Terrain/WSFTerrainService.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 #include "UObject/StrongObjectPtr.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainFollowTest, "WarSim.M2.Editor.TerrainFollowMCP",
@@ -206,30 +207,29 @@ bool FWSFTerrainFollowTest::RunTest(const FString& Parameters)
 		&& Mode->IsReady() && Client->GetViewLocation().Equals(DetailEye));
 
 	// 大纲选择变化和 MCP 连续编辑都应复用同一份关卡网格。
-	auto CountGrounds = [World]()
+	auto HasOneSurface = [World, Placed]()
 	{
-		int32 Count = 0;
-		for (TActorIterator<AWSFDynamicBattleTerrainActor> It(World); It; ++It) { ++Count; }
-		return Count;
+		const TInlineComponentArray<UWSFTerrainSurfaceComponent*> Surfaces(Placed);
+		return Surfaces.Num() == 1 && Surfaces[0] == Placed->GetTerrainSurfaceComponent()
+			&& Surfaces[0]->IsRegistered() && !TActorIterator<AWSFDynamicBattleTerrainActor>(World);
 	};
-	const int32 OriginalCount = CountGrounds();
+	auto* Ground = Placed->GetTerrainSurfaceComponent();
 	GEditor->SelectNone(false, true, false);
 	GEditor->SelectActor(Placed, true, true);
 	Mode->ModeTick(0.f);
-	auto* Ground = Placed->GetTerrainRenderer();
-	if (!TestTrue(TEXT("选中实例后面板关联并复用网格"), IsValid(Ground) && Mode->IsReady()
-		&& Mode->GetField() == Remote && CountGrounds() == OriginalCount)) { return false; }
-	const double OldZ = Ground->GetComponentsBoundingBox(true).Max.Z;
+	if (!TestTrue(TEXT("选中实例后面板关联并复用地表组件"), Placed->IsSelected() && IsValid(Ground) && Mode->IsReady()
+		&& Mode->GetField() == Remote && Placed->GetTerrainSurfaceComponent() == Ground && HasOneSurface())) { return false; }
+	const double OldZ = Placed->GetComponentsBoundingBox(true).Max.Z;
 	Request->SetStringField(TEXT("revision"), Revision);
 	if (!Send(TEXT("sculpt"))) { return false; }
 	Mode->ModeTick(0.f);
-	TestTrue(TEXT("MCP 雕刻同步至原有关卡网格"), Placed->GetTerrainRenderer() == Ground
-		&& Ground->GetComponentsBoundingBox(true).Max.Z > OldZ && CountGrounds() == OriginalCount);
+	TestTrue(TEXT("MCP 雕刻同步至原有关卡网格"), Placed->GetTerrainSurfaceComponent() == Ground
+		&& Placed->GetComponentsBoundingBox(true).Max.Z > OldZ && HasOneSurface());
 	Manager.DeactivateMode(Id);
 	Manager.Tick(Client, 0.f);
 	TestTrue(TEXT("退出后不再发布会话"), !IsTerrainMCPEnabled() && ReadSession().IsEmpty());
 	TestTrue(TEXT("退出地形编辑保留关卡实例和网格"), IsValid(Placed) && IsValid(Ground)
-		&& Placed->GetTerrainRenderer() == Ground && CountGrounds() == OriginalCount);
+		&& Placed->GetTerrainSurfaceComponent() == Ground && HasOneSurface());
 	return true;
 }
 

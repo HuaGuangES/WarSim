@@ -30,8 +30,12 @@ struct FWSFTerrainRenderCache
 		/** 同规格、同档位和同补边组合直接共用绘制区间。 */
 		TSharedPtr<const FWSFTerrainGrid, ESPMode::ThreadSafe> Grid;
 		FWSFTerrainBlend Blend;
+		/** 只在变色或中途追步的块更新。换档时继续沿用原来的世界时刻，避免过渡重启。 */
+		FVector2f SoilBlend = FVector2f::ZeroVector;
 	};
 	TArray<FTile> Tiles;
+	/** 最近一次湿色上传的起始游戏秒和持续秒。零时长表示不持有 GPU 历史。 */
+	FVector2f SoilBlend = FVector2f::ZeroVector;
 	/** 战斗环境变色与几何形变可独立发生。仅登记变化的格心，按 64 格区域合并。 */
 	TMap<FIntPoint, FIntRect> ColorRects;
 	/** 同帧远隔两端的战场形变分别累计，避免矩形合并后意外上传全图。 */

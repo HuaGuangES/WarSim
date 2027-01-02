@@ -9,10 +9,11 @@
 #include "Engine/Level.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
-#include "Terrain/WSFDynamicBattleTerrainActor.h"
 #include "Terrain/WSFTerrainActor.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 #include "Terrain/WSFTerrainTakeover.h"
 #include "Misc/ScopeExit.h"
+#include "WSFEnvironmentSimulator.h"
 #include "WSFScenarioModule.h"
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
@@ -84,7 +85,7 @@ namespace WSFCityProjection
 		if (!Source.Terrain->ValidateField(Error)) { return false; }
 		const auto& Field = Source.Terrain->Field;
 		if (Site.GridSize.X > Field.GridWidth / Site.CellsPerPlot || Site.GridSize.Y > Field.GridHeight / Site.CellsPerPlot
-			|| !AWSFDynamicBattleTerrainActor::CanPreviewField(Field))
+			|| !UWSFTerrainSurfaceComponent::CanPreviewField(Field))
 		{
 			Error = TEXT("建设区超出整张城市底图或地表表现预算");
 			return false;
@@ -108,7 +109,53 @@ namespace WSFCityProjection
 			for (const auto& Gate : Plan.Gates) { Layout.AddName(Gate.Key); }
 			Key += FString::Printf(TEXT("|%016llx"), Layout.Finalize());
 		}
+		// 地图水区优先，留空时沿用场景规则。此处仅收集配置，读档和反复进城不注入初始水。
+		if (Source.Rules.IsValid() && Source.Terrain->WaterRegions.IsEmpty())
+		{
+			Plan.WaterRegions = Source.Rules->WaterRegions;
+		}
+		if (!Plan.BindWater(*Source.Terrain, Source.Level, Error)) { return false; }
+		if (Plan.WaterCycle.bEnabled)
+		{
+			if (!Plan.ValidateDamGates(Error)) { return false; }
+			// 进出水截面和坝门改变后不能复用旧快照。未启用的地图仍沿用原来的布局签名。
+			FWSFChecksum Water;
+			Plan.WaterCycle.AppendChecksum(Water);
+			Water.AddInt32(Plan.WaterRegions.Num());
+			for (const auto& Region : Plan.WaterRegions)
+			{
+				Water.AddInt32(Region.First.X);
+				Water.AddInt32(Region.First.Y);
+				Water.AddInt32(Region.Last.X);
+				Water.AddInt32(Region.Last.Y);
+				Water.AddFloat(Region.Depth);
+				Water.AddName(Region.DamGate);
+			}
+			Key += FString::Printf(TEXT("|W%016llx"), Water.Finalize());
+		}
 		return true;
+	}
+
+	/** 底图签名始终取自原始配置。只允许战略命令改变天气、开度与坝体破损，不能借读档改写设施位置。 */
+	static bool MatchesWater(const FWSFWaterCycleConfig& Original, const FWSFWaterCycleConfig& Saved)
+	{
+		if (Original.bEnabled != Saved.bEnabled) { return false; }
+		if (!Original.bEnabled) { return true; }
+		if (Original.Works.Items.Num() != Saved.Works.Items.Num()) { return false; }
+		FWSFWaterCycleConfig Expected = Original;
+		Expected.Weather = Saved.Weather;
+		Expected.Weather.TimeScale = Original.Weather.TimeScale;
+		for (int32 I = 0; I < Expected.Works.Items.Num(); ++I)
+		{
+			auto& Work = Expected.Works.Items[I];
+			const auto& Current = Saved.Works.Items[I];
+			if (Work.Kind == EWSFWaterWorkKind::Gate) { Work.Opening = Current.Opening; }
+			if (Work.Kind == EWSFWaterWorkKind::Dam) { Work.bBreached |= Current.bBreached; }
+		}
+		FWSFChecksum A, B;
+		Expected.AppendChecksum(A);
+		Saved.AppendChecksum(B);
+		return A.Finalize() == B.Finalize();
 	}
 
 	/** 墙和门洞都需为城建留出位置。先以世界包围盒筛选建设格，再测墙体局部两轴，
@@ -177,6 +224,30 @@ bool FWSFCityBattle::Bind(FWSFCampaignCity& City, const FWSFScenarioSettlement& 
 			[&](int32 Cell) { Sum += Field.Cells[Cell].BaseHeight; });
 		Ground.Levels.Add(static_cast<float>(Sum / (Edge * Edge)));
 	}
+	if (Plan.WaterCycle.bEnabled)
+	{
+		// 只有创建新城市时应用初始水区。关闭的坝单独记录，避免离城后丢失拦水条件。
+		auto& Water = Ground.Water;
+		FWSFEnvironmentSimulator Initial;
+		// 初始土壤储量也取决于入渗倍率，必须先按战术装配的同一配方重建主地表编号。
+		FWSFBattleField25D Compiled = Field;
+		if (!Source.Terrain->Layers.CompileSurfaces(Compiled, Error)
+			|| !Plan.ApplyInitialWater(Compiled, Initial, &Error) || !Initial.CaptureWaterState(Water.State))
+		{
+			if (Error.IsEmpty()) { Error = TEXT("无法创建城市初始水情"); }
+			return false;
+		}
+		Water.CellsPerPlot = Edge;
+		if (Source.Rules.IsValid()) { Water.Climate = Source.Rules->Environment; }
+		Water.BedCm.Reserve(Field.GetNumCells());
+		Water.Surface.Reserve(Field.GetNumCells());
+		for (int32 I = 0; I < Field.GetNumCells(); ++I)
+		{
+			Water.BedCm.Add(Field.Cells[I].BaseHeight);
+			Water.Surface.Add(Compiled.Cells[I].TerrainPaletteIndex);
+			if (Initial.GetCellElement(I).bWaterDamBarrier) { Water.Dams.Add(I); }
+		}
+	}
 	City.Ground = MoveTemp(Ground);
 	return true;
 }
@@ -198,17 +269,25 @@ const FWSFScenarioSettlement* FWSFCityBattle::Find(const FWSFCampaignScenarioSet
 }
 
 bool FWSFCityBattle::Prepare(const FWSFCampaignCity& City, const FWSFScenarioSettlement& Site,
-	FWSFScenarioPlan& Plan, FString& Error, ULevel* LoadedLevel)
+	FWSFScenarioPlan& Plan, FString& Error, ULevel* LoadedLevel, bool bForBattle)
 {
 	WSFCityProjection::FSource Source;
 	FIntPoint Start;
 	FString Layout;
 	if (!WSFCityProjection::Resolve(City, Site, Plan, Source, Start, Layout, Error, LoadedLevel)) { return false; }
 	const auto& Ground = City.Ground;
-	if (Layout != Ground.Layout || Ground.Levels.Num() != City.Grid.Cells.Num() || Ground.Cleared.Num() != Ground.Levels.Num())
+	if (Layout != Ground.Layout || Ground.Levels.Num() != City.Grid.Cells.Num() || Ground.Cleared.Num() != Ground.Levels.Num()
+		|| !WSFCityProjection::MatchesWater(Plan.WaterCycle, Ground.Water.State.Config))
 	{
 		Error = TEXT("城市存档与底图版本或网格不匹配");
 		return false;
+	}
+	Plan.WaterState.Reset();
+	if (bForBattle && Ground.Water.IsEnabled())
+	{
+		// 部署试排与实际战斗均从该快照恢复，战斗中的降雨、破坝和泥泞只留在局内副本。
+		Plan.WaterCycle = Ground.Water.State.Config;
+		Plan.WaterState = Ground.Water.State;
 	}
 
 	// 保留原场地引用的材质、兵种表和类型库，只把本城地基和清除记录应用到临时副本。
@@ -361,7 +440,7 @@ bool AWSFCampaignScenario::RefreshCityScene(const FWSFCampaignCity* City, FVecto
 		FString Error;
 		if (!Site || (!bKeepLevel && !CityLevel.Load(*GetWorld(), Site->CityMap, Error))
 			|| bLeaving || GetOpenCity() != Target
-			|| !Scene.Prepare(*City, *Site, Plan, Error, CityLevel.GetLevel()))
+			|| !Scene.Prepare(*City, *Site, Plan, Error, CityLevel.GetLevel(), /*bForBattle=*/false))
 		{
 			UE_LOG(LogWSFScenario, Warning, TEXT("无法显示同城地形 %s"), *Error);
 			Notify(TEXT("无法匹配城市地形或构筑物，请检查城市关卡"));
@@ -376,6 +455,7 @@ bool AWSFCampaignScenario::RefreshCityScene(const FWSFCampaignCity* City, FVecto
 		}
 		if (!CitySurface.IsValid()) { return false; }
 		CitySurface->SetFieldAsset(Scene.Preset->FieldAsset);
+		VisibleWaterPhase = INDEX_NONE;
 		if (CityBuildings.IsValid()) { CityBuildings->Destroy(); }
 		CityBuildings = Scene.SpawnBuildings(*GetWorld());
 		if ((!Plan.CityStructures.IsEmpty() && !CityBuildings.IsValid())
@@ -388,8 +468,31 @@ bool AWSFCampaignScenario::RefreshCityScene(const FWSFCampaignCity* City, FVecto
 		VisibleOrigin = Scene.Origin;
 		VisiblePitch = Scene.Pitch;
 	}
+	if (!RefreshCityWater()) { return false; }
 	OutOriginCm = VisibleOrigin - FVector2f(GetActorLocation().X, GetActorLocation().Y);
 	OutCellSizeCm = VisiblePitch;
+	return true;
+}
+
+bool AWSFCampaignScenario::RefreshCityWater()
+{
+	// 日历推进只刷新水网。临时世界可能先进入城市再启动地面 Actor，首帧再试时重新取当前城市。
+	bCityWaterPending = false;
+	const auto* City = GetSimulation().FindCity(GetOpenCity());
+	if (!City || !City->Ground.Water.IsEnabled() || VisibleWaterPhase == City->Ground.Water.ThroughPhase) { return true; }
+	if (!CitySurface.IsValid() || VisibleCity != City->Id) { return false; }
+	if (!CitySurface->HasActorBegunPlay())
+	{
+		bCityWaterPending = true;
+		return true;
+	}
+	FString Error;
+	if (!CitySurface->ShowCityWater(City->Ground.Water.State, Error))
+	{
+		UE_LOG(LogWSFScenario, Warning, TEXT("城市水面显示失败 %s"), *Error);
+		return false;
+	}
+	VisibleWaterPhase = City->Ground.Water.ThroughPhase;
 	return true;
 }
 
@@ -409,7 +512,9 @@ bool AWSFCampaignScenario::CanRestoreState(const FWSFCampaignState& Candidate) c
 		FIntPoint Start;
 		FString Layout, Error;
 		if (!Site || !GetActorQuat().IsIdentity() || !GetActorScale3D().Equals(FVector::OneVector)
-			|| !WSFCityProjection::Resolve(City, *Site, Plan, Source, Start, Layout, Error) || Layout != City.Ground.Layout)
+			|| !WSFCityProjection::Resolve(City, *Site, Plan, Source, Start, Layout, Error) || Layout != City.Ground.Layout
+			|| !WSFCityProjection::MatchesWater(Plan.WaterCycle, City.Ground.Water.State.Config)
+			|| (Plan.WaterCycle.bEnabled && !City.Ground.Water.State.Validate(Source.Terrain->Field, Error)))
 		{
 			UE_LOG(LogWSFScenario, Warning, TEXT("读档被拒绝，城市 %d 的底图或版本不匹配 %s"), City.Id.Value, *Error);
 			return false;
@@ -426,7 +531,8 @@ const AWSFTerrainActor* AWSFCampaignScenario::GetCitySurface() const
 bool AWSFCampaignScenario::RequiresCityLevel(FWSFSettlementId Id) const
 {
 	const auto* Site = FWSFCityBattle::Find(Settings, Id);
-	return Site && !Site->CityMap.IsNull();
+	const auto* City = GetSimulation().FindCity(Id);
+	return (Site && !Site->CityMap.IsNull()) || (City && City->Ground.Water.IsEnabled());
 }
 
 float AWSFCampaignScenario::SampleCityGround(FVector2f Local) const

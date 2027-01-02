@@ -4,7 +4,7 @@
 
 #include "Battle/WSFScenarioAssets.h"
 #include "Tags/WSFEnvironmentTags.h"
-#include "Terrain/WSFDynamicBattleTerrainActor.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 #include "Terrain/WSFTerrainLibrary.h"
 #include "Terrain/WSFTerrainProfile.h"
 
@@ -16,7 +16,7 @@ bool WSFTerrainEditor::FFieldSize::Validate(FString& Error) const
 		Error = TEXT("宽和高至少为 1 格，格长至少为 1 cm。");
 		return false;
 	}
-	if (!AWSFDynamicBattleTerrainActor::CanPreviewGrid(Width, Height))
+	if (!UWSFTerrainSurfaceComponent::CanPreviewGrid(Width, Height))
 	{
 		Error = TEXT("基础网格超过 300 万个三角形的预览上限，请减少格数。");
 		return false;

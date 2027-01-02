@@ -22,6 +22,7 @@
 #include "Terrain/WSFTerrainEdMode.h"
 #include "Terrain/WSFTerrainLevel.h"
 #include "Terrain/WSFTerrainService.h"
+#include "Terrain/WSFTerrainSurfaceComponent.h"
 #include "Terrain/WSFVegetation.h"
 #include "Toolkits/BaseToolkit.h"
 #include "Tools/EdModeInteractiveToolsContext.h"
@@ -59,9 +60,9 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 	auto Count = []()
 	{
 		int32 Num = 0;
-		for (TActorIterator<AWSFDynamicBattleTerrainActor> It(GLevelEditorModeTools().GetWorld()); It; ++It)
+		for (TActorIterator<AWSFTerrainActor> It(GLevelEditorModeTools().GetWorld()); It; ++It)
 		{
-			Num += It->HasAnyFlags(RF_Transient) ? 1 : 0;
+			Num += TInlineComponentArray<UWSFTerrainSurfaceComponent*>(*It).Num();
 		}
 		return Num;
 	};
@@ -166,7 +167,8 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 		Client->Viewport->SetInitialSize(FIntPoint(1280, 720));
 	}
 	Mode->FocusField();
-	TestTrue(TEXT("唯一关卡地形只生成一个渲染器"), Mode->IsReady() && Count() == Original + 1);
+	TestTrue(TEXT("编辑器只借用正式地形的唯一地表组件"), Mode->IsReady() && Count() == Original + 1
+		&& !TActorIterator<AWSFDynamicBattleTerrainActor>(World));
 	auto* Router = Mode->GetInteractiveToolsContext()->InputRouter.Get();
 	auto MouseState = [](double X, double Y, bool bPress, bool bRelease, bool bShift = false, bool bAlt = false)
 	{
@@ -347,7 +349,7 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 		&& Asset->Layers.Weights0[SmoothPixel].G == 64 && Field.Cells[SmoothPixel].TerrainPaletteIndex == 0);
 	Mode->Brush.Radius = OriginalRadius;
 	Mode->Brush.Strength = 1.f;
-	const auto* SurfaceRenderer = Placed.IsValid() ? Placed->GetTerrainRenderer() : nullptr;
+	const auto* SurfaceRenderer = Placed.IsValid() ? Placed->GetTerrainSurfaceComponent() : nullptr;
 	const FWSFTerrainRenderStats BeforePaint = SurfaceRenderer ? SurfaceRenderer->GetTerrainRenderStats() : FWSFTerrainRenderStats{};
 	TestTrue(TEXT("按住 I 进入临时吸管"), Mode->InputKey(Client, &Shortcut, EKeys::I, IE_Pressed) && Mode->bHoldPicker);
 	Mouse(-1250, -550, true, false);
@@ -544,7 +546,8 @@ bool FWSFTerrainModeTest::RunTest(const FString& Parameters)
 	{
 		auto* LevelWorld = GLevelEditorModeTools().GetWorld();
 		auto* Instance = Standalone->Get();
-		TestTrue(TEXT("选择模式下自动生成地形"), Instance && IsValid(Instance->GetTerrainRenderer()) && Count() == Original + 1);
+		TestTrue(TEXT("选择模式下自动生成地形"), Instance && IsValid(Instance->GetTerrainSurfaceComponent()) && Count() == Original + 1
+			&& !TActorIterator<AWSFDynamicBattleTerrainActor>(LevelWorld));
 		if (Instance)
 		{
 			GEditor->SelectNone(false, true, false);

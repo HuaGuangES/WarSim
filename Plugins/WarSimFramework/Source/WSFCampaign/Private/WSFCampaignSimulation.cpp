@@ -381,6 +381,8 @@ int32 FWSFCampaignSimulation::Advance(float DeltaSeconds)
 	const int32 Count = End.Advance(DeltaSeconds, Phase, Day, Month, Year);
 	for (int32 Index = 0; Index < Count; ++Index)
 	{
+		// 先统一结算刚走完的天气区间，再推进日历、生产和行军。战后只会续行，不会再入此处。
+		if (!AdvanceCityWater()) { return Index; }
 		const float Scale = Clock.TimeScale;
 		Clock.TimeScale = 1.0f;
 		Clock.PhaseProgressSeconds = 0.0f;

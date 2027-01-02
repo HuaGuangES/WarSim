@@ -24,6 +24,7 @@ class FWSFTerrainSurfaceTestCS : public FGlobalShader
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_REF(FWSFTerrainVFParameters, WSFGridVF)
 		SHADER_PARAMETER(uint32, TestCount)
+		SHADER_PARAMETER(float, TestGameTime)
 		SHADER_PARAMETER_SRV(StructuredBuffer<float4>, TestVertices)
 		SHADER_PARAMETER_UAV(RWBuffer<float>, TestSurface)
 	END_SHADER_PARAMETER_STRUCT()
@@ -45,13 +46,17 @@ namespace WSFTerrainShaderTests
 		FVector3f Normal;
 		FVector2f UV;
 		FVector4f Color;
+		FVector4f Target;
+		FVector4f Previous;
+		FVector4f Blend;
 	};
-	static_assert(sizeof(FSurface) == sizeof(float) * 12);
+	static_assert(sizeof(FSurface) == sizeof(float) * 24);
 
-	static void QueueReadback(const FWSFTerrainRenderPacket& Packet, const TArray<FVector4f>& Vertices, TArray<FSurface>& Result)
+	static void QueueReadback(const FWSFTerrainRenderPacket& Packet, const TArray<FVector4f>& Vertices, TArray<FSurface>& Result,
+		float GameTime = 0.f)
 	{
 		ENQUEUE_RENDER_COMMAND(WSFReadbackTerrainSurface)(
-			[Packet, Vertices, &Result](FRHICommandListImmediate& Cmd)
+			[Packet, Vertices, &Result, GameTime](FRHICommandListImmediate& Cmd)
 		{
 			const FBufferRHIRef Input = UE::RHIResourceUtils::CreateBufferFromArray<FVector4f>(
 				Cmd, TEXT("WSFTest.TerrainTicks"), BUF_Static | BUF_StructuredBuffer | BUF_ShaderResource,
@@ -71,6 +76,7 @@ namespace WSFTerrainShaderTests
 			FWSFTerrainSurfaceTestCS::FParameters Parameters;
 			Parameters.WSFGridVF = Tile;
 			Parameters.TestCount = Vertices.Num();
+			Parameters.TestGameTime = GameTime;
 			Parameters.TestVertices = SRV;
 			Parameters.TestSurface = UAV;
 			const TShaderMapRef<FWSFTerrainSurfaceTestCS> Shader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
@@ -234,6 +240,85 @@ namespace WSFTerrainShaderTests
 			&& Values[25].Color.Equals(FVector4f(0, 0, 0, 1), .002f));
 		return !Test.HasAnyErrors();
 	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainGPUSoilBlendTest, "WarSim.M2.BattleView.TerrainLOD.GPUSoilBlend",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter)
+
+bool FWSFTerrainGPUSoilBlendTest::RunTest(const FString&)
+{
+	using namespace WSFTerrainShaderTests;
+	if (GUsingNullRHI || GMaxRHIFeatureLevel < ERHIFeatureLevel::SM5)
+	{
+		AddInfo(TEXT("当前 RHI 不执行 SM5 地形着色器，跳过湿色 GPU 读回。"));
+		return true;
+	}
+	for (const bool bFine : {false, true})
+	{
+		FWSFTerrainRenderPacket Packet;
+		Packet.Cells = FIntPoint(4, 3);
+		Packet.CellSize = 100.f;
+		auto Grid = MakeShared<FWSFTerrainGrid, ESPMode::ThreadSafe>();
+		Grid->Size = FIntPoint(5, 4);
+		Packet.Grid = Grid;
+		Packet.Height = WSFTerrainGPU::Create(Packet.Cells, bFine, FIntPoint::ZeroValue, 0.f);
+		if (!TestTrue(TEXT("湿色读回创建颜色资源"), Packet.Height.IsValid())) { return false; }
+		const auto Size = Packet.Height->ColorSize;
+		TArray<FColor> Colors;
+		Colors.Init(FColor::Black, Size.X * Size.Y);
+		TArray<float> Heights;
+		Heights.Init(50.f, 12);
+		WSFTerrainGPU::Upload(Packet.Height, FIntRect(0, 0, 4, 3), MoveTemp(Heights), {});
+		WSFTerrainGPU::UploadColors(Packet.Height, FIntRect(FIntPoint::ZeroValue, Size), MoveTemp(Colors));
+		const FIntRect A = bFine ? FIntRect(1, 1, 2, 2) : FIntRect(0, 0, 1, 1);
+		const FIntRect B = bFine ? FIntRect(3, 1, 4, 2) : FIntRect(1, 0, 2, 1);
+		const TArray<FVector4f> Points = {FVector4f(2, 2, 0, 0), FVector4f(4, 2, 0, 0)};
+		TArray<FSurface> Begin, Mid, Carried, Continued, Next, Reset;
+		Packet.SoilBlend = FVector2f(10.f, .2f);
+		WSFTerrainGPU::BeginColorBlend(Packet.Height, 1.f);
+		WSFTerrainGPU::UploadColors(Packet.Height, A, {FColor(255, 0, 0, 0)});
+		QueueReadback(Packet, Points, Begin, 10.f);
+		QueueReadback(Packet, Points, Mid, 10.1f);
+
+		// A 尚在半途时只有 B 再次上传。A 也必须从当前显示值继续走向目标。
+		Packet.SoilBlend.X = 10.1f;
+		WSFTerrainGPU::BeginColorBlend(Packet.Height, .5f);
+		WSFTerrainGPU::UploadColors(Packet.Height, B, {FColor::Green});
+		QueueReadback(Packet, Points, Carried, 10.1f);
+		QueueReadback(Packet, Points, Continued, 10.2f);
+		Packet.SoilBlend.X = 10.4f;
+		WSFTerrainGPU::BeginColorBlend(Packet.Height, 1.f);
+		WSFTerrainGPU::UploadColors(Packet.Height, A, {FColor::Blue});
+		QueueReadback(Packet, Points, Next, 10.4f);
+		WSFTerrainGPU::EndColorBlend(Packet.Height);
+		Packet.SoilBlend = FVector2f::ZeroVector;
+		QueueReadback(Packet, Points, Reset, 10.4f);
+		FlushRenderingCommands();
+		if (!TestTrue(TEXT("过渡各阶段读回完整"), Begin.Num() == 2 && Mid.Num() == 2 && Carried.Num() == 2
+			&& Continued.Num() == 2 && Next.Num() == 2 && Reset.Num() == 2)) { return false; }
+		auto Describe = [&](const TCHAR* Stage, const TArray<FSurface>& Samples)
+		{
+			AddInfo(FString::Printf(TEXT("湿色读回 %s %s，游戏秒/起始秒/持续秒/颜色比例 %s，A 显示 %s 目标 %s 历史 %s，B 显示 %s 目标 %s 历史 %s"),
+				bFine ? TEXT("半格") : TEXT("格心"), Stage, *Samples[0].Blend.ToString(),
+				*Samples[0].Color.ToString(), *Samples[0].Target.ToString(), *Samples[0].Previous.ToString(),
+				*Samples[1].Color.ToString(), *Samples[1].Target.ToString(), *Samples[1].Previous.ToString()));
+		};
+		Describe(TEXT("起点"), Begin);
+		Describe(TEXT("半程"), Mid);
+		Describe(TEXT("跨步"), Carried);
+		Describe(TEXT("接续"), Continued);
+		Describe(TEXT("新步"), Next);
+		Describe(TEXT("复位"), Reset);
+		TestTrue(TEXT("颜色和材质湿度一起过渡"), Begin[0].Color.Equals(FVector4f(0, 0, 0, 1), .002f)
+			&& Mid[0].Color.Equals(FVector4f(.5f, 0, 0, .5f), .002f));
+		TestTrue(TEXT("追步从实际显示色接续，两处独立收敛"), Carried[0].Color.Equals(Mid[0].Color, .004f)
+			&& Continued[0].Color.Equals(FVector4f(.75f, 0, 0, .25f), .004f)
+			&& Continued[1].Color.Equals(FVector4f(0, .5f, 0, 1), .002f));
+		TestTrue(TEXT("新一步未上传的格子不闪回，立即复位无需再上传颜色"), Next[0].Color.Equals(FVector4f(1, 0, 0, 0), .002f)
+			&& Next[1].Color.Equals(FVector4f(0, 1, 0, 1), .002f) && Reset[0].Color.Equals(FVector4f(0, 0, 1, 1), .002f)
+			&& Reset[1].Color == Next[1].Color && Reset[0].Position == Begin[0].Position && Reset[0].Normal == Begin[0].Normal);
+	}
+	return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWSFTerrainGPUShaderTest, "WarSim.M2.BattleView.TerrainLOD.GPUHeightShader",

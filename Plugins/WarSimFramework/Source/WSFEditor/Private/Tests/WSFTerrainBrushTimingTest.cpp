@@ -54,7 +54,8 @@ static bool MeasureTerrainInput(FAutomationTestBase& Test, int32 Width, int32 St
 	auto ReleaseTerrain = [&]()
 	{
 		if (!Placed.IsValid()) { return; }
-		GEditor->SelectNone(false, true, false);
+		// 放置工厂已通知各视口选中地形。销毁前同步通知取消选择，让视口先释放持有的元素句柄。
+		GEditor->SelectNone(true, true, false);
 		Manager.GetWorld()->EditorDestroyActor(Placed.Get(), false);
 		Level->GetPackage()->SetDirtyFlag(bDirty);
 		Placed.Reset();

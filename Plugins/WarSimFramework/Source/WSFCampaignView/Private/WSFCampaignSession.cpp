@@ -137,6 +137,28 @@ bool AWSFCampaignPawn::StepCampaign()
 	return true;
 }
 
+bool AWSFCampaignPawn::SetCityWaterWeather(FWSFSettlementId City, float RainMmPerHour, float EvaporationMmPerHour,
+	bool bUseBattleWeather)
+{
+	return bReady && CanReplaceCampaign()
+		&& Simulation->SetCityWaterWeather(City, RainMmPerHour, EvaporationMmPerHour, bUseBattleWeather);
+}
+
+bool AWSFCampaignPawn::SetCityWaterWeather(FWSFSettlementId City, const FWSFWaterWeather& Weather)
+{
+	return bReady && CanReplaceCampaign() && Simulation->SetCityWaterWeather(City, Weather);
+}
+
+bool AWSFCampaignPawn::SetCityGateOpening(FWSFSettlementId City, int32 Id, float Opening)
+{
+	return bReady && CanReplaceCampaign() && Simulation->SetCityGateOpening(City, Id, Opening);
+}
+
+bool AWSFCampaignPawn::BreachCityDam(FWSFSettlementId City, int32 Id)
+{
+	return bReady && CanReplaceCampaign() && Simulation->BreachCityDam(City, Id);
+}
+
 bool AWSFCampaignPawn::SetRoadCost(int32 EdgeId, float Cost)
 {
 	if (!bReady || OpenCity.IsValid() || !Simulation->SetRoadCost(EdgeId, Cost))

@@ -11,6 +11,57 @@
 
 WSF_PRAGMA_BEGIN_DETERMINISTIC_FLOAT
 
+namespace WSFCampaignWater
+{
+	/** 总额包含同栋的全部邻接加成，累加时可能超过单项上限。只对非负产量做四舍五入。 */
+	static int64 ScaleGrain(int64 Potential, double Ratio)
+	{
+		if (Ratio >= 1.) { return Potential; }
+		return FMath::Min(Potential, static_cast<int64>(double(Potential) * Ratio + .5));
+	}
+
+	int32 Harvest(int32 PotentialGrain, double ActualM3, double DemandM3)
+	{
+		if (PotentialGrain <= 0 || !FMath::IsFinite(ActualM3) || !FMath::IsFinite(DemandM3)
+			|| ActualM3 < 0. || DemandM3 < 0.) { return 0; }
+		FWSFWaterUseState Period;
+		Period.TranspirationM3 = ActualM3;
+		Period.PotentialTranspirationM3 = DemandM3;
+		return static_cast<int32>(ScaleGrain(PotentialGrain, Period.GetGrowthRatio()));
+	}
+
+	/**
+	 * 与地基整平共用居中建设区和旋转后的占地。灌溉矩形含两端且已验证互不相交，
+	 * 只累加相交格按实际供水折算的有效面积。没有灌溉配置的部分继续按原产能结算。
+	 */
+	static bool CropGrowth(const FWSFCampaignCity& City, int32 BuildingId, const FWSFCityWaterReceipt& Receipt, double& Ratio)
+	{
+		const auto* Placement = City.Grid.FindPlacedBuilding(BuildingId);
+		if (!Placement) { return false; }
+		const auto& Water = City.Ground.Water;
+		const int32 Edge = Water.CellsPerPlot;
+		const auto Size = Placement->GetRotatedSize();
+		const int32 X = (Water.State.GridWidth - City.Grid.GridWidth * Edge) / 2 + Placement->AnchorCell.X * Edge;
+		const int32 Y = (Water.State.GridHeight - City.Grid.GridHeight * Edge) / 2 + Placement->AnchorCell.Y * Edge;
+		const int32 Width = Edge * Size.X, Height = Edge * Size.Y;
+		double Effective = 0.;
+		int32 Covered = 0;
+		for (int32 I = 0; I < Receipt.Growth.Num(); ++I)
+		{
+			const auto& Use = Water.State.Config.Supply.Uses[I];
+			if (!Use.bIrrigate) { continue; }
+			const int32 W = FMath::Min(X + Width, Use.Last.X + 1) - FMath::Max(X, Use.First.X);
+			const int32 H = FMath::Min(Y + Height, Use.Last.Y + 1) - FMath::Max(Y, Use.First.Y);
+			if (W <= 0 || H <= 0) { continue; }
+			Covered += W * H;
+			Effective += double(W * H) * Receipt.Growth[I];
+		}
+		const int32 Area = Width * Height;
+		Ratio = (Effective + (Area - Covered)) / double(Area);
+		return Covered > 0;
+	}
+}
+
 const FWSFCampaignCity* FWSFCampaignSimulation::FindCity(FWSFSettlementId Id) const
 {
 	// 战略视图在未打开城市时传入空句柄，直接返回，避免每帧遍历全图。
@@ -122,6 +173,7 @@ void FWSFCampaignSimulation::Produce(FWSFCampaignCity& City)
 		}
 	}
 	TArray<int32> Neighbors;
+	auto* Water = WaterReceipts.Find(City.Id);
 	for (const auto& Building : City.Buildings)
 	{
 		if (Building.Remaining > 0)
@@ -129,10 +181,15 @@ void FWSFCampaignSimulation::Produce(FWSFCampaignCity& City)
 			continue;
 		}
 		const auto& Spec = Building.Spec;
-		int64 Grain = static_cast<int64>(City.Grain) + Spec.Grain;
+		double Growth = 1.;
+		const bool bCrop = Water && !Water->Growth.IsEmpty() && (Spec.Grain > 0 || Spec.NeighborBonus > 0)
+			&& WSFCampaignWater::CropGrowth(City, Building.Id, *Water, Growth);
+		int64 Potential = Spec.Grain;
+		int64 Produced = WSFCampaignWater::ScaleGrain(Potential, Growth);
+		int64 Grain = static_cast<int64>(City.Grain) + Produced;
 		if (bRecord)
 		{
-			Receipt.BaseGrain += FMath::Min(MAX_int32 - City.Grain, Spec.Grain);
+			Receipt.BaseGrain += FMath::Min(MAX_int32 - City.Grain, static_cast<int32>(Produced));
 			Receipt.Materials += FMath::Min(MAX_int32 - City.Materials, Spec.Materials);
 		}
 		if (Spec.NeighborBonus > 0)
@@ -142,15 +199,25 @@ void FWSFCampaignSimulation::Produce(FWSFCampaignCity& City)
 			{
 				if (Finished.Contains(Neighbor))
 				{
+					// 用累计额取整后的差值拆出每笔加成，保证小额邻接不会因逐项舍入重复得粮。
+					Potential += Spec.NeighborBonus;
+					const int64 Total = WSFCampaignWater::ScaleGrain(Potential, Growth);
+					const int64 Bonus = Total - Produced;
+					Produced = Total;
 					if (bRecord)
 					{
-						const int32 Added = static_cast<int32>(FMath::Min<int64>(Spec.NeighborBonus, FMath::Max<int64>(0, MAX_int32 - Grain)));
+						const int32 Added = static_cast<int32>(FMath::Min<int64>(Bonus, FMath::Max<int64>(0, MAX_int32 - Grain)));
 						Receipt.BonusGrain += Added;
 						Receipt.Bonuses.Add(FWSFCityReceipt::FBonus{Building.Id, Neighbor, Added});
 					}
-					Grain += Spec.NeighborBonus;
+					Grain += Bonus;
 				}
 			}
+		}
+		if (bCrop)
+		{
+			Water->PotentialGrain += Potential;
+			Water->HarvestedGrain += Produced;
 		}
 		City.Grain = static_cast<int32>(FMath::Min<int64>(MAX_int32, Grain));
 		City.Materials = static_cast<int32>(FMath::Min<int64>(MAX_int32, static_cast<int64>(City.Materials) + Spec.Materials));

@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "WSFCampaignState.h"
+#include "WSFCampaignWater.h"
 
 /** 战略层补充开工条件。空间原因沿用网格检查顺序，界面只负责翻译。 */
 enum class EWSFBuildCheck : uint8 { Allowed, Invalid, Encounter, Materials, Bounds, Occupied, Terrain };
@@ -70,6 +70,15 @@ public:
 
 	/** 暂停时跨到下一时段边界，仍然暂停。遭遇冻结期间拒绝所有地图命令。 */
 	bool StepPhase();
+	/** 指定本城下一次时段结算起使用的雨强和潜在蒸散率（毫米/小时），直到再次设置。
+	 *  同一时段以最后一次有效设置为准。开启气象联动时按环境湿润度等修正，已校准的输入应关闭。
+	 *  不重算历史水量，不改变战术天气倍率。遭遇冻结、未启用水文或参数无效时拒绝。 */
+	bool SetCityWaterWeather(FWSFSettlementId City, float RainMmPerHour, float EvaporationMmPerHour, bool bUseBattleWeather);
+	/** 同时设置雨雪、基准气温和蒸散需求。保留资产中的战术时间倍率，不改变既有水量。 */
+	bool SetCityWaterWeather(FWSFSettlementId City, const FWSFWaterWeather& Weather);
+	/** 修改指定设施的下期闸门开度或永久溃坝。只影响战略水利设施，不改场地原有的固定坝墙与战局副本。 */
+	bool SetCityGateOpening(FWSFSettlementId City, int32 Id, float Opening);
+	bool BreachCityDam(FWSFSettlementId City, int32 Id);
 	/** 代价零表示封锁。占用中的路段保持入边条件，拒绝改动，后续路段到站重算。 */
 	bool SetRoadCost(int32 EdgeId, float Cost);
 	/** 无驻军节点可换控制方，INDEX_NONE 为中立。 */
@@ -86,6 +95,9 @@ public:
 	/** 仅为正在查看的城池记录回执。切换、读档即清空，不进入存档或影响结算。 */
 	void ObserveCity(FWSFSettlementId Id) { ObservedCity = Id; Receipt = {}; }
 	const FWSFCityReceipt& GetCityReceipt() const { return Receipt; }
+	/** 水量变化与产粮不依赖观察对象。只读视图随下次时段结算或重新装配失效。 */
+	const FWSFCityWaterReceipt* GetCityWaterReceipt(FWSFSettlementId Id) const { return WaterReceipts.Find(Id); }
+	TConstArrayView<FWSFRiverReceipt> GetRiverReceipts() const { return RiverReceipts; }
 
 	bool CanBuild(FWSFSettlementId City, const FWSFConstructionSpec& Spec, FIntPoint Anchor, int32 Rotation) const;
 	int32 Build(FWSFSettlementId City, const FWSFConstructionSpec& Spec, FIntPoint Anchor, int32 Rotation);
@@ -107,6 +119,8 @@ private:
 	FWSFCampaignState State;
 	FWSFSettlementId ObservedCity;
 	FWSFCityReceipt Receipt;
+	TMap<FWSFSettlementId, FWSFCityWaterReceipt> WaterReceipts;
+	TArray<FWSFRiverReceipt> RiverReceipts;
 	TArray<FWSFCampaignLeg> RecentLegs;
 	TMap<FWSFArmyId, FWSFSupplyReceipt> Supplies;
 	/** 同一补给阶段内，默认地形规则下的最近仓库下标。控制权和库存补入只会发生在阶段之外。 */
@@ -114,6 +128,9 @@ private:
 	bool bInitialized = false;
 
 	void BeginPhase();
+	bool AdvanceCityWater();
+	FWSFCityWater* FindEditableWater(FWSFSettlementId Id);
+	static bool ValidateWaterRoutes(FWSFCampaignState& Initial);
 	void ContinuePhase();
 	void Produce(FWSFCampaignCity& City);
 	void Supply(FWSFCampaignArmy& Army);
