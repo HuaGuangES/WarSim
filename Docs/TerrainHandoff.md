@@ -4,7 +4,7 @@
 
 ## 公司端接手
 
-在工程根目录先看 `git status -sb`，保留公司端尚未提交的工作。工作区干净时同步当前分支。
+在工程根目录先看 `git status -sb`，保留公司端尚未提交的工作。若已有未跟踪的 `Content/Terrain` 或 `SourceArt/Terrain` 文件，先备份到工作树外并移开同名文件。工作区干净时同步当前分支。
 
 ```powershell
 git fetch origin
@@ -15,7 +15,9 @@ git log -1 --oneline
 
 若本地从未检出该分支，第二步可用 `git switch --track origin/codex/terrain-t1-t4`。若分支已有本地提交且无法快进，保留分叉并先核对差异。按公司端 UE 5.9 源码引擎路径构建 `WarSimEditor Win64 Development`。本次涉及反射类型、着色器和存档结构，首次加载前使用新构建的模块。
 
-**同步范围**　开发分支保持空白宿主，包含插件源码、着色器、自动化测试、性能工具与文档。按约定，个人关卡、配套资产、原始美术、实拍和日志留在制作机。公司端仅拉取此分支时不会出现原图。没有原图时可用[仓库自带山谷样例](Terrain.md#山谷示例与地表绘制)检查地形工作流，样例未配置五段水利预演。若公司已有较早的同名地图，勿将其当成本轮实测版本，也不要覆盖本地工作。
+**同步范围**　从提交 `15135dc` 之后的关卡提交起，`codex/terrain-t1-t4` 同步[原关卡](../Content/Terrain/L_WSF_Terrain.umap)、[配套资产](../Content/Terrain)和[美术原件](../SourceArt/Terrain)。只拉到 `15135dc` 还没有关卡。开发分支保留原有引擎 Entry 与默认 GameMode，打开工程后在内容浏览器手动打开 `/Game/Terrain/L_WSF_Terrain`。宿主内容与插件分开，主干未合并本轮演示。
+
+**资产核对**　同步 1 张地图、17 个数据资产与表、30 个材质及实例、35 个网格、15 张纹理。重导源位于 [Meshes](../SourceArt/Terrain/Meshes) 和 [Textures](../SourceArt/Terrain/Textures)，共 32 个 GLB 和 15 个 PNG。地图直接引用 UE 资产，无需重新导入。22 个水工、河道、芦苇模型和 2 张河流纹理的原导入记录仍指向制作机的 `Saved`。若要重导这些资产，用“使用新文件重新导入”选择上述目录下的同名文件。个人截图、备份、日志和生成工具保留在制作机。
 
 ## 如何试用
 

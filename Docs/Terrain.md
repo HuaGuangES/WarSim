@@ -224,7 +224,7 @@
 
 ### 流域演示
 
-在制作机的 `/Game/Terrain/L_WSF_Terrain` 中开始 PIE，点击游戏视口获得键盘焦点。如果面板已关闭，按 H 打开。1～5 保留原水循环试验，6～0 会从接管前的快照重新开始，并切换到对应观察点。每条曲线的两条竖线相隔 2 秒，横轴按实际提交的水文步推进。P 暂停或继续，完成后按 P 或原数字键重播。V 切换观察镜头，R 恢复原水情，H 归还时钟。
+在[原关卡](../Content/Terrain/L_WSF_Terrain.umap) `/Game/Terrain/L_WSF_Terrain` 中开始 PIE，点击游戏视口获得键盘焦点。如果面板已关闭，按 H 打开。1～5 保留原水循环试验，6～0 会从接管前的快照重新开始，并切换到对应观察点。每条曲线的两条竖线相隔 2 秒，横轴按实际提交的水文步推进。P 暂停或继续，完成后按 P 或原数字键重播。V 切换观察镜头，R 恢复原水情，H 归还时钟。
 
 | 键 | 要观察的变化 | 在编辑器中调整 |
 |---|---|---|
@@ -234,7 +234,7 @@
 | 9 | 相同面积的两块地。右侧稻田由井补灌，左侧麦田只用原有土壤水和降雨 | 两个 Uses 条目的作物都能蒸腾，雨养田井流量为零。产量以各 100 份潜在粮食为基数，按本轮根系满足率折算，不向空场景发放库存 |
 | 0 | 上游洪峰、在途水量、到岸和入城。两条曲线的时间差是河程，入口限流时多余的水滞留待排 | 流域演示中的 Inlet、Outlet、DelaySteps 和 DeliveryRate。只将实测断面出流送往一个下游接收点，隔离常规河口。完整城市还要检查入口高程、冰坝和余量 |
 
-**布置与修改**　在世界大纲的 Hydrology 文件夹下分别编辑 Works、Supply 和 Farms。主体、活动部件、吊索均使用 `/Game/Terrain/Meshes` 下的独立静态网格，材质在 `/Game/Terrain/Materials` 中。水工模型使用 `M_Hydro` 和分槽实例，井与泉的涟漪使用 `M_Hydro_Water`。[设施外观](../Plugins/WarSimFramework/Source/WSFScenario/Public/Terrain/WSFWaterFixture.h)的 Binding 对闸坝是设施 ID，对井泉是含水区序号，对作物是用水地块序号。移动外观时同步检查地形水循环内的格号。闸板升程和吊索长度用厘米表示，决口网格和完整坝段共用枢轴。
+**布置与修改**　在世界大纲的 Hydrology 文件夹下分别编辑 Works、Supply 和 Farms。主体、活动部件、吊索均使用 [Meshes](../Content/Terrain/Meshes) 下的独立静态网格，材质在 [Materials](../Content/Terrain/Materials) 中。重导方法见[公司端接手](TerrainHandoff.md#公司端接手)。水工模型使用 `M_Hydro` 和分槽实例，井与泉的涟漪使用 `M_Hydro_Water`。[设施外观](../Plugins/WarSimFramework/Source/WSFScenario/Public/Terrain/WSFWaterFixture.h)的 Binding 对闸坝是设施 ID，对井泉是含水区序号，对作物是用水地块序号。移动外观时同步检查地形水循环内的格号。闸板升程和吊索长度用厘米表示，决口网格和完整坝段共用枢轴。
 
 **自定义演示**　在[水体演示 Actor](../Plugins/WarSimFramework/Source/WSFSandbox/Private/Water/WSFWaterPreviewActor.h)的流域演示属性中指定镜头、设施编号、灌溉与雨养地块、来水和出口。原图只有空场景及水利设施。演示的临时控制、曲线与镜头留在开发模块。正式工程按需放置设施外观，水循环本身不依赖演示 Actor。
 
